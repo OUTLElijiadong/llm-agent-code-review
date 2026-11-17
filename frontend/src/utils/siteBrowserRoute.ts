@@ -1,9 +1,15 @@
 import type { Router } from 'vue-router'
 
-/** Resolve only router-declared redirects, never a guard redirect to another page. */
-export function expectedSiteRoute(router: Router, route: string): string | null {
+/** Resolve declared redirects and the authenticated account's known root-home guard. */
+export function expectedSiteRoute(
+  router: Router, route: string, rootHomeRoute?: string | null,
+): string | null {
   try {
     let current = router.resolve(route)
+    if (current.path === '/') {
+      if (!rootHomeRoute) return null
+      current = router.resolve(rootHomeRoute)
+    }
     const seen = new Set<string>()
     for (let depth = 0; depth < 8; depth++) {
       if (!current.matched.length || seen.has(current.fullPath)) return null
