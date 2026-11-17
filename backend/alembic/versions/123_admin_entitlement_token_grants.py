@@ -17,6 +17,22 @@ def _id_type():
 
 
 def upgrade():
+    # Alembic's default version_num is VARCHAR(32), shorter than this revision ID.
+    # Widen before DDL so the runner can record the new head after upgrade().
+    version_columns = {column["name"]: column for column in sa.inspect(op.get_bind()).get_columns("alembic_version")}
+    version_column = version_columns.get("version_num")
+    if version_column is None:
+        raise RuntimeError("alembic_version.version_num is missing")
+    version_length = getattr(version_column["type"], "length", None)
+    if version_length is not None and version_length < 64:
+        with op.batch_alter_table("alembic_version") as batch:
+            batch.alter_column(
+                "version_num",
+                existing_type=version_column["type"],
+                type_=sa.String(length=64),
+                existing_nullable=bool(version_column["nullable"]),
+            )
+
     op.create_table(
         "billing_admin_entitlement_grant",
         sa.Column("id", _id_type(), autoincrement=True, nullable=False),

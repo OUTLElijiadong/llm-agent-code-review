@@ -39,6 +39,10 @@ def test_123_preserves_rows_and_creates_constrained_ledgers():
         Column("id", Integer, primary_key=True), Column("request_key", String(160), nullable=False),
         Column("user_id", BigInteger), Column("enterprise_id", BigInteger), Column("created_at", DateTime),
     )
+    alembic_version = Table(
+        "alembic_version", metadata,
+        Column("version_num", String(32), primary_key=True),
+    )
     enterprise = Table(
         "enterprise", metadata,
         Column("id", Integer, primary_key=True), Column("paid_order_id", String(64), nullable=False, unique=True),
@@ -46,6 +50,7 @@ def test_123_preserves_rows_and_creates_constrained_ledgers():
     metadata.create_all(engine)
     with engine.begin() as connection:
         connection.execute(reservation.insert().values(id=5, request_key="before-migration"))
+        connection.execute(alembic_version.insert().values(version_num="122_platform_model_cost_ledger"))
         connection.execute(enterprise.insert().values(id=7, paid_order_id="paid-before-migration"))
         migration.op = Operations(MigrationContext.configure(connection))
         migration.upgrade()
@@ -56,6 +61,11 @@ def test_123_preserves_rows_and_creates_constrained_ledgers():
         )).one() == ("before-migration", 0, None, None)
         assert connection.execute(text("SELECT paid_order_id, created_by_admin_grant_id FROM enterprise")).one() == (
             "paid-before-migration", None,
+        )
+        version_col = inspect(connection).get_columns("alembic_version")[0]
+        assert version_col["type"].length == 64
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+            "122_platform_model_cost_ledger"
         )
         cols = {row["name"]: row for row in inspect(connection).get_columns("enterprise")}
         assert cols["paid_order_id"]["nullable"] is True
