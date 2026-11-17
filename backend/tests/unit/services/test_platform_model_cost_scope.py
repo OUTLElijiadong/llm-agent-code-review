@@ -221,6 +221,7 @@ async def test_admin_responses_api_binds_real_start_to_platform_scope(db, monkey
         api_module.AgentResponsesRequest(
             surface="admin", session_id="admin-api-scope-session",
             messages=[{"role": "user", "content": "检查当前状态"}],
+            use_server_history=True,
         ),
         db=db,
         user=user,
