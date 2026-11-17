@@ -50,11 +50,38 @@ EXPECTED_MODULES = {
 # Accept only the production baseline and reviewed platform-cost gate revisions.
 # This keeps a 4.1.55 rollback image compatible while refusing mixed or
 # unreviewed billing gate code.
+# The 4.1.67 platform-admin gift implementation is reviewed as a pinned
+# set of billing readers/writers. Keep baseline digests for rollback images.
 REVIEWED_MODULE_PROFILES = {
+    'services/billing_ledger_service.py': {
+        EXPECTED_MODULES['services/billing_ledger_service.py'],
+        'c60bcf9c115934242833bd64572aeabea6a6249957db1bfeda2b6e06b3b1a0c7',
+    },
+    'services/billing_metered_call.py': {
+        EXPECTED_MODULES['services/billing_metered_call.py'],
+        '00e4a2e9376cd2ad5490dd9ea1ea8eaaac4cf1619bb7afa680ca8649585ed1a3',
+    },
+    'models/billing_ledger.py': {
+        EXPECTED_MODULES['models/billing_ledger.py'],
+        'a9cacaf3d68596a469d08e6074b07a15a4835aa964734ae6a978d7ebb5b74949',
+    },
+    'api/v1/billing.py': {
+        EXPECTED_MODULES['api/v1/billing.py'],
+        '7c8c7afb0cf93ca62265175bfcedeaf7d45e7c766f6e5423fcc7d3ecbea9f01d',
+    },
+    'services/enterprise_org_service.py': {
+        EXPECTED_MODULES['services/enterprise_org_service.py'],
+        '757ea5ceb181e4ee6735521554ae8be8e74ee57c3b8636f34e0367f297b57694',
+    },
+    'models/enterprise_org.py': {
+        EXPECTED_MODULES['models/enterprise_org.py'],
+        'fba17ac94d5f06de5ef15bb9ab4e28570fd200c8fd07dd09d65de1632b8690eb',
+    },
     'services/billing_runtime_gate.py': {
         EXPECTED_MODULES['services/billing_runtime_gate.py'],
         'dca4a319ec20b8628bb20d088bcb167ce14d99e94ddabb416afbed1906f9d16a',
         'a137a20730865a1805351d9c5aa0bc3889c4bbcd73e55d61481f971423615581',
+        '9f1380e51b58d66b9b5dfa3d02790ce8cb29c0f85e666525b04532e455678a5b',
     },
 }
 

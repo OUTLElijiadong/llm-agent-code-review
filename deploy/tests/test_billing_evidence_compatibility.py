@@ -131,6 +131,21 @@ def test_reader_requires_reviewed_modules_and_rejects_old_or_altered_code(tmp_pa
         pass  # The CLI catches errors and reports unsupported.
 
 
+def test_admin_entitlement_release_profile_pins_billing_readers_and_writers():
+    reviewed = {
+        'services/billing_ledger_service.py': 'c60bcf9c115934242833bd64572aeabea6a6249957db1bfeda2b6e06b3b1a0c7',
+        'services/billing_metered_call.py': '00e4a2e9376cd2ad5490dd9ea1ea8eaaac4cf1619bb7afa680ca8649585ed1a3',
+        'models/billing_ledger.py': 'a9cacaf3d68596a469d08e6074b07a15a4835aa964734ae6a978d7ebb5b74949',
+        'api/v1/billing.py': '7c8c7afb0cf93ca62265175bfcedeaf7d45e7c766f6e5423fcc7d3ecbea9f01d',
+        'services/enterprise_org_service.py': '757ea5ceb181e4ee6735521554ae8be8e74ee57c3b8636f34e0367f297b57694',
+        'models/enterprise_org.py': 'fba17ac94d5f06de5ef15bb9ab4e28570fd200c8fd07dd09d65de1632b8690eb',
+        'services/billing_runtime_gate.py': '9f1380e51b58d66b9b5dfa3d02790ce8cb29c0f85e666525b04532e455678a5b',
+    }
+    for path, digest in reviewed.items():
+        assert module_is_reviewed(path, digest)
+        assert not module_is_reviewed(path, '0' * 64)
+
+
 def test_platform_cost_gate_accepts_baseline_and_reviewed_hotfix_only():
     path = 'services/billing_runtime_gate.py'
     assert module_is_reviewed(path, FINGERPRINTS[path])
