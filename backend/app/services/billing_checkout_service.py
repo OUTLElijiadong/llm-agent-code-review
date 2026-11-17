@@ -1136,6 +1136,7 @@ def enterprise_subscription_status(db: Session, enterprise_id: int, *, now: date
     """Status of paid or explicitly admin-granted enterprise access."""
     observed_at = _naive(now) if now is not None else _now()
     from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
+    from app.models.enterprise_org import Enterprise
 
     gift = db.query(BillingAdminEntitlementGrant.id).filter(
         BillingAdminEntitlementGrant.scope_type == "enterprise",
