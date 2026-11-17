@@ -197,3 +197,23 @@ def mark_interrupted_run_attempts(db: Session, run_id: str, *, now: datetime | N
             row.provider_attempt_started_at = row.provider_attempt_started_at or now or _now()
     db.flush()
     return len(rows)
+
+
+def gift_cost_snapshot(model_name: str, provider_identity):
+    """Return an auditable sponsor-cost basis only for platform-managed DeepSeek calls."""
+    if (provider_identity is None or provider_identity.credential_source not in {"system", "global"}
+            or provider_identity.provider_name != _PROVIDER_NAME
+            or provider_identity.endpoint_host != _PROVIDER_HOST
+            or provider_identity.identity_version != "deepseek-official-v1"):
+        return None
+    try:
+        input_rate, output_rate = _model_cost(model_name)
+    except BillingError:
+        return None
+    return {
+        "pricing_version": _PRICING_VERSION,
+        "pricing_source_url": _PRICING_SOURCE_URL,
+        "pricing_source_checked_at": _PRICING_SOURCE_CHECKED_AT,
+        "input_rate": input_rate,
+        "output_rate": output_rate,
+    }

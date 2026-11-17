@@ -11,7 +11,7 @@ export const ADMIN_NAVIGATION_GROUPS = [
     key: 'billing',
     title: '计费与对账',
     paths: [
-      '/admin/billing-refunds', '/admin/billing-statements', '/admin/billing-reservations',
+      '/admin/billing-refunds', '/admin/billing-entitlements', '/admin/billing-statements', '/admin/billing-reservations',
       '/admin/billing-reviews', '/admin/billing-rate-reviews', '/admin/billing-refund-reviews',
       '/admin/billing-pricing', '/billing',
     ],

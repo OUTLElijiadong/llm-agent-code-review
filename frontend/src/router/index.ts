@@ -307,6 +307,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '安全中心', role: 'admin', roles: ['admin'], superAdmin: true },
       },
       {
+        path: 'billing-entitlements',
+        name: 'AdminBillingEntitlements',
+        component: () => import('@/views/platform/BillingEntitlementGrants.vue'),
+        meta: { title: '会员与企业赠予', role: 'admin', roles: ['admin'], superAdmin: true },
+      },
+      {
         path: 'billing-refunds',
         name: 'AdminBillingRefunds',
         component: () => import('@/views/platform/BillingRefunds.vue'),

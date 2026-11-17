@@ -47,6 +47,7 @@ const menuItems: AdminMenuItem[] = [
   { path: '/admin/platform', title: '平台配置', icon: Setting },
   { path: '/admin/enterprise-asset-publications', title: '企业 Agent 全局审批', icon: Cpu },
   { path: '/admin/billing-refunds', title: '计费与退款', icon: CreditCard },
+  { path: '/admin/billing-entitlements', title: '会员与企业赠予', icon: CreditCard },
   { path: '/admin/billing-statements', title: '渠道账单对账', icon: CreditCard },
   { path: '/admin/billing-reservations', title: '模型账本对账', icon: CreditCard },
   { path: '/admin/billing-reviews', title: '账本待复核', icon: CreditCard },

@@ -1090,6 +1090,14 @@ def _reconcile_enterprise_after_refund(db: Session, order: BillingOrder,
     company = org._company(db, int(order.enterprise_id), lock=True)
     previous = enterprise_subscription_period(db, int(company.id), now=now)
     previous_status = subscription_status(previous.ends_at, now) if previous else "none"
+    from app.services.billing_admin_entitlement_service import effective_enterprise_seats
+
+    gifted_seats = effective_enterprise_seats(db, int(company.id), now=now)
+    if gifted_seats:
+        org.apply_subscription_seats(db, enterprise_id=int(company.id), seat_limit=gifted_seats,
+                                     actor_id=order.user_id)
+        company.billing_suspended = False
+        return
     if previous is not None and previous_status in {"active", "grace"}:
         org.apply_subscription_seats(db, enterprise_id=int(company.id), seat_limit=previous.seats,
                                      actor_id=order.user_id)
@@ -1125,20 +1133,58 @@ def enterprise_subscription_period(db: Session, enterprise_id: int, *, now: date
 
 
 def enterprise_subscription_status(db: Session, enterprise_id: int, *, now: datetime | None = None) -> str:
-    """Status of the latest started, verified period; never trust a future or unpaid period."""
+    """Status of paid or explicitly admin-granted enterprise access."""
     observed_at = _naive(now) if now is not None else _now()
+    from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
+
+    gift = db.query(BillingAdminEntitlementGrant.id).filter(
+        BillingAdminEntitlementGrant.scope_type == "enterprise",
+        BillingAdminEntitlementGrant.scope_id == enterprise_id,
+        BillingAdminEntitlementGrant.product == "enterprise",
+        BillingAdminEntitlementGrant.status == "active",
+        BillingAdminEntitlementGrant.starts_at <= observed_at,
+        BillingAdminEntitlementGrant.ends_at > observed_at,
+    ).first()
+    if gift is not None:
+        return "active"
     period = enterprise_subscription_period(db, enterprise_id, now=observed_at)
-    return subscription_status(period.ends_at, observed_at) if period else "none"
+    if period is not None:
+        return subscription_status(period.ends_at, observed_at)
+    has_admin_grant_history = db.query(BillingAdminEntitlementGrant.id).filter_by(
+        scope_type="enterprise", scope_id=enterprise_id, product="enterprise",
+    ).first() is not None
+    company = db.query(Enterprise).filter_by(id=enterprise_id).first()
+    return "expired" if has_admin_grant_history or (company is not None and company.paid_order_id is None) else "none"
 
 
 def enterprise_subscription_info(db: Session, enterprise_id: int, *, now: datetime | None = None) -> dict:
     observed_at = _naive(now) if now is not None else _now()
     period = enterprise_subscription_period(db, enterprise_id, now=observed_at)
-    return {
-        "status": subscription_status(period.ends_at, observed_at) if period else "none",
-        "ends_at": period.ends_at if period else None,
-        "seats": period.seats if period else None,
-    }
+    from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
+
+    gift = (db.query(BillingAdminEntitlementGrant).filter(
+        BillingAdminEntitlementGrant.scope_type == "enterprise",
+        BillingAdminEntitlementGrant.scope_id == enterprise_id,
+        BillingAdminEntitlementGrant.product == "enterprise",
+        BillingAdminEntitlementGrant.status == "active",
+        BillingAdminEntitlementGrant.starts_at <= observed_at,
+        BillingAdminEntitlementGrant.ends_at > observed_at,
+    ).order_by(BillingAdminEntitlementGrant.ends_at.desc(),
+               BillingAdminEntitlementGrant.seats.desc()).first())
+    paid_status = subscription_status(period.ends_at, observed_at) if period else "none"
+    has_admin_grant_history = db.query(BillingAdminEntitlementGrant.id).filter_by(
+        scope_type="enterprise", scope_id=enterprise_id, product="enterprise",
+    ).first() is not None
+    company = db.query(Enterprise).filter_by(id=enterprise_id).first()
+    if paid_status == "none" and (has_admin_grant_history or (company is not None and company.paid_order_id is None)):
+        paid_status = "expired"
+    status = "active" if gift else paid_status
+    ends = max([value for value in (period.ends_at if period else None, gift.ends_at if gift else None)
+                if value is not None], default=None)
+    seats = max([int(value) for value in (period.seats if period else None, gift.seats if gift else None)
+                 if value is not None], default=None)
+    return {"status": status, "ends_at": ends, "seats": seats,
+            "source": "admin_grant" if gift else ("paid" if period else None)}
 
 
 def apply_alipay(db: Session, *, order_no: str, params, public_key_pem: bytes,

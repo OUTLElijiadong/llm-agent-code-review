@@ -440,7 +440,8 @@ def _limits(db, enterprise_id, group_id, user_id, now, usage_kind, enterprise_wa
 def reserve(db: Session, *, request_key: str, model_name: str, user_id: int | None, max_milli: int,
             enterprise_wallet_id=None, personal_wallet_id=None, enterprise_id=None,
             group_id=None, allow_personal=False, usage_kind="member", require_new=False,
-            provider_identity: BillingProviderIdentity | None = None, now=None, clock=None) -> BillingReservation:
+            provider_identity: BillingProviderIdentity | None = None, now=None, clock=None,
+            max_input_tokens: int | None = None, max_output_tokens: int | None = None) -> BillingReservation:
     """Reserve before sending; enterprise limits apply only to enterprise-funded units.
 
     For enterprise chat pass allow_personal=False. Caller validates membership,
@@ -459,8 +460,13 @@ def reserve(db: Session, *, request_key: str, model_name: str, user_id: int | No
         raise BillingError("企业自主用量不得计入员工或个人账户")
     if usage_kind == "enterprise_auto" and group_id is not None and (type(group_id) is not int or group_id <= 0):
         raise BillingError("企业自主用量小组归属无效")
-    if type(max_milli) is not int or max_milli <= 0:
+    if type(max_milli) is not int or max_milli < 0:
         raise BillingError("请求用户或预占额度无效")
+    if (max_input_tokens is None) != (max_output_tokens is None) or any(
+        value is not None and (type(value) is not int or value < 0 or value > _MAX_DB_INTEGER)
+        for value in (max_input_tokens, max_output_tokens)
+    ) or (max_input_tokens is not None and max_input_tokens + max_output_tokens > _MAX_DB_INTEGER):
+        raise BillingError("请求 Token 上界无效")
     if (enterprise_wallet_id is None) != (enterprise_id is None):
         raise BillingError("企业账户与企业身份不匹配")
     if usage_kind == "enterprise_auto" and enterprise_wallet_id is None:
@@ -485,20 +491,37 @@ def reserve(db: Session, *, request_key: str, model_name: str, user_id: int | No
     if old:
         if require_new:
             raise IdempotencyConflict("调用已存在，禁止重复发送模型请求")
-        if (old.user_id, old.model_name, old.enterprise_id, old.group_id, old.requested_milli,
+        if (old.user_id, old.model_name, old.enterprise_id, old.group_id,
+                int(old.gross_requested_milli or old.requested_milli),
                 old.enterprise_wallet_id, old.personal_wallet_id, bool(old.allow_personal), old.usage_kind,
                 old.provider_identity_version, old.provider_name, old.provider_endpoint_host,
-                old.credential_source,
+                old.credential_source, old.requested_input_tokens, old.requested_output_tokens,
                 old.pricing_version, old.input_rate_numerator, old.input_rate_denominator,
                 old.output_rate_numerator, old.output_rate_denominator) != (
                 user_id, model_name, enterprise_id, group_id, max_milli,
                 enterprise_wallet_id, personal_wallet_id, allow_personal, usage_kind,
                 provider_identity.identity_version, provider_identity.provider_name,
-                provider_identity.endpoint_host, provider_identity.credential_source, pricing_version,
+                provider_identity.endpoint_host, provider_identity.credential_source,
+                max_input_tokens, max_output_tokens, pricing_version,
                 input_rate.numerator, input_rate.denominator,
                 output_rate.numerator, output_rate.denominator):
             raise IdempotencyConflict("预占键与原请求不一致")
         return old
+    gross_max_milli = max_milli
+    token_quota = {"billable_max_milli": gross_max_milli, "scope_type": None, "scope_id": None,
+                   "month_start": None, "reserved_tokens": 0}
+    if max_input_tokens is not None:
+        from app.services import billing_admin_entitlement_service
+
+        token_quota = billing_admin_entitlement_service.reserve_gift_tokens(
+            db, request_key=request_key, user_id=user_id, enterprise_id=enterprise_id,
+            model_name=model_name, provider_identity=provider_identity,
+            max_input_tokens=max_input_tokens, max_output_tokens=max_output_tokens,
+            rates=(input_rate, output_rate), gross_max_milli=gross_max_milli, now=now,
+        )
+        max_milli = int(token_quota["billable_max_milli"])
+    if max_milli == 0 and max_input_tokens is None:
+        raise BillingError("零额度预占只允许由赠予 Token 额度覆盖")
     limits = _limits(db, enterprise_id, group_id, user_id, now, usage_kind, enterprise_wallet_id,
                      enterprise_wallet_snapshot, wallets.get(enterprise_wallet_id))
     if usage_kind == "enterprise_auto" and not limits:
@@ -524,7 +547,14 @@ def reserve(db: Session, *, request_key: str, model_name: str, user_id: int | No
                              output_rate_numerator=output_rate.numerator,
                              output_rate_denominator=output_rate.denominator,
                              enterprise_id=enterprise_id,
-                             group_id=group_id, user_id=user_id, requested_milli=max_milli, status="reserved",
+                             group_id=group_id, user_id=user_id, requested_milli=max_milli,
+                             gross_requested_milli=gross_max_milli, status="reserved",
+                             requested_input_tokens=max_input_tokens, requested_output_tokens=max_output_tokens,
+                             token_quota_scope_type=token_quota["scope_type"],
+                             token_quota_scope_id=token_quota["scope_id"],
+                             token_quota_month_start=token_quota["month_start"],
+                             token_quota_reserved_tokens=(int(token_quota["reserved_tokens"])
+                                                          if token_quota["scope_type"] else None),
                              enterprise_wallet_id=enterprise_wallet_id, personal_wallet_id=personal_wallet_id,
                              allow_personal=int(allow_personal), usage_kind=usage_kind, created_at=now)
     db.add(res)
@@ -551,8 +581,10 @@ def reserve(db: Session, *, request_key: str, model_name: str, user_id: int | No
         if amount:
             raise InsufficientCredits("积分预占失败")
     for limit in limits:
-        limit.reserved_milli += company_amount
-        db.add(BillingReservationLimit(reservation_id=res.id, limit_id=limit.id, reserved_milli=company_amount))
+        if company_amount:
+            limit.reserved_milli += company_amount
+            db.add(BillingReservationLimit(reservation_id=res.id, limit_id=limit.id,
+                                           reserved_milli=company_amount))
     db.flush()
     return res
 
@@ -829,6 +861,7 @@ def settle(db: Session, *, request_key: str, actual_milli: int, input_tokens=Non
     now = _naive_utc(now) if now is not None else _now()
     if type(actual_milli) is not int or actual_milli < 0:
         raise BillingError("实际积分无效")
+    gross_actual_milli = actual_milli
     if (server_tool_search_calls is None) != (server_tool_fetch_calls is None):
         raise BillingError("服务端工具用量必须同时提供")
     if server_tool_search_calls is not None and (
@@ -852,14 +885,14 @@ def settle(db: Session, *, request_key: str, actual_milli: int, input_tokens=Non
              .order_by(BillingReservationPart.id).populate_existing().with_for_update().all())
     _require_locked_reservation_wallets(res, parts, locked_wallets)
     if res.status == "settled":
-        if (res.actual_milli != actual_milli or (input_tokens is not None and
+        if ((int(res.gross_milli or res.actual_milli or 0) != gross_actual_milli) or (input_tokens is not None and
                 (res.input_tokens, res.output_tokens) != (input_tokens, output_tokens))
                 or (server_tool_search_calls is not None and
                     (res.server_tool_search_calls, res.server_tool_fetch_calls) !=
                     (server_tool_search_calls, server_tool_fetch_calls))):
             raise IdempotencyConflict("结算键与原请求不一致")
         return res
-    if res.status not in {"reserved", "unknown"} or actual_milli > res.requested_milli:
+    if res.status not in {"reserved", "unknown"}:
         raise BillingError("结算状态无效或实际用量超出预占")
     if _reservation_provider_identity(res) is None:
         raise BillingError("预占缺少供应商身份快照，需人工对账")
@@ -867,11 +900,30 @@ def settle(db: Session, *, request_key: str, actual_milli: int, input_tokens=Non
         raise BillingError("已记录未计价 Search/Fetch 用量，保留预占并等待人工对账")
     if input_tokens is None or output_tokens is None:
         raise BillingError("自动结算必须提供输入和输出 Token 用量")
+    if (res.requested_input_tokens is not None and
+            (input_tokens > res.requested_input_tokens or output_tokens > res.requested_output_tokens)):
+        raise BillingError("实际 Token 用量超过请求上界")
     rates = _reservation_rates(res)
     if rates is None:
         raise BillingError("预占缺少费率快照，需人工对账")
-    if _quote_with_rates(rates, input_tokens, output_tokens) != actual_milli:
+    if _quote_with_rates(rates, input_tokens, output_tokens) != gross_actual_milli:
         raise BillingError("实际积分与供应商用量不一致")
+    gift_result = {"subsidized_input_tokens": 0, "subsidized_output_tokens": 0}
+    if input_tokens is not None:
+        from app.services import billing_admin_entitlement_service
+
+        billing_admin_entitlement_service.settle_token_quota_reservation(
+            db, res, input_tokens=input_tokens, output_tokens=output_tokens,
+        )
+        gift_result = billing_admin_entitlement_service.settle_gift_tokens(
+            db, request_key=request_key, input_tokens=input_tokens, output_tokens=output_tokens, now=now,
+        )
+    paid_input = input_tokens - int(gift_result["subsidized_input_tokens"])
+    paid_output = output_tokens - int(gift_result["subsidized_output_tokens"])
+    actual_milli = _quote_with_rates(rates, paid_input, paid_output)
+    if actual_milli > res.requested_milli:
+        raise BillingError("扣除赠予 Token 后的实际用量超出预占上界")
+    subsidy_milli = gross_actual_milli - actual_milli
     remaining = actual_milli
     company_charged = 0
     for part in parts:
@@ -899,6 +951,8 @@ def settle(db: Session, *, request_key: str, actual_milli: int, input_tokens=Non
         limit.used_milli += company_charged
     res.status = "settled"
     res.actual_milli = actual_milli
+    res.gross_milli = gross_actual_milli
+    res.subsidized_milli = subsidy_milli
     res.input_tokens = input_tokens
     res.output_tokens = output_tokens
     if server_tool_search_calls is not None:
@@ -937,6 +991,9 @@ def mark_unknown(db: Session, request_key: str, *, server_tool_search_calls=None
         res.server_tool_search_calls, res.server_tool_fetch_calls = new_counts
     res.status = "unknown"
     res.usage_state = "unknown"
+    from app.services import billing_admin_entitlement_service
+
+    billing_admin_entitlement_service.mark_gift_unknown(db, request_key)
     db.flush()
     return res
 
@@ -1031,6 +1088,10 @@ def _release_not_sent(
     res.usage_state = "not_sent"
     if allow_model_attempt:
         res.provider_attempt_started_at = None
+    from app.services import billing_admin_entitlement_service
+
+    billing_admin_entitlement_service.release_token_quota_reservation(db, res)
+    billing_admin_entitlement_service.release_gift_not_sent(db, request_key)
     res.settled_at = now
     db.flush()
     return res

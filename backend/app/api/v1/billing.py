@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_super_admin
 from app.core.exceptions import ForbiddenError
+from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
 from app.models.billing_ledger import (
     BillingOrder,
     BillingRateCancelRequest,
@@ -36,6 +37,7 @@ from app.models.billing_ledger import (
 from app.models.user import User
 from app.schemas.common import Resp, StrictInputModel
 from app.services import (
+    billing_admin_entitlement_service,
     billing_c4_reviewer_service,
     billing_checkout_service,
     billing_entitlement_service,
@@ -81,6 +83,21 @@ class RefundRequest(StrictInputModel):
 
 class RefundDecision(StrictInputModel):
     decision: Literal["approve", "reject"]
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class AdminEntitlementGrantInput(StrictInputModel):
+    target_user_id: int = Field(strict=True, gt=0, le=2**63 - 1)
+    product: Literal["reviewer", "enterprise"]
+    duration_days: int = Field(strict=True, ge=1, le=3650)
+    monthly_token_cap: int = Field(strict=True, ge=1, le=2**63 - 1)
+    reason: str = Field(min_length=1, max_length=500)
+    seats: int | None = Field(default=None, strict=True, ge=1, le=10000)
+    enterprise_id: int | None = Field(default=None, strict=True, gt=0, le=2**63 - 1)
+    enterprise_name: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class AdminEntitlementRevokeInput(StrictInputModel):
     reason: str = Field(min_length=1, max_length=500)
 
 
@@ -467,6 +484,68 @@ def change_permanent_reviewer(user_id: int, payload: PermanentReviewerChange, db
         billing_entitlement_service.sync_reviewer_role(db, user_id)
         db.commit()
         return Resp(data={"user_id": row.user_id, "status": row.status})
+    except billing_ledger_service.BillingError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/token-usage")
+def personal_token_grant_usage(enterprise_id: int | None = Query(default=None, gt=0),
+                               db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if enterprise_id is None:
+        scope_type, scope_id = "user", int(user.id)
+    else:
+        enterprise_org_service.require_enterprise_admin(db, enterprise_id, int(user.id))
+        scope_type, scope_id = "enterprise", enterprise_id
+    return Resp(data=billing_admin_entitlement_service.token_usage(
+        db, scope_type=scope_type, scope_id=scope_id,
+    ))
+
+
+@router.get("/admin/entitlement-grants")
+def list_admin_entitlement_grants(limit: int = Query(default=100, ge=1, le=200),
+                                 db: Session = Depends(get_db), admin: User = Depends(require_super_admin)):
+    return Resp(data={"items": billing_admin_entitlement_service.list_grants(db, limit=limit)})
+
+
+@router.get("/admin/entitlement-grants/owned-enterprises/{user_id}")
+def list_grant_target_enterprises(user_id: int, db: Session = Depends(get_db),
+                                  admin: User = Depends(require_super_admin)):
+    target = db.query(User).filter_by(id=user_id, status=1).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="目标账号不可用")
+    return Resp(data={"items": billing_admin_entitlement_service.owned_enterprises(db, user_id)})
+
+
+@router.post("/admin/entitlement-grants")
+def create_admin_entitlement_grant(payload: AdminEntitlementGrantInput,
+                                   db: Session = Depends(get_db), admin: User = Depends(require_super_admin)):
+    try:
+        row = billing_admin_entitlement_service.grant_entitlement(
+            db, actor_id=int(admin.id), target_user_id=payload.target_user_id,
+            product=payload.product, duration_days=payload.duration_days,
+            monthly_token_cap=payload.monthly_token_cap, reason=payload.reason,
+            seats=payload.seats, enterprise_id=payload.enterprise_id,
+            enterprise_name=payload.enterprise_name,
+        )
+        result = billing_admin_entitlement_service.list_grants(db, limit=200)
+        view = next((item for item in result if item["id"] == int(row.id)), None)
+        db.commit()
+        return Resp(data=view or {"id": int(row.id), "status": row.status})
+    except billing_ledger_service.BillingError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/admin/entitlement-grants/{grant_id}/revoke")
+def revoke_admin_entitlement_grant(grant_id: int, payload: AdminEntitlementRevokeInput,
+                                  db: Session = Depends(get_db), admin: User = Depends(require_super_admin)):
+    try:
+        row = billing_admin_entitlement_service.revoke_entitlement(
+            db, actor_id=int(admin.id), grant_id=grant_id, reason=payload.reason,
+        )
+        db.commit()
+        return Resp(data={"id": int(row.id), "status": row.status, "revoked_at": row.revoked_at})
     except billing_ledger_service.BillingError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1174,6 +1253,8 @@ def _reservation_reconciliation_view(db: Session, reservation: BillingReservatio
         "requested_milli": reservation.requested_milli,
         "held_milli": held_milli,
         "actual_milli": reservation.actual_milli,
+        "gross_milli": reservation.gross_milli,
+        "subsidized_milli": reservation.subsidized_milli,
         "input_tokens": reservation.input_tokens,
         "output_tokens": reservation.output_tokens,
         "server_tool_search_calls": reservation.server_tool_search_calls,

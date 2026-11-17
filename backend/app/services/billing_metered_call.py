@@ -90,7 +90,8 @@ def metered_call(*, session_factory, request_key: str, model_name: str, user_id:
                        max_milli=maximum, enterprise_wallet_id=enterprise_wallet_id,
                        personal_wallet_id=personal_wallet_id, enterprise_id=enterprise_id,
                        group_id=group_id, allow_personal=allow_personal, usage_kind=usage_kind,
-                       require_new=True, provider_identity=provider_identity, now=pricing_now)
+                       require_new=True, provider_identity=provider_identity, now=pricing_now,
+                       max_input_tokens=max_input_tokens, max_output_tokens=max_output_tokens)
         if on_reserved is not None:
             on_reserved(db, request_key)
     tool_counts = None

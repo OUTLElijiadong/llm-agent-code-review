@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
+from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
 from app.models.billing_ledger import (
     BillingOrder,
     BillingPaymentEvent,
@@ -101,6 +102,16 @@ def has_reviewer_entitlement(db: Session, user_id: int, *, now: datetime | None 
     permanent = db.query(BillingPermanentReviewer).filter_by(user_id=user_id, status="active").first()
     if permanent and permanent.granted_at <= now:
         return True
+    admin_grant = db.query(BillingAdminEntitlementGrant.id).filter(
+        BillingAdminEntitlementGrant.scope_type == "user",
+        BillingAdminEntitlementGrant.scope_id == user_id,
+        BillingAdminEntitlementGrant.product == "reviewer",
+        BillingAdminEntitlementGrant.status == "active",
+        BillingAdminEntitlementGrant.starts_at <= now,
+        BillingAdminEntitlementGrant.ends_at > now,
+    ).first()
+    if admin_grant is not None:
+        return True
     return db.query(BillingSubscriptionPeriod.id).join(
         BillingSubscription, BillingSubscriptionPeriod.subscription_id == BillingSubscription.id,
     ).join(BillingOrder, BillingOrder.order_no == BillingSubscriptionPeriod.order_no).join(
@@ -162,14 +173,20 @@ def lock_reviewer_entitlement_evidence(db: Session, user_id: int, *, nowait: boo
         )}
     permanent = (db.query(BillingPermanentReviewer).filter_by(user_id=user_id)
                  .populate_existing().with_for_update(read=True, nowait=nowait).first())
-    return orders, blocked_orders, periods, paid_orders, permanent
+    admin_grants = (db.query(BillingAdminEntitlementGrant)
+                    .filter_by(scope_type="user", scope_id=user_id, product="reviewer")
+                    .order_by(BillingAdminEntitlementGrant.id).populate_existing()
+                    .with_for_update(read=True, nowait=nowait).all())
+    return orders, blocked_orders, periods, paid_orders, permanent, admin_grants
 
 
 def reviewer_entitlement_evidence_is_valid(evidence, *, now: datetime | None = None) -> bool:
     """Evaluate already-locked evidence at the time of the protected write."""
     now = _naive(now) if now is not None else _now()
-    orders, blocked_orders, periods, paid_orders, permanent = evidence
+    orders, blocked_orders, periods, paid_orders, permanent, admin_grants = evidence
     if permanent and permanent.status == "active" and permanent.granted_at <= now:
+        return True
+    if any(row.status == "active" and row.starts_at <= now < row.ends_at for row in admin_grants):
         return True
     paid = {row.order_no for row in orders if row.status == "paid"}
     return any(period.order_no in paid and period.order_no in paid_orders

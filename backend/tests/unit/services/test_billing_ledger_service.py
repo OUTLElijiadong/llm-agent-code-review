@@ -8,6 +8,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import Base
+from app.models.billing_admin_entitlement import (
+    BillingAdminEntitlementGrant, BillingGiftTokenAttempt, BillingTokenQuotaUsage,
+)
 from app.models.billing_ledger import BillingCreditBatch, BillingLimit, BillingReservation
 from app.services import billing_ledger_service
 from app.services.billing_ledger_service import (
@@ -364,3 +367,98 @@ def test_enterprise_auto_records_group_without_charging_member(db):
                   max_milli=10000, enterprise_wallet_id=company.id, enterprise_id=7,
                   group_id=12, usage_kind="enterprise_auto", now=NOW)
     assert row.user_id is None and row.group_id == 12 and row.usage_kind == "enterprise_auto"
+
+
+def _gift_grant(db, *, cap=1000, product="reviewer", scope_type="user", scope_id=42, target_user_id=42):
+    starts = NOW - timedelta(days=2)
+    ends = NOW + timedelta(days=20)
+    row = BillingAdminEntitlementGrant(
+        grant_key=f"gift-{scope_type}-{scope_id}-{cap}-{product}", target_user_id=target_user_id,
+        product=product, scope_type=scope_type, scope_id=scope_id,
+        enterprise_id=scope_id if scope_type == "enterprise" else None,
+        enterprise_name="企业甲" if scope_type == "enterprise" else None,
+        monthly_token_cap=cap, seats=5 if scope_type == "enterprise" else None,
+        starts_at=starts, ends_at=ends, status="active", granted_by=1,
+        reason="专项回归", created_at=starts,
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_gift_token_quota_merges_max_and_charges_overage_after_input_first(db):
+    wallet = _wallet(db, "user", 42, 10000, "gift-test-wallet")
+    _gift_grant(db, cap=1000)
+    # The grant is an allowance of actual model Tokens, not a credit batch.
+    full_max = quote_milli("deepseek-flash", 1000, 1000)
+    reservation = reserve(
+        db, request_key="gift-partial", model_name="deepseek-flash", user_id=42,
+        max_milli=full_max, personal_wallet_id=wallet.id, now=NOW,
+        max_input_tokens=1000, max_output_tokens=1000,
+    )
+    db.commit()
+    attempt = db.query(BillingGiftTokenAttempt).filter_by(request_key="gift-partial").one()
+    quota = db.query(BillingTokenQuotaUsage).filter_by(scope_type="user", scope_id=42).one()
+    assert attempt.reserved_tokens == 1000 and quota.reserved_tokens == 2000
+    assert reservation.gross_requested_milli == full_max
+    assert reservation.requested_milli == 4000
+
+    # Actual 800 input + 500 output: first 800 are sponsored, then 200 output;
+    # the remaining 300 output Tokens cost 1,200 milli-credits.
+    settle(db, request_key="gift-partial", actual_milli=2800,
+           input_tokens=800, output_tokens=500, now=NOW)
+    db.commit()
+    reservation = db.query(BillingReservation).filter_by(request_key="gift-partial").one()
+    attempt = db.query(BillingGiftTokenAttempt).filter_by(request_key="gift-partial").one()
+    quota = db.query(BillingTokenQuotaUsage).filter_by(scope_type="user", scope_id=42).one()
+    assert (reservation.actual_milli, reservation.gross_milli, reservation.subsidized_milli) == (1200, 2800, 1600)
+    assert (reservation.input_tokens, reservation.output_tokens) == (800, 500)
+    assert (attempt.subsidized_input_tokens, attempt.subsidized_output_tokens) == (800, 200)
+    assert attempt.actual_cost_cny_micros == 3200
+    assert (quota.used_tokens, quota.reserved_tokens) == (1300, 0)
+    assert available_milli(db, wallet.id, NOW) == 8800
+
+
+def test_gift_token_unknown_freezes_quota_until_verified_not_sent_release(db):
+    wallet = _wallet(db, "user", 42, 10000, "gift-unknown-wallet")
+    _gift_grant(db, cap=1000)
+    reserve(db, request_key="gift-unknown", model_name="deepseek-flash", user_id=42,
+            max_milli=quote_milli("deepseek-flash", 1000, 1000), personal_wallet_id=wallet.id,
+            now=NOW, max_input_tokens=1000, max_output_tokens=1000)
+    mark_unknown(db, "gift-unknown")
+    db.commit()
+    quota = db.query(BillingTokenQuotaUsage).filter_by(scope_type="user", scope_id=42).one()
+    attempt = db.query(BillingGiftTokenAttempt).filter_by(request_key="gift-unknown").one()
+    assert quota.reserved_tokens == 2000 and attempt.status == "unknown"
+    billing_ledger_service.release_verified_not_sent(db, "gift-unknown", now=NOW)
+    db.commit()
+    assert quota.reserved_tokens == 0 and attempt.status == "not_sent"
+
+
+def test_gifted_token_limit_is_shared_and_overlapping_grants_use_max_not_sum(db):
+    wallet = _wallet(db, "user", 42, 10000, "gift-overlap-wallet")
+    _gift_grant(db, cap=5000)
+    usage = BillingTokenQuotaUsage(
+        scope_type="user", scope_id=42, month_start=datetime(2026, 9, 30, 16),
+        month_end=datetime(2026, 10, 31, 16), cap_tokens=5000, used_tokens=5000,
+        reserved_tokens=0,
+    )
+    db.add(usage)
+    db.commit()
+    larger = BillingAdminEntitlementGrant(
+        grant_key="gift-overlap-larger", target_user_id=42, product="reviewer", scope_type="user",
+        scope_id=42, monthly_token_cap=10000, starts_at=NOW, ends_at=NOW + timedelta(days=30),
+        status="active", granted_by=1, reason="上调赠予", created_at=NOW,
+    )
+    db.add(larger)
+    db.commit()
+    reserve(db, request_key="gift-overlap", model_name="deepseek-flash", user_id=42,
+            max_milli=quote_milli("deepseek-flash", 10000, 0), personal_wallet_id=wallet.id,
+            now=NOW, max_input_tokens=10000, max_output_tokens=0)
+    db.commit()
+    quota = db.query(BillingTokenQuotaUsage).filter_by(scope_type="user", scope_id=42).one()
+    attempt = db.query(BillingGiftTokenAttempt).filter_by(request_key="gift-overlap").one()
+    assert quota.cap_tokens == 10000
+    assert quota.used_tokens == 5000
+    assert quota.reserved_tokens == 10000
+    assert attempt.reserved_tokens == 5000

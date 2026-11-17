@@ -7,7 +7,10 @@ from app.models.base import IdMixin, TimestampMixin
 
 class Enterprise(Base, IdMixin, TimestampMixin):
     __tablename__ = "enterprise"
-    __table_args__ = (UniqueConstraint("paid_order_id", name="uk_enterprise_paid_order"),)
+    __table_args__ = (
+        UniqueConstraint("paid_order_id", name="uk_enterprise_paid_order"),
+        UniqueConstraint("created_by_admin_grant_id", name="uk_enterprise_admin_grant"),
+    )
 
     name = Column(String(120), nullable=False)
     owner_id = Column(BigInteger, nullable=False, index=True)
@@ -20,7 +23,8 @@ class Enterprise(Base, IdMixin, TimestampMixin):
     proactive_day = Column(Date, nullable=True)
     proactive_daily_count = Column(Integer, nullable=False, default=0, server_default="0")
     clarification_authority_version = Column(BigInteger, nullable=False, default=0, server_default="0")
-    paid_order_id = Column(String(64), nullable=False)
+    paid_order_id = Column(String(64), nullable=True)
+    created_by_admin_grant_id = Column(BigInteger, nullable=True)
 
 
 class EnterpriseMember(Base, IdMixin, TimestampMixin):

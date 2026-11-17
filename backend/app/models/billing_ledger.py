@@ -75,6 +75,22 @@ class BillingReservation(Base, IdMixin):
         UniqueConstraint("request_key", name="uq_billing_reservation_request"),
         Index("ix_billing_reservation_kind_created", "billable_kind", "created_at"),
         Index("ix_billing_reservation_ent_usage_created", "enterprise_id", "usage_kind", "created_at", "id"),
+        Index("ix_billing_reservation_user_usage_created", "user_id", "enterprise_id", "created_at", "id"),
+        CheckConstraint(
+            "(requested_input_tokens IS NULL AND requested_output_tokens IS NULL) OR "
+            "(requested_input_tokens IS NOT NULL AND requested_output_tokens IS NOT NULL "
+            "AND requested_input_tokens >= 0 AND requested_output_tokens >= 0)",
+            name="ck_billing_reservation_token_request_pair",
+        ),
+        CheckConstraint(
+            "(token_quota_scope_type IS NULL AND token_quota_scope_id IS NULL "
+            "AND token_quota_month_start IS NULL AND token_quota_reserved_tokens IS NULL) OR "
+            "(token_quota_scope_type IS NOT NULL AND token_quota_scope_type IN ('user', 'enterprise') "
+            "AND token_quota_scope_id IS NOT NULL AND token_quota_scope_id > 0 "
+            "AND token_quota_month_start IS NOT NULL AND token_quota_reserved_tokens IS NOT NULL "
+            "AND token_quota_reserved_tokens >= 0)",
+            name="ck_billing_reservation_token_quota_hold_pair",
+        ),
         CheckConstraint(
             "(server_tool_search_calls IS NULL AND server_tool_fetch_calls IS NULL) OR "
             "(server_tool_search_calls IS NOT NULL AND server_tool_fetch_calls IS NOT NULL)",
@@ -147,6 +163,15 @@ class BillingReservation(Base, IdMixin):
     allow_personal = Column(Integer, nullable=False, default=0)
     requested_milli = Column(BigInteger, nullable=False)
     actual_milli = Column(BigInteger, nullable=True)
+    gross_milli = Column(BigInteger, nullable=True)
+    subsidized_milli = Column(BigInteger, nullable=True)
+    gross_requested_milli = Column(BigInteger, nullable=False, default=0, server_default="0")
+    requested_input_tokens = Column(BigInteger, nullable=True)
+    requested_output_tokens = Column(BigInteger, nullable=True)
+    token_quota_scope_type = Column(String(16), nullable=True)
+    token_quota_scope_id = Column(BigInteger, nullable=True)
+    token_quota_month_start = Column(DateTime, nullable=True)
+    token_quota_reserved_tokens = Column(BigInteger, nullable=True)
     input_tokens = Column(BigInteger, nullable=True)
     output_tokens = Column(BigInteger, nullable=True)
     # DeepSeek server-side Search/Fetch usage is retained for reconciliation;

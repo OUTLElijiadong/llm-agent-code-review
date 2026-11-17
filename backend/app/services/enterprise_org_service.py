@@ -413,6 +413,9 @@ def apply_subscription_seats(db: Session, *, enterprise_id: int, seat_limit: int
     if type(seat_limit) is not int or not 1 <= seat_limit <= 10000:
         raise ValidationError("订阅席位数无效")
     company = _company(db, enterprise_id, lock=True)
+    from app.services.billing_admin_entitlement_service import effective_enterprise_seats
+
+    seat_limit = max(seat_limit, effective_enterprise_seats(db, enterprise_id))
     old_limit = company.seat_limit
     if old_limit != seat_limit:
         active_count = _active_member_count_locked(db, enterprise_id)

@@ -593,3 +593,75 @@ export function recoverStaleBillingReservationAttempt(reservationId: number, not
     undefined, undefined, false, token === undefined ? undefined : { authTokenSnapshot: token },
   )
 }
+
+export interface BillingAdminEntitlementGrant {
+  id: number
+  target_user_id: number
+  target_username?: string | null
+  product: 'reviewer' | 'enterprise'
+  scope_type: 'user' | 'enterprise'
+  scope_id: number
+  enterprise_id?: number | null
+  enterprise_name?: string | null
+  monthly_token_cap: number
+  seats?: number | null
+  starts_at: string
+  ends_at: string
+  status: 'active' | 'revoked'
+  effective: boolean
+  granted_by: number
+  granted_by_username?: string | null
+  reason: string
+  created_at: string
+  revoked_at?: string | null
+  revoke_reason?: string | null
+}
+
+export interface BillingTokenQuotaUsage {
+  scope_type: 'user' | 'enterprise'
+  scope_id: number
+  month_start: string
+  month_end: string
+  cap_tokens: number
+  used_tokens: number
+  reserved_tokens: number
+  remaining_tokens: number
+}
+
+export function listAdminEntitlementGrants(limit = 100, token?: string | null) {
+  return get<{ items: BillingAdminEntitlementGrant[] }>('/billing/admin/entitlement-grants', { limit }, undefined,
+    false, token === undefined ? undefined : { authTokenSnapshot: token })
+}
+
+export function listGrantTargetEnterprises(userId: number, token?: string | null) {
+  return get<{ items: Array<{ id: number; name: string; seat_limit: number }> }>(
+    `/billing/admin/entitlement-grants/owned-enterprises/${userId}`, undefined, undefined, false,
+    token === undefined ? undefined : { authTokenSnapshot: token },
+  )
+}
+
+export function createAdminEntitlementGrant(payload: {
+  target_user_id: number
+  product: 'reviewer' | 'enterprise'
+  duration_days: number
+  monthly_token_cap: number
+  reason: string
+  seats?: number
+  enterprise_id?: number | null
+  enterprise_name?: string | null
+}, token?: string | null) {
+  return post<BillingAdminEntitlementGrant>('/billing/admin/entitlement-grants', payload, undefined, undefined, false,
+    token === undefined ? undefined : { authTokenSnapshot: token })
+}
+
+export function revokeAdminEntitlementGrant(grantId: number, reason: string, token?: string | null) {
+  return post<{ id: number; status: string; revoked_at: string | null }>(
+    `/billing/admin/entitlement-grants/${grantId}/revoke`, { reason }, undefined, undefined, false,
+    token === undefined ? undefined : { authTokenSnapshot: token },
+  )
+}
+
+export function getTokenQuotaUsage(enterpriseId?: number, token?: string | null) {
+  return get<BillingTokenQuotaUsage>('/billing/token-usage', enterpriseId ? { enterprise_id: enterpriseId } : undefined,
+    undefined, false, token === undefined ? undefined : { authTokenSnapshot: token })
+}

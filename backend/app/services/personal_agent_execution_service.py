@@ -288,7 +288,8 @@ def execute(factory: sessionmaker, *, owner_id: int, agent_id: int, version_numb
             key = f"personal-agent:{uuid4().hex}"
             reservation = ledger.reserve(db, request_key=key, model_name=_MODEL, user_id=owner_id,
                                          max_milli=amount, personal_wallet_id=wallet.id,
-                                         require_new=True, provider_identity=provider, now=now)
+                                         require_new=True, provider_identity=provider, now=now,
+                                         max_input_tokens=input_bound, max_output_tokens=_MAX_OUTPUT)
             # This one-way marker means a worker may send; it is committed with
             # the hold and is never considered proof of an unsent request.
             reservation.provider_attempt_started_at = now

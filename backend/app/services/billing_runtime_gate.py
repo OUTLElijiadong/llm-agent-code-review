@@ -578,7 +578,8 @@ def begin_attempt(*, model_name, payload, output_key="max_output_tokens", provid
                        personal_wallet_id=scope["personal_wallet_id"], enterprise_id=scope["enterprise_id"],
                        group_id=scope["group_id"], allow_personal=scope["allow_personal"],
                        usage_kind=scope["usage_kind"], require_new=True,
-                       provider_identity=provider_identity, now=pricing_now)
+                       provider_identity=provider_identity, now=pricing_now,
+                       max_input_tokens=input_limit, max_output_tokens=output_limit)
         callback = scope.get("on_reserved")
         if callback is not None:
             callback(db, key)
