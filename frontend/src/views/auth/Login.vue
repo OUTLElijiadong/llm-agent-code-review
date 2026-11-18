@@ -198,7 +198,12 @@ async function handleLogin(): Promise<void> {
 
 <template>
   <div class="login-page" @pointermove.passive="followPointer" @pointerleave="resetPointer">
-    <div ref="ambience" class="login-ambience" aria-hidden="true"><span></span></div>
+    <div ref="ambience" class="login-ambience" aria-hidden="true">
+      <span></span>
+      <div class="login-particles">
+        <i v-for="particle in 6" :key="particle" class="login-particle"></i>
+      </div>
+    </div>
     <main class="form-wrap">
       <section class="form-card" aria-label="登录">
         <div class="auth-brand">
@@ -280,7 +285,7 @@ async function handleLogin(): Promise<void> {
   pointer-events: none;
 }
 
-.login-ambience span {
+.login-ambience > span {
   position: absolute;
   inset: -80px;
   background:
@@ -288,17 +293,55 @@ async function handleLogin(): Promise<void> {
     radial-gradient(ellipse at 66% 62%, color-mix(in srgb, var(--brand-400, #8e88f5) 20%, transparent), transparent 32%);
 }
 
+.login-particles {
+  display: none;
+  position: absolute;
+  inset: 0;
+}
+
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  .login-ambience span {
+  .login-ambience > span {
     translate: var(--login-light-x, 0px) var(--login-light-y, 0px);
     transition: translate 550ms cubic-bezier(.2, .65, .3, 1);
     animation: breathe-login-light 9s ease-in-out infinite;
   }
+
+  .login-particles {
+    display: block;
+    translate: calc(var(--login-light-x, 0px) * .5) calc(var(--login-light-y, 0px) * .5);
+    transition: translate 760ms cubic-bezier(.2, .65, .3, 1);
+  }
+
+  .login-particle {
+    position: absolute;
+    width: 6px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--brand-500, #625cf0) 48%, transparent);
+    animation: float-login-particle 7s ease-in-out infinite;
+  }
+
+  .login-particle:nth-child(even) {
+    width: 4px;
+    animation-duration: 9s;
+  }
+
+  .login-particle:nth-child(1) { inset: 24% auto auto 19%; animation-delay: -1s; }
+  .login-particle:nth-child(2) { inset: 46% auto auto 27%; animation-delay: -4s; }
+  .login-particle:nth-child(3) { inset: 74% auto auto 21%; animation-delay: -3s; }
+  .login-particle:nth-child(4) { inset: 21% auto auto 77%; animation-delay: -6s; }
+  .login-particle:nth-child(5) { inset: 54% auto auto 84%; animation-delay: -2s; }
+  .login-particle:nth-child(6) { inset: 77% auto auto 74%; animation-delay: -7s; }
 }
 
 @keyframes breathe-login-light {
   0%, 100% { transform: scale(.98); opacity: .66; }
   50% { transform: scale(1.08); opacity: 1; }
+}
+
+@keyframes float-login-particle {
+  0%, 100% { transform: translateY(3px); opacity: .38; }
+  50% { transform: translateY(-9px); opacity: .8; }
 }
 
 .form-wrap {

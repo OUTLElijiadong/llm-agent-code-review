@@ -80,8 +80,69 @@ def test_wallet_purchase_uses_available_fifo_parts_and_grants_reviewer(db, custo
     assert db.query(BillingOrder).count() == 1
     assert db.query(Debit).count() == 1
     assert db.query(BillingSubscriptionPeriod).count() == 1
-    with pytest.raises(ledger.BillingError, match="不支持渠道退款"):
-        checkout.request_refund(db, order_no=purchase["order_no"], requester_id=customer.id, reason="申请退款")
+    refund = checkout.request_refund(db, order_no=purchase["order_no"], requester_id=customer.id, reason="申请退款")
+    assert refund.status == "manual_review"
+
+
+def test_first_enterprise_purchase_keeps_payer_and_company_wallets_separate(db, customer):
+    personal = ledger.get_or_create_wallet(db, "user", customer.id)
+    funding = _fund(db, personal, "first-company", 60_000_000)
+    db.commit()
+    fields = dict(user_id=customer.id, product="enterprise_create", quantity=3, enterprise_name="  棱镜企业  ")
+    quote = service.quote(db, **fields, now=AT)
+    assert quote["enterprise_name"] == "棱镜企业"
+    assert quote["available_milli"] == 60_000_000
+    assert quote["amount_milli"] == 51_750_000
+    assert db.query(Enterprise).count() == 0
+
+    confirmation = dict(client_request_id="company-creation", expected_pricing_version=quote["pricing_version"],
+                        expected_amount_milli=quote["amount_milli"], now=AT)
+    result = service.purchase(db, **fields, **confirmation)
+    db.commit()
+    company = db.get(Enterprise, result["enterprise_id"])
+    assert (company.name, company.owner_id, company.seat_limit) == ("棱镜企业", customer.id, 3)
+    assert company.paid_order_id == result["order_no"]
+    own_membership = db.query(EnterpriseMember).filter_by(enterprise_id=company.id, user_id=customer.id).one()
+    assert own_membership.role == "owner"
+    assert customer.role == "user"
+    assert (result["status"], result["channel"], result["amount_fen"]) == ("paid", "wallet", 0)
+    assert checkout.enterprise_subscription_status(db, company.id, now=AT) == "active"
+    assert funding.remaining_milli == 8_250_000
+    debit = db.query(Debit).one()
+    assert debit.wallet_id == personal.id
+    assert db.query(DebitPart).one().batch_id == funding.id
+    assert db.query(BillingPaymentEvent).count() == 0
+    period = db.query(BillingSubscriptionPeriod).one()
+    company_wallet = service._find_wallet(db, "enterprise", company.id)
+    assert company_wallet.id != personal.id
+    assert ledger.available_milli(db, company_wallet.id, now=AT) == 15_000_000
+    assert period.granted_at == AT
+
+    assert service.purchase(db, **fields, **confirmation) == result
+    with pytest.raises(ledger.IdempotencyConflict):
+        service.purchase(db, **(fields | {"enterprise_name": "其他公司"}), **confirmation)
+    assert db.query(BillingOrder).count() == db.query(Enterprise).count() == 1
+
+
+def test_first_enterprise_purchase_failure_leaves_no_company_or_debit(db, customer, monkeypatch):
+    personal = ledger.get_or_create_wallet(db, "user", customer.id)
+    fields = dict(user_id=customer.id, product="enterprise_create", quantity=2, enterprise_name="新公司")
+    quote = service.quote(db, **fields, now=AT)
+    confirmation = dict(client_request_id="company-rollback", expected_pricing_version=quote["pricing_version"],
+                        expected_amount_milli=quote["amount_milli"], now=AT)
+    with pytest.raises(ledger.InsufficientCredits):
+        service.purchase(db, **fields, **confirmation)
+    funding = _fund(db, personal, "company-rollback-funding", 50_000_000)
+    db.commit()
+
+    def failed_activation(*_args, **_kwargs):
+        raise ledger.BillingError("模拟发放失败")
+
+    monkeypatch.setattr(checkout, "activate_due_period", failed_activation)
+    with pytest.raises(ledger.BillingError, match="模拟发放失败"):
+        service.purchase(db, **fields, **confirmation)
+    assert db.query(BillingOrder).count() == db.query(Enterprise).count() == db.query(Debit).count() == 0
+    assert funding.remaining_milli == funding.issued_milli
 
 
 def test_stale_quote_aborts_without_creating_order_or_debit(db, customer):
@@ -225,3 +286,145 @@ def test_purchase_refreshes_actor_role_before_activating_period(db, customer):
     assert _buy(db, customer.id)["status"] == "paid"
     db.refresh(customer)
     assert customer.role == "admin"
+
+
+
+def test_wallet_refund_preserves_source_expiry_and_rewinds_empty_subscription(db, customer, monkeypatch):
+    wallet = ledger.get_or_create_wallet(db, "user", customer.id)
+    expiry = AT + timedelta(hours=4)
+    _fund(db, wallet, "refund-expiring", 4_000_000, expires_at=expiry)
+    _fund(db, wallet, "refund-permanent", 16_000_000)
+    db.commit()
+    receipt = _buy(db, customer.id)
+    db.commit()
+    monkeypatch.setattr(checkout, "_refund_reconciliation_clock", lambda _db, now: now or AT)
+    refund = checkout.request_refund(db, order_no=receipt["order_no"], requester_id=customer.id, reason="误购")
+    db.commit()
+    checkout.review_manual_refund(
+        db, refund_no=refund.refund_no, admin_id=123, decision="approve", reason="核实未使用", now=AT,
+    )
+    db.commit()
+    returned = db.query(BillingCreditBatch).filter_by(kind="wallet_refund").all()
+    assert {(batch.expires_at, batch.issued_milli) for batch in returned} == {
+        (expiry, 4_000_000), (None, int(receipt["amount_milli"]) - 4_000_000),
+    }
+    assert ledger.available_milli(db, wallet.id, now=AT) == 20_000_000
+    assert ledger.available_milli(db, wallet.id, now=expiry) == 16_000_000
+    assert db.query(DebitPart).count() == 2
+
+    retry_time = AT + timedelta(hours=1)
+    second = _buy(db, customer.id, key="fresh-after-refund", now=retry_time)
+    assert second["starts_at"] == retry_time
+
+
+def test_first_enterprise_wallet_refund_returns_to_personal_wallet_and_suspends_paid_access(db, customer, monkeypatch):
+    personal = ledger.get_or_create_wallet(db, "user", customer.id)
+    _fund(db, personal, "refund-company-spend", 60_000_000)
+    db.commit()
+    args = dict(user_id=customer.id, product="enterprise_create", quantity=3, enterprise_name="退款企业")
+    quote = service.quote(db, **args, now=AT)
+    receipt = service.purchase(
+        db, **args, client_request_id="refund-company-creation", expected_pricing_version=quote["pricing_version"],
+        expected_amount_milli=quote["amount_milli"], now=AT,
+    )
+    db.commit()
+    company = db.get(Enterprise, receipt["enterprise_id"])
+    company_wallet = service._find_wallet(db, "enterprise", company.id)
+    assert ledger.available_milli(db, company_wallet.id, now=AT) == 15_000_000
+    monkeypatch.setattr(checkout, "_refund_reconciliation_clock", lambda _db, now: now or AT)
+    refund = checkout.request_refund(db, order_no=receipt["order_no"], requester_id=customer.id, reason="误购")
+    db.commit()
+    checkout.review_manual_refund(
+        db, refund_no=refund.refund_no, admin_id=123, decision="approve", reason="核实未使用", now=AT,
+    )
+    db.commit()
+
+    assert ledger.available_milli(db, personal.id, now=AT) == 60_000_000
+    assert ledger.available_milli(db, company_wallet.id, now=AT) == 0
+    assert db.query(BillingCreditBatch).filter_by(kind="wallet_refund").one().wallet_id == personal.id
+    assert company.billing_suspended
+    assert checkout.enterprise_subscription_status(db, company.id, now=AT) not in {"active", "grace"}
+
+
+
+def test_wallet_refund_rechecks_usage_at_review_and_can_be_rejected(db, customer, monkeypatch):
+    wallet = ledger.get_or_create_wallet(db, "user", customer.id)
+    _fund(db, wallet, "refund-with-use", 20_000_000)
+    db.commit()
+    receipt = _buy(db, customer.id)
+    db.commit()
+    monkeypatch.setattr(checkout, "_refund_reconciliation_clock", lambda _db, now: now or AT)
+    refund = checkout.request_refund(db, order_no=receipt["order_no"], requester_id=customer.id, reason="误购")
+    db.commit()
+    provider = ledger.BillingProviderIdentity(
+        identity_version="deepseek-official-v1", provider_name="deepseek",
+        endpoint_host="api.deepseek.com", credential_source="system",
+    )
+    ledger.reserve(db, request_key="used-while-refund-pending", model_name="deepseek-flash", user_id=customer.id,
+                   max_milli=2_000, personal_wallet_id=wallet.id, provider_identity=provider, now=AT)
+    ledger.settle(db, request_key="used-while-refund-pending", actual_milli=1_000,
+                  input_tokens=1_000, output_tokens=0, now=AT)
+    db.commit()
+
+    with pytest.raises(ledger.BillingError, match="已使用"):
+        checkout.review_manual_refund(
+            db, refund_no=refund.refund_no, admin_id=123, decision="approve", reason="同意退款", now=AT,
+        )
+    db.rollback()
+    assert db.query(BillingCreditBatch).filter_by(kind="wallet_refund").count() == 0
+    assert refund.status == "manual_review"
+    rejected = checkout.review_manual_refund(
+        db, refund_no=refund.refund_no, admin_id=123, decision="reject", reason="周期权益已使用", now=AT,
+    )
+    assert rejected.status == "rejected"
+    assert entitlement.has_reviewer_entitlement(db, customer.id, now=AT)
+
+
+
+def test_refunded_automatic_renewal_does_not_charge_the_same_cycle_again(db, customer, monkeypatch):
+    wallet = ledger.get_or_create_wallet(db, "user", customer.id)
+    _fund(db, wallet, "automatic-refund-funds", 40_000_000)
+    db.commit()
+    first = _buy(db, customer.id)
+    checkout_time = first["ends_at"] + timedelta(hours=1)
+    service.set_auto_renewal(db, user_id=customer.id, enabled=True, quantity=1,
+                             max_amount_milli=first["amount_milli"], now=AT)
+    db.commit()
+    authorization_id, = service.due_auto_renewal_ids(db, now=checkout_time)
+    renewed = service.process_auto_renewal(db, authorization_id=authorization_id, now=checkout_time)
+    db.commit()
+    monkeypatch.setattr(checkout, "_refund_reconciliation_clock", lambda _db, now: now or checkout_time)
+    refund = checkout.request_refund(db, order_no=renewed["order_no"], requester_id=customer.id, reason="误续费")
+    db.commit()
+    checkout.review_manual_refund(
+        db, refund_no=refund.refund_no, admin_id=123, decision="approve", reason="核实未使用", now=checkout_time,
+    )
+    db.commit()
+    assert service.process_auto_renewal(
+        db, authorization_id=authorization_id, now=checkout_time,
+    )["status"] == "renewal_already_processed"
+    assert db.query(Debit).count() == 2
+    assert ledger.available_milli(db, wallet.id, now=checkout_time) == 40_000_000 - first["amount_milli"]
+
+
+
+def test_wallet_refund_at_original_source_expiry_preserves_review_and_wallet(db, customer, monkeypatch):
+    wallet = ledger.get_or_create_wallet(db, "user", customer.id)
+    expiry = AT + timedelta(hours=1)
+    _fund(db, wallet, "refund-expiring-source", 2_000_000, expires_at=expiry)
+    _fund(db, wallet, "refund-other-source", 18_000_000)
+    db.commit()
+    receipt = _buy(db, customer.id)
+    db.commit()
+    monkeypatch.setattr(checkout, "_refund_reconciliation_clock", lambda _db, now: now or AT)
+    refund = checkout.request_refund(db, order_no=receipt["order_no"], requester_id=customer.id, reason="误购")
+    db.commit()
+    with pytest.raises(ledger.BillingError, match="原付款积分已过期"):
+        checkout.review_manual_refund(
+            db, refund_no=refund.refund_no, admin_id=123, decision="approve", reason="核实未使用", now=expiry,
+        )
+    db.rollback()
+
+    assert refund.status == "manual_review"
+    assert db.query(BillingCreditBatch).filter_by(kind="wallet_refund").count() == 0
+    assert entitlement.has_reviewer_entitlement(db, customer.id, now=expiry)

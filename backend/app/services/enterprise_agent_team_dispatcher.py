@@ -494,9 +494,14 @@ def _message_for_claim(team: EnterpriseAgentTeam, claim: dict[str, Any]) -> dict
     if agent_code == "security_sentinel":
         context["project_id"] = int(team.project_id)
     if agent_code in {"code_reviewer", "language_detector"}:
+        from app.services.enterprise_agent_team_dependency_projection import EnterpriseDependencyConflicts
+
         max_input_tokens = plan_snapshot.get("max_input_tokens_per_call")
         if type(max_input_tokens) is int and max_input_tokens > 0:
             context["dependency_context_limit"] = max_input_tokens // 4
+        conflicts = claim.get("dependency_conflicts")
+        if isinstance(conflicts, list):
+            context["enterprise_dependency_conflicts"] = EnterpriseDependencyConflicts(conflicts)
     return {
         "message_id": f"enterprise-team-{team_id}-{task_id}-{claim['attempt']}",
         "user_id": int(team.initiator_user_id),

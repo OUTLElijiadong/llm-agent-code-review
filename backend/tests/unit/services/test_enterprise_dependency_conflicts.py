@@ -155,3 +155,71 @@ def test_enterprise_claim_propagates_the_approved_budget_for_local_review():
     task_message = _message_for_claim(team, claim)
     assert task_message["context"]["dependency_context_limit"] == 1_000
     assert task_message["payload"]["execution_mode"] == "read_only"
+
+
+
+def test_folded_enterprise_prompt_keeps_conflict_and_original_source_ids(monkeypatch):
+    from app.services.enterprise_agent_team_dependency_projection import (
+        EnterpriseDependencyConflicts, project_dependency_results, render_dependency_context,
+    )
+
+    rows = [
+        dependency("review_a", "code_reviewer", "a" * 64, {"issues": [issue("高")]}),
+        dependency("review_b", "code_reviewer", "a" * 64, {"issues": [issue("低")]}),
+    ]
+    rows[0]["result"]["summary"] = "已核对金额"
+    rows[0]["result"]["large"] = '中文\n"' * 10_000
+    rows[0]["result"]["api_key"] = "sk-abcd0123456789abcd"
+    rows[1]["result"]["summary"] = "发现不同结果"
+    rows[1]["result"]["large"] = "明细" * 10_000
+    before = copy.deepcopy(rows)
+
+    projected, conflicts = project_dependency_results(
+        rows, [41, 42], context_limit=800, compare_reviews=True,
+    )
+    rendered = render_dependency_context(projected, conflicts)
+    assert len(rendered.encode("utf-8")) <= 800
+    assert rows == before
+    assert [row["result"]["folded_source"]["task_id"] for row in projected] == [41, 42]
+    assert "已核对金额" in rendered and "发现不同结果" in rendered
+    assert "sk-abcd" not in rendered and "前序冲突 JSON" in rendered
+    assert [source["dependency_index"] for source in conflicts[0]["sources"]] == [0, 1]
+
+    observed = {}
+
+    class FakeOrchestrator:
+        def review_code(self, code, rules, language, **kwargs):
+            observed["rules"] = rules
+            return SimpleNamespace(success=True, data={"issues": [], "summary": "完成", "score": 100})
+
+    monkeypatch.setattr(
+        "app.agents.orchestrator.get_request_orchestrator",
+        lambda *_args, **_kwargs: FakeOrchestrator(),
+    )
+    request = {
+        "context": {
+            "enterprise_id": 15,
+            "dependency_context_limit": 800,
+            "enterprise_dependency_conflicts": EnterpriseDependencyConflicts(conflicts),
+        },
+        "payload": {
+            "execution_mode": "read_only",
+            "code": "total = sum(order_amounts)",
+            "language": "python",
+            "file_name": "orders.py",
+            "dependency_results": projected,
+        },
+    }
+    result = dispatcher._runtime_handler(
+        None, SimpleNamespace(id=1), "code_reviewer", request, trusted_team_execution=True,
+    )
+    assert result["status"] == "completed"
+    assert result["dependency_conflicts"] == conflicts
+    assert observed["rules"].endswith(rendered)
+
+    request["context"]["enterprise_dependency_conflicts"] = {"values": conflicts}
+    forged = dispatcher._runtime_handler(
+        None, SimpleNamespace(id=1), "code_reviewer", request, trusted_team_execution=True,
+    )
+    assert "dependency_conflicts" not in forged
+    assert "前序冲突 JSON" not in observed["rules"]

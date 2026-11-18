@@ -456,14 +456,20 @@ def decide_item(
             raise ForbiddenError("Agent 发布审批必须由非申请人管理员处理", code=40300)
     if not _can_access(db, admin, item):
         raise ForbiddenError("无权处理该审批；私人会话仅限本人，服务器操作仅限超级管理员", code=40322)
-    if (
-        (item.action or "").strip().lower().startswith("responses.")
-        and requires_session_resume(db, item)
-    ):
+    action = (item.action or "").strip().lower()
+    if action.startswith("responses.") and requires_session_resume(db, item):
         raise ValidationError(
             "这是绑定小菱原会话的工具审批，请回到该会话批准或驳回；通用审批中心不能续跑会话",
             code=40001,
         )
+    # Dedicated workflows retain their own ownership and approval rules.
+    if (
+        (item.risk_level or "").strip().lower() in {"high", "critical"}
+        and not action.startswith("responses.")
+        and action not in {"agent_package.publish", "knowledge.activate", "sandbox.remote_target.test"}
+        and not is_unique_super_admin(db, admin)
+    ):
+        raise ForbiddenError("高风险业务审批仅限平台超级管理员处理", code=40322)
     if item.status in ("approved", "rejected", "auto_approved"):
         if item.action == "agent_package.publish" and (
             (approve and item.status == "approved") or (not approve and item.status == "rejected")

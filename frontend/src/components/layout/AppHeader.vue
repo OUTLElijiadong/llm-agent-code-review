@@ -75,6 +75,7 @@ const searchItems = computed<SearchItem[]>(() => {
     { title: 'Agent 工作台', description: '查看 Agent 并创建和测试个人草稿', path: '/agents', roles: ['user', 'reviewer'] },
     { title: '开发者论坛', description: '提问、分享经验和交流审查实践', path: '/forum', roles: ['admin', 'user', 'reviewer'] },
     { title: '个人知识库', description: '管理个人 RAG 文档、同步与检索', path: '/knowledge', roles: ['user', 'reviewer'] },
+    { title: '我的钱包', description: '查看个人积分余额、充值、会员和订单', path: '/billing' },
     { title: '支持中心', description: '提交支持工单和意见反馈并跟踪处理进度', path: '/support', roles: ['admin', 'user', 'reviewer'] },
     { title: '修改密码', description: '更新当前账号登录密码', path: '/profile/password', roles: ['admin', 'user', 'reviewer'] },
     { title: '个人中心', description: '维护个人资料和账号设置', path: '/profile', roles: ['admin', 'user', 'reviewer'] },

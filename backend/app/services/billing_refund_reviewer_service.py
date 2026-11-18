@@ -6,6 +6,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ForbiddenError, ValidationError
+from app.core.super_admin import SUPER_ADMIN_ROLE, SUPER_ADMIN_USERNAME
 from app.models.audit_log import AuditLog
 from app.models.billing_ledger import BillingRefundReviewerGrant
 from app.models.rbac import Role, UserRole
@@ -64,6 +65,29 @@ def require_reviewer_snapshot(db: Session, user_id: int, token_version: int):
     grant = db.query(BillingRefundReviewerGrant).filter_by(user_id=user_id).first()
     if grant is None or grant.active != 1:
         raise ForbiddenError("无退款独立复核权限")
+    return user
+
+
+def wallet_platform_scope_snapshot(db: Session, user_id: int, token_version: int) -> bool:
+    """Allow only the unique verified top-level admin to enter the wallet queue."""
+    from app.services.rbac_service import is_super_admin_user
+
+    user = db.query(User).filter_by(id=user_id).populate_existing().one_or_none()
+    return bool(
+        user is not None
+        and user.status == 1
+        and int(user.token_version or 0) == token_version
+        and user.username == SUPER_ADMIN_USERNAME
+        and user.role == SUPER_ADMIN_ROLE
+        and is_super_admin_user(db, user_id)
+    )
+
+
+def require_wallet_platform_reviewer(db: Session, user_id: int, token_version: int):
+    user = _locked_user_and_role(db, user_id)
+    if (user.username != SUPER_ADMIN_USERNAME or user.role != SUPER_ADMIN_ROLE
+            or int(user.token_version or 0) != token_version):
+        raise ForbiddenError("无钱包退款平台审核权限")
     return user
 
 

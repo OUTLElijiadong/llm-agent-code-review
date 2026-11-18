@@ -135,6 +135,19 @@ describe('AppHeader navigation visibility', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['user', 'personal'], ['reviewer', 'personal'], ['user', 'enterprise'], ['reviewer', 'enterprise'],
+  ])('账号 %s 在 %s 空间可通过功能导航找到自己的钱包', (role, space) => {
+    harness.role = role
+    harness.activeSpace = space
+    const wrapper = mountHeader()
+    const items = (wrapper.vm as any).searchItems as Array<{ title: string; path?: string }>
+    expect(items.filter((item) => item.path === '/billing')).toEqual([
+      expect.objectContaining({ title: '我的钱包' }),
+    ])
+    wrapper.unmount()
+  })
+
   it('企业空间功能导航不显示个人论坛与个人知识库', () => {
     harness.activeSpace = 'enterprise'
     const wrapper = mountHeader()

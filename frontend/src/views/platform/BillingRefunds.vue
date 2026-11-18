@@ -31,10 +31,10 @@
           <tr v-for="refund in refunds" :key="refund.refund_no" :class="{ selected: selected?.refund_no === refund.refund_no }">
             <td><code>{{ refund.refund_no }}</code></td>
             <td><code>{{ refund.order_no }}</code></td>
-            <td>{{ money(refund.amount_fen) }}</td>
+            <td>{{ refundAmount(refund) }}</td>
             <td class="reason-cell">{{ refund.reason }}</td>
             <td>{{ statusLabel(refund.status) }}</td>
-            <td>{{ refund.provider_status || '尚未提交渠道' }}</td>
+            <td>{{ refund.channel === 'wallet' ? '积分钱包' : (refund.provider_status || '尚未提交渠道') }}</td>
             <td>{{ dateTime(refund.updated_at) }}</td>
             <td><button type="button" :aria-pressed="selected?.refund_no === refund.refund_no" @click="select(refund)">处理</button></td>
           </tr>
@@ -49,14 +49,14 @@
         <strong class="status-pill">{{ statusLabel(selected.status) }}</strong>
       </div>
       <dl>
-        <div><dt>退款金额</dt><dd>{{ money(selected.amount_fen) }}</dd></div>
+        <div><dt>{{ selected.channel === 'wallet' ? '应退积分' : '退款金额' }}</dt><dd>{{ refundAmount(selected) }}</dd></div>
         <div><dt>申请原因</dt><dd>{{ selected.reason }}</dd></div>
-        <div><dt>渠道状态</dt><dd>{{ selected.provider_status || '尚未提交渠道' }}</dd></div>
-        <div><dt>渠道尝试次数</dt><dd>{{ selected.attempt_count }}</dd></div>
+        <div v-if="selected.channel !== 'wallet'"><dt>渠道状态</dt><dd>{{ selected.provider_status || '尚未提交渠道' }}</dd></div>
+        <div v-if="selected.channel !== 'wallet'"><dt>渠道尝试次数</dt><dd>{{ selected.attempt_count }}</dd></div>
         <div v-if="selected.review_note"><dt>审核/处理记录</dt><dd>{{ selected.review_note }}</dd></div>
       </dl>
 
-      <template v-if="selected.status === 'manual_review' && (selected.requires_reconciliation || ['SUCCESS', 'PROCESSING', 'UNKNOWN', 'NOT_FOUND'].includes(selected.provider_status || ''))">
+      <template v-if="selected.channel !== 'wallet' && selected.status === 'manual_review' && (selected.requires_reconciliation || ['SUCCESS', 'PROCESSING', 'UNKNOWN', 'NOT_FOUND'].includes(selected.provider_status || ''))">
         <p class="hint recovery-hint">
           <template v-if="selected.provider_status === 'SUCCESS'">支付渠道已报告退款成功，但本地账本尚未完成核验。修复账本问题后重新查单；只有渠道再次确认成功，系统才会重试本地退款入账。</template>
           <template v-else>退款结果仍在渠道处理中或尚未确认。请查单；当前不能批准、拒绝或重复提交退款。</template>
@@ -67,7 +67,7 @@
           </button>
         </div>
       </template>
-      <p v-else-if="selected.status === 'manual_review'" role="status">等待独立审核</p>
+      <p v-else-if="selected.status === 'manual_review'" role="status">等待审核 <router-link to="/admin/billing-refund-reviews">打开审核列表</router-link></p>
       <div v-else class="actions">
         <button v-if="canExecute" type="button" class="primary" :disabled="busy" @click="execute">{{ busy ? '处理中…' : '提交/重试渠道退款' }}</button>
         <button v-if="canReconcile" type="button" :disabled="busy" @click="reconcile">查询渠道退款结果</button>
@@ -117,11 +117,14 @@ const currentUserId = computed(() => Number(user.profile?.id ?? 0))
 const legacyNeedsQuery = computed(() => ['approved', 'failed'].includes(selected.value?.status ?? '')
   && (Boolean(selected.value?.requires_reconciliation)
     || (selected.value?.provider_status === 'NOT_FOUND' && selected.value.attempt_count > 0)))
-const canExecute = computed(() => ['approved', 'requested', 'failed'].includes(selected.value?.status ?? '')
+const canExecute = computed(() => selected.value?.channel !== 'wallet' && ['approved', 'requested', 'failed'].includes(selected.value?.status ?? '')
   && !legacyNeedsQuery.value)
-const canReconcile = computed(() => ['processing', 'unknown'].includes(selected.value?.status ?? '')
-  || legacyNeedsQuery.value)
-const money = (fen: number) => `¥${(fen / 100).toFixed(2)}`
+const canReconcile = computed(() => selected.value?.channel !== 'wallet'
+  && (['processing', 'unknown'].includes(selected.value?.status ?? '') || legacyNeedsQuery.value))
+const credits = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
+const refundAmount = (refund: BillingRefund) => refund.channel === 'wallet'
+  ? (refund.amount_milli == null ? '—' : `${credits.format(refund.amount_milli / 1000)} 积分`)
+  : `¥${(refund.amount_fen / 100).toFixed(2)}`
 const dateTime = (value: string) => new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
 const statusLabel = (value: string) => statusOptions.find(item => item.value === value)?.label || value
 

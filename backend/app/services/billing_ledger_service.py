@@ -370,14 +370,14 @@ def get_or_create_wallet(db: Session, owner_type: str, owner_id: int) -> Billing
 def grant(db: Session, *, wallet_id: int, grant_key: str, kind: str,
           amount_milli: int, expires_at=None) -> BillingCreditBatch:
     if (not grant_key or len(grant_key) > 160
-            or kind not in {"subscription", "purchase", "trial", "permanent", "admin_topup"}
+            or kind not in {"subscription", "purchase", "trial", "permanent", "admin_topup", "wallet_refund"}
             or type(amount_milli) is not int or amount_milli <= 0):
         raise BillingError("积分发放参数无效")
     if kind == "purchase" and expires_at is not None:
         raise BillingError("购买积分不应设置过期时间")
     if kind == "admin_topup" and expires_at is not None:
         raise BillingError("人工发放积分不应设置过期时间")
-    if kind not in {"purchase", "admin_topup"} and expires_at is None:
+    if kind not in {"purchase", "admin_topup", "wallet_refund"} and expires_at is None:
         raise BillingError("赠送积分必须设置过期时间")
     expires_at = _naive_utc(expires_at)
     _lock_wallets(db, [wallet_id])

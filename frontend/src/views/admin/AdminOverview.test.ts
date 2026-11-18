@@ -32,6 +32,9 @@ vi.mock('@/api/adminOverview', () => ({
 }))
 vi.mock('@/stores/user', () => ({ useUserStore: () => ({ ...auth, isSuperAdmin: mocks.isSuperAdmin }) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.routerPush }) }))
+vi.mock('@/views/platform/BillingWalletOverview.vue', () => ({
+  default: { props: ['dashboard'], template: '<section v-if="dashboard" aria-label="财务总览" />' },
+}))
 vi.mock('@/utils/agentEventStream', () => ({ subscribeAgentEvents: mocks.subscribeAgentEvents }))
 vi.mock('@/composables/useCountUp', () => ({ useCountUp: (source: { value: number }) => source }))
 vi.mock('echarts/core', () => ({

@@ -89,6 +89,7 @@ def test_guide_routes_exist_in_frontend_route_table() -> None:
     assert "/report/templates" not in user_block
     assert "/support/maintenance" not in user_block
     assert "/support/feedback" not in user_block
+    assert "/billing 我的钱包: 查看本人的积分余额、充值、会员和订单" in user_block
     assert "/agent-assets 共享 Agent 与 Skill:" in user_block
     admin_block = admin_guide_block()
     for route in frontend_static_admin_routes:

@@ -1,9 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ list: vi.fn(), decide: vi.fn() }))
+const api = vi.hoisted(() => ({ list: vi.fn(), decide: vi.fn(), confirm: vi.fn() }))
 const account = vi.hoisted(() => ({ profile: { id: 2 }, token: 'review-a',
   change: null as null | ((id: number, token: string) => void) }))
+vi.mock('element-plus', () => ({ ElMessageBox: { confirm: api.confirm } }))
 vi.mock('@/api/billing', () => ({ listBillingRefundReviews: api.list, decideBillingRefund: api.decide }))
 vi.mock('@/utils/token', () => ({ getToken: () => account.token }))
 vi.mock('@/stores/user', async () => {
@@ -18,7 +19,7 @@ const row = { refund_no: 'refund-1', order_no: 'order-1', product: 'reviewer_mon
   attempt_count: 0, created_at: '2026-11-01T00:00:00', updated_at: '2026-11-01T00:00:00' }
 
 beforeEach(() => {
-  api.list.mockReset(); api.decide.mockReset(); account.change?.(2, 'review-a')
+  api.list.mockReset(); api.decide.mockReset(); api.confirm.mockReset(); account.change?.(2, 'review-a')
   api.list.mockResolvedValue({ items: [row] }); api.decide.mockResolvedValue({ ...row, status: 'approved' })
 })
 
@@ -34,6 +35,24 @@ describe('退款独立审核', () => {
     expect(api.decide).toHaveBeenCalledWith('refund-1', 'approve', '已独立核对', 'review-a')
     expect(wrapper.text()).toContain('审核已批准')
     expect(wrapper.text()).not.toContain('提交/重试渠道退款')
+    wrapper.unmount()
+  })
+
+  it('积分退款在确认弹窗核对实退积分，通过后显示到账', async () => {
+    const walletRow = { ...row, channel: 'wallet', amount_fen: 0, amount_milli: 1_250_500 }
+    api.list.mockResolvedValueOnce({ items: [walletRow] }).mockResolvedValueOnce({ items: [] })
+    api.decide.mockResolvedValue({ ...walletRow, status: 'succeeded' })
+    api.confirm.mockRejectedValueOnce(new Error('返回')).mockResolvedValueOnce('confirm')
+    const wrapper = mount(BillingRefundReviews); await flushPromises()
+    await wrapper.get('[data-refund="refund-1"]').trigger('click')
+    expect(wrapper.text()).toContain('1,250.5 积分')
+    await wrapper.get('#refund-review-reason').setValue('已核对原付款钱包')
+    await wrapper.get('[data-action="approve"]').trigger('click'); await flushPromises()
+    expect(api.decide).not.toHaveBeenCalled()
+    await wrapper.get('[data-action="approve"]').trigger('click'); await flushPromises()
+    expect(api.confirm).toHaveBeenLastCalledWith(expect.stringContaining('1,250.5 积分'), '积分退款审核', expect.any(Object))
+    expect(api.decide).toHaveBeenCalledWith('refund-1', 'approve', '已核对原付款钱包', 'review-a', true)
+    expect(wrapper.text()).toContain('积分已退回原钱包')
     wrapper.unmount()
   })
 

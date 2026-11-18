@@ -28,6 +28,7 @@ from app.models.billing_wallet_subscription import (
     BillingWalletSubscriptionDebit as Debit,
     BillingWalletSubscriptionDebitPart as DebitPart,
 )
+from app.models.enterprise_org import Enterprise
 from app.models.user import User
 from app.services import billing_checkout_service as checkout
 from app.services import billing_ledger_service as ledger
@@ -47,13 +48,20 @@ class _Price:
     credit_pack_price_fen: int
 
 
-def _validate_order(product, quantity, enterprise_id):
-    if product == "reviewer_month" and type(quantity) is int and quantity == 1 and enterprise_id is None:
-        return
-    if (product == "enterprise_renew" and type(quantity) is int and 1 <= quantity <= 10000
-            and type(enterprise_id) is int and 1 <= enterprise_id <= _MAX_DB_INT):
-        return
-    raise ledger.BillingError("余额购买仅支持个人审查员月度会员或现有企业套餐续费")
+def _validate_order(product, quantity, enterprise_id, enterprise_name=None):
+    if type(quantity) is not int or not 1 <= quantity <= 10000:
+        raise ledger.BillingError("余额购买数量无效")
+    if product == "enterprise_create":
+        if (enterprise_id is None and isinstance(enterprise_name, str)
+                and 1 <= len(enterprise_name.strip()) <= 120):
+            return enterprise_name.strip()
+        raise ledger.BillingError("企业创建需要有效的企业名称，不能指定已有企业")
+    if enterprise_name is None:
+        if product == "reviewer_month" and quantity == 1 and enterprise_id is None:
+            return None
+        if product == "enterprise_renew" and type(enterprise_id) is int and 1 <= enterprise_id <= _MAX_DB_INT:
+            return None
+    raise ledger.BillingError("余额购买商品参数无效")
 
 
 def _check_actor(db, user_id, enterprise_id, *, lock=False):
@@ -102,16 +110,19 @@ def _find_wallet(db, owner_type, owner_id, *, lock=False):
 
 
 def quote(db: Session, *, user_id: int, product: str, quantity: int, enterprise_id: int | None = None,
-          now: datetime | None = None) -> dict:
-    _validate_order(product, quantity, enterprise_id)
+          enterprise_name: str | None = None, now: datetime | None = None) -> dict:
+    enterprise_name = _validate_order(product, quantity, enterprise_id, enterprise_name)
     _check_actor(db, user_id, enterprise_id)
     price = _current_price(db, product, quantity, now=now)
     wallet = _find_wallet(db, *_owner(user_id, enterprise_id))
-    return {
+    result = {
         "product": product, "quantity": quantity, "enterprise_id": enterprise_id,
         "pricing_version": price.pricing_version, "amount_milli": price.amount_milli,
         "available_milli": ledger.available_milli(db, wallet.id, now=now) if wallet else 0,
     }
+    if enterprise_name is not None:
+        result["enterprise_name"] = enterprise_name
+    return result
 
 
 def _receipt_parts_total(db, debit, *, lock=False):
@@ -132,13 +143,14 @@ def require_wallet_payment(db, order, sub, period, wallet):
              .populate_existing().with_for_update(read=True).first())
     owner_type, owner_id = _owner(order.user_id, order.enterprise_id)
     expected_sub = "reviewer" if owner_type == "user" else "enterprise"
-    expected_product = "reviewer_month" if owner_type == "user" else "enterprise_renew"
+    expected_products = {"reviewer_month"} if owner_type == "user" else {"enterprise_create", "enterprise_renew"}
+    payer = ("user", order.user_id) if order.product == "enterprise_create" else (owner_type, owner_id)
     if (debit is None or order.channel != "wallet" or order.amount_fen != 0
-            or order.product != expected_product or order.status != "paid" or order.payment_status != "paid"
+            or order.product not in expected_products or order.status != "paid" or order.payment_status != "paid"
             or order.paid_at is None or period.order_no != order.order_no or period.subscription_id != sub.id
             or not 1 <= order.quantity <= 10000 or (owner_type == "user" and order.quantity != 1)
             or period.seats != order.quantity or period.credit_milli != 5_000_000 * order.quantity
-            or (wallet.owner_type, wallet.owner_id) != (owner_type, owner_id)
+            or (wallet.owner_type, wallet.owner_id) != payer
             or (sub.owner_type, sub.owner_id, sub.product) != (owner_type, owner_id, expected_sub)
             or debit.wallet_id != wallet.id or debit.product_price_fen != _product_price(order.product, order.quantity)
             or debit.credit_pack_milli != CREDIT_PACK_MILLI or debit.credit_pack_price_fen <= 0
@@ -149,6 +161,19 @@ def require_wallet_payment(db, order, sub, period, wallet):
                 // debit.credit_pack_price_fen)
             or _receipt_parts_total(db, debit, lock=True) != debit.amount_milli):
         raise ledger.BillingError("订阅缺少完整的余额扣款凭证")
+    if order.product == "enterprise_create":
+        def company_matches(session):
+            return session.query(Enterprise.id).filter_by(
+                id=order.enterprise_id, paid_order_id=order.order_no,
+            ).scalar()
+        matches = company_matches(db)
+        if matches is None and db.get_bind().dialect.name == "mysql":
+            # Replay may have started before creation committed. The binding
+            # is immutable, so verify it without reversing company/wallet locks.
+            with org._billing_authorization_session(db) as current:
+                matches = company_matches(current)
+        if matches is None:
+            raise ledger.BillingError("首次购买订单与企业归属不一致")
     return debit
 
 
@@ -181,17 +206,28 @@ def wallet_subscription_evidence():
             Debit.pricing_version != "",
             Debit.amount_milli * Debit.credit_pack_price_fen >= Debit.product_price_fen * Debit.credit_pack_milli,
             (Debit.amount_milli - 1) * Debit.credit_pack_price_fen < Debit.product_price_fen * Debit.credit_pack_milli,
-            BillingWallet.owner_type == BillingSubscription.owner_type,
-            BillingWallet.owner_id == BillingSubscription.owner_id,
             or_(
                 and_(BillingOrder.product == "reviewer_month", BillingOrder.enterprise_id.is_(None),
                      BillingOrder.quantity == 1, Debit.product_price_fen == REVIEWER_MONTH_PRICE_FEN,
                      BillingSubscription.owner_type == "user", BillingSubscription.product == "reviewer",
+                     BillingWallet.owner_type == "user", BillingWallet.owner_id == BillingOrder.user_id,
                      BillingOrder.user_id == BillingSubscription.owner_id),
-                and_(BillingOrder.product == "enterprise_renew", BillingSubscription.owner_type == "enterprise",
-                     BillingOrder.quantity.between(1, 10000), BillingSubscription.product == "enterprise",
+                and_(BillingOrder.product.in_({"enterprise_create", "enterprise_renew"}),
+                     BillingSubscription.owner_type == "enterprise", BillingSubscription.product == "enterprise",
+                     BillingOrder.quantity.between(1, 10000),
                      Debit.product_price_fen == ENTERPRISE_SEAT_MONTH_PRICE_FEN * BillingOrder.quantity,
-                     BillingOrder.enterprise_id == BillingSubscription.owner_id),
+                     BillingOrder.enterprise_id == BillingSubscription.owner_id,
+                     or_(
+                         and_(BillingOrder.product == "enterprise_renew",
+                              BillingWallet.owner_type == "enterprise",
+                              BillingWallet.owner_id == BillingSubscription.owner_id),
+                         and_(BillingOrder.product == "enterprise_create",
+                              BillingWallet.owner_type == "user", BillingWallet.owner_id == BillingOrder.user_id,
+                              select(Enterprise.id).where(
+                                  Enterprise.id == BillingOrder.enterprise_id,
+                                  Enterprise.paid_order_id == BillingOrder.order_no,
+                              ).correlate(BillingOrder).exists()),
+                     )),
             ),
             parts_total == Debit.amount_milli, ~invalid_part,
         ).correlate(BillingOrder, BillingSubscription, BillingSubscriptionPeriod).exists(),
@@ -238,19 +274,22 @@ def _purchase_view(order, debit, period):
 
 def _request_order(db, user_id, client_request_id, *, refresh=False):
     def locate(session):
-        return session.query(BillingOrder.id).filter_by(
+        return session.query(BillingOrder.id, BillingOrder.channel).filter_by(
             user_id=user_id, client_request_id=client_request_id,
-        ).scalar()
+        ).first()
 
-    order_id = locate(db)
-    if order_id is None and refresh and db.get_bind().dialect.name == "mysql":
+    request = locate(db)
+    if request is None and refresh and db.get_bind().dialect.name == "mysql":
         with org._billing_authorization_session(db) as current:
-            order_id = locate(current)
-    if order_id is None:
+            request = locate(current)
+    if request is None:
         return None
-    # Lock only an existing unique primary key. Locking a missing request key
-    # would gap-lock unrelated requests that happen to be inserted nearby.
-    return (db.query(BillingOrder).filter_by(id=order_id)
+    # Cash refunds lock order before wallet. A conflicting immutable channel
+    # decides the result without locking that order from the wallet path.
+    if request.channel != "wallet":
+        raise ledger.IdempotencyConflict("支付请求编号已用于其他订单")
+    # Lock only an existing primary key, so unrelated request keys stay free.
+    return (db.query(BillingOrder).filter_by(id=request.id)
             .populate_existing().with_for_update(read=True).first())
 
 
@@ -267,11 +306,11 @@ def _replay(db, order, wallet, fingerprint):
 
 
 def _purchase_locked(db, *, wallet, user_id, product, quantity, enterprise_id, price, now,
-                     client_request_id=None, fingerprint=None, renews_period_id=None):
+                     client_request_id=None, fingerprint=None, renews_period_id=None, enterprise_name=None):
     parts = _allocate(db, wallet.id, price.amount_milli, now)
     order = BillingOrder(
         order_no=checkout._new_order_number(), user_id=user_id, enterprise_id=enterprise_id,
-        product=product, quantity=quantity, amount_fen=0, channel="wallet", status="paid",
+        enterprise_name=enterprise_name, product=product, quantity=quantity, amount_fen=0, channel="wallet", status="paid",
         payment_status="paid", created_at=now, paid_at=now, client_request_id=client_request_id,
         request_fingerprint=fingerprint,
     )
@@ -296,27 +335,38 @@ def _purchase_locked(db, *, wallet, user_id, product, quantity, enterprise_id, p
         batch.remaining_milli -= amount
         db.add(DebitPart(debit_id=debit.id, batch_id=batch.id, amount_milli=amount))
     db.flush()
+    entitlement_wallet = wallet
+    if product == "enterprise_create":
+        company = org.create_enterprise_from_paid_order(
+            db, owner_id=user_id, name=enterprise_name, seat_limit=quantity, paid_order_id=order.order_no,
+        )
+        order.enterprise_id = company.id
+        entitlement_wallet = checkout._subscription_wallet(db, "enterprise", company.id)
     period = checkout._new_period(
-        db, owner_type=wallet.owner_type, owner_id=wallet.owner_id,
-        product="reviewer" if enterprise_id is None else "enterprise",
-        order_no=order.order_no, seats=quantity, paid_at=now, locked_wallet=wallet,
+        db, owner_type=entitlement_wallet.owner_type, owner_id=entitlement_wallet.owner_id,
+        product="reviewer" if product == "reviewer_month" else "enterprise",
+        order_no=order.order_no, seats=quantity, paid_at=now, locked_wallet=entitlement_wallet,
     )
-    checkout.activate_due_period(db, period.id, now=now, locked_wallet=wallet)
+    activated = checkout.activate_due_period(db, period.id, now=now, locked_wallet=entitlement_wallet)
+    if product == "enterprise_create" and not activated:
+        raise ledger.BillingError("首次购买企业席位未生效")
     return _purchase_view(order, debit, period)
 
 
 def purchase(db: Session, *, user_id: int, product: str, quantity: int, enterprise_id: int | None = None,
              client_request_id: str, expected_pricing_version: str, expected_amount_milli: int,
-             now: datetime | None = None) -> dict:
-    _validate_order(product, quantity, enterprise_id)
+             enterprise_name: str | None = None, now: datetime | None = None) -> dict:
+    enterprise_name = _validate_order(product, quantity, enterprise_id, enterprise_name)
     if (not isinstance(client_request_id, str) or not client_request_id.strip() or len(client_request_id) > 80
             or not isinstance(expected_pricing_version, str) or not expected_pricing_version.strip()
             or len(expected_pricing_version) > 64
             or type(expected_amount_milli) is not int or not 0 < expected_amount_milli <= _MAX_DB_INT):
         raise ledger.BillingError("余额购买请求编号或报价无效")
+    fingerprint_fields = ["wallet", product, quantity, enterprise_id, expected_pricing_version, expected_amount_milli]
+    if enterprise_name is not None:
+        fingerprint_fields.append(enterprise_name)
     fingerprint = hashlib.sha256(json.dumps(
-        ["wallet", product, quantity, enterprise_id, expected_pricing_version, expected_amount_milli],
-        separators=(",", ":"), ensure_ascii=False,
+        fingerprint_fields, separators=(",", ":"), ensure_ascii=False,
     ).encode()).hexdigest()
     with db.begin_nested():
         if enterprise_id is not None:
@@ -340,6 +390,7 @@ def purchase(db: Session, *, user_id: int, product: str, quantity: int, enterpri
         return _purchase_locked(
             db, wallet=wallet, user_id=user_id, product=product, quantity=quantity, enterprise_id=enterprise_id,
             price=price, now=observed_at, client_request_id=client_request_id, fingerprint=fingerprint,
+            enterprise_name=enterprise_name,
         )
 
 
@@ -474,8 +525,14 @@ def process_auto_renewal(db: Session, *, authorization_id: int, now: datetime | 
                                        BillingOrder.status == "paid", subscription_payment_evidence(),
                                        ~BillingOrder.order_no.in_(checkout._pending_refund_orders(current)))
                                .scalar())
+            prior_debit_id = (current.query(Debit.id).filter_by(renews_period_id=prior_period_id).scalar()
+                              if prior_period_id is not None else None)
         if prior_period_id is None:
             return {"status": "no_paid_period"}
+        if prior_debit_id is not None:
+            # An approved refund may rewind the timeline to this predecessor.
+            # The prior consent already charged this cycle once.
+            return {"status": "renewal_already_processed"}
         _validate_order(product, auth.quantity, enterprise_id)
         price = _current_price(db, product, auth.quantity, now=now, lock=True)
         if price.amount_milli > auth.max_amount_milli:

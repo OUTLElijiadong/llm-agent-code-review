@@ -141,7 +141,7 @@ describe('AppSidebar ordinary member navigation', () => {
     expect(wrapper.find('[data-route="/my-agents"]').exists()).toBe(false)
   })
 
-  it('从旧折叠偏好进入新页面时自动展开当前分组，并把充值放进个人空间', async () => {
+  it('从旧折叠偏好进入新页面时自动展开当前分组，并把钱包放进个人空间', async () => {
     window.localStorage.setItem('prism.sidebar.groups', JSON.stringify({ workspace: false, personal: false }))
     harness.route = reactive({ path: '/dashboard' })
     const wrapper = mountSidebar()
@@ -156,7 +156,7 @@ describe('AppSidebar ordinary member navigation', () => {
     await nextTick()
     const personalToggle = wrapper.findAll('.nav-group-toggle').find(item => item.text().includes('个人空间'))!
     expect(personalToggle.attributes('aria-expanded')).toBe('true')
-    expect(wrapper.find('[data-route="/billing"]').exists()).toBe(true)
+    expect(wrapper.get('[data-route="/billing"]').text()).toBe('我的钱包')
     wrapper.unmount()
   })
 

@@ -17,7 +17,6 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_super_admin
 from app.core.exceptions import ForbiddenError
-from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
 from app.models.billing_ledger import (
     BillingOrder,
     BillingRateCancelRequest,
@@ -88,6 +87,7 @@ class RefundRequest(StrictInputModel):
 class RefundDecision(StrictInputModel):
     decision: Literal["approve", "reject"]
     reason: str = Field(min_length=1, max_length=500)
+    confirm_wallet_review: bool = Field(default=False, strict=True)
 
 
 class AdminEntitlementGrantInput(StrictInputModel):
@@ -114,9 +114,10 @@ class AdminWalletTopUpInput(StrictInputModel):
 
 
 class WalletSubscriptionQuoteInput(StrictInputModel):
-    product: Literal["reviewer_month", "enterprise_renew"]
+    product: Literal["reviewer_month", "enterprise_create", "enterprise_renew"]
     quantity: int = Field(strict=True, ge=1, le=10000)
     enterprise_id: int | None = Field(default=None, strict=True, gt=0, le=2**63 - 1)
+    enterprise_name: str | None = Field(default=None, min_length=1, max_length=120)
 
 
 class WalletSubscriptionPurchaseInput(WalletSubscriptionQuoteInput):
@@ -507,11 +508,11 @@ def personal_entitlement(db: Session = Depends(get_db), user: User = Depends(get
 @router.post("/permanent-reviewers/{user_id}")
 def change_permanent_reviewer(user_id: int, payload: PermanentReviewerChange, db: Session = Depends(get_db),
                               admin: User = Depends(require_super_admin)):
+    if payload.active:
+        raise HTTPException(status_code=410, detail="已停止开通永久审查员权益，可在计费与退款页面发放积分")
     try:
         row = billing_entitlement_service.set_permanent(db, actor_id=admin.id, user_id=user_id,
-                                                       active=payload.active, reason=payload.reason)
-        if payload.active:
-            billing_entitlement_service.issue_permanent_month(db, user_id)
+                                                       active=False, reason=payload.reason)
         billing_entitlement_service.sync_reviewer_role(db, user_id)
         db.commit()
         return Resp(data={"user_id": row.user_id, "status": row.status})
@@ -548,24 +549,10 @@ def list_grant_target_enterprises(user_id: int, db: Session = Depends(get_db),
     return Resp(data={"items": billing_admin_entitlement_service.owned_enterprises(db, user_id)})
 
 
-@router.post("/admin/entitlement-grants")
+@router.post("/admin/entitlement-grants", status_code=410, deprecated=True)
 def create_admin_entitlement_grant(payload: AdminEntitlementGrantInput,
-                                   db: Session = Depends(get_db), admin: User = Depends(require_super_admin)):
-    try:
-        row = billing_admin_entitlement_service.grant_entitlement(
-            db, actor_id=int(admin.id), target_user_id=payload.target_user_id,
-            product=payload.product, duration_days=payload.duration_days,
-            monthly_token_cap=payload.monthly_token_cap, reason=payload.reason,
-            seats=payload.seats, enterprise_id=payload.enterprise_id,
-            enterprise_name=payload.enterprise_name,
-        )
-        result = billing_admin_entitlement_service.list_grants(db, limit=200)
-        view = next((item for item in result if item["id"] == int(row.id)), None)
-        db.commit()
-        return Resp(data=view or {"id": int(row.id), "status": row.status})
-    except billing_ledger_service.BillingError as exc:
-        db.rollback()
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                                   admin: User = Depends(require_super_admin)):
+    raise HTTPException(status_code=410, detail="已停止赠送会员和企业套餐，可在计费与退款页面发放积分")
 
 
 @router.post("/admin/entitlement-grants/{grant_id}/revoke")
@@ -905,14 +892,26 @@ def _order_view(order: BillingOrder) -> dict:
             "payment_expires_at": order.payment_expires_at, "created_at": order.created_at}
 
 
-def _refund_view(refund: BillingRefund) -> dict:
+def _refund_view(refund: BillingRefund, *, channel: str | None = None,
+                 amount_milli: int | None = None) -> dict:
     return {"order_no": refund.order_no, "refund_no": refund.refund_no, "amount_fen": refund.amount_fen,
+            "channel": channel, "amount_milli": amount_milli if channel == "wallet" else None,
             "reason": refund.reason, "status": refund.status, "review_note": refund.review_note,
             "reviewed_by": refund.reviewed_by, "provider_status": refund.provider_status,
             "attempt_count": refund.attempt_count,
             "requires_reconciliation": billing_checkout_service.refund_requires_reconciliation(refund),
             "created_at": refund.created_at, "updated_at": refund.updated_at,
             "completed_at": refund.completed_at}
+
+
+def _order_refund_view(db: Session, refund: BillingRefund) -> dict:
+    channel, amount_milli = (
+        db.query(BillingOrder.channel, BillingWalletSubscriptionDebit.amount_milli)
+        .outerjoin(BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebit.order_no == BillingOrder.order_no)
+        .filter(BillingOrder.order_no == refund.order_no)
+        .one()
+    )
+    return _refund_view(refund, channel=channel, amount_milli=amount_milli)
 
 
 def _provider_trade_query(order: BillingOrder) -> dict:
@@ -1090,13 +1089,16 @@ def order_detail(order_no: str, db: Session = Depends(get_db), user: User = Depe
     return Resp(data=result)
 
 
-def _accessible_order(db: Session, order_no: str, user: User) -> BillingOrder:
+def _accessible_order(db: Session, order_no: str, user: User, *, refund_access: bool = False) -> BillingOrder:
     order = db.query(BillingOrder).filter_by(order_no=order_no).first()
     if order is None:
         raise HTTPException(status_code=404, detail="支付订单不存在")
     if order.enterprise_id is not None:
         try:
-            enterprise_org_service.require_enterprise_admin(db, order.enterprise_id, user.id)
+            enterprise_org_service.require_enterprise_admin(
+                db, order.enterprise_id, user.id,
+                require_billing_access=not (refund_access and order.channel == "wallet"),
+            )
         except ForbiddenError as exc:
             raise HTTPException(status_code=404, detail="支付订单不存在") from exc
     elif order.user_id != user.id:
@@ -1191,14 +1193,12 @@ def cancel_payment_order(order_no: str, db: Session = Depends(get_db), user: Use
 def request_order_refund(order_no: str, payload: RefundRequest, db: Session = Depends(get_db),
                          user: User = Depends(get_current_user)):
     try:
-        order = _accessible_order(db, order_no, user)
-        if order.channel == "wallet":
-            raise HTTPException(status_code=409, detail="积分付款不适用渠道退款，请联系平台处理")
+        _accessible_order(db, order_no, user, refund_access=True)
         refund = billing_checkout_service.request_refund(
             db, order_no=order_no, requester_id=user.id, reason=payload.reason,
         )
         db.commit()
-        return Resp(data=_refund_view(refund))
+        return Resp(data=_order_refund_view(db, refund))
     except billing_ledger_service.BillingError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1209,9 +1209,9 @@ def request_order_refund(order_no: str, payload: RefundRequest, db: Session = De
 
 @router.get("/orders/{order_no}/refunds")
 def get_order_refund(order_no: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    order = _accessible_order(db, order_no, user)
+    order = _accessible_order(db, order_no, user, refund_access=True)
     refund = db.query(BillingRefund).filter_by(order_no=order.order_no).first()
-    return Resp(data=_refund_view(refund) if refund else None)
+    return Resp(data=_order_refund_view(db, refund) if refund else None)
 
 
 def _statement_batch_view(batch: BillingStatementBatch) -> dict:
@@ -1802,13 +1802,20 @@ def review_payment_statement_row(
 def list_refunds(status: str | None = Query(None, max_length=24), limit: int = Query(default=100, ge=1, le=500),
                  before_id: int | None = Query(None, gt=0, le=2**63 - 1),
                  db: Session = Depends(get_db), _admin: User = Depends(require_super_admin)):
-    query = db.query(BillingRefund)
+    query = (
+        db.query(BillingRefund, BillingOrder.channel, BillingWalletSubscriptionDebit.amount_milli)
+        .outerjoin(BillingOrder, BillingOrder.order_no == BillingRefund.order_no)
+        .outerjoin(BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebit.order_no == BillingRefund.order_no)
+    )
     if status:
-        query = query.filter_by(status=status)
+        query = query.filter(BillingRefund.status == status)
     if before_id is not None:
         query = query.filter(BillingRefund.id < before_id)
     rows = query.order_by(BillingRefund.id.desc()).limit(limit).all()
-    return Resp(data=[{**_refund_view(row), "id": row.id} for row in rows])
+    return Resp(data=[
+        {**_refund_view(row, channel=channel, amount_milli=amount), "id": row.id}
+        for row, channel, amount in rows
+    ])
 
 
 @router.put("/admin/refund-reviewers/{user_id}")
@@ -1846,23 +1853,43 @@ def list_refund_reviews(limit: int = Query(50, ge=1, le=100), before_id: int | N
                         db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     from app.services.billing_refund_policy import requires_reconciliation_expression
 
-    billing_refund_reviewer_service.require_reviewer(db, int(user.id), int(user.token_version or 0))
+    reviewer_id = int(user.id)
+    token_version = int(getattr(user, "_authenticated_token_version", user.token_version or 0))
+    db.rollback()
+    wallet_platform_scope = billing_refund_reviewer_service.wallet_platform_scope_snapshot(
+        db, reviewer_id, token_version,
+    )
+    if not wallet_platform_scope:
+        billing_refund_reviewer_service.require_reviewer(db, reviewer_id, token_version)
     old_owner = db.query(User.id).filter_by(username="admin", role="super_admin")
-    query = (db.query(BillingRefund, BillingOrder.product)
+    query = (db.query(BillingRefund, BillingOrder.product, BillingOrder.channel,
+                      BillingWalletSubscriptionDebit.amount_milli)
              .join(BillingOrder, BillingOrder.order_no == BillingRefund.order_no)
+             .outerjoin(BillingWalletSubscriptionDebit,
+                        BillingWalletSubscriptionDebit.order_no == BillingRefund.order_no)
              .filter(or_(BillingRefund.status == "manual_review",
                          and_(BillingRefund.status == "approved", BillingRefund.reviewed_by.in_(old_owner),
                               BillingRefund.provider_status.is_(None), BillingRefund.attempt_count == 0)),
                      or_(BillingRefund.provider_status.is_(None),
                          ~BillingRefund.provider_status.in_(("SUCCESS", "PROCESSING", "UNKNOWN", "NOT_FOUND"))),
                      ~requires_reconciliation_expression()))
+    if wallet_platform_scope:
+        query = query.filter(
+            BillingOrder.channel == "wallet", BillingRefund.status == "manual_review",
+            BillingOrder.user_id != reviewer_id, BillingRefund.requested_by != reviewer_id,
+        )
     if before_id is not None:
         query = query.filter(BillingRefund.id < before_id)
     rows = query.order_by(BillingRefund.id.desc()).limit(limit + 1).all()
     has_more = len(rows) > limit
     page = rows[:limit]
-    return Resp(data={"items": [{**_refund_view(refund), "product": product} for refund, product in page],
-                      "next_before_id": page[-1][0].id if has_more else None})
+    return Resp(data={
+        "items": [
+            {**_refund_view(refund, channel=channel, amount_milli=amount), "product": product}
+            for refund, product, channel, amount in page
+        ],
+        "next_before_id": page[-1][0].id if has_more else None,
+    })
 
 
 @router.post("/admin/refunds/{refund_no}/decision")
@@ -1877,15 +1904,20 @@ def admin_decide_refund(refund_no: str, payload: RefundDecision, db: Session = D
         # older REPEATABLE READ snapshot. End it before the lock-free reviewer
         # preflight so a revoked grant is rejected before looking up refund ids.
         db.rollback()
-        billing_refund_reviewer_service.require_reviewer_snapshot(
+        wallet_platform_scope = billing_refund_reviewer_service.wallet_platform_scope_snapshot(
             db, reviewer_id, reviewer_token_version,
         )
+        if wallet_platform_scope:
+            if not payload.confirm_wallet_review:
+                raise billing_ledger_service.BillingError("请在确认窗口明确确认钱包退款审核")
+        else:
+            billing_refund_reviewer_service.require_reviewer_snapshot(db, reviewer_id, reviewer_token_version)
         refund = billing_checkout_service.review_manual_refund(
             db, refund_no=refund_no, admin_id=reviewer_id, decision=payload.decision, reason=payload.reason,
-            reviewer_token_version=reviewer_token_version,
+            reviewer_token_version=reviewer_token_version, wallet_platform_scope=wallet_platform_scope,
         )
         db.commit()
-        return Resp(data=_refund_view(refund))
+        return Resp(data=_order_refund_view(db, refund))
     except billing_ledger_service.BillingError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1925,7 +1957,7 @@ def execute_refund(refund_no: str, db: Session = Depends(get_db), admin: User = 
     except billing_ledger_service.RetryableWalletSnapshot as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="退款已提交渠道，结果请通过查单确认；积分保持冻结") from exc
-    return Resp(data=_refund_view(refund))
+    return Resp(data=_refund_view(refund, channel=order.channel))
 
 
 @router.post("/admin/refunds/{refund_no}/reconcile")
@@ -1945,6 +1977,8 @@ def reconcile_refund(refund_no: str, db: Session = Depends(get_db), _admin: User
             detail="只有处理中、结果未知或渠道状态在途/已成功且本地账本待复核的退款可以查单",
         )
     order = db.query(BillingOrder).filter_by(order_no=refund.order_no).one()
+    if order.channel == "wallet":
+        raise HTTPException(status_code=409, detail="钱包订单由平台审核返还积分")
     if not _gateway_configured(order.channel):
         raise HTTPException(status_code=503, detail="支付渠道查单配置尚未就绪")
     claim_token = billing_checkout_service.claim_refund_reconciliation(
@@ -1982,7 +2016,7 @@ def reconcile_refund(refund_no: str, db: Session = Depends(get_db), _admin: User
         db.commit()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     db.commit()
-    return Resp(data=_refund_view(refund))
+    return Resp(data=_refund_view(refund, channel=order.channel))
 
 
 MAX_PAYMENT_CALLBACK_BYTES = 1024 * 1024

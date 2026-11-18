@@ -15,6 +15,7 @@ from app.models.agent_governance import (
 )
 from app.models.code_file import CodeFile
 from app.models.project import Project
+from app.models.user import User
 from app.services import (
     admin_agent_tools,
     agent_governance_service,
@@ -491,7 +492,7 @@ def test_copilot_request_id_is_database_unique(db, admin_user):
     assert [item.id for item in rows] == [first.id]
 
 
-def test_approval_side_effect_failure_rolls_back_status(db, admin_user, monkeypatch):
+def test_approval_side_effect_failure_rolls_back_status(db, admin_user, super_admin_user, monkeypatch):
     """真实副作用失败时审批状态必须与业务修改一起回滚。"""
     item = approval_service.create_or_auto_decide(
         db,
@@ -512,7 +513,7 @@ def test_approval_side_effect_failure_rolls_back_status(db, admin_user, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="side effect failed"):
-        approval_service.decide_item(db, admin_user, item.id, approve=True)
+        approval_service.decide_item(db, super_admin_user, item.id, approve=True)
 
     db.expire_all()
     persisted = db.get(ApprovalItem, item.id)
@@ -649,8 +650,44 @@ def test_sensitive_approvals_are_super_admin_only_but_program_approvals_remain_a
         assert item.status == "pending"
         assert item.decided_by is None
 
-    assert approval_service.decide_item(db, admin_user, program_approval.id, approve=True).status == "approved"
+    with pytest.raises(ForbiddenError, match="高风险业务审批"):
+        approval_service.decide_item(db, admin_user, program_approval.id, approve=True)
+    assert approval_service.decide_item(db, super_admin_user, program_approval.id, approve=True).status == "approved"
     assert approval_service.decide_item(db, super_admin_user, server_approval.id, approve=False).status == "rejected"
+
+
+@pytest.mark.parametrize("risk", ["high", "critical"])
+@pytest.mark.parametrize("approve", [True, False])
+def test_high_risk_business_decision_requires_unique_super_admin(
+    db, admin_user, super_admin_user, risk, approve,
+):
+    peer = User(username="approval-peer", password="unused", role="admin", status=1)
+    unverified = User(username="approval-unverified", password="unused", role="super_admin", status=1)
+    db.add_all([peer, unverified])
+    db.commit()
+    item = approval_service.create_or_auto_decide(
+        db, actor=admin_user, title="更新内部项目", action="project.update",
+        resource="project:1", risk_level=risk, decision="escalate", reason="需要平台复核",
+    )
+
+    assert item.id in {row.id for row in approval_service.list_items(db, actor=admin_user)}
+    for actor in (admin_user, peer, unverified):
+        with pytest.raises(ForbiddenError, match="高风险业务审批"):
+            approval_service.decide_item(db, actor, item.id, approve=approve)
+    assert item.status == "pending" and item.decided_by is None
+
+    resolved = approval_service.decide_item(db, super_admin_user, item.id, approve=approve)
+    assert resolved.status == ("approved" if approve else "rejected")
+    assert resolved.decided_by == super_admin_user.id
+
+
+@pytest.mark.parametrize("risk", ["low", "medium"])
+def test_ordinary_admin_can_still_handle_low_medium_business_approval(db, admin_user, risk):
+    item = approval_service.create_or_auto_decide(
+        db, actor=admin_user, title="更新内部项目", action="project.update",
+        resource="project:1", risk_level=risk, decision="escalate", reason="需要人工确认",
+    )
+    assert approval_service.decide_item(db, admin_user, item.id, approve=True).status == "approved"
 
 
 def test_malformed_responses_approval_is_hidden_and_undecidable_for_normal_admin(db, admin_user):

@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import ForbiddenError
 from app.models.audit_log import AuditLog
 from app.models.billing_ledger import (
     BillingCreditBatch,
@@ -262,7 +263,7 @@ def _new_period(db, *, owner_type, owner_id, product, order_no, seats, paid_at, 
                                   anchor_at=anchor, last_end_at=end, next_offset=2)
         db.add(sub)
         db.flush()
-    elif paid_at < sub.last_end_at + timedelta(days=7):
+    elif sub.next_offset > 1 and paid_at < sub.last_end_at + timedelta(days=7):
         starts = sub.last_end_at
         end = _naive(cycle_boundary(sub.anchor_at, sub.next_offset))
         sub.last_end_at = end
@@ -313,9 +314,22 @@ def activate_due_period(db: Session, period_id: int, *, now: datetime | None = N
     if order is None:
         raise ledger.BillingError("订阅缺少已核验支付记录")
     if order.channel == "wallet":
+        # Wallet refunds hold the payer wallet before changing the order.
+        # A scheduler transaction that read the old paid order before taking
+        # that wallet lock must not issue the refunded period's benefits.
+        order = (db.query(BillingOrder).filter_by(order_no=period.order_no)
+                 .populate_existing().with_for_update(read=True).first())
+        if order is None or order.status != "paid" or order.payment_status != "paid":
+            return False
         from app.services.billing_wallet_subscription_service import require_wallet_payment
 
-        require_wallet_payment(db, order, sub, period, wallet)
+        payer_wallet = wallet
+        if order.product == "enterprise_create":
+            payer_wallet = (db.query(BillingWallet).filter_by(owner_type="user", owner_id=order.user_id)
+                            .populate_existing().with_for_update(read=True).first())
+            if payer_wallet is None:
+                raise ledger.BillingError("首次购买订单缺少付款钱包")
+        require_wallet_payment(db, order, sub, period, payer_wallet)
     elif db.query(BillingPaymentEvent).filter_by(order_no=period.order_no).first() is None:
         raise ledger.BillingError("订阅缺少已核验支付记录")
     ledger.grant(db, wallet_id=wallet.id, grant_key=f"period:{period.id}", kind="subscription",
@@ -595,7 +609,8 @@ def _assert_refund_batch_consistent(db: Session, batch: BillingCreditBatch, *, e
 
 
 def _manual_refund_context(db: Session, order: BillingOrder, *, expected_refund_lock: int | None,
-                           lock: bool = True) -> tuple[BillingCreditBatch | None, BillingSubscriptionPeriod | None]:
+                           lock: bool = True, locked_wallet: BillingWallet | None = None,
+                           ) -> tuple[BillingCreditBatch | None, BillingSubscriptionPeriod | None]:
     """Lock and validate only the exact grant created by the refunded order."""
     if order.product in {"personal_credits", "enterprise_credits"}:
         owner_type = "user" if order.product == "personal_credits" else "enterprise"
@@ -629,7 +644,10 @@ def _manual_refund_context(db: Session, order: BillingOrder, *, expected_refund_
             or period.seats != order.quantity
             or period.ends_at <= period.starts_at):
         raise ledger.BillingError("退款订阅周期与商品归属不一致，禁止处理")
-    wallet = _refund_wallet(db, expected_owner_type, expected_owner_id, lock=lock)
+    if locked_wallet is not None and (locked_wallet.owner_type, locked_wallet.owner_id) != (
+            expected_owner_type, expected_owner_id):
+        raise ledger.BillingError("退款订阅权益钱包不匹配")
+    wallet = locked_wallet or _refund_wallet(db, expected_owner_type, expected_owner_id, lock=lock)
     if lock:
         period = (db.query(BillingSubscriptionPeriod).filter_by(id=period.id)
                   .populate_existing().with_for_update().one())
@@ -754,13 +772,47 @@ def _refund_reconciliation_claim_times(db: Session, now: datetime | None):
 
 def review_manual_refund(db: Session, *, refund_no: str, admin_id: int, decision: str, reason: str,
                          now: datetime | None = None,
-                         reviewer_token_version: int | None = None) -> BillingRefund:
+                         reviewer_token_version: int | None = None,
+                         wallet_platform_scope: bool = False) -> BillingRefund:
     """Platform-admin review for refunds which cannot use the automatic full-unused-credit path."""
     if decision not in {"approve", "reject"}:
         raise ledger.BillingError("退款审核决定仅支持 approve 或 reject")
     reason = reason.strip() if isinstance(reason, str) else ""
     if not reason or len(reason) > 500:
         raise ledger.BillingError("退款审核原因必须为 1 至 500 个字符")
+    if wallet_platform_scope and reviewer_token_version is None:
+        raise ForbiddenError("无钱包退款平台审核权限")
+    wallet_order = (
+        db.query(BillingOrder)
+        .join(BillingRefund, BillingRefund.order_no == BillingOrder.order_no)
+        .filter(BillingRefund.refund_no == refund_no, BillingOrder.channel == "wallet")
+        .first()
+    )
+    if wallet_order is not None:
+        from app.services import billing_wallet_refund_service
+
+        order, wallets = billing_wallet_refund_service.lock_order_scope(db, wallet_order)
+        if reviewer_token_version is not None:
+            from app.services import billing_refund_reviewer_service
+
+            if order.product == "reviewer_month":
+                # Approval later resynchronizes the buyer's platform role.
+                # Lock both identities in the same order even for two admins
+                # reviewing each other's distinct purchases concurrently.
+                (db.query(User.id).filter(User.id.in_((admin_id, order.user_id)))
+                 .order_by(User.id).with_for_update().all())
+            if wallet_platform_scope:
+                billing_refund_reviewer_service.require_wallet_platform_reviewer(db, admin_id, reviewer_token_version)
+            else:
+                billing_refund_reviewer_service.require_reviewer(db, admin_id, reviewer_token_version)
+        refund = _lock_refund_record(db, refund_no, order.order_no)
+        return billing_wallet_refund_service.review_refund(
+            db, refund=refund, order=order, wallets=wallets, admin_id=admin_id, decision=decision,
+            reason=reason, now=_refund_reconciliation_clock(db, now), platform_review=wallet_platform_scope,
+        )
+    if wallet_platform_scope:
+        raise ForbiddenError("仅允许审核他人钱包退款申请")
+
     order_no, order = _lock_refund_order_scope(db, refund_no)
     if reviewer_token_version is not None:
         # Enterprise send paths lock company before a member account. Acquire
@@ -850,18 +902,33 @@ def request_refund(db: Session, *, order_no: str, requester_id: int, reason: str
     reason = reason.strip() if isinstance(reason, str) else ""
     if not reason or len(reason) > 500:
         raise ledger.BillingError("退款原因必须为 1 至 500 个字符")
-    order = db.query(BillingOrder).filter_by(order_no=order_no).populate_existing().with_for_update().first()
-    if order is None or order.channel == "wallet":
+    order_query = db.query(BillingOrder).filter_by(order_no=order_no)
+    wallet_order = order_query.filter(BillingOrder.channel == "wallet").first()
+    wallets = None
+    if wallet_order is not None:
+        from app.services import billing_wallet_refund_service
+
+        if wallet_order.enterprise_id is not None:
+            org._company(db, int(wallet_order.enterprise_id), lock=True)
+            org.require_enterprise_admin(
+                db, int(wallet_order.enterprise_id), requester_id, lock=True, require_billing_access=False,
+            )
+        elif wallet_order.user_id != requester_id:
+            raise ledger.BillingError("支付订单不存在")
+        order, wallets = billing_wallet_refund_service.lock_order_scope(db, wallet_order)
+    else:
+        order = order_query.populate_existing().with_for_update().first()
+    if order is None:
         raise ledger.BillingError("支付订单不存在或不支持渠道退款")
-    if order.enterprise_id is not None:
-        # Revalidate the caller after acquiring the same company lock as role
-        # changes. An API-layer permission result can become stale while this
-        # transaction waits for the order/company locks.
-        org._company(db, int(order.enterprise_id), lock=True)
-        org.require_enterprise_admin(db, int(order.enterprise_id), requester_id, lock=True)
-    elif order.user_id != requester_id:
-        raise ledger.BillingError("支付订单不存在")
-    if (order.status != "paid" or order.payment_status != "paid"
+    if wallets is None:
+        if order.enterprise_id is not None:
+            # Revalidate the caller under the same company lock as role changes.
+            org._company(db, int(order.enterprise_id), lock=True)
+            org.require_enterprise_admin(db, int(order.enterprise_id), requester_id, lock=True)
+        elif order.user_id != requester_id:
+            raise ledger.BillingError("支付订单不存在")
+    if order.channel != "wallet" and (
+            order.status != "paid" or order.payment_status != "paid"
             or db.query(BillingPaymentEvent).filter_by(order_no=order_no).first() is None):
         raise ledger.BillingError("只有已核验到账的订单可以申请退款")
     existing = db.query(BillingRefund).filter_by(order_no=order_no).populate_existing().with_for_update().first()
@@ -870,12 +937,16 @@ def request_refund(db: Session, *, order_no: str, requester_id: int, reason: str
             raise ledger.IdempotencyConflict("该订单已有退款申请")
         return existing
     observed_at = _refund_reconciliation_clock(db, None)
-    batch, note = _refund_eligible(db, order)
-    if batch is not None:
-        batch.refund_reserved_milli = batch.remaining_milli
-        status = "requested"
+    if wallets is not None:
+        billing_wallet_refund_service.validate_request(db, order, wallets=wallets, now=observed_at)
+        status, note = "manual_review", None
     else:
-        status = "manual_review"
+        batch, note = _refund_eligible(db, order)
+        if batch is not None:
+            batch.refund_reserved_milli = batch.remaining_milli
+            status = "requested"
+        else:
+            status = "manual_review"
     refund = BillingRefund(
         order_no=order.order_no, refund_no=f"rf{secrets.token_hex(16)}", amount_fen=order.amount_fen,
         reason=reason, status=status, requested_by=requester_id, review_note=note,
@@ -888,6 +959,8 @@ def request_refund(db: Session, *, order_no: str, requester_id: int, reason: str
 
 def prepare_refund(db: Session, *, refund_no: str, admin_id: int) -> tuple[BillingRefund, BillingOrder]:
     refund, order = _lock_refund_and_order(db, refund_no)
+    if order.channel == "wallet":
+        raise ledger.BillingError("钱包订单由平台审核返还积分")
     observed_at = _refund_reconciliation_clock(db, None)
     if refund.status not in {"requested", "failed", "approved"}:
         raise ledger.BillingError("退款单当前不能发起渠道退款；未知状态必须先查单")

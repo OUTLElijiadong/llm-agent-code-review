@@ -13,7 +13,9 @@ from sqlalchemy.orm import sessionmaker
 
 from app.models.billing_ledger import BillingCreditBatch, BillingOrder, BillingPaymentEvent
 from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebit as Debit
+from app.models.enterprise_org import Enterprise
 from app.models.user import User
+from app.services import billing_checkout_service as checkout
 from app.services import billing_ledger_service as ledger
 from app.services import billing_wallet_subscription_service as wallet_service
 
@@ -22,30 +24,38 @@ fresh_chain_url = chain.fresh_chain_url
 verified_model_catalog = chain.verified_model_catalog
 
 
-def _prepare(sessions):
+def _prepare(sessions, *, amount_milli=12_250_000):
     with sessions.begin() as db:
         user = User(username=f"wallet-sub-{uuid4().hex[:12]}", password="x", role="user", status=1)
         db.add(user)
         db.flush()
         wallet = ledger.get_or_create_wallet(db, "user", user.id)
         batch = ledger.grant(db, wallet_id=wallet.id, grant_key=f"qa:{uuid4().hex}",
-                             kind="purchase", amount_milli=12_250_000)
+                             kind="purchase", amount_milli=amount_milli)
         return user.id, wallet.id, batch.id
 
 
+@pytest.mark.parametrize("product,funding,company_name", [
+    ("reviewer_month", 12_250_000, None),
+    ("enterprise_create", 17_250_000, "并发购买企业"),
+])
 @pytest.mark.parametrize("same_request", [True, False])
-def test_mysql_wallet_purchase_serializes_stale_buyers(fresh_chain, verified_model_catalog, same_request):
+def test_mysql_wallet_purchase_serializes_stale_buyers(
+    fresh_chain, verified_model_catalog, same_request, product, funding, company_name,
+):
     sessions = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
-    user_id, wallet_id, batch_id = _prepare(sessions)
+    user_id, wallet_id, batch_id = _prepare(sessions, amount_milli=funding)
     at = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0) + timedelta(seconds=1)
     with sessions() as db:
-        price = wallet_service.quote(db, user_id=user_id, product="reviewer_month", quantity=1, now=at)
+        price = wallet_service.quote(
+            db, user_id=user_id, product=product, quantity=1, enterprise_name=company_name, now=at,
+        )
     charged, release, second_read = Event(), Event(), Event()
     second_thread = []
 
     def purchase(db, key):
         return wallet_service.purchase(
-            db, user_id=user_id, product="reviewer_month", quantity=1, client_request_id=key,
+            db, user_id=user_id, product=product, quantity=1, enterprise_name=company_name, client_request_id=key,
             expected_pricing_version=price["pricing_version"], expected_amount_milli=price["amount_milli"], now=at,
         )
 
@@ -59,7 +69,7 @@ def test_mysql_wallet_purchase_serializes_stale_buyers(fresh_chain, verified_mod
     def contender():
         with sessions.begin() as db:
             second_thread.append(db.execute(text("SELECT CONNECTION_ID()")).scalar_one())
-            assert db.get(BillingCreditBatch, batch_id).remaining_milli == 12_250_000
+            assert db.get(BillingCreditBatch, batch_id).remaining_milli == funding
             second_read.set()
             if same_request:
                 return purchase(db, "first")
@@ -99,6 +109,37 @@ def test_mysql_wallet_purchase_serializes_stale_buyers(fresh_chain, verified_mod
         assert db.query(BillingOrder).filter_by(user_id=user_id, channel="wallet").count() == 1
         assert db.query(BillingPaymentEvent).filter_by(order_no=original["order_no"]).count() == 0
         assert db.get(BillingCreditBatch, batch_id).remaining_milli == 0
+        if company_name is not None:
+            company = db.query(Enterprise).filter_by(owner_id=user_id).one()
+            assert (company.id, company.name, company.paid_order_id) == (
+                original["enterprise_id"], company_name, original["order_no"],
+            )
+
+
+def test_mysql_wallet_cash_request_conflict_does_not_wait_for_cash_order_lock(fresh_chain, verified_model_catalog):
+    sessions = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
+    user_id, _, batch_id = _prepare(sessions)
+    with sessions.begin() as db:
+        cash = checkout.create_order(db, user_id=user_id, product="reviewer_month", quantity=1,
+                                     channel="alipay", client_request_id="same-cash-request")
+        order_id = cash.id
+        price = wallet_service.quote(db, user_id=user_id, product="reviewer_month", quantity=1)
+
+    def attempt():
+        with sessions.begin() as db, pytest.raises(ledger.IdempotencyConflict):
+            wallet_service.purchase(
+                db, user_id=user_id, product="reviewer_month", quantity=1, client_request_id="same-cash-request",
+                expected_pricing_version=price["pricing_version"], expected_amount_milli=price["amount_milli"],
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with sessions.begin() as db:
+            db.query(BillingOrder).filter_by(id=order_id).with_for_update().one()
+            # Wallet acquisition must finish while another connection still holds the cash order lock.
+            pool.submit(attempt).result(timeout=5)
+    with sessions() as db:
+        assert db.query(BillingOrder).filter_by(user_id=user_id).count() == 1
+        assert db.get(BillingCreditBatch, batch_id).remaining_milli == 12_250_000
 
 
 def test_mysql_two_schedulers_charge_only_once_for_due_period(fresh_chain, verified_model_catalog):

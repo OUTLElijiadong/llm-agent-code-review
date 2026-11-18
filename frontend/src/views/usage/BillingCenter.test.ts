@@ -462,10 +462,47 @@ describe('积分余额支付与续费授权', () => {
     expect(wrapper.findAll('.payment-dialog-stub')).toHaveLength(1)
     expect(dialog.text()).toContain('wallet-1')
     expect(dialog.text()).toContain('订阅周期')
-    expect(dialog.text()).not.toMatch(/查询支付状态|提交退款申请|¥49/)
-    expect(mock.getRefund).not.toHaveBeenCalled()
+    expect(dialog.text()).not.toMatch(/查询支付状态|¥49/)
+    expect(mock.getRefund).toHaveBeenCalledWith('wallet-1')
+    mock.requestRefund.mockResolvedValue({ refund_no: 'refund-1', status: 'manual_review', amount_milli: 500_000 })
+    await dialog.get('textarea').setValue('误购，申请退回积分')
+    await dialog.get('.refund-form').trigger('submit')
+    await flushPromises()
+    expect(mock.requestRefund).toHaveBeenCalledWith('wallet-1', '误购，申请退回积分')
+    expect(dialog.text()).toContain('人工审核中')
+    expect(dialog.find('.refund-form').exists()).toBe(false)
     expect(mock.createOrder).not.toHaveBeenCalled()
     expect(mock.qr).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('现金渠道关闭时可用个人积分购买首次企业席位', async () => {
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '企业账户')!.trigger('click')
+    await wrapper.get('input[autocomplete="organization"]').setValue('示例企业')
+    await wrapper.get('input[type="number"]').setValue(5)
+    await wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.trigger('click')
+    await flushPromises()
+    const quoteInput = { product: 'enterprise_create', enterprise_name: '示例企业', quantity: 5 }
+    expect(mock.walletQuote).toHaveBeenCalledWith(quoteInput, null)
+    const dialog = wrapper.get('.payment-dialog-stub')
+    expect(dialog.text()).toContain('示例企业')
+    expect(dialog.findAll('input[type="radio"]').map(option => option.attributes('value'))).toEqual(['wallet'])
+
+    mock.listEnterprises.mockResolvedValue([{ id: 7, name: '示例企业', role: 'owner' }])
+    mock.walletPurchase.mockResolvedValue({
+      order_no: 'wallet-new-company', channel: 'wallet', status: 'paid', payment_status: 'paid',
+      ...quoteInput, amount_milli: 500_000, enterprise_id: 7, created_at: '2026-11-18T00:00:00Z',
+    })
+    await dialog.findAll('button').find(button => button.text() === '确认扣除积分')!.trigger('click')
+    await flushPromises()
+    expect(mock.walletPurchase).toHaveBeenCalledWith(expect.objectContaining({
+      ...quoteInput, expected_amount_milli: 500_000, expected_pricing_version: 'catalog-v1',
+    }), null)
+    expect(mock.createOrder).not.toHaveBeenCalled()
+    expect(dialog.text()).toContain('wallet-new-company')
+    expect(wrapper.get('.summary-grid').text()).toContain('示例企业')
     wrapper.unmount()
   })
 

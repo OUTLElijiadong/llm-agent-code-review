@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
 import { decideBillingRefund, listBillingRefundReviews, type BillingRefund } from '@/api/billing'
@@ -30,7 +31,12 @@ function fail(cause: unknown, fallback: string): void {
   if (code === 403 || (code >= 40300 && code < 40400)) {
     rows.value = []; selected.value = null; reason.value = ''; denied.value = true; nextBeforeId.value = null
     error.value = '当前账号无退款审核权限。'
-  } else error.value = fallback
+    return
+  }
+  const response = cause as { detail?: unknown; response?: { status?: number; data?: { detail?: unknown } } } | undefined
+  const detail = response?.response?.data?.detail ?? response?.detail
+  const conflict = response?.response?.status === 409 || code === 409 || (code >= 40900 && code < 41000)
+  error.value = conflict && typeof detail === 'string' && detail.length <= 160 ? detail : fallback
 }
 async function load(more = false): Promise<void> {
   const sequence = scope, request = ++listRequest, account = userId.value, token = getToken()
@@ -55,15 +61,34 @@ async function decide(decision: 'approve' | 'reject'): Promise<void> {
   if (!row || !note || !account || !token || loading.value || busy.value) return
   busy.value = true; error.value = ''; message.value = ''
   try {
-    await decideBillingRefund(row.refund_no, decision, note, token)
+    const wallet = row.channel === 'wallet'
+    if (wallet) {
+      const confirmText = decision === 'approve' ? '确认退回' : '确认驳回'
+      const question = decision === 'approve'
+        ? `将 ${refundAmount(row)} 退回原付款钱包？`
+        : '驳回该积分退款申请？'
+      const confirmed = await ElMessageBox.confirm(question, '积分退款审核', {
+        confirmButtonText: confirmText, cancelButtonText: '返回', type: 'warning',
+      }).then(() => true, () => false)
+      if (!confirmed || !current(sequence, account, token) || selected.value?.refund_no !== row.refund_no) return
+    }
+    const result = wallet ? await decideBillingRefund(row.refund_no, decision, note, token, true)
+      : await decideBillingRefund(row.refund_no, decision, note, token)
     if (!current(sequence, account, token)) return
     await load()
-    if (current(sequence, account, token) && !error.value) message.value = decision === 'approve' ? '审核已批准。' : '退款已拒绝。'
+    if (current(sequence, account, token) && !error.value) {
+      message.value = decision === 'reject' ? '退款已拒绝。'
+        : result?.channel === 'wallet' && result.status === 'succeeded' ? '退款已批准，积分已退回原钱包。'
+        : '审核已批准。'
+    }
   } catch (cause) {
     if (current(sequence, account, token)) fail(cause, '审核未完成，请刷新并核对当前状态。')
   } finally { if (current(sequence, account, token)) busy.value = false }
 }
-const money = (fen: number) => `¥${(fen / 100).toFixed(2)}`
+const credits = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
+const refundAmount = (refund: BillingRefund) => refund.channel === 'wallet'
+  ? (refund.amount_milli == null ? '—' : `${credits.format(refund.amount_milli / 1000)} 积分`)
+  : `¥${(refund.amount_fen / 100).toFixed(2)}`
 const products: Record<string, string> = { reviewer_month: '审查员会员', enterprise_create: '企业席位',
   enterprise_renew: '企业续费', personal_credits: '个人积分', enterprise_credits: '企业积分' }
 const product = (value?: BillingRefund['product']) => products[value || ''] || '退款订单'
@@ -85,7 +110,7 @@ onBeforeUnmount(() => { ++scope; ++listRequest })
         <button v-for="row in rows" :key="row.refund_no" type="button" class="review-row"
                 :data-refund="row.refund_no" :disabled="loading || busy"
                 :aria-pressed="selected?.refund_no === row.refund_no" @click="select(row)">
-          <span>{{ product(row.product) }} · {{ money(row.amount_fen) }}</span><small>{{ row.refund_no }}<template v-if="row.status === 'approved'"> · 旧单重新审核</template></small>
+          <span>{{ product(row.product) }} · {{ refundAmount(row) }}</span><small>{{ row.refund_no }}<template v-if="row.status === 'approved'"> · 旧单重新审核</template></small>
         </button>
         <button v-if="nextBeforeId !== null" type="button" data-action="more" :disabled="loading || busy" @click="load(true)">加载更多</button>
       </section>
@@ -96,7 +121,7 @@ onBeforeUnmount(() => { ++scope; ++listRequest })
           <dt>退款单号</dt><dd>{{ selected.refund_no }}</dd>
           <dt>原订单</dt><dd>{{ selected.order_no }}</dd>
           <dt>产品</dt><dd>{{ product(selected.product) }}</dd>
-          <dt>金额</dt><dd>{{ money(selected.amount_fen) }}</dd>
+          <dt>{{ selected.channel === 'wallet' ? '应退积分' : '退款金额' }}</dt><dd>{{ refundAmount(selected) }}</dd>
           <dt>申请原因</dt><dd>{{ selected.reason }}</dd>
           <dt v-if="selected.review_note">处理记录</dt><dd v-if="selected.review_note">{{ selected.review_note }}</dd>
         </dl>

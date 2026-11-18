@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { getUsers } from '@/api/user'
 import { listGrantTargetEnterprises } from '@/api/billing'
 import {
@@ -10,6 +11,8 @@ import { useUserStore } from '@/stores/user'
 import type { UserListItem } from '@/types/user'
 import { formatServerTime } from '@/utils/serverTime'
 import { getToken } from '@/utils/token'
+
+const props = defineProps<{ dashboard?: boolean }>()
 
 const DAYS = 30
 const REFRESH_MS = 60_000
@@ -315,7 +318,7 @@ async function issueCredits() {
 </script>
 
 <template>
-  <section v-if="canRead" class="wallet-overview" aria-labelledby="wallet-overview-title">
+  <section v-if="canRead" class="wallet-overview" :class="{ dashboard: props.dashboard }" aria-labelledby="wallet-overview-title">
     <header class="overview-head">
       <div>
         <h2 id="wallet-overview-title">计费总览</h2>
@@ -342,7 +345,7 @@ async function issueCredits() {
       </div>
     </dl>
 
-    <details class="overview-detail">
+    <details class="overview-detail" :open="props.dashboard || undefined">
       <summary>收支、积分与费率明细</summary>
       <div v-if="snapshot" class="detail-grid">
         <dl aria-label="渠道收支">
@@ -373,10 +376,20 @@ async function issueCredits() {
       </div>
     </details>
 
-    <p v-if="overviewError" class="overview-state" role="status">
-      {{ overviewError }} <button type="button" class="retry-link" @click="loadOverview">重试</button>
-    </p>
+    <div v-if="props.dashboard || overviewError" class="overview-state" role="status">
+      <template v-if="overviewError">
+        {{ overviewError }} <button type="button" class="retry-link" @click="loadOverview">重试</button>
+      </template>
+    </div>
     <p v-if="notice" class="overview-state" role="status">{{ notice }}</p>
+
+    <nav v-if="props.dashboard" class="overview-links" aria-label="计费明细">
+      <RouterLink to="/admin/billing-refunds">退款记录</RouterLink>
+      <RouterLink to="/admin/billing-refund-reviews">退款待审核</RouterLink>
+      <RouterLink to="/admin/billing-statements">渠道对账</RouterLink>
+      <RouterLink to="/admin/billing-reservations">模型账本</RouterLink>
+      <RouterLink to="/admin/billing-pricing">费率目录</RouterLink>
+    </nav>
 
     <el-dialog
       v-model="dialogOpen"
@@ -451,6 +464,11 @@ async function issueCredits() {
   background: var(--surface-1);
   color: var(--el-text-color-primary);
 }
+.wallet-overview.dashboard { margin-bottom: 0; }
+.dashboard .overview-state { min-block-size: 22px; margin-block: 8px 0; }
+.dashboard .summary-grid dd, .dashboard .detail-grid dd { font-variant-numeric: tabular-nums; }
+.overview-links { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 10px; border-top: 1px solid var(--surface-border); }
+.overview-links a { color: var(--el-color-primary); font-size: 13px; padding-block: 4px; }
 .overview-head, .snapshot-time, .search-row {
   display: flex;
   align-items: center;

@@ -35,7 +35,7 @@ const routes: RouteRecordRaw[] = [
         path: 'billing',
         name: 'BillingCenter',
         component: () => import('@/views/usage/BillingCenter.vue'),
-        meta: { title: '充值与订阅' },
+        meta: { title: '我的钱包' },
       },
       {
         path: 'enterprise',
@@ -311,7 +311,7 @@ const routes: RouteRecordRaw[] = [
         path: 'billing-entitlements',
         name: 'AdminBillingEntitlements',
         component: () => import('@/views/platform/BillingEntitlementGrants.vue'),
-        meta: { title: '会员与企业赠予', role: 'admin', roles: ['admin'], superAdmin: true },
+        meta: { title: '历史会员赠予', role: 'admin', roles: ['admin'], superAdmin: true },
       },
       {
         path: 'billing-refunds',

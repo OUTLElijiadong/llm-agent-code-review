@@ -1,7 +1,7 @@
 <template>
   <div class="billing-page" :aria-busy="loading">
     <header class="page-head">
-      <h1 v-if="!user.isAdmin()">充值与订阅</h1>
+      <h1 v-if="!user.isAdmin()">我的钱包</h1>
       <button type="button" :disabled="loading || creating" @click="() => load()">刷新</button>
     </header>
 
@@ -20,14 +20,14 @@
       <section class="summary-grid" aria-label="账户余额与权益">
         <article class="summary-card">
           <span>个人积分余额</span>
-          <strong>{{ number((wallet?.available_milli ?? 0) / 1000) }}</strong>
+          <strong>{{ wallet ? number(wallet.available_milli / 1000) : '—' }}</strong>
           <small>积分</small>
         </article>
         <article class="summary-card">
           <span>个人审查员</span>
           <strong>{{ entitlement?.reviewer ? '已开通' : '未开通' }}</strong>
         </article>
-        <article v-if="selectedEnterprise" class="summary-card">
+        <article v-if="purchaseScope === 'enterprise' && selectedEnterprise" class="summary-card">
           <span>{{ selectedEnterprise.name }} 企业积分</span>
           <strong>{{ enterpriseWallet ? number(enterpriseWallet.available_milli / 1000) : '—' }}</strong>
         </article>
@@ -88,9 +88,9 @@
             </label>
             <label class="field"><span>首期席位数</span>
               <input v-model.number="quantity" type="number" min="1" max="10000" step="1" inputmode="numeric" />
-              <small>{{ number(pricing.enterprise_seat_month.credits) }} 积分/席位/周期，价格 {{ money(pricing.enterprise_seat_month.price_fen) }}/席位。</small>
+              <small>每席位每周期含 {{ number(pricing.enterprise_seat_month.credits) }} 积分<span v-if="onlinePaymentOptions.length">，价格 {{ money(pricing.enterprise_seat_month.price_fen) }}/席位</span></small>
             </label>
-            <p class="price">应付金额 <strong>{{ money(enterpriseCreateTotalFen) }}</strong></p>
+            <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(enterpriseCreateTotalFen) }}</strong></p>
             <button class="primary" type="button" :disabled="!canCreateEnterprise" @click="createEnterpriseOrder">
               选择支付方式
             </button>
@@ -160,6 +160,8 @@
       align-center
       append-to-body
       class="billing-payment-dialog"
+      modal-class="billing-payment-overlay"
+      transition="billing-payment-fade"
       :close-on-click-modal="!creating && !savingRenewal"
       :close-on-press-escape="!creating && !savingRenewal"
       :show-close="!creating && !savingRenewal"
@@ -250,19 +252,15 @@
             关闭未支付订单
           </button>
         </div>
-        <form v-if="shownOrder.status === 'paid' && shownOrder.channel !== 'wallet' && !activeRefund" class="refund-form" @submit.prevent="submitRefund">
+        <form v-if="shownOrder.status === 'paid' && !activeRefund && !orderLoading" class="refund-form" @submit.prevent="submitRefund">
           <label class="field"><span>申请退款原因</span><textarea v-model.trim="refundReason" maxlength="500" rows="2" /></label>
-          <p class="muted">退款由平台审核。已使用或预占的积分及订阅、席位订单需按退款规则处理。</p>
+          <p v-if="shownOrder.channel === 'wallet'" class="muted">审核通过后，原扣款积分退回付款钱包。已使用或预占的权益会影响退款。</p>
+          <p v-else class="muted">退款由平台审核。已使用或预占的积分及订阅、席位订单需按退款规则处理。</p>
           <button type="submit" :disabled="orderLoading || !refundReason.trim()">提交退款申请</button>
         </form>
         <div v-if="activeRefund" class="refund-status">
           <strong>退款状态 {{ refundStatus(activeRefund.status) }}</strong>
           <p>{{ activeRefund.review_note || activeRefund.reason }}</p>
-          <button
-            v-if="activeRefund.status === 'succeeded' || activeRefund.status === 'rejected'"
-            type="button"
-            @click="activeRefund = null"
-          >收起退款信息</button>
         </div>
       </section>
       <p v-else-if="orderLoading" class="muted" role="status">正在加载订单…</p>
@@ -285,12 +283,12 @@
           <template v-else>
             <button type="button" @click="closePaymentDialog">关闭</button>
             <button
-              v-if="shownOrder && shownOrder.channel !== 'wallet'"
+              v-if="shownOrder"
               class="primary"
               type="button"
               :disabled="orderLoading"
               @click="refreshActiveOrder"
-            >查询支付状态</button>
+            >{{ shownOrder.channel === 'wallet' ? '刷新订单状态' : '查询支付状态' }}</button>
           </template>
         </div>
       </template>
@@ -425,8 +423,9 @@ const enterpriseCreateTotalFen = computed(() => (pricing.value?.enterprise_seat_
 const canCreatePersonal = computed(() => Boolean(pricing.value && !creating.value
   && (personalProduct.value === 'reviewer_month' || (onlinePaymentOptions.value.length && validQuantity.value))))
 const canCreateEnterprise = computed(() => Boolean(pricing.value && !creating.value && validQuantity.value
-  && ((selectedEnterprise.value && enterpriseProduct.value === 'enterprise_renew')
-    || (onlinePaymentOptions.value.length && (selectedEnterprise.value || enterpriseName.value.trim())))))
+  && (selectedEnterprise.value
+    ? enterpriseProduct.value === 'enterprise_renew' || onlinePaymentOptions.value.length
+    : enterpriseName.value.trim())))
 const paymentOptions = [
   { value: 'alipay' as const, label: '支付宝' },
   { value: 'wechat' as const, label: '微信支付' },
@@ -436,6 +435,9 @@ const onlinePaymentOptions = computed(() => pricing.value?.sales_enabled
   : [])
 function walletSubscriptionFor(intent: CheckoutIntent | null): WalletSubscription | null {
   if (intent?.product === 'reviewer_month') return { product: 'reviewer_month', quantity: 1 }
+  if (intent?.product === 'enterprise_create' && intent.enterprise_name) {
+    return { product: 'enterprise_create', quantity: intent.quantity, enterprise_name: intent.enterprise_name }
+  }
   if (intent?.product === 'enterprise_renew' && intent.enterprise_id) {
     return { product: 'enterprise_renew', quantity: intent.quantity, enterprise_id: intent.enterprise_id }
   }
@@ -632,6 +634,7 @@ async function loadWalletQuote() {
     if (!isCurrent()) return
     if (!quote?.pricing_version || quote.product !== input.product || quote.quantity !== input.quantity
       || (quote.enterprise_id ?? null) !== (input.enterprise_id ?? null)
+      || (quote.enterprise_name ?? null) !== (input.enterprise_name ?? null)
       || !Number.isSafeInteger(quote.amount_milli) || quote.amount_milli <= 0
       || !Number.isSafeInteger(quote.available_milli)) {
       walletError.value = '积分报价无法确认，请重新报价。'
@@ -670,6 +673,10 @@ async function confirmWalletCheckout() {
     if (!isCurrent()) return
     paymentDialog.value = { kind: 'order', orderNo: receipt.order_no, enterpriseId: receipt.enterprise_id ?? null, loaded: true }
     creating.value = false
+    if (input.product === 'enterprise_create') {
+      await load()
+      return
+    }
     void loadOrders(current)
     if (input.enterprise_id) {
       const nextWallet = await getEnterpriseBillingWallet(input.enterprise_id).catch(() => null)
@@ -903,7 +910,7 @@ async function setActiveOrder(order: DisplayOrder, orderRequest: number) {
     || orderRequest !== orderGeneration) return
   activeRefund.value = null
   activeOrder.value = order; qrDataUrl.value = nextQr; qrError.value = nextQrError; orderError.value = ''
-  if (order.status === 'paid' && order.channel !== 'wallet') {
+  if (order.status === 'paid' || order.status === 'refunded') {
     const refund = await getBillingRefund(order.order_no).catch(() => null)
     if (current === generation && account === currentUserId.value && token === getToken()
       && orderRequest === orderGeneration && activeOrder.value?.order_no === order.order_no) activeRefund.value = refund
@@ -932,7 +939,12 @@ async function selectOrder(receipt: Pick<BillingOrder, 'order_no' | 'enterprise_
 }
 async function refreshActiveOrder() {
   const old = shownOrder.value
-  if (!old || old.channel === 'wallet' || orderLoading.value) return
+  if (!old || orderLoading.value) return
+  if (old.channel === 'wallet') {
+    await selectOrder(old)
+    await load()
+    return
+  }
   const current = ++orderGeneration
   const account = currentUserId.value, token = getToken(), accountGeneration = generation
   const isCurrent = () => current === orderGeneration && accountGeneration === generation
@@ -985,7 +997,7 @@ async function cancelActiveOrder() {
 }
 async function submitRefund() {
   const order = shownOrder.value, reason = refundReason.value.trim()
-  if (!order || order.channel === 'wallet' || order.status !== 'paid' || !reason || orderLoading.value) return
+  if (!order || order.status !== 'paid' || !reason || orderLoading.value) return
   const current = generation, account = currentUserId.value, token = getToken()
   const orderRequest = ++orderGeneration
   orderLoading.value = true; orderError.value = ''
@@ -995,7 +1007,13 @@ async function submitRefund() {
       || orderRequest !== orderGeneration || activeOrder.value?.order_no !== order.order_no) return
     activeRefund.value = result
     refundReason.value = ''
-  } catch { if (current === generation && orderRequest === orderGeneration) orderError.value = '退款申请未确认，请重新查询订单退款状态。' }
+  } catch (error) {
+    if (current === generation && orderRequest === orderGeneration) {
+      orderError.value = billingErrorCode(error) === 409
+        ? '该订单当前不符合退款条件，请检查权益是否已使用或被预占。'
+        : '退款申请未确认，请刷新订单状态。'
+    }
+  }
   finally { if (current === generation && orderRequest === orderGeneration) orderLoading.value = false }
 }
 async function copyPaymentCode() {
@@ -1092,7 +1110,7 @@ h2 { margin: 0; font-size: 17px; }
 .summary-card, .card { background: var(--surface-1); border: 1px solid var(--surface-border); border-radius: var(--r-lg); padding: 18px; }
 .summary-card span, .summary-card small { display: block; }
 .summary-card span { color: var(--el-text-color-secondary); font-size: 13px; }
-.summary-card strong { display: block; margin: 8px 0; font-size: 24px; }
+.summary-card strong { display: block; margin: 8px 0; font-size: 24px; font-variant-numeric: tabular-nums; }
 .summary-card small { font-size: 12px; }
 
 .purchase { max-width: 760px; }
@@ -1123,30 +1141,55 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .price strong { font-size: 22px; font-variant-numeric: tabular-nums; }
 .muted { margin: 10px 0; }
 
-.checkout-summary, .order-meta { display: grid; gap: 10px; margin: 0; }
+.checkout-summary, .order-meta {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 16px;
+  font-size: 14px;
+  background: var(--surface-3);
+  border-radius: 16px;
+}
 .checkout-summary > div, .order-meta > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
 dt { color: var(--el-text-color-secondary); }
 dd { margin: 0; text-align: end; overflow-wrap: anywhere; color: var(--el-text-color-primary); }
 .checkout-total { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--surface-border); align-items: baseline; }
-.checkout-total dd { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.payment-options { display: grid; gap: 8px; margin-top: 18px; }
+.checkout-total dd { font-size: 26px; line-height: 1.2; font-weight: 650; font-variant-numeric: tabular-nums; }
+.payment-options { display: grid; gap: 8px; margin-top: 16px; }
 .renewal-settings { justify-self: start; }
 .renewal-panel, .wallet-feedback { display: grid; gap: 10px; }
 .renewal-panel p, .wallet-feedback p { margin: 0; }
 .wallet-feedback { margin-top: 12px; }
 .wallet-feedback button, .renewal-panel button { justify-self: start; }
-.payment-choice { min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border: 1px solid var(--surface-border); border-radius: var(--r-md); cursor: pointer; }
-.payment-choice.is-selected { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-.payment-choice input { width: auto; margin: 0; accent-color: var(--el-color-primary); }
+.payment-choice {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border: 1px solid var(--surface-border);
+  border-radius: 14px;
+  font-size: 14px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+.payment-choice.is-selected { border-color: var(--el-color-primary-light-5); background: var(--el-color-primary-light-9); }
+.payment-choice input { width: 16px; height: 16px; margin: 0; accent-color: var(--el-color-primary); }
+.payment-choice:has(input:disabled) { cursor: not-allowed; }
+@media (hover: hover) {
+  .payment-choice:not(.is-selected):hover { background: var(--surface-3); }
+}
 
-.checkout-actions { justify-content: flex-end; }
+.checkout-actions { justify-content: flex-end; gap: 8px; }
+.checkout-actions button { min-height: 42px; padding-inline: 15px; border-radius: 12px; }
 .order-actions { justify-content: flex-start; flex-wrap: wrap; }
 .order-actions a { color: var(--el-color-primary); }
 .order-resume, .orders-panel { margin-top: 16px; }
 .order-resume .muted, .order-resume p { margin: 0; }
 .order-resume p { margin-top: 4px; }
 .qr-area { display: grid; justify-items: center; gap: 8px; margin: 16px 0; }
-.qr-area img { width: 200px; max-width: 100%; height: auto; image-rendering: pixelated; }
+.qr-area img { box-sizing: border-box; width: 200px; max-width: 100%; height: auto; padding: 10px; background: white; border: 1px solid var(--surface-border); border-radius: 16px; image-rendering: pixelated; }
 .qr-area .muted { margin: 0; }
 .refund-form { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--surface-border); }
 .refund-status { margin-top: 15px; padding: 12px; background: var(--surface-3); border-radius: var(--r-md); }
@@ -1157,6 +1200,12 @@ table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13p
 th, td { padding: 10px 12px; border-bottom: 1px solid var(--surface-border); white-space: nowrap; }
 th { color: var(--el-text-color-secondary); }
 
+:global(.billing-payment-overlay.el-overlay) {
+  --payment-enter-offset: 8px;
+  background-color: rgb(20 24 35 / 36%);
+  backdrop-filter: blur(4px);
+}
+
 :global(.billing-payment-dialog.el-dialog) {
   display: flex;
   flex-direction: column;
@@ -1164,13 +1213,44 @@ th { color: var(--el-text-color-secondary); }
   max-height: calc(100vh - 32px);
   max-height: calc(100dvh - 32px);
   padding: 0;
-  border-radius: var(--r-xl);
+  border: 1px solid var(--surface-border);
+  border-radius: 24px;
+  box-shadow: 0 18px 72px rgb(14 16 30 / 18%);
   overflow: hidden;
 }
 
-:global(.billing-payment-dialog .el-dialog__header) { padding: 18px 24px 12px; }
-:global(.billing-payment-dialog .el-dialog__body) { min-height: 0; overflow-y: auto; padding: 8px 24px 16px; }
-:global(.billing-payment-dialog .el-dialog__footer) { padding: 12px 24px 16px; border-top: 1px solid var(--surface-border); }
+:global(.billing-payment-dialog .el-dialog__header) { flex: none; padding: 21px 24px 12px; }
+:global(.billing-payment-dialog .el-dialog__title) { font-size: 18px; font-weight: 650; }
+:global(.billing-payment-dialog .el-dialog__headerbtn) { top: 9px; right: 10px; width: 42px; height: 42px; }
+:global(.billing-payment-dialog .el-dialog__body) {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding: 6px 24px 18px;
+}
+:global(.billing-payment-dialog .el-dialog__footer) {
+  flex: none;
+  padding: 12px 24px 16px;
+  border-top: 1px solid var(--surface-border);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :global(.billing-payment-fade-enter-active), :global(.billing-payment-fade-leave-active) {
+    transition: opacity 180ms ease;
+  }
+  :global(.billing-payment-fade-enter-active .billing-payment-dialog),
+  :global(.billing-payment-fade-leave-active .billing-payment-dialog) {
+    transition: transform 180ms cubic-bezier(.2, .75, .3, 1);
+  }
+  :global(.billing-payment-fade-enter-from), :global(.billing-payment-fade-leave-to) { opacity: 0; }
+  :global(.billing-payment-fade-enter-from .billing-payment-dialog),
+  :global(.billing-payment-fade-leave-to .billing-payment-dialog) {
+    transform: translateY(var(--payment-enter-offset));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .payment-choice { transition: none; }
+}
 
 @media (max-width: 680px) {
   .billing-page { padding: 16px; }
@@ -1179,6 +1259,7 @@ th { color: var(--el-text-color-secondary); }
   .tabs { flex-wrap: wrap; }
   .checkout-actions button { flex: 1; }
 
+  :global(.billing-payment-overlay.el-overlay) { --payment-enter-offset: 14px; }
   :global(.billing-payment-dialog.el-dialog) {
     position: fixed;
     inset-inline: 0;
@@ -1188,12 +1269,12 @@ th { color: var(--el-text-color-secondary); }
     max-height: calc(100vh - 12px);
     max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
     margin: 0;
-    border-radius: var(--r-xl) var(--r-xl) 0 0;
+    border-radius: 24px 24px 0 0;
   }
 
   :global(.billing-payment-dialog .el-dialog__header),
   :global(.billing-payment-dialog .el-dialog__body),
   :global(.billing-payment-dialog .el-dialog__footer) { padding-inline: 16px; }
-  :global(.billing-payment-dialog .el-dialog__footer) { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  :global(.billing-payment-dialog .el-dialog__footer) { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
 }
 </style>

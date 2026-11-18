@@ -24,12 +24,16 @@ from app.models.enterprise_chat import EnterpriseAssistantRun
 from app.services import billing_ledger_service as ledger
 from app.services import billing_metered_call, enterprise_chat_service, enterprise_org_service
 from app.services import enterprise_assistant_service as assistant_service
+from app.services.enterprise_agent_team_dependency_projection import (
+    MAX_DEPENDENCY_CONTEXT_BYTES,
+    allows_local_review_conflicts,
+    project_dependency_results,
+)
 
 _LEASE_SECONDS = 300
 _ORDINARY_MODEL_ADDRESSES = frozenset({"agent:language_detector", "agent:code_reviewer"})
 _MAX_LEASE_SECONDS = 900
 _MAX_RESULT_BYTES = 200_000
-_MAX_DEPENDENCY_CONTEXT_BYTES = 32_000
 _MAX_CALL_INDEX = 100
 _ACTIVE_PARENT_STATUSES = {"running", "awaiting_approval"}
 _ACTIVE_RUNTIME_STATUSES = {"running", "approving"}
@@ -766,6 +770,8 @@ def _claim_task_in_tx(
             summary="前序任务配置无效，当前任务未发送模型请求。",
         )
     dependency_results = []
+    dependency_conflicts = []
+    ordinary_model_task = _ordinary_model_task(context)
     if dependency_keys:
         if task.task_key in dependency_keys:
             _verify_approval_for_live_context(db, context)
@@ -814,8 +820,9 @@ def _claim_task_in_tx(
                 error_code="invalid_dependency_budget",
                 summary="前序结果缺少有效的输入预算，当前任务未发送模型请求。",
             )
-        dependency_context_limit = min(_MAX_DEPENDENCY_CONTEXT_BYTES, max_input_tokens // 4)
+        dependency_context_limit = min(MAX_DEPENDENCY_CONTEXT_BYTES, max_input_tokens // 4)
         dependency_by_key = {row.task_key: row for row in dependencies}
+        source_ids = []
         dependency_context_bytes = 0
         for dependency_key in dependency_keys:
             dependency = dependency_by_key[dependency_key]
@@ -826,17 +833,19 @@ def _claim_task_in_tx(
                     "title": str(dependency.title),
                     "result": result,
                 }
-                dependency_context_bytes += len(_canonical_json(dependency_entry).encode("utf-8"))
-                if dependency_context_bytes > dependency_context_limit:
-                    _verify_approval_for_live_context(db, context)
-                    return _reject_unclaimed_dependency_task(
-                        db,
-                        context,
-                        now=now,
-                        error_code="dependency_result_too_large",
-                        summary="前序结果超过安全传递上限，当前任务未发送模型请求。",
-                    )
+                if not ordinary_model_task:
+                    dependency_context_bytes += len(_canonical_json(dependency_entry).encode("utf-8"))
+                    if dependency_context_bytes > dependency_context_limit:
+                        _verify_approval_for_live_context(db, context)
+                        return _reject_unclaimed_dependency_task(
+                            db,
+                            context,
+                            now=now,
+                            error_code="dependency_result_too_large",
+                            summary="前序结果超过安全传递上限，当前任务未发送模型请求。",
+                        )
                 dependency_results.append(dependency_entry)
+                source_ids.append(int(dependency.id))
             except ConflictError:
                 _verify_approval_for_live_context(db, context)
                 return _reject_unclaimed_dependency_task(
@@ -845,6 +854,24 @@ def _claim_task_in_tx(
                     now=now,
                     error_code="invalid_dependency_result",
                     summary="前序结果格式无效，当前任务未发送模型请求。",
+                )
+        if ordinary_model_task:
+            task_input = _json_object(task.input_json, label="输入")
+            try:
+                dependency_results, dependency_conflicts = project_dependency_results(
+                    dependency_results,
+                    source_ids,
+                    context_limit=dependency_context_limit,
+                    compare_reviews=allows_local_review_conflicts(task_input),
+                )
+            except ValueError:
+                _verify_approval_for_live_context(db, context)
+                return _reject_unclaimed_dependency_task(
+                    db,
+                    context,
+                    now=now,
+                    error_code="dependency_result_too_large",
+                    summary="前序结果引用或待核对冲突超过输入预算，当前任务未发送模型请求。",
                 )
     _verify_approval_for_live_context(db, context)
     old_status = task.status
@@ -883,6 +910,7 @@ def _claim_task_in_tx(
         "instructions": task.instructions,
         "input": json.loads(task.input_json or "{}"),
         "dependency_results": dependency_results,
+        **({"dependency_conflicts": dependency_conflicts} if ordinary_model_task else {}),
         "attempt": int(task.attempt_count),
         "lease_token": task.lease_token,
         "lease_generation": int(task.lease_generation),

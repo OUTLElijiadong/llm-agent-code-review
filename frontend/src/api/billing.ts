@@ -41,6 +41,8 @@ export interface BillingRefund {
   order_no: string
   refund_no: string
   amount_fen: number
+  channel?: 'alipay' | 'wechat' | 'wallet'
+  amount_milli?: number | null
   reason: string
   status: string
   review_note?: string | null
@@ -452,8 +454,12 @@ export function listBillingRefunds(status: RefundStatusFilter, token: string | n
   return get<BillingRefund[]>('/billing/admin/refunds', { status, before_id: beforeId }, undefined, false, { authTokenSnapshot: token })
 }
 
-export function decideBillingRefund(refundNo: string, decision: 'approve' | 'reject', reason: string, token: string | null) {
-  return post<BillingRefund>(`/billing/admin/refunds/${encodeURIComponent(refundNo)}/decision`, { decision, reason },
+export function decideBillingRefund(
+  refundNo: string, decision: 'approve' | 'reject', reason: string, token: string | null, confirmWalletReview?: true,
+) {
+  return post<BillingRefund>(`/billing/admin/refunds/${encodeURIComponent(refundNo)}/decision`, {
+    decision, reason, ...(confirmWalletReview ? { confirm_wallet_review: true } : {}),
+  },
     undefined, undefined, false, { authTokenSnapshot: token })
 }
 
@@ -638,20 +644,6 @@ export function listGrantTargetEnterprises(userId: number, token?: string | null
     `/billing/admin/entitlement-grants/owned-enterprises/${userId}`, undefined, undefined, false,
     token === undefined ? undefined : { authTokenSnapshot: token },
   )
-}
-
-export function createAdminEntitlementGrant(payload: {
-  target_user_id: number
-  product: 'reviewer' | 'enterprise'
-  duration_days: number
-  monthly_token_cap: number
-  reason: string
-  seats?: number
-  enterprise_id?: number | null
-  enterprise_name?: string | null
-}, token?: string | null) {
-  return post<BillingAdminEntitlementGrant>('/billing/admin/entitlement-grants', payload, undefined, undefined, false,
-    token === undefined ? undefined : { authTokenSnapshot: token })
 }
 
 export function revokeAdminEntitlementGrant(grantId: number, reason: string, token?: string | null) {

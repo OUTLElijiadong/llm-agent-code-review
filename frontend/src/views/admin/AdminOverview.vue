@@ -4,7 +4,6 @@
     <header class="ov-head">
       <div>
         <h2 class="ov-title font-display">总览大屏</h2>
-        <p class="ov-sub">{{ canViewServer ? '服务器 · 安全态势 · 登录来源 · Agent 活跃 实时一览' : '安全态势 · 登录来源 · Agent 活跃 实时一览' }}</p>
       </div>
       <div class="posture-badge" :class="`lv-${postureLevel}`" role="status">
         <span class="pulse-dot"></span>
@@ -12,8 +11,10 @@
       </div>
     </header>
 
+    <BillingWalletOverview v-if="canViewServer" dashboard />
+
     <!-- 服务器状态 + 安全态势 -->
-    <div class="row-2 prism-stagger" :class="{ 'single-column': !canViewServer }">
+    <div class="row-2" :class="{ 'single-column': !canViewServer }">
       <!-- 服务器状态 -->
       <section v-if="canViewServer" class="card prism-glass-card" :data-state="systemState.status" :aria-busy="isSectionBusy(systemState)">
         <header class="card-head">
@@ -204,7 +205,7 @@
     </section>
 
     <!-- 登录来源地图 + Agent 活跃 -->
-    <div class="row-2 prism-stagger">
+    <div class="row-2">
       <!-- 世界地图 -->
       <section class="card map-card prism-glass-card" :data-state="geoState.status" :aria-busy="isSectionBusy(geoState)">
         <header class="card-head">
@@ -267,6 +268,7 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
 import PlatformCostUsagePanel from '@/components/usage/PlatformCostUsagePanel.vue'
+import BillingWalletOverview from '@/views/platform/BillingWalletOverview.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Aim, Cpu, MapLocation, Monitor, TrendCharts, WarningFilled } from '@element-plus/icons-vue'
@@ -894,7 +896,6 @@ useAgentPageRefresh({
 
 .ov-head { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: flex-end; }
 .ov-title { margin: 0; font-size: 22px; font-weight: 600; color: var(--gray-900); }
-.ov-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--gray-500); }
 
 .posture-badge {
   display: flex; align-items: center; gap: 8px;

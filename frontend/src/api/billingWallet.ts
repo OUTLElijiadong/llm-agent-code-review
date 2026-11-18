@@ -1,13 +1,15 @@
 import http, { type Resp } from './http'
 
 export type WalletSubscription =
-  | { product: 'reviewer_month'; quantity: number; enterprise_id?: never }
-  | { product: 'enterprise_renew'; quantity: number; enterprise_id: number }
+  | { product: 'reviewer_month'; quantity: number; enterprise_id?: never; enterprise_name?: never }
+  | { product: 'enterprise_renew'; quantity: number; enterprise_id: number; enterprise_name?: never }
+  | { product: 'enterprise_create'; quantity: number; enterprise_id?: never; enterprise_name: string }
 
 export interface WalletSubscriptionQuote {
   product: WalletSubscription['product']
   quantity: number
   enterprise_id: number | null
+  enterprise_name?: string | null
   pricing_version: string
   amount_milli: number
   available_milli: number

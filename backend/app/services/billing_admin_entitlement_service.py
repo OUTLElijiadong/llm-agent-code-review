@@ -1,9 +1,8 @@
-"""Admin-only free membership grants and token-based platform sponsorship."""
+"""Legacy membership grants and their token-based platform sponsorship."""
 
 from __future__ import annotations
 
-import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
@@ -14,11 +13,10 @@ from app.models.billing_admin_entitlement import (
     BillingGiftTokenAttempt,
     BillingTokenQuotaUsage,
 )
-from app.models.enterprise_org import Enterprise, EnterpriseMember
+from app.models.enterprise_org import Enterprise
 from app.models.billing_ledger import BillingReservation
 from app.models.user import User
 from app.services import billing_ledger_service as ledger
-from app.services import enterprise_org_service as org
 from app.services import platform_model_cost_service
 from app.services import rbac_service
 
@@ -46,7 +44,7 @@ def _month_bounds(now: datetime) -> tuple[datetime, datetime]:
 
 def _require_platform_admin(db: Session, actor_id: int) -> None:
     if not rbac_service.is_super_admin_user(db, actor_id):
-        raise ledger.BillingError("只有平台最高管理员可以赠予会员或企业套餐")
+        raise ledger.BillingError("只有平台最高管理员可以撤销赠予权益")
 
 
 def _effective_grants(db: Session, scope_type: str, scope_id: int, *, now: datetime,
@@ -73,127 +71,6 @@ def effective_enterprise_seats(db: Session, enterprise_id: int, *, now: datetime
     at = _now(now)
     return max((int(row.seats or 0) for row in _effective_grants(db, "enterprise", enterprise_id, now=at)
                 if row.product == "enterprise"), default=0)
-
-
-def _active_owner_companies(db: Session, user_id: int, *, lock: bool = False):
-    query = db.query(Enterprise).filter(Enterprise.owner_id == user_id, Enterprise.status == "active")
-    if lock:
-        query = query.populate_existing().with_for_update()
-    return query.order_by(Enterprise.id).all()
-
-
-def grant_entitlement(db: Session, *, actor_id: int, target_user_id: int, product: str,
-                      duration_days: int, monthly_token_cap: int, reason: str,
-                      seats: int | None = None, enterprise_id: int | None = None,
-                      enterprise_name: str | None = None, now: datetime | None = None):
-    _require_platform_admin(db, actor_id)
-    at = _now(now)
-    if (type(target_user_id) is not int or target_user_id <= 0
-            or product not in {"reviewer", "enterprise"}
-            or type(duration_days) is not int or not 1 <= duration_days <= 3650
-            or type(monthly_token_cap) is not int or not 1 <= monthly_token_cap <= 2**63 - 1
-            or not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 500):
-        raise ledger.BillingError("赠予权益参数无效")
-    target = db.query(User).filter_by(id=target_user_id).first()
-    if target is None or target.status != 1:
-        raise ledger.BillingError("目标账号不可用")
-
-    grant = None
-    if product == "reviewer":
-        if any(value is not None for value in (seats, enterprise_id, enterprise_name)):
-            raise ledger.BillingError("个人审查员赠予不能包含企业席位或企业")
-        wallet = ledger.get_or_create_wallet(db, "user", target_user_id)
-        ledger._lock_wallets(db, [wallet.id])
-        (db.query(BillingAdminEntitlementGrant).filter_by(scope_type="user", scope_id=target_user_id)
-         .order_by(BillingAdminEntitlementGrant.id).populate_existing().with_for_update().all())
-        target = (db.query(User).filter_by(id=target_user_id).populate_existing()
-                  .with_for_update().one_or_none())
-        if target is None or target.status != 1:
-            raise ledger.BillingError("目标账号不可用")
-        grant = BillingAdminEntitlementGrant(
-            grant_key=secrets.token_hex(24), target_user_id=target_user_id, product="reviewer",
-            scope_type="user", scope_id=target_user_id, enterprise_id=None, enterprise_name=None,
-            monthly_token_cap=monthly_token_cap, seats=None, starts_at=at,
-            ends_at=at + timedelta(days=duration_days), status="active", granted_by=actor_id,
-            reason=reason.strip(), created_at=at,
-        )
-        db.add(grant)
-        db.flush()
-        db.add(BillingAdminEntitlementEvent(grant_id=grant.id, actor_id=actor_id,
-                                            target_user_id=target_user_id, action="grant",
-                                            reason=reason.strip(), created_at=at))
-        from app.services import billing_entitlement_service
-
-        billing_entitlement_service.sync_reviewer_role(db, target_user_id, now=at)
-        _initialize_month_quota_for_grant(
-            db, scope_type="user", scope_id=target_user_id, user_id=target_user_id,
-            enterprise_id=None, now=at,
-        )
-        db.flush()
-        return grant
-
-    if type(seats) is not int or not 1 <= seats <= 10000:
-        raise ledger.BillingError("企业席位必须为 1 至 10000 的整数")
-    if enterprise_id is not None and (type(enterprise_id) is not int or enterprise_id <= 0):
-        raise ledger.BillingError("企业标识无效")
-
-    company = None
-    if enterprise_id is not None:
-        company = (db.query(Enterprise).filter_by(id=enterprise_id, owner_id=target_user_id, status="active")
-                   .populate_existing().with_for_update().one_or_none())
-        if company is None:
-            raise ledger.BillingError("只能给目标账号拥有的有效企业开通套餐")
-        if enterprise_name and enterprise_name.strip() != company.name:
-            raise ledger.BillingError("所选企业名称与服务端记录不一致")
-    elif not enterprise_name or not enterprise_name.strip() or len(enterprise_name.strip()) > 120:
-        raise ledger.BillingError("新企业套餐必须填写企业名称")
-
-    target = (db.query(User).filter_by(id=target_user_id).populate_existing()
-              .with_for_update().one_or_none())
-    if target is None or target.status != 1:
-        raise ledger.BillingError("目标账号不可用")
-    grant = BillingAdminEntitlementGrant(
-        grant_key=secrets.token_hex(24), target_user_id=target_user_id, product="enterprise",
-        scope_type="enterprise", scope_id=0, enterprise_id=0,
-        enterprise_name=(company.name if company else enterprise_name.strip()),
-        monthly_token_cap=monthly_token_cap, seats=seats, starts_at=at,
-        ends_at=at + timedelta(days=duration_days), status="active", granted_by=actor_id,
-        reason=reason.strip(), created_at=at,
-    )
-    db.add(grant)
-    db.flush()
-    if company is None:
-        company = Enterprise(
-            name=enterprise_name.strip(), owner_id=target_user_id, seat_limit=seats,
-            status="active", billing_suspended=False, paid_order_id=None,
-            created_by_admin_grant_id=grant.id,
-        )
-        db.add(company)
-        db.flush()
-        db.add(EnterpriseMember(enterprise_id=company.id, user_id=target_user_id,
-                                role="owner", status="active"))
-        org._event(db, company.id, actor_id, "enterprise_created_by_admin_grant",
-                   detail={"grant_id": grant.id, "target_user_id": target_user_id})
-    else:
-        org.apply_subscription_seats(db, enterprise_id=int(company.id),
-                                     seat_limit=max(int(company.seat_limit), seats), actor_id=actor_id)
-        company.billing_suspended = False
-    grant.scope_id = int(company.id)
-    grant.enterprise_id = int(company.id)
-    grant.enterprise_name = company.name
-    if type(grant.scope_id) is not int or grant.scope_id <= 0:
-        raise ledger.BillingError("赠予企业绑定失败")
-    wallet = ledger.get_or_create_wallet(db, "enterprise", int(company.id))
-    ledger._lock_wallets(db, [wallet.id])
-    _initialize_month_quota_for_grant(
-        db, scope_type="enterprise", scope_id=int(company.id), user_id=target_user_id,
-        enterprise_id=int(company.id), now=at,
-    )
-    db.add(BillingAdminEntitlementEvent(grant_id=grant.id, actor_id=actor_id,
-                                        target_user_id=target_user_id, action="grant",
-                                        reason=reason.strip(), created_at=at))
-    db.flush()
-    return grant
 
 
 def revoke_entitlement(db: Session, *, actor_id: int, grant_id: int, reason: str,
@@ -260,7 +137,8 @@ def list_grants(db: Session, *, limit: int = 100):
 
 
 def owned_enterprises(db: Session, user_id: int):
-    rows = _active_owner_companies(db, user_id)
+    rows = (db.query(Enterprise).filter_by(owner_id=user_id, status="active")
+            .order_by(Enterprise.id).all())
     return [{"id": int(row.id), "name": row.name, "seat_limit": int(row.seat_limit)} for row in rows]
 
 
@@ -277,62 +155,6 @@ def _month_usage(db: Session, scope_type: str, scope_id: int, month_start: datet
         db.add(row)
         db.flush()
     return row
-
-
-def _initialize_month_quota_for_grant(db: Session, *, scope_type: str, scope_id: int,
-                                       user_id: int | None, enterprise_id: int | None,
-                                       now: datetime) -> BillingTokenQuotaUsage:
-    """Seed the first grant with this month's settled use and conservatively hold in-flight calls."""
-    month_start, month_end = _month_bounds(now)
-    existing = (db.query(BillingTokenQuotaUsage).filter_by(
-        scope_type=scope_type, scope_id=scope_id, month_start=month_start,
-    ).populate_existing().with_for_update().one_or_none())
-    if existing is not None:
-        existing.cap_tokens = max(int(existing.cap_tokens), effective_token_cap(db, scope_type, scope_id, now=now))
-        return existing
-
-    query = db.query(BillingReservation).filter(
-        BillingReservation.billable_kind == "model",
-        BillingReservation.provider_identity_version == "deepseek-official-v1",
-        BillingReservation.provider_name == "deepseek",
-        BillingReservation.provider_endpoint_host == "api.deepseek.com",
-        BillingReservation.credential_source.in_({"system", "global"}),
-        BillingReservation.created_at >= month_start,
-        BillingReservation.created_at < month_end,
-        BillingReservation.status.in_({"settled", "reserved", "unknown"}),
-    )
-    if scope_type == "user":
-        query = query.filter(BillingReservation.user_id == scope_id, BillingReservation.enterprise_id.is_(None))
-    else:
-        query = query.filter(BillingReservation.enterprise_id == scope_id)
-    rows = query.order_by(BillingReservation.id).populate_existing().with_for_update().all()
-    used_tokens = 0
-    reserved_tokens = 0
-    for reservation in rows:
-        if reservation.status == "settled":
-            if reservation.input_tokens is None or reservation.output_tokens is None:
-                raise ledger.BillingError("本月存在缺少 Token 明细的已结算模型调用，暂不能赠予 Token")
-            used_tokens += int(reservation.input_tokens) + int(reservation.output_tokens)
-            continue
-        if reservation.requested_input_tokens is None or reservation.requested_output_tokens is None:
-            raise ledger.BillingError("本月存在缺少 Token 上界的进行中模型调用，暂不能赠予 Token")
-        if reservation.token_quota_scope_type is not None:
-            raise ledger.BillingError("本月模型调用已绑定其他 Token 额度，暂不能重复初始化")
-        hold = int(reservation.requested_input_tokens) + int(reservation.requested_output_tokens)
-        reservation.token_quota_scope_type = scope_type
-        reservation.token_quota_scope_id = scope_id
-        reservation.token_quota_month_start = month_start
-        reservation.token_quota_reserved_tokens = hold
-        reserved_tokens += hold
-
-    usage = BillingTokenQuotaUsage(
-        scope_type=scope_type, scope_id=scope_id, month_start=month_start, month_end=month_end,
-        cap_tokens=effective_token_cap(db, scope_type, scope_id, now=now),
-        used_tokens=used_tokens, reserved_tokens=reserved_tokens, created_at=now,
-    )
-    db.add(usage)
-    db.flush()
-    return usage
 
 
 def settle_token_quota_reservation(db: Session, reservation: BillingReservation, *,

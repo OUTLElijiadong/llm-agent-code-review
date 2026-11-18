@@ -62,7 +62,7 @@ ADMIN_PAGE_LABELS: dict[str, tuple[str, str]] = {
         "企业 Agent 全局审批", "查看企业资产提交给平台的全局发布申请"
     ),
     "/usage": ("Token 用量", "查看当前账号或当前授权范围的用量记录"),
-    "/billing": ("充值与订阅", "查看可购买商品、订单和订阅权益"),
+    "/billing": ("我的钱包", "查看当前账号积分余额、充值、会员和订单"),
     "/enterprise": ("企业空间", "管理当前企业成员、小组、项目、沟通和企业资产"),
     "/my-agents": ("我的 Agent", "管理本人可见的 Agent 与发布申请"),
     "/remote-pentests": ("远程网站评估", "查看评估申请、审批状态和执行结果"),
@@ -70,7 +70,7 @@ ADMIN_PAGE_LABELS: dict[str, tuple[str, str]] = {
 
 USER_NAVIGATION_ONLY_LABELS: dict[str, tuple[str, str]] = {
     "/usage": ("Token 用量", "查看个人或已授权企业范围的 Token 用量"),
-    "/billing": ("充值与订阅", "查看商品、订单和订阅权益"),
+    "/billing": ("我的钱包", "查看本人的积分余额、充值、会员和订单"),
     "/enterprise": ("企业空间", "进入企业成员、小组、项目、沟通和资产页面"),
     "/my-agents": ("我的 Agent", "管理本人创建或获准使用的 Agent"),
     "/remote-pentests": ("远程网站评估", "查看评估申请及本人获准访问的结果"),
