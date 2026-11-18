@@ -1,5 +1,15 @@
 # 管理员小菱平台计费作用域验收
 
+## 2026-11-18 最新状态：4.1.68 已发布，后端全量测试未全绿
+
+- 生产版本 `4.1.68`，发布 SHA `5f831685ad231289a439ff2f422f911feedcf83f`；Backend、Frontend、decoy 镜像与发布账本一致，Alembic 唯一版本 `123_admin_entitlement_token_grants`。本机与公网 `/healthz`、`/readyz` 返回目标版本与 SHA，关键容器 healthy；运维与沙箱 executor 已恢复 active。
+- 发布前备份 `backups/code_review_20261118T000034Z_5f831685ad23.sql.gz` 已通过完整性校验；隔离恢复验证 182 张表，Alembic 123。4.1.68 修复企业订阅状态查询漏导入 `Enterprise` 模型的问题，保留既有付费/赠予/到期判定。
+- 前端 Vitest 全量命令退出码为 0（本轮记录未保留总用例数）；前后端与部署构建完成。后端全量只运行一轮，结果 **11,414 passed、842 skipped、362 failed、32 errors**，3357.30 秒；不能记为全量通过。
+- 32 个 setup error 对应的原企业项目/权限用例修复后定点 **32 passed**；4 个 Nginx 安全头用例定点 **4 passed**。全量运行报告仍记录 362 个 failure，其中其余项未逐一分诊，且这四个 Nginx 用例在全量与单项结果间存在差异。本轮依照要求没有第二次全量运行。
+- 生产发布提交已在服务器分支 `codex/admin-xiaoling-scope-20261118`；GitHub remote push 未完成，服务器没有可用 HTTPS 凭据且 SSH host key 未信任。此次生产发布不依赖 GitHub push。
+- 真实登录平台管理员浏览器中的赠予、撤销流程未验收；支付宝/微信商户沙箱与真实收款仍未具备商户资质。保持销售门关闭。
+
+
 ## 2026-11-18 生产复核与测试修正
 
 - 生产 /readyz 返回 4.1.65 / 3c7b74e8dbd3eea3b3eb74ad423f67c0226a98e9；Backend 与 Frontend 镜像均为该 SHA 且状态 healthy。直接从 Backend 容器读取的数据库唯一 revision 为 122_platform_model_cost_ledger。
