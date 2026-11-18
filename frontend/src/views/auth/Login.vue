@@ -10,6 +10,24 @@ import { ElMessage } from 'element-plus/es/components/message/index'
 const router = useRouter()
 const userStore = useUserStore()
 
+const preferredMotion = '(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)'
+const ambience = ref<HTMLDivElement>()
+
+function followPointer(event: PointerEvent) {
+  const layer = ambience.value
+  if (!layer || event.pointerType !== 'mouse' || !window.matchMedia?.(preferredMotion).matches) return
+  const area = event.currentTarget as HTMLElement
+  const bounds = area.getBoundingClientRect()
+  if (!bounds.width || !bounds.height) return
+  layer.style.setProperty('--login-light-x', `${(event.clientX - bounds.left) / bounds.width * 100 - 50}px`)
+  layer.style.setProperty('--login-light-y', `${(event.clientY - bounds.top) / bounds.height * 100 - 50}px`)
+}
+
+function resetPointer() {
+  ambience.value?.style.removeProperty('--login-light-x')
+  ambience.value?.style.removeProperty('--login-light-y')
+}
+
 const formRef = ref<FormInstance>()
 const loading = ref(false)
 const authenticated = computed(() => !!userStore.token)
@@ -179,12 +197,16 @@ async function handleLogin(): Promise<void> {
 </script>
 
 <template>
-  <div class="login-page">
+  <div class="login-page" @pointermove.passive="followPointer" @pointerleave="resetPointer">
+    <div ref="ambience" class="login-ambience" aria-hidden="true"><span></span></div>
     <main class="form-wrap">
       <section class="form-card" aria-label="登录">
         <div class="auth-brand">
-          <span class="prism-mark sm on-light"></span>
-          <span class="auth-brand-name font-display">Prism · 棱镜</span>
+          <span class="prism-mark" aria-hidden="true"></span>
+          <div>
+            <p class="auth-brand-name font-display">棱镜 Prism</p>
+            <p class="auth-functions">代码审查 · 安全治理 · 智能体协作</p>
+          </div>
         </div>
         <h1 class="form-title font-display">登录</h1>
         <p class="form-sub">
@@ -240,6 +262,8 @@ async function handleLogin(): Promise<void> {
 
 <style scoped lang="scss">
 .login-page {
+  position: relative;
+  isolation: isolate;
   display: grid;
   place-items: center;
   min-height: 100vh;
@@ -248,34 +272,73 @@ async function handleLogin(): Promise<void> {
   background: var(--app-bg-soft, #f7f8fa);
 }
 
+.login-ambience {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.login-ambience span {
+  position: absolute;
+  inset: -80px;
+  background:
+    radial-gradient(ellipse at 37% 40%, color-mix(in srgb, var(--brand-500, #625cf0) 20%, transparent), transparent 40%),
+    radial-gradient(ellipse at 66% 62%, color-mix(in srgb, var(--brand-400, #8e88f5) 20%, transparent), transparent 32%);
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .login-ambience span {
+    translate: var(--login-light-x, 0px) var(--login-light-y, 0px);
+    transition: translate 550ms cubic-bezier(.2, .65, .3, 1);
+    animation: breathe-login-light 9s ease-in-out infinite;
+  }
+}
+
+@keyframes breathe-login-light {
+  0%, 100% { transform: scale(.98); opacity: .66; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
 .form-wrap {
   width: min(100%, 420px);
 }
 
 .form-card {
   padding: 32px;
-  border: 1px solid var(--gray-200, #e5e7eb);
+  border: 1px solid var(--surface-border, #e5e7eb);
   border-radius: 16px;
-  background: #fff;
+  background: var(--surface-1, #fff);
+  box-shadow: var(--panel-shadow);
 }
 
 .auth-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 32px;
+  gap: 12px;
+  margin-bottom: 28px;
 }
 
 .auth-brand-name {
-  color: var(--gray-900, #1f2937);
-  font-size: 16px;
+  margin: 0;
+  color: var(--color-text-primary, #1f2937);
+  font-size: clamp(24px, 5vw, 30px);
   font-weight: 600;
+  line-height: 1.15;
+}
+
+.auth-functions {
+  margin: 5px 0 0;
+  color: var(--color-text-regular, #606266);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .form-title {
   margin: 0;
-  color: var(--gray-900, #1f2937);
-  font-size: 28px;
+  color: var(--color-text-primary, #1f2937);
+  font-size: 21px;
   font-weight: 600;
 }
 
@@ -284,12 +347,12 @@ async function handleLogin(): Promise<void> {
   align-items: center;
   gap: 6px;
   margin: 8px 0 28px;
-  color: var(--gray-600, #606266);
+  color: var(--color-text-regular, #606266);
   font-size: 14px;
 }
 
 .link {
-  color: var(--brand-600, #514be2);
+  color: var(--el-color-primary, #514be2);
   text-decoration: none;
 }
 
@@ -306,7 +369,7 @@ async function handleLogin(): Promise<void> {
 
   :deep(.el-form-item__label) {
     padding-bottom: 6px;
-    color: var(--gray-700, #4b5563);
+    color: var(--color-text-regular, #4b5563);
     font-size: 13px;
     line-height: 1.4;
   }
@@ -315,11 +378,11 @@ async function handleLogin(): Promise<void> {
     height: 44px;
     padding: 4px 12px;
     border-radius: 9px;
-    box-shadow: 0 0 0 1px var(--gray-200, #e5e7eb) inset;
+    box-shadow: 0 0 0 1px var(--surface-border, #e5e7eb) inset;
   }
 
   :deep(.el-input__wrapper:hover) {
-    box-shadow: 0 0 0 1px var(--gray-300, #d1d5db) inset;
+    box-shadow: 0 0 0 1px var(--surface-border-strong, #d1d5db) inset;
   }
 
   :deep(.el-input__wrapper.is-focus) {
@@ -349,6 +412,13 @@ async function handleLogin(): Promise<void> {
 .btn-login:hover:not(:disabled) { background: var(--brand-600, #514be2); }
 .btn-login:disabled { cursor: not-allowed; opacity: 0.65; }
 
+:global(html.dark) .btn-login {
+  background: var(--brand-300, #aaa6ff);
+  color: var(--side-bg, #161a24);
+}
+
+:global(html.dark) .btn-login:hover:not(:disabled) { background: var(--brand-200, #c5c2ff); }
+
 .login-dots {
   display: inline-flex;
   gap: 4px;
@@ -371,7 +441,7 @@ async function handleLogin(): Promise<void> {
 
 .login-status {
   margin: 12px 0 0;
-  color: var(--gray-600, #606266);
+  color: var(--color-text-regular, #606266);
   font-size: 13px;
   line-height: 1.5;
 }

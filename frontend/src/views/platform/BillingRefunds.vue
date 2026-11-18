@@ -1,9 +1,8 @@
 <template>
-  <main class="refund-admin" :aria-busy="loading || busy">
+  <div class="refund-admin" :aria-busy="loading || busy">
+    <BillingWalletOverview v-if="user.isSuperAdmin?.()" />
     <header class="page-head">
-      <div>
-        <h1>计费与退款</h1>
-      </div>
+      <h2>退款记录</h2>
       <button type="button" :disabled="loading || busy" @click="load()">刷新</button>
     </header>
 
@@ -77,7 +76,7 @@
         退款执行后不得凭页面操作推定成功；未知状态只能查单，不能创建新退款单或释放冻结额度。
       </p>
     </section>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -85,6 +84,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
 import BillingC4ReviewerManagement from './BillingC4ReviewerManagement.vue'
+import BillingWalletOverview from './BillingWalletOverview.vue'
 import {
   executeBillingRefund, listBillingRefunds, reconcileBillingRefund,
   type BillingRefund, type RefundStatusFilter,
@@ -194,7 +194,7 @@ onBeforeUnmount(() => { generation++; accountGeneration++ })
 <style scoped>
 .refund-admin { max-width: 1500px; margin: 0 auto; padding: 24px; color: #20243a; }
 .page-head, .detail-head, .actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-h1, h2, p { margin-top: 0; }.page-head { margin-bottom: 18px; }.page-head p, .muted, .hint { color: #69718a; font-size: 13px; line-height: 1.55; }
+h2, p { margin-top: 0; }.page-head h2 { margin-bottom: 0; font-size: 17px; }.page-head { margin-bottom: 18px; }.page-head p, .muted, .hint { color: #69718a; font-size: 13px; line-height: 1.55; }
 .panel { margin-bottom: 16px; padding: 16px; border: 1px solid #e7e9f1; border-radius: 12px; background: #fff; box-shadow: 0 4px 14px rgb(24 32 56 / 4%); }
 .filters { display: flex; align-items: end; justify-content: space-between; }.field { display: grid; gap: 6px; min-width: 240px; color: #434a5d; font-size: 13px; }
 select, textarea { box-sizing: border-box; width: 100%; padding: 9px 10px; border: 1px solid #d8dce6; border-radius: 8px; color: inherit; background: white; font: inherit; }

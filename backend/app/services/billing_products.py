@@ -1,5 +1,8 @@
-"""Single source for the fixed credit-pack checkout and grant basis."""
+"""Common credit-pack units and membership prices for server checkout."""
 
 CREDIT_PACK_PRICE_FEN = 400
 CREDIT_PACK_CREDITS = 1_000
 CREDIT_PACK_MILLI = CREDIT_PACK_CREDITS * 1_000
+
+REVIEWER_MONTH_PRICE_FEN = 4900
+ENTERPRISE_SEAT_MONTH_PRICE_FEN = 6900

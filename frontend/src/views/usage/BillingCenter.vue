@@ -8,7 +8,7 @@
     <p v-if="pricing && !pricing.sales_enabled" class="gate-note" role="status">
       线上收款暂未开放。
     </p>
-    <p v-else-if="pricing && !availablePaymentChannelCount" class="gate-note" role="status">当前没有可用的支付渠道。</p>
+    <p v-else-if="pricing && !onlinePaymentOptions.length" class="gate-note" role="status">线上支付渠道暂不可用。</p>
     <p v-if="pageError" class="error-note" role="alert">{{ pageError }}</p>
     <p v-if="orderError && !paymentDialogVisible" class="error-note" role="alert">{{ orderError }}</p>
     <p v-if="loading && !pricing" class="notice" role="status">正在加载账户与商品信息…</p>
@@ -50,7 +50,7 @@
             <input v-model.number="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" />
           </label>
           <p v-else class="muted">会员权益按自然月周期发放。已有永久审查员权益不会因购买订单而重复升级。</p>
-          <p class="price">应付金额 <strong>{{ money(personalTotalFen) }}</strong></p>
+          <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(personalTotalFen) }}</strong></p>
           <button class="primary" type="button" :disabled="!canCreatePersonal" @click="createPersonalOrder">
             选择支付方式
           </button>
@@ -76,7 +76,7 @@
             <label v-else class="field"><span>积分充值包数量</span>
               <input v-model.number="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" />
             </label>
-            <p class="price">应付金额 <strong>{{ money(enterpriseTotalFen) }}</strong></p>
+            <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(enterpriseTotalFen) }}</strong></p>
             <button class="primary" type="button" :disabled="!canCreateEnterprise" @click="createEnterpriseOrder">
               选择支付方式
             </button>
@@ -96,9 +96,15 @@
             </button>
           </template>
         </template>
+        <button
+          v-if="purchaseScope === 'personal' || selectedEnterprise"
+          class="renewal-settings"
+          type="button"
+          @click="openAutoRenewal"
+        >自动续费设置</button>
       </section>
 
-      <section v-if="purchaseScope === 'enterprise' && selectedEnterprise" class="card orders-panel">
+      <section v-if="purchaseScope === 'enterprise' && selectedEnterprise" class="card orders-panel" :aria-busy="loadingEnterpriseOrders">
         <div class="section-head">
           <h2>{{ selectedEnterprise.name }} 企业订单</h2>
           <button type="button" :disabled="loadingEnterpriseOrders" @click="refreshEnterpriseOrders">
@@ -106,13 +112,13 @@
           </button>
         </div>
         <p v-if="enterpriseOrderError" class="error-note" role="alert">{{ enterpriseOrderError }}</p>
-        <p v-if="loadingEnterpriseOrders" role="status">正在加载企业账单…</p>
+        <p v-if="loadingEnterpriseOrders && !enterpriseOrders.length" role="status">正在加载企业账单…</p>
         <p v-else-if="enterpriseOrders.length === 0" class="muted">该企业暂无已记录订单。</p>
         <div v-else class="table-wrap">
           <table>
             <thead><tr><th>订单号</th><th>商品</th><th>金额</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
             <tbody><tr v-for="order in enterpriseOrders" :key="order.order_no">
-              <td>{{ order.order_no }}</td><td>{{ productName(order.product) }}</td><td>{{ money(order.amount_fen) }}</td>
+              <td>{{ order.order_no }}</td><td>{{ productName(order.product) }}</td><td>{{ orderAmount(order) }}</td>
               <td>{{ orderStatus(order) }}</td><td>{{ dateTime(order.created_at) }}</td>
               <td><button type="button" @click="selectOrder(order)">查看</button></td>
             </tr></tbody>
@@ -130,15 +136,15 @@
         </button>
       </section>
 
-      <section class="card orders-panel">
+      <section class="card orders-panel" :aria-busy="loadingOrders">
         <div class="section-head"><h2>我的订单</h2><button type="button" :disabled="loadingOrders" @click="() => loadOrders()">刷新订单</button></div>
-        <p v-if="loadingOrders" role="status">正在加载订单…</p>
+        <p v-if="loadingOrders && !orders.length" role="status">正在加载订单…</p>
         <p v-else-if="orders.length === 0" class="muted">暂无由当前账号创建的订单。</p>
         <div v-else class="table-wrap">
           <table>
             <thead><tr><th>订单号</th><th>商品</th><th>金额</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
             <tbody><tr v-for="order in orders" :key="order.order_no">
-              <td>{{ order.order_no }}</td><td>{{ productName(order.product) }}</td><td>{{ money(order.amount_fen) }}</td>
+              <td>{{ order.order_no }}</td><td>{{ productName(order.product) }}</td><td>{{ orderAmount(order) }}</td>
               <td>{{ orderStatus(order) }}</td><td>{{ dateTime(order.created_at) }}</td>
               <td><button type="button" @click="selectOrder(order)">查看</button></td>
             </tr></tbody>
@@ -149,41 +155,77 @@
 
     <el-dialog
       v-model="paymentDialogVisible"
-      :title="checkoutIntent ? '选择支付方式' : '订单详情'"
+      :title="checkoutIntent ? '选择支付方式' : renewalDialog ? '自动续费' : '订单详情'"
       width="440px"
       align-center
       append-to-body
       class="billing-payment-dialog"
-      :close-on-click-modal="!creating"
-      :close-on-press-escape="!creating"
-      :show-close="!creating"
+      :close-on-click-modal="!creating && !savingRenewal"
+      :close-on-press-escape="!creating && !savingRenewal"
+      :show-close="!creating && !savingRenewal"
     >
       <template v-if="checkoutIntent">
         <dl class="checkout-summary">
           <div><dt>商品</dt><dd>{{ productName(checkoutIntent.product) }}</dd></div>
           <div v-if="checkoutIntent.product !== 'reviewer_month'"><dt>数量</dt><dd>{{ checkoutIntent.quantity }}</dd></div>
           <div v-if="checkoutEnterpriseName"><dt>企业</dt><dd>{{ checkoutEnterpriseName }}</dd></div>
-          <div class="checkout-total"><dt>应付金额</dt><dd>{{ money(checkoutAmountFen) }}</dd></div>
+          <div class="checkout-total">
+            <dt>{{ paymentChannel === 'wallet' ? '应付积分' : '应付金额' }}</dt>
+            <dd>{{ paymentChannel === 'wallet' ? (walletQuote ? points(walletQuote.amount_milli) : '—') : money(checkoutAmountFen) }}</dd>
+          </div>
+          <div v-if="paymentChannel === 'wallet' && walletQuote"><dt>可用余额</dt><dd>{{ points(walletQuote.available_milli) }}</dd></div>
         </dl>
         <div class="payment-options" role="radiogroup" aria-label="支付方式">
           <label
-            v-for="option in paymentOptions.filter(item => pricing?.channels[item.value])"
+            v-for="option in checkoutPaymentOptions"
             :key="option.value"
             class="payment-choice"
             :class="{ 'is-selected': paymentChannel === option.value }"
           >
-            <input v-model="paymentChannel" type="radio" name="payment-channel" :value="option.value" />
+            <input v-model="paymentChannel" type="radio" name="payment-channel" :value="option.value" :disabled="creating" />
             <span>{{ option.label }}</span>
           </label>
         </div>
-        <p v-if="!availablePaymentChannelCount" class="error-note" role="status">当前没有可用的支付渠道。</p>
+        <p v-if="!checkoutPaymentOptions.length" class="error-note" role="status">当前没有可用的支付渠道。</p>
+        <div v-if="paymentChannel === 'wallet'" class="wallet-feedback">
+          <p v-if="walletQuoting" class="muted" role="status">正在核对积分报价…</p>
+          <p v-if="walletError" class="error-note" role="alert">{{ walletError }}</p>
+          <p v-else-if="walletQuote && walletQuote.available_milli < walletQuote.amount_milli" class="error-note" role="status">积分余额不足。</p>
+          <button v-if="walletError && !walletQuote" type="button" :disabled="walletQuoting || creating" @click="loadWalletQuote()">重新报价</button>
+        </div>
       </template>
+
+      <section v-else-if="renewalDialog" class="renewal-panel" aria-label="自动续费设置" :aria-busy="loadingRenewal || savingRenewal">
+        <p class="muted">{{ renewalDialog.enterpriseId ? checkoutRenewalEnterpriseName : '个人审查员月度会员' }}</p>
+        <p v-if="loadingRenewal" class="muted" role="status">正在读取授权…</p>
+        <p v-else-if="renewalSaved" role="status">{{ renewalSettings?.enabled ? '已授权自动续费。' : '已关闭自动续费。' }}</p>
+        <template v-else-if="renewalSettings">
+          <label class="payment-choice">
+            <input v-model="renewalEnabled" type="checkbox" :disabled="savingRenewal" />
+            <span>启用自动续费</span>
+          </label>
+          <template v-if="renewalEnabled">
+            <label v-if="renewalDialog.enterpriseId" class="field"><span>下期席位数</span>
+              <input v-model.number="renewalQuantity" type="number" min="1" max="10000" step="1" :disabled="savingRenewal" />
+            </label>
+            <label class="field"><span>每期扣款上限（积分）</span>
+              <input v-model.trim="renewalLimit" type="text" inputmode="decimal" :disabled="savingRenewal" />
+            </label>
+            <p class="muted">已授权的续费从当前账户的积分余额扣除，超过上限或余额不足时跳过。可随时关闭。</p>
+          </template>
+        </template>
+        <p v-if="renewalError" class="error-note" role="alert">{{ renewalError }}</p>
+        <button v-if="renewalError && !renewalSettings" type="button" :disabled="loadingRenewal" @click="loadAutoRenewal">重新读取</button>
+      </section>
 
       <section v-else-if="shownOrder" class="order-panel" aria-label="订单详情">
         <dl class="order-meta" aria-live="polite">
           <div><dt>状态</dt><dd>{{ orderStatus(shownOrder) }}</dd></div>
           <div><dt>商品</dt><dd>{{ productName(shownOrder.product) }}</dd></div>
-          <div><dt>金额</dt><dd>{{ money(shownOrder.amount_fen) }}</dd></div>
+          <div><dt>{{ shownOrder.channel === 'wallet' ? '积分扣款' : '金额' }}</dt><dd>{{ orderAmount(shownOrder) }}</dd></div>
+          <div v-if="shownOrder.channel === 'wallet' && shownOrder.starts_at && shownOrder.ends_at">
+            <dt>订阅周期</dt><dd>{{ dateTime(shownOrder.starts_at) }} 至 {{ dateTime(shownOrder.ends_at) }}</dd>
+          </div>
           <div><dt>订单号</dt><dd>{{ shownOrder.order_no }}</dd></div>
           <div v-if="canCancelOrder(shownOrder) && shownOrder.payment_expires_at">
             <dt>付款有效期</dt><dd>{{ dateTime(shownOrder.payment_expires_at) }}</dd>
@@ -208,7 +250,7 @@
             关闭未支付订单
           </button>
         </div>
-        <form v-if="shownOrder.status === 'paid' && !activeRefund" class="refund-form" @submit.prevent="submitRefund">
+        <form v-if="shownOrder.status === 'paid' && shownOrder.channel !== 'wallet' && !activeRefund" class="refund-form" @submit.prevent="submitRefund">
           <label class="field"><span>申请退款原因</span><textarea v-model.trim="refundReason" maxlength="500" rows="2" /></label>
           <p class="muted">退款由平台审核。已使用或预占的积分及订阅、席位订单需按退款规则处理。</p>
           <button type="submit" :disabled="orderLoading || !refundReason.trim()">提交退款申请</button>
@@ -231,13 +273,19 @@
           <template v-if="checkoutIntent">
             <button type="button" :disabled="creating" @click="closePaymentDialog">返回</button>
             <button class="primary" type="button" :disabled="!canConfirmCheckout" @click="confirmCheckout">
-              {{ checkingPrice ? '正在核对价格…' : creating ? '正在创建订单…' : '确认并创建订单' }}
+              {{ paymentChannel === 'wallet' ? (creating ? '正在扣款…' : '确认扣除积分') : (checkingPrice ? '正在核对价格…' : creating ? '正在创建订单…' : '确认并创建订单') }}
+            </button>
+          </template>
+          <template v-else-if="renewalDialog">
+            <button type="button" :disabled="savingRenewal" @click="closePaymentDialog">{{ renewalSaved ? '关闭' : '返回' }}</button>
+            <button v-if="!renewalSaved" class="primary" type="button" :disabled="!canSaveRenewal" @click="saveAutoRenewal">
+              {{ savingRenewal ? '正在保存…' : renewalEnabled ? '确认授权' : '确认关闭续费' }}
             </button>
           </template>
           <template v-else>
             <button type="button" @click="closePaymentDialog">关闭</button>
             <button
-              v-if="shownOrder"
+              v-if="shownOrder && shownOrder.channel !== 'wallet'"
               class="primary"
               type="button"
               :disabled="orderLoading"
@@ -262,7 +310,18 @@ import {
   getEnterpriseBillingWallet, refreshBillingOrder, requestBillingRefund,
   type BillingOrder, type BillingPricing, type BillingRefund,
 } from '@/api/billing'
+import {
+  buyWalletSubscription, getWalletAutoRenewal, quoteWalletSubscription, updateWalletAutoRenewal,
+  type WalletAutoRenewal, type WalletAutoRenewalUpdate, type WalletSubscription, type WalletSubscriptionQuote,
+} from '@/api/billingWallet'
 import { getToken } from '@/utils/token'
+
+type DisplayOrder = Omit<BillingOrder, 'channel'> & {
+  channel: BillingOrder['channel'] | 'wallet'
+  amount_milli?: number | null
+  starts_at?: string | null
+  ends_at?: string | null
+}
 
 const route = useRoute()
 const user = useUserStore()
@@ -272,11 +331,11 @@ const wallet = ref<{ available_milli: number } | null>(null)
 const entitlement = ref<{ reviewer: boolean; enforcement_enabled: boolean } | null>(null)
 const enterprises = ref<Enterprise[]>([])
 const enterpriseWallet = ref<{ available_milli: number } | null>(null)
-const orders = ref<BillingOrder[]>([])
-const enterpriseOrders = ref<BillingOrder[]>([])
+const orders = ref<DisplayOrder[]>([])
+const enterpriseOrders = ref<DisplayOrder[]>([])
 const loadingEnterpriseOrders = ref(false)
 const enterpriseOrderError = ref('')
-const activeOrder = ref<BillingOrder | null>(null)
+const activeOrder = ref<DisplayOrder | null>(null)
 const activeRefund = ref<BillingRefund | null>(null)
 const qrDataUrl = ref('')
 const qrError = ref(false)
@@ -297,6 +356,7 @@ type CheckoutIntent = Omit<Parameters<typeof createBillingOrder>[0],
 type PaymentDialog =
   | { kind: 'checkout'; intent: CheckoutIntent }
   | { kind: 'order'; orderNo: string; enterpriseId: number | null; loaded: boolean }
+  | { kind: 'renewal'; enterpriseId: number | null }
 
 const paymentDialog = ref<PaymentDialog | null>(null)
 const paymentDialogVisible = computed({
@@ -310,11 +370,25 @@ const shownOrder = computed(() => {
   return dialog?.kind === 'order' && dialog.loaded && order?.order_no === dialog.orderNo ? order : null
 })
 const confirmingCancellation = ref(false)
-const paymentChannel = ref<'alipay' | 'wechat'>('alipay')
+const paymentChannel = ref<DisplayOrder['channel']>('alipay')
 const checkoutPricingVersion = ref<string | null>(null)
 const checkingPrice = ref(false)
 const refundReason = ref('')
+const walletQuote = ref<WalletSubscriptionQuote | null>(null)
+const walletQuoting = ref(false)
+const walletError = ref('')
+const renewalDialog = computed(() => paymentDialog.value?.kind === 'renewal' ? paymentDialog.value : null)
+const renewalSettings = ref<WalletAutoRenewal | null>(null)
+const renewalEnabled = ref(false)
+const renewalQuantity = ref(1)
+const renewalLimit = ref('')
+const loadingRenewal = ref(false)
+const savingRenewal = ref(false)
+const renewalSaved = ref(false)
+const renewalError = ref('')
 let generation = 0
+let pageGeneration = 0
+let walletQuoteGeneration = 0
 let orderGeneration = 0
 let ordersGeneration = 0
 let checkoutGeneration = 0
@@ -348,19 +422,50 @@ const enterpriseTotalFen = computed(() => (selectedEnterprise.value && enterpris
   : pricing.value?.credit_pack.price_fen ?? 0) * (validQuantity.value ? quantity.value : 0))
 const enterpriseCreateTotalFen = computed(() => (pricing.value?.enterprise_seat_month.price_fen ?? 0)
   * (validQuantity.value ? quantity.value : 0))
-const canCreatePersonal = computed(() => Boolean(pricing.value?.sales_enabled && availablePaymentChannelCount.value > 0 && !creating.value
-  && (personalProduct.value === 'reviewer_month' || validQuantity.value)))
-const canCreateEnterprise = computed(() => Boolean(pricing.value?.sales_enabled && availablePaymentChannelCount.value > 0
-  && !creating.value && validQuantity.value
-  && (selectedEnterprise.value || enterpriseName.value.trim())))
+const canCreatePersonal = computed(() => Boolean(pricing.value && !creating.value
+  && (personalProduct.value === 'reviewer_month' || (onlinePaymentOptions.value.length && validQuantity.value))))
+const canCreateEnterprise = computed(() => Boolean(pricing.value && !creating.value && validQuantity.value
+  && ((selectedEnterprise.value && enterpriseProduct.value === 'enterprise_renew')
+    || (onlinePaymentOptions.value.length && (selectedEnterprise.value || enterpriseName.value.trim())))))
 const paymentOptions = [
   { value: 'alipay' as const, label: '支付宝' },
   { value: 'wechat' as const, label: '微信支付' },
 ]
-const availablePaymentChannelCount = computed(() => paymentOptions.filter(option => pricing.value?.channels[option.value]).length)
-const canConfirmCheckout = computed(() => Boolean(paymentDialogVisible.value && checkoutIntent.value && pricing.value?.sales_enabled
-  && pricing.value.pricing_version && pricing.value.channels[paymentChannel.value]
-  && !creating.value && !checkingPrice.value))
+const onlinePaymentOptions = computed(() => pricing.value?.sales_enabled
+  ? paymentOptions.filter(option => pricing.value?.channels[option.value])
+  : [])
+function walletSubscriptionFor(intent: CheckoutIntent | null): WalletSubscription | null {
+  if (intent?.product === 'reviewer_month') return { product: 'reviewer_month', quantity: 1 }
+  if (intent?.product === 'enterprise_renew' && intent.enterprise_id) {
+    return { product: 'enterprise_renew', quantity: intent.quantity, enterprise_id: intent.enterprise_id }
+  }
+  return null
+}
+const checkoutWalletSubscription = computed(() => walletSubscriptionFor(checkoutIntent.value))
+const checkoutPaymentOptions = computed(() => checkoutWalletSubscription.value
+  ? [...onlinePaymentOptions.value, { value: 'wallet' as const, label: '积分余额' }]
+  : onlinePaymentOptions.value)
+const canConfirmCheckout = computed(() => {
+  if (!checkoutIntent.value || creating.value || checkingPrice.value) return false
+  if (paymentChannel.value === 'wallet') {
+    const quote = walletQuote.value
+    return Boolean(checkoutWalletSubscription.value && !walletQuoting.value
+      && quote && quote.available_milli >= quote.amount_milli)
+  }
+  return Boolean(pricing.value?.pricing_version && onlinePaymentOptions.value.some(option => option.value === paymentChannel.value))
+})
+const checkoutRenewalEnterpriseName = computed(() => managedEnterprises.value
+  .find(item => item.id === renewalDialog.value?.enterpriseId)?.name ?? '')
+const renewalMaxMilli = computed(() => {
+  if (!/^\d+(?:\.\d{1,3})?$/.test(renewalLimit.value)) return null
+  const amount = Math.round(Number(renewalLimit.value) * 1000)
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : null
+})
+const canSaveRenewal = computed(() => Boolean(renewalSettings.value && !loadingRenewal.value && !savingRenewal.value
+  && (renewalEnabled.value
+    ? (Number.isSafeInteger(renewalQuantity.value) && renewalQuantity.value >= 1
+      && renewalQuantity.value <= 10_000 && renewalMaxMilli.value !== null)
+    : renewalSettings.value.enabled)))
 function amountForPricing(intent: CheckoutIntent, catalog: BillingPricing): number {
   if (intent.product === 'personal_credits' || intent.product === 'enterprise_credits') {
     return catalog.credit_pack.price_fen * intent.quantity
@@ -371,18 +476,22 @@ function amountForPricing(intent: CheckoutIntent, catalog: BillingPricing): numb
 const checkoutAmountFen = computed(() => (
   checkoutIntent.value && pricing.value ? amountForPricing(checkoutIntent.value, pricing.value) : 0
 ))
-function canCancelOrder(order: BillingOrder) {
-  return !['paid', 'refunded', 'cancelled'].includes(order.status)
+function canCancelOrder(order: DisplayOrder) {
+  return order.channel !== 'wallet' && !['paid', 'refunded', 'cancelled'].includes(order.status)
 }
 
 const number = (value: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 }).format(value)
 const money = (fen: number) => `¥${(fen / 100).toFixed(2)}`
+const points = (milli: number) => `${number(milli / 1000)} 积分`
+const orderAmount = (order: DisplayOrder) => order.channel === 'wallet'
+  ? (order.amount_milli == null ? '积分余额' : points(order.amount_milli))
+  : money(order.amount_fen)
 const dateTime = (value: string) => new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
 const productName = (product: BillingOrder['product']) => ({
   personal_credits: '个人积分充值', reviewer_month: '个人审查员月度会员', enterprise_credits: '企业积分充值',
   enterprise_create: '创建企业并购买席位', enterprise_renew: '企业席位续费',
 }[product] || product)
-const orderStatus = (order: BillingOrder) => {
+const orderStatus = (order: DisplayOrder) => {
   if (order.status === 'paid') return '已支付'
   if (order.status === 'refunded') return '已退款'
   if (order.status === 'cancelled') return '已关闭'
@@ -446,10 +555,11 @@ async function loadEnterpriseOrders(id: number, current = generation) {
     const result = await getEnterpriseBillingOrders(id)
     if (request === enterpriseOrderGeneration && current === generation && id === selectedEnterpriseId.value
       && account === currentUserId.value && token === getToken()) enterpriseOrders.value = result
-  } catch {
+  } catch (error) {
     if (request === enterpriseOrderGeneration && current === generation && id === selectedEnterpriseId.value
       && account === currentUserId.value && token === getToken()) {
-      enterpriseOrders.value = []; enterpriseOrderError.value = '企业订单加载失败，请检查企业权限后重试。'
+      if (billingErrorCode(error) === 403) enterpriseOrders.value = []
+      enterpriseOrderError.value = '企业订单加载失败，请检查企业权限后重试。'
     }
   } finally {
     if (request === enterpriseOrderGeneration && current === generation) loadingEnterpriseOrders.value = false
@@ -459,16 +569,21 @@ function refreshEnterpriseOrders() {
   if (selectedEnterpriseId.value) void loadEnterpriseOrders(selectedEnterpriseId.value)
 }
 async function load() {
-  const current = ++generation, account = currentUserId.value, token = getToken()
+  const current = generation, request = ++pageGeneration
+  const account = currentUserId.value, token = getToken()
   if (!account) return
+  const orderListRequest = ++ordersGeneration
+  const isCurrent = () => request === pageGeneration && current === generation
+    && account === currentUserId.value && token === getToken()
   loading.value = true; loadingOrders.value = false; pageError.value = ''; orderError.value = ''
   try {
     const [priceData, walletData, entitlementData, companyData, orderData] = await Promise.all([
       getBillingPricing(), getBillingWallet(), getBillingEntitlement(), listMyEnterprises(), getBillingOrders(),
     ])
-    if (current !== generation || account !== currentUserId.value || token !== getToken()) return
+    if (!isCurrent()) return
     pricing.value = priceData; wallet.value = walletData; entitlement.value = entitlementData
-    enterprises.value = companyData; orders.value = orderData
+    enterprises.value = companyData
+    if (orderListRequest === ordersGeneration) orders.value = orderData
     const requestedId = Number(route.query.enterprise_id)
     const nextEnterpriseId = managedEnterprises.value.some(item => item.id === selectedEnterpriseId.value)
       ? selectedEnterpriseId.value
@@ -476,15 +591,171 @@ async function load() {
         ? requestedId : managedEnterprises.value[0]?.id ?? null
     if (selectedEnterpriseId.value !== nextEnterpriseId) selectedEnterpriseId.value = nextEnterpriseId
   } catch {
-    if (current === generation && account === currentUserId.value && token === getToken()) {
-      pageError.value = '计费信息加载失败，请检查网络后重试。'
-    }
-  } finally { if (current === generation) loading.value = false }
+    if (isCurrent()) pageError.value = '计费信息加载失败，请检查网络后重试。'
+  } finally { if (isCurrent()) loading.value = false }
 }
-function isPricingChangedError(error: unknown): boolean {
-  const detail = (error as { response?: { data?: { detail?: { code?: unknown } } } })
-    ?.response?.data?.detail
-  return detail?.code === 'PRICING_CHANGED'
+function billingErrorCode(error: unknown): unknown {
+  type ErrorBody = { code?: unknown; detail?: { code?: unknown } }
+  const failure = error as (ErrorBody & { response?: { data?: ErrorBody; status?: number } }) | null
+  const body = failure?.response?.data ?? failure
+  const code = body?.detail?.code ?? body?.code ?? failure?.response?.status
+  return typeof code === 'number' && code >= 10_000 ? Math.floor(code / 100) : code
+}
+
+function capturePaymentScope() {
+  const current = generation, dialog = checkoutGeneration, account = currentUserId.value, token = getToken()
+  return {
+    token,
+    isCurrent: () => current === generation && dialog === checkoutGeneration
+      && account === currentUserId.value && token === getToken(),
+  }
+}
+
+function resetWalletQuote() {
+  walletQuoteGeneration++
+  walletQuote.value = null
+  walletQuoting.value = false
+  walletError.value = ''
+}
+
+async function loadWalletQuote() {
+  const input = checkoutWalletSubscription.value
+  if (!input || paymentChannel.value !== 'wallet') return
+  const scope = capturePaymentScope()
+  const request = ++walletQuoteGeneration
+  const isCurrent = () => scope.isCurrent() && request === walletQuoteGeneration && paymentChannel.value === 'wallet'
+  walletQuote.value = null
+  walletError.value = ''
+  walletQuoting.value = true
+  try {
+    const quote = await quoteWalletSubscription(input, scope.token)
+    if (!isCurrent()) return
+    if (!quote?.pricing_version || quote.product !== input.product || quote.quantity !== input.quantity
+      || (quote.enterprise_id ?? null) !== (input.enterprise_id ?? null)
+      || !Number.isSafeInteger(quote.amount_milli) || quote.amount_milli <= 0
+      || !Number.isSafeInteger(quote.available_milli)) {
+      walletError.value = '积分报价无法确认，请重新报价。'
+      return
+    }
+    walletQuote.value = quote
+  } catch (error) {
+    if (!isCurrent()) return
+    walletError.value = billingErrorCode(error) === 403
+      ? '当前账户无权使用此积分余额。' : '积分报价获取失败，请重新报价。'
+  } finally {
+    if (isCurrent()) walletQuoting.value = false
+  }
+}
+
+async function confirmWalletCheckout() {
+  const input = checkoutWalletSubscription.value, quote = walletQuote.value
+  if (!input || !quote || paymentChannel.value !== 'wallet' || !canConfirmCheckout.value) return
+  const scope = capturePaymentScope()
+  const request = ++orderGeneration
+  const isCurrent = () => scope.isCurrent() && request === orderGeneration
+  const current = generation
+  const fingerprint = { ...input, channel: 'wallet' }
+  creating.value = true
+  walletError.value = ''
+  try {
+    const receipt = await buyWalletSubscription({
+      ...input,
+      client_request_id: requestIdFor(fingerprint),
+      expected_pricing_version: quote.pricing_version,
+      expected_amount_milli: quote.amount_milli,
+    }, scope.token)
+    if (!isCurrent()) return
+    clearRequestId(fingerprint)
+    await setActiveOrder(receipt, request)
+    if (!isCurrent()) return
+    paymentDialog.value = { kind: 'order', orderNo: receipt.order_no, enterpriseId: receipt.enterprise_id ?? null, loaded: true }
+    creating.value = false
+    void loadOrders(current)
+    if (input.enterprise_id) {
+      const nextWallet = await getEnterpriseBillingWallet(input.enterprise_id).catch(() => null)
+      if (!isCurrent() || selectedEnterpriseId.value !== input.enterprise_id) return
+      if (nextWallet) enterpriseWallet.value = nextWallet
+      await loadEnterpriseOrders(input.enterprise_id, current)
+    } else {
+      const [nextWallet, nextEntitlement] = await Promise.all([
+        getBillingWallet().catch(() => null), getBillingEntitlement().catch(() => null),
+      ])
+      if (!isCurrent()) return
+      if (nextWallet) wallet.value = nextWallet
+      if (nextEntitlement) entitlement.value = nextEntitlement
+    }
+  } catch (error) {
+    if (!isCurrent()) return
+    const code = billingErrorCode(error)
+    if (code === 'PRICING_CHANGED' || code === 'INSUFFICIENT_BALANCE') {
+      await loadWalletQuote()
+      if (!isCurrent() || !walletQuote.value) return
+      walletError.value = code === 'PRICING_CHANGED'
+        ? '积分报价已更新，请核对后再次确认。' : '积分余额不足，请核对可用余额。'
+    } else if (code === 403) {
+      walletQuote.value = null
+      walletError.value = '当前账户无权使用此积分余额。'
+    } else {
+      walletError.value = '扣款结果暂未确认。可刷新订单查看结果，再试会复用同一请求。'
+      void loadOrders(current)
+    }
+  } finally {
+    if (isCurrent()) creating.value = false
+  }
+}
+
+function openAutoRenewal() {
+  if (creating.value) return
+  const enterpriseId = purchaseScope.value === 'enterprise' ? selectedEnterprise.value?.id : null
+  if (enterpriseId === undefined) return
+  resetCheckout()
+  orderError.value = ''
+  paymentDialog.value = { kind: 'renewal', enterpriseId }
+  void loadAutoRenewal()
+}
+
+async function loadAutoRenewal() {
+  const dialog = renewalDialog.value
+  if (!dialog || loadingRenewal.value) return
+  const scope = capturePaymentScope()
+  loadingRenewal.value = true
+  renewalError.value = ''
+  try {
+    const settings = await getWalletAutoRenewal(dialog.enterpriseId, scope.token)
+    if (!scope.isCurrent()) return
+    renewalSettings.value = settings
+    renewalEnabled.value = settings.enabled
+    renewalQuantity.value = dialog.enterpriseId ? settings.quantity ?? (validQuantity.value ? quantity.value : 1) : 1
+    renewalLimit.value = settings.max_amount_milli == null ? '' : String(settings.max_amount_milli / 1000)
+  } catch (error) {
+    if (scope.isCurrent()) renewalError.value = billingErrorCode(error) === 403
+      ? '当前账户无权管理此续费设置。' : '续费授权读取失败，请重试。'
+  } finally {
+    if (scope.isCurrent()) loadingRenewal.value = false
+  }
+}
+
+async function saveAutoRenewal() {
+  const dialog = renewalDialog.value, cap = renewalMaxMilli.value
+  if (!dialog || !canSaveRenewal.value) return
+  const target = dialog.enterpriseId ? { enterprise_id: dialog.enterpriseId } : {}
+  const input: WalletAutoRenewalUpdate = renewalEnabled.value && cap !== null
+    ? { ...target, enabled: true, quantity: renewalQuantity.value, max_amount_milli: cap }
+    : { ...target, enabled: false }
+  const scope = capturePaymentScope()
+  savingRenewal.value = true
+  renewalError.value = ''
+  try {
+    const settings = await updateWalletAutoRenewal(input, scope.token)
+    if (!scope.isCurrent()) return
+    renewalSettings.value = settings
+    renewalSaved.value = true
+  } catch (error) {
+    if (scope.isCurrent()) renewalError.value = billingErrorCode(error) === 403
+      ? '当前账户无权修改此续费设置。' : '续费设置尚未确认，请重试。'
+  } finally {
+    if (scope.isCurrent()) savingRenewal.value = false
+  }
 }
 
 async function createOrder(input: Omit<Parameters<typeof createBillingOrder>[0], 'client_request_id'>) {
@@ -508,7 +779,7 @@ async function createOrder(input: Omit<Parameters<typeof createBillingOrder>[0],
     if (input.enterprise_id) await loadEnterpriseOrders(input.enterprise_id, current)
   } catch (error) {
     if (isCurrent()) {
-      if (isPricingChangedError(error)) {
+      if (billingErrorCode(error) === 'PRICING_CHANGED') {
         try {
           const latest = await getBillingPricing()
           if (!isCurrent() || !checkoutIntent.value) return
@@ -551,6 +822,12 @@ function resetCheckout() {
   checkoutPricingVersion.value = null
   checkingPrice.value = false
   confirmingCancellation.value = false
+  resetWalletQuote()
+  renewalSettings.value = null
+  loadingRenewal.value = false
+  savingRenewal.value = false
+  renewalSaved.value = false
+  renewalError.value = ''
 }
 
 function closePaymentDialog() {
@@ -559,18 +836,23 @@ function closePaymentDialog() {
 }
 
 function openCheckout(intent: CheckoutIntent) {
-  if (!pricing.value?.sales_enabled || creating.value) return
+  if (!pricing.value || creating.value || (!onlinePaymentOptions.value.length && !walletSubscriptionFor(intent))) return
   resetCheckout()
   orderGeneration++
   orderLoading.value = false
   refundReason.value = ''
   checkoutPricingVersion.value = pricing.value.pricing_version
-  paymentChannel.value = pricing.value.channels.alipay ? 'alipay' : 'wechat'
+  paymentChannel.value = onlinePaymentOptions.value[0]?.value ?? 'wallet'
   orderError.value = ''
   paymentDialog.value = { kind: 'checkout', intent }
 }
 
 async function confirmCheckout() {
+  if (paymentChannel.value === 'wallet') {
+    await confirmWalletCheckout()
+    return
+  }
+  const channel = paymentChannel.value
   const intent = checkoutIntent.value
   const previewVersion = checkoutPricingVersion.value
   const previewAmount = checkoutAmountFen.value
@@ -585,10 +867,10 @@ async function confirmCheckout() {
     const latest = await getBillingPricing()
     if (checkout !== checkoutGeneration || !paymentDialogVisible.value
       || current !== generation || account !== currentUserId.value || token !== getToken()
-      || checkoutIntent.value !== intent) return
+      || checkoutIntent.value !== intent || paymentChannel.value !== channel) return
     const latestAmount = amountForPricing(intent, latest)
     pricing.value = latest
-    if (!latest.sales_enabled || !latest.channels[paymentChannel.value]) {
+    if (!latest.sales_enabled || !latest.channels[channel]) {
       checkoutPricingVersion.value = latest.pricing_version
       orderError.value = '当前支付渠道已不可用，请重新选择后再确认。'
       return
@@ -598,7 +880,7 @@ async function confirmCheckout() {
       orderError.value = '价格已更新，已刷新金额，请核对后再次确认。'
       return
     }
-    void createOrder({ ...intent, channel: paymentChannel.value,
+    void createOrder({ ...intent, channel,
       expected_pricing_version: latest.pricing_version, expected_amount_fen: latestAmount })
   } catch {
     if (checkout === checkoutGeneration && paymentDialogVisible.value
@@ -610,7 +892,7 @@ async function confirmCheckout() {
     if (checkout === checkoutGeneration) checkingPrice.value = false
   }
 }
-async function setActiveOrder(order: BillingOrder, orderRequest: number) {
+async function setActiveOrder(order: DisplayOrder, orderRequest: number) {
   const current = generation, account = currentUserId.value, token = getToken()
   let nextQr = '', nextQrError = false
   if (order.payment_code_url && canCancelOrder(order)) {
@@ -621,7 +903,7 @@ async function setActiveOrder(order: BillingOrder, orderRequest: number) {
     || orderRequest !== orderGeneration) return
   activeRefund.value = null
   activeOrder.value = order; qrDataUrl.value = nextQr; qrError.value = nextQrError; orderError.value = ''
-  if (order.status === 'paid') {
+  if (order.status === 'paid' && order.channel !== 'wallet') {
     const refund = await getBillingRefund(order.order_no).catch(() => null)
     if (current === generation && account === currentUserId.value && token === getToken()
       && orderRequest === orderGeneration && activeOrder.value?.order_no === order.order_no) activeRefund.value = refund
@@ -650,7 +932,7 @@ async function selectOrder(receipt: Pick<BillingOrder, 'order_no' | 'enterprise_
 }
 async function refreshActiveOrder() {
   const old = shownOrder.value
-  if (!old || orderLoading.value) return
+  if (!old || old.channel === 'wallet' || orderLoading.value) return
   const current = ++orderGeneration
   const account = currentUserId.value, token = getToken(), accountGeneration = generation
   const isCurrent = () => current === orderGeneration && accountGeneration === generation
@@ -703,7 +985,7 @@ async function cancelActiveOrder() {
 }
 async function submitRefund() {
   const order = shownOrder.value, reason = refundReason.value.trim()
-  if (!order || order.status !== 'paid' || !reason || orderLoading.value) return
+  if (!order || order.channel === 'wallet' || order.status !== 'paid' || !reason || orderLoading.value) return
   const current = generation, account = currentUserId.value, token = getToken()
   const orderRequest = ++orderGeneration
   orderLoading.value = true; orderError.value = ''
@@ -722,6 +1004,17 @@ async function copyPaymentCode() {
   try { await navigator.clipboard.writeText(value); orderError.value = '支付链接已复制。' }
   catch { orderError.value = '无法访问剪贴板，请使用页面中的支付链接。' }
 }
+watch([checkoutWalletSubscription, paymentChannel], ([input, channel]) => {
+  resetWalletQuote()
+  if (input && channel === 'wallet') void loadWalletQuote()
+})
+watch(purchaseScope, () => {
+  if (paymentDialog.value?.kind === 'checkout' || renewalDialog.value) {
+    orderGeneration++
+    creating.value = false
+    closePaymentDialog()
+  }
+}, { flush: 'sync' })
 watch(selectedEnterpriseId, async id => {
   const request = ++enterpriseWalletGeneration, current = generation
   const account = currentUserId.value, token = getToken()
@@ -768,7 +1061,7 @@ watch([currentUserId, () => user.token], () => {
   if (currentUserId.value) void load()
 }, { flush: 'sync' })
 onMounted(() => { if (currentUserId.value) void load() })
-onBeforeUnmount(() => { generation++; orderGeneration++; enterpriseOrderGeneration++ })
+onBeforeUnmount(() => { generation++; orderGeneration++; enterpriseOrderGeneration++; resetCheckout() })
 </script>
 
 <style scoped>
@@ -837,6 +1130,11 @@ dd { margin: 0; text-align: end; overflow-wrap: anywhere; color: var(--el-text-c
 .checkout-total { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--surface-border); align-items: baseline; }
 .checkout-total dd { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .payment-options { display: grid; gap: 8px; margin-top: 18px; }
+.renewal-settings { justify-self: start; }
+.renewal-panel, .wallet-feedback { display: grid; gap: 10px; }
+.renewal-panel p, .wallet-feedback p { margin: 0; }
+.wallet-feedback { margin-top: 12px; }
+.wallet-feedback button, .renewal-panel button { justify-self: start; }
 .payment-choice { min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border: 1px solid var(--surface-border); border-radius: var(--r-md); cursor: pointer; }
 .payment-choice.is-selected { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .payment-choice input { width: auto; margin: 0; accent-color: var(--el-color-primary); }

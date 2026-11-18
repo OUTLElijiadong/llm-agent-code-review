@@ -112,12 +112,13 @@ def has_reviewer_entitlement(db: Session, user_id: int, *, now: datetime | None 
     ).first()
     if admin_grant is not None:
         return True
+    from app.services.billing_wallet_subscription_service import subscription_payment_evidence
+
     return db.query(BillingSubscriptionPeriod.id).join(
         BillingSubscription, BillingSubscriptionPeriod.subscription_id == BillingSubscription.id,
-    ).join(BillingOrder, BillingOrder.order_no == BillingSubscriptionPeriod.order_no).join(
-        BillingPaymentEvent, BillingPaymentEvent.order_no == BillingOrder.order_no,
-    ).filter(BillingSubscription.owner_type == "user", BillingSubscription.owner_id == user_id,
-             BillingSubscription.product == "reviewer", BillingOrder.status == "paid",
+    ).join(BillingOrder, BillingOrder.order_no == BillingSubscriptionPeriod.order_no).filter(
+             BillingSubscription.owner_type == "user", BillingSubscription.owner_id == user_id,
+             BillingSubscription.product == "reviewer", BillingOrder.status == "paid", subscription_payment_evidence(),
              BillingSubscriptionPeriod.starts_at <= now,
              BillingSubscriptionPeriod.ends_at > now - timedelta(days=7),
              ~BillingOrder.order_no.in_(_pending_refund_orders(db))).first() is not None
@@ -167,10 +168,24 @@ def lock_reviewer_entitlement_evidence(db: Session, user_id: int, *, nowait: boo
                            BillingSubscriptionPeriod.order_no.in_(order_nos))
                    .order_by(BillingSubscriptionPeriod.id).populate_existing()
                    .with_for_update(read=True, nowait=nowait).all())
+        external_orders = [row.order_no for row in orders if row.channel != "wallet"]
         paid_orders = {row.order_no for row in (
-            db.query(BillingPaymentEvent.order_no).filter(BillingPaymentEvent.order_no.in_(order_nos))
+            db.query(BillingPaymentEvent.order_no).filter(BillingPaymentEvent.order_no.in_(external_orders))
             .order_by(BillingPaymentEvent.order_no).with_for_update(read=True, nowait=nowait).all()
-        )}
+        )} if external_orders else set()
+        wallet_orders = [row.order_no for row in orders if row.channel == "wallet"]
+        if wallet_orders:
+            from app.services.billing_wallet_subscription_service import wallet_subscription_evidence
+
+            # Debit evidence and the order were committed atomically and never
+            # change. Read them in the order discovery snapshot without
+            # acquiring wallet locks after the period locks above.
+            paid_orders.update(row.order_no for row in (
+                db.query(BillingOrder.order_no)
+                .join(BillingSubscriptionPeriod, BillingSubscriptionPeriod.order_no == BillingOrder.order_no)
+                .join(BillingSubscription, BillingSubscription.id == BillingSubscriptionPeriod.subscription_id)
+                .filter(BillingOrder.order_no.in_(wallet_orders), wallet_subscription_evidence()).all()
+            ))
     permanent = (db.query(BillingPermanentReviewer).filter_by(user_id=user_id)
                  .populate_existing().with_for_update(read=True, nowait=nowait).first())
     admin_grants = (db.query(BillingAdminEntitlementGrant)

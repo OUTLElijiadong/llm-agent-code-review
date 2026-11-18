@@ -41,7 +41,7 @@ class BillingCreditBatch(Base, IdMixin):
     )
     wallet_id = Column(BigInteger, nullable=False)
     grant_key = Column(String(160), nullable=False)
-    kind = Column(String(24), nullable=False)  # subscription / purchase / trial / permanent
+    kind = Column(String(24), nullable=False)  # subscription / purchase / trial / permanent / admin_topup
     issued_milli = Column(BigInteger, nullable=False)
     remaining_milli = Column(BigInteger, nullable=False)
     reserved_milli = Column(BigInteger, nullable=False, default=0, server_default="0")

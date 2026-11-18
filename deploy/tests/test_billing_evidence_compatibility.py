@@ -182,6 +182,9 @@ def test_pre_gift_rollback_can_omit_entitlement_module_only_with_legacy_dependen
     pre_gift_modules = set(reader_gate.REVIEWED_SPONSORED_SCOPE_PROFILE) & FINGERPRINTS.keys()
     pre_gift_modules.update(reader_gate.PRE_ENTITLEMENT_MODULES)
     pre_gift_modules.add('services/billing_reservation_reconciliation_service.py')
+    # Historical images lack the wallet modules and their edited dependencies.
+    for relative in set(reader_gate.REVIEWED_WALLET_SUBSCRIPTION_PROFILE) - pre_gift_modules:
+        (tmp_path / relative).unlink()
     missing_gift = tmp_path / reader_gate.GIFT_ENTITLEMENT_MODULE
     missing_gift.unlink()
     (tmp_path / 'services/agent_response_billing_service.py').unlink()

@@ -26,11 +26,16 @@ from app.models.billing_ledger import (
     BillingSubscriptionPeriod,
     BillingWallet,
 )
+from app.models.enterprise_org import Enterprise
 from app.models.user import User
 from app.services import billing_ledger_service as ledger
 from app.services import enterprise_org_service as org
 from app.services.billing_payment_verification import verify_alipay, verify_wechat
-from app.services.billing_products import CREDIT_PACK_MILLI
+from app.services.billing_products import (
+    CREDIT_PACK_MILLI,
+    ENTERPRISE_SEAT_MONTH_PRICE_FEN,
+    REVIEWER_MONTH_PRICE_FEN,
+)
 from app.services.billing_refund_policy import (
     IN_FLIGHT_PROVIDER_STATUSES as _IN_FLIGHT_PROVIDER_STATUSES,
 )
@@ -154,7 +159,7 @@ def create_order(db: Session, *, user_id: int, product: str, quantity: int, chan
     if product == "reviewer_month":
         if quantity != 1 or enterprise_id is not None or enterprise_name is not None:
             raise ledger.BillingError("个人审查员订单参数无效")
-        price = 4900
+        price = REVIEWER_MONTH_PRICE_FEN
     elif product == "personal_credits":
         if enterprise_id is not None or enterprise_name is not None:
             raise ledger.BillingError("个人积分订单参数无效")
@@ -170,7 +175,7 @@ def create_order(db: Session, *, user_id: int, product: str, quantity: int, chan
         enterprise_name = enterprise_name.strip()
         if len(enterprise_name) > 120:
             raise ledger.BillingError("企业名称过长")
-        price = 6900 * quantity
+        price = ENTERPRISE_SEAT_MONTH_PRICE_FEN * quantity
     elif product == "enterprise_renew":
         if not enterprise_id or enterprise_name is not None:
             raise ledger.BillingError("企业续费订单参数无效")
@@ -181,7 +186,7 @@ def create_order(db: Session, *, user_id: int, product: str, quantity: int, chan
         ).first()
         if not subscription:
             raise ledger.BillingError("企业缺少订阅记录；不能创建续费订单")
-        price = 6900 * quantity
+        price = ENTERPRISE_SEAT_MONTH_PRICE_FEN * quantity
     else:
         raise ledger.BillingError("商品尚未开通")
     request_fingerprint = None
@@ -236,7 +241,7 @@ def _order(db: Session, order_no: str, channel: str) -> BillingOrder:
     return row
 
 
-def _new_period(db, *, owner_type, owner_id, product, order_no, seats, paid_at):
+def _new_period(db, *, owner_type, owner_id, product, order_no, seats, paid_at, locked_wallet=None):
     # Subscription columns use second-precision DATETIME on MySQL.  Its
     # default rounding could move a fractional payment's start into the next
     # second, so the immediately following activation would miss it.  Keep
@@ -245,10 +250,10 @@ def _new_period(db, *, owner_type, owner_id, product, order_no, seats, paid_at):
     period_anchor = paid_at.replace(microsecond=0)
     # Lock the owner's wallet before reading/subsequently creating the subscription;
     # different paid orders cannot both create overlapping periods for one owner.
-    wallet = ledger.get_or_create_wallet(db, owner_type, owner_id)
-    ledger._lock_wallets(db, [wallet.id])
+    _subscription_wallet(db, owner_type, owner_id, locked_wallet)
     sub = (db.query(BillingSubscription)
-           .filter_by(owner_type=owner_type, owner_id=owner_id, product=product).with_for_update().first())
+           .filter_by(owner_type=owner_type, owner_id=owner_id, product=product)
+           .populate_existing().with_for_update().first())
     if sub is None:
         starts = period_anchor
         anchor = period_anchor
@@ -275,8 +280,17 @@ def _new_period(db, *, owner_type, owner_id, product, order_no, seats, paid_at):
     return period
 
 
-def activate_due_period(db: Session, period_id: int, *, now: datetime | None = None) -> bool:
-    """Activate one period per transaction; never grant without a verified payment event."""
+def _subscription_wallet(db, owner_type, owner_id, locked_wallet=None):
+    if locked_wallet is not None:
+        if (locked_wallet.owner_type, locked_wallet.owner_id) != (owner_type, owner_id):
+            raise ledger.BillingError("订阅周期与积分账户不匹配")
+        return locked_wallet
+    wallet = ledger.get_or_create_wallet(db, owner_type, owner_id)
+    return ledger._lock_wallets(db, [wallet.id])[wallet.id]
+
+
+def activate_due_period(db: Session, period_id: int, *, now: datetime | None = None, locked_wallet=None) -> bool:
+    """Activate after verified channel payment or a fully allocated wallet debit."""
     now = _naive(now) if now is not None else _now()
     period = db.get(BillingSubscriptionPeriod, period_id)
     if period is None:
@@ -288,8 +302,7 @@ def activate_due_period(db: Session, period_id: int, *, now: datetime | None = N
     # company first (quota/usage use the same order).
     if sub.owner_type == "enterprise" and sub.product == "enterprise":
         org._company(db, int(sub.owner_id), lock=True)
-    wallet = ledger.get_or_create_wallet(db, sub.owner_type, sub.owner_id)
-    ledger._lock_wallets(db, [wallet.id])
+    wallet = _subscription_wallet(db, sub.owner_type, sub.owner_id, locked_wallet)
     period = (db.query(BillingSubscriptionPeriod).filter_by(id=period_id)
               .populate_existing().with_for_update().one())
     if period.granted_at is not None or not period.starts_at <= now < period.ends_at:
@@ -297,13 +310,17 @@ def activate_due_period(db: Session, period_id: int, *, now: datetime | None = N
     if order_refund_pending_current(db, period.order_no):
         return False
     order = db.query(BillingOrder).filter_by(order_no=period.order_no, status="paid").first()
-    event = db.query(BillingPaymentEvent).filter_by(order_no=period.order_no).first()
-    if not order or not event:
+    if order is None:
+        raise ledger.BillingError("订阅缺少已核验支付记录")
+    if order.channel == "wallet":
+        from app.services.billing_wallet_subscription_service import require_wallet_payment
+
+        require_wallet_payment(db, order, sub, period, wallet)
+    elif db.query(BillingPaymentEvent).filter_by(order_no=period.order_no).first() is None:
         raise ledger.BillingError("订阅缺少已核验支付记录")
     ledger.grant(db, wallet_id=wallet.id, grant_key=f"period:{period.id}", kind="subscription",
                  amount_milli=period.credit_milli, expires_at=period.ends_at)
     if sub.owner_type == "enterprise" and sub.product == "enterprise":
-        order = db.query(BillingOrder).filter_by(order_no=period.order_no, status="paid").one()
         company = org.apply_subscription_seats(db, enterprise_id=sub.owner_id, seat_limit=period.seats,
                                                actor_id=order.user_id)
         if company.billing_suspended:
@@ -324,16 +341,19 @@ def activate_due_period(db: Session, period_id: int, *, now: datetime | None = N
 def activate_due_periods(db: Session, *, now: datetime | None = None, limit: int = 100) -> list[int]:
     """Activate one bounded batch; caller controls commit and scheduling.
 
-    Rows lacking verified paid events are ignored. Each period is rechecked under
-    its wallet and period locks, so concurrent runners cannot duplicate grants.
+    Rows lacking verified payment evidence are ignored. Each period is checked
+    again under wallet and period locks to prevent duplicate grants.
     """
+    from app.services.billing_wallet_subscription_service import subscription_payment_evidence
+
     if type(limit) is not int or not 1 <= limit <= 1000:
         raise ledger.BillingError("周期批处理数量无效")
     observed_at = _naive(now) if now is not None else _now()
     rows = (db.query(BillingSubscriptionPeriod.id)
             .join(BillingOrder, BillingOrder.order_no == BillingSubscriptionPeriod.order_no)
-            .join(BillingPaymentEvent, BillingPaymentEvent.order_no == BillingOrder.order_no)
-            .filter(BillingOrder.status == "paid", BillingSubscriptionPeriod.granted_at.is_(None),
+            .join(BillingSubscription, BillingSubscription.id == BillingSubscriptionPeriod.subscription_id)
+            .filter(BillingOrder.status == "paid", subscription_payment_evidence(),
+                    BillingSubscriptionPeriod.granted_at.is_(None),
                     BillingSubscriptionPeriod.starts_at <= observed_at,
                     BillingSubscriptionPeriod.ends_at > observed_at,
                     ~BillingOrder.order_no.in_(_pending_refund_orders(db)))
@@ -560,7 +580,13 @@ def _assert_refund_batch_consistent(db: Session, batch: BillingCreditBatch, *, e
         if (reservation.status == "settled"
                 and charged_by_request.get(reservation.id, 0) != reservation.actual_milli):
             raise ledger.BillingError("结算明细与实际扣费不一致，禁止退款")
-    if batch.reserved_milli != active_reserved or batch.issued_milli != batch.remaining_milli + settled_charged:
+    from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebitPart
+
+    subscription_charged = db.query(func.sum(BillingWalletSubscriptionDebitPart.amount_milli)).filter_by(
+        batch_id=batch.id,
+    ).scalar() or 0
+    if (batch.reserved_milli != active_reserved
+            or batch.issued_milli != batch.remaining_milli + settled_charged + subscription_charged):
         raise ledger.BillingError("积分退款账本不一致：预占与结算明细不匹配，禁止处理")
     if active_reserved or batch.reserved_milli:
         raise ledger.BillingError("存在未结算预占，暂不能审批退款")
@@ -825,8 +851,8 @@ def request_refund(db: Session, *, order_no: str, requester_id: int, reason: str
     if not reason or len(reason) > 500:
         raise ledger.BillingError("退款原因必须为 1 至 500 个字符")
     order = db.query(BillingOrder).filter_by(order_no=order_no).populate_existing().with_for_update().first()
-    if order is None:
-        raise ledger.BillingError("支付订单不存在")
+    if order is None or order.channel == "wallet":
+        raise ledger.BillingError("支付订单不存在或不支持渠道退款")
     if order.enterprise_id is not None:
         # Revalidate the caller after acquiring the same company lock as role
         # changes. An API-layer permission result can become stale while this
@@ -1120,14 +1146,15 @@ def _reconcile_enterprise_after_refund(db: Session, order: BillingOrder,
 
 def enterprise_subscription_period(db: Session, enterprise_id: int, *, now: datetime | None = None):
     """Latest started and verified enterprise period, excluding future or unpaid orders."""
+    from app.services.billing_wallet_subscription_service import subscription_payment_evidence
+
     observed_at = _naive(now) if now is not None else _now()
     return (db.query(BillingSubscriptionPeriod)
               .join(BillingSubscription, BillingSubscription.id == BillingSubscriptionPeriod.subscription_id)
               .join(BillingOrder, BillingOrder.order_no == BillingSubscriptionPeriod.order_no)
-              .join(BillingPaymentEvent, BillingPaymentEvent.order_no == BillingOrder.order_no)
               .filter(BillingSubscription.owner_type == "enterprise", BillingSubscription.owner_id == enterprise_id,
                       BillingSubscription.product == "enterprise", BillingOrder.status == "paid",
-                      BillingSubscriptionPeriod.starts_at <= observed_at,
+                      subscription_payment_evidence(), BillingSubscriptionPeriod.starts_at <= observed_at,
                       ~BillingOrder.order_no.in_(_pending_refund_orders(db)))
               .order_by(BillingSubscriptionPeriod.ends_at.desc(), BillingSubscriptionPeriod.id.desc()).first())
 
@@ -1136,7 +1163,6 @@ def enterprise_subscription_status(db: Session, enterprise_id: int, *, now: date
     """Status of paid or explicitly admin-granted enterprise access."""
     observed_at = _naive(now) if now is not None else _now()
     from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
-    from app.models.enterprise_org import Enterprise
 
     gift = db.query(BillingAdminEntitlementGrant.id).filter(
         BillingAdminEntitlementGrant.scope_type == "enterprise",

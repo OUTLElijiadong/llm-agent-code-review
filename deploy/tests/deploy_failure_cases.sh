@@ -2,10 +2,10 @@
 # 被 test_scripts.sh source：真实发布/回滚脚本配隔离命令替身，无生产连接。
 run_deploy_failure_matrix() {
   local test_root="$1" scenario workspace rc expected_rollback expected_rc ledger_schema ledger_reference probe_failure chat_revision_rows
-  local member_capability member_probe_failure
+  local member_capability member_probe_failure wallet_schema_file wallet_data_file wallet_target_mode
   local old_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   local new_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  for scenario in tls backup verify backend_build migration backend_up backend_health backend_smoke frontend_build frontend_up assets frontend_health https ops_check rollback_failed ledger_empty_rollback_refused ledger_written_rollback_refused ledger_probe_failed member_empty_old_refused member_unknown_refused member_probe_failed legacy_head_partial_schema legacy_head_schema_mismatch legacy_head_database_ahead chat_multiple_revisions chat_confirmation_missing chat_partial_preexisting chat_database_ahead chat_complete_unversioned chat_revision_unknown chat_schema_query_failure chat_migration_graph_invalid chat_stop_failure chat_stop_verification_failure chat_partial_migration chat_migration_success chat_already_migrated_success chat_future_head_success chat_post_migration_health chat_post_migration_health_compatible f2_frontend_build f2_https f2_downgrade_preflight_refused f2_success billing_121_success billing_partial_preexisting billing_partial_migration billing_post_migration_old_refused billing_post_migration_compatible billing_target_old_refused; do
+  for scenario in tls backup verify backend_build migration backend_up backend_health backend_smoke frontend_build frontend_up assets frontend_health https ops_check rollback_failed ledger_empty_rollback_refused ledger_written_rollback_refused ledger_probe_failed member_empty_old_refused member_unknown_refused member_probe_failed legacy_head_partial_schema legacy_head_schema_mismatch legacy_head_database_ahead chat_multiple_revisions chat_confirmation_missing chat_partial_preexisting chat_database_ahead chat_complete_unversioned chat_revision_unknown chat_schema_query_failure chat_migration_graph_invalid chat_stop_failure chat_stop_verification_failure chat_partial_migration chat_migration_success chat_already_migrated_success chat_future_head_success chat_post_migration_health chat_post_migration_health_compatible f2_frontend_build f2_https f2_downgrade_preflight_refused f2_success billing_121_success billing_partial_preexisting billing_partial_migration billing_post_migration_old_refused billing_post_migration_compatible billing_target_old_refused wallet_124_success wallet_124_preinit_failure wallet_124_partial wallet_124_empty_health wallet_124_used_health wallet_124_unknown_health wallet_124_missing_base wallet_124_target_legacy; do
     workspace="$test_root/failure-matrix-$scenario"
     mkdir -p "$workspace/repo/deploy/lib" "$workspace/repo/backend/alembic" "$workspace/bin" "$workspace/releases"
     cp deploy.sh rollback.sh "$workspace/repo/deploy/"
@@ -36,13 +36,15 @@ SCRIPT
     cp lib/xiaoling_f2_compatibility.py "$workspace/repo/deploy/lib/"
     cp lib/chat_authority_schema_compatibility.py "$workspace/repo/deploy/lib/"
     cp lib/alembic_revision_compatibility.py "$workspace/repo/deploy/lib/"
-    cp lib/billing_evidence_compatibility.py lib/billing_evidence_schema_compatibility.py "$workspace/repo/deploy/lib/"
+    cp lib/billing_evidence_compatibility.py lib/billing_evidence_schema_compatibility.py lib/wallet_subscription_schema_compatibility.py "$workspace/repo/deploy/lib/"
     cp -R ../backend/alembic/versions "$workspace/repo/backend/alembic/"
     python3 "$workspace/repo/deploy/lib/chat_authority_schema_compatibility.py" \
       "$workspace/repo/backend/alembic/versions/119_chat_message_authority.py" --fixture \
       > "$workspace/chat-authority-complete-schema.json"
     python3 "$workspace/repo/deploy/lib/billing_evidence_schema_compatibility.py" --fixture \
       > "$workspace/billing-evidence-complete-schema.json"
+    python3 "$workspace/repo/deploy/lib/wallet_subscription_schema_compatibility.py" --fixture \
+      > "$workspace/wallet-subscription-complete-schema.json"
     release_version=3.8.4
     current_version=3.8.2
     if [[ "$scenario" == f2_frontend_build || "$scenario" == f2_https || "$scenario" == f2_success ]]; then
@@ -51,6 +53,9 @@ SCRIPT
     elif [[ "$scenario" == f2_downgrade_preflight_refused ]]; then
       release_version=4.1.48
       current_version=4.1.49
+    elif [[ "$scenario" == wallet_124_* ]]; then
+      release_version=4.2.0
+      current_version=4.1.81
     fi
     printf '%s\n' "$release_version" > "$workspace/repo/VERSION"
     printf 'isolated geolite fixture\n' > "$workspace/repo/backend/GeoLite2-City.mmdb"
@@ -78,6 +83,7 @@ BACKUP_FILE=none
 ALEMBIC_REVISION=048_ai_usage_attribution
 STATE
     cp "$workspace/releases/current.env" "$workspace/original.env"
+    [[ ! -e "$workspace/releases/previous.env" ]]
     cat > "$workspace/repo/deploy/backup.sh" <<'SCRIPT'
 #!/usr/bin/env bash
 [[ "$FAIL_SCENARIO" != backup ]] || exit 41
@@ -141,6 +147,24 @@ if [[ "$FAIL_SCENARIO" == chat_partial_migration && "$stage" == migration ]]; th
   printf 'injected:partial_migration\n' >> "$FAKE_DOCKER_LOG"
   exit 44
 fi
+if [[ "${APP_RELEASE:-}" == bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ]]; then
+  if [[ "$stage" == migration ]]; then
+    case "$FAIL_SCENARIO" in
+      wallet_124_preinit_failure) exit 44 ;;
+      wallet_124_partial) printf 'partial\n' > "${FAKE_WALLET_SCHEMA_FILE:?}"; exit 44 ;;
+    esac
+  elif [[ "$stage" == backend_health ]]; then
+    case "$FAIL_SCENARIO" in
+      wallet_124_empty_health) printf 'unhealthy\n'; exit 0 ;;
+      wallet_124_used_health)
+        printf '10000\n' > "${FAKE_WALLET_DATA_FILE:?}"
+        printf 'unhealthy\n'; exit 0 ;;
+      wallet_124_unknown_health)
+        printf 'unknown\n' > "${FAKE_WALLET_DATA_FILE:?}"
+        printf 'unhealthy\n'; exit 0 ;;
+    esac
+  fi
+fi
 exec "$(dirname "$0")/docker-base" "$@"
 SCRIPT
     cat > "$workspace/bin/curl" <<'SCRIPT'
@@ -173,6 +197,11 @@ SCRIPT
     chat_schema_file="$workspace/chat-authority-schema"
     billing_schema_file="$workspace/billing-evidence-schema"
     printf 'absent\n' > "$billing_schema_file"
+    wallet_schema_file="$workspace/wallet-subscription-schema"
+    wallet_data_file="$workspace/wallet-subscription-data"
+    wallet_target_mode=legacy
+    printf 'absent\n' > "$wallet_schema_file"
+    printf '00000\n' > "$wallet_data_file"
     chat_revision=048_ai_usage_attribution
     chat_head=048_ai_usage_attribution
     chat_revision_rows=""
@@ -257,6 +286,16 @@ PY
         printf 'complete\n' > "$chat_schema_file"
         [[ "$scenario" != billing_partial_preexisting ]] || printf 'partial\n' > "$billing_schema_file"
         ;;
+      wallet_124_*)
+        [[ "$scenario" != wallet_124_missing_base ]] || printf 'missing_base\n' > "$wallet_schema_file"
+        chat_revision=123_admin_entitlement_token_grants
+        chat_head=124_wallet_subscription
+        chat_capability=supported
+        [[ "$scenario" == wallet_124_target_legacy ]] || wallet_target_mode=supported
+        printf '%s\n' "$chat_revision" > "$db_revision_file"
+        printf 'complete\n' > "$chat_schema_file"
+        printf 'complete\n' > "$billing_schema_file"
+        ;;
     esac
     ledger_schema=0 ledger_reference=0 probe_failure=0
     member_capability=supported member_probe_failure=0
@@ -269,6 +308,9 @@ PY
       f2_target_capability=supported
     elif [[ "$scenario" == f2_downgrade_preflight_refused ]]; then
       f2_old_capability=supported
+    elif [[ "$scenario" == wallet_124_* ]]; then
+      f2_old_capability=supported
+      f2_target_capability=supported
     fi
     case "$scenario" in
       ledger_empty_rollback_refused) ledger_schema=1 ;;
@@ -310,6 +352,9 @@ PY
         FAKE_DB_REVISION_FILE="$db_revision_file" FAKE_CHAT_AUTHORITY_SCHEMA_FILE="$chat_schema_file" \
         FAKE_BILLING_EVIDENCE_SCHEMA_FILE="$billing_schema_file" \
         FAKE_BILLING_EVIDENCE_COMPLETE_FIXTURE="$workspace/billing-evidence-complete-schema.json" \
+        FAKE_WALLET_SCHEMA_FILE="$wallet_schema_file" FAKE_WALLET_DATA_FILE="$wallet_data_file" \
+        FAKE_WALLET_COMPLETE_FIXTURE="$workspace/wallet-subscription-complete-schema.json" \
+        FAKE_WALLET_TARGET_MODE="$wallet_target_mode" \
         FAKE_BILLING_OLD_IMAGE_ID="$( [[ "$scenario" != billing_post_migration_old_refused ]] || printf 'sha256:%064d' 0 | tr 0 1 )" \
         FAKE_BILLING_EVIDENCE_CAPABILITY="$( [[ "$scenario" != billing_target_old_refused ]] && printf supported || printf unsupported )" \
         FAKE_CHAT_AUTHORITY_COMPLETE_FIXTURE="$workspace/chat-authority-complete-schema.json" \
@@ -330,12 +375,23 @@ PY
     rc=$?
     set -e
     if [[ "$scenario" == chat_migration_success || "$scenario" == chat_already_migrated_success \
-      || "$scenario" == chat_future_head_success || "$scenario" == f2_success || "$scenario" == billing_121_success ]]; then
+      || "$scenario" == chat_future_head_success || "$scenario" == f2_success || "$scenario" == billing_121_success \
+      || "$scenario" == wallet_124_success ]]; then
       [[ "$rc" == 0 ]] || { cat "$workspace/output.log"; printf '119 success fixture failed: rc=%s\n' "$rc" >&2; exit 1; }
       assert_contains "$workspace/releases/current.env" "RELEASE_SHA=$new_sha"
       [[ ! -f "$workspace/releases/pending.env" ]]
       [[ "$(cat "$db_revision_file")" == "$chat_head" ]]
       [[ "$(cat "$chat_schema_file")" == complete ]]
+      if [[ "$scenario" == wallet_124_success ]]; then
+        [[ "$(cat "$wallet_schema_file")" == complete ]]
+        assert_contains "$workspace/docker.log" 'prism_wallet_subscription_data'
+        assert_contains "$workspace/docker.log" '--wallet-reader'
+        assert_contains "$workspace/releases/current.env" 'APP_VERSION=4.2.0'
+        assert_contains "$workspace/releases/previous.env" "RELEASE_SHA=$old_sha"
+        assert_contains "$workspace/releases/previous.env" 'APP_VERSION=4.1.81'
+        assert_contains "$workspace/releases/previous.env" "BACKEND_IMAGE_ID=$f2_old_image_id"
+        assert_contains "$workspace/releases/previous.env" "FRONTEND_IMAGE_ID=sha256:$(printf '%064d' 0 | tr 0 2)"
+      fi
       if [[ "$scenario" == f2_success ]]; then
         assert_contains "$workspace/docker.log" 'xiaoling_f2_probe_invoked'
         [[ -f "$workspace/releases/xiaoling-f2-activation.env" ]]
@@ -358,7 +414,7 @@ PY
       tls) assert_contains "$workspace/output.log" 'Frontend TLS / ACME 持久化挂载未通过预检' ;;
       backup) expected_rc=41 ;;
       verify) expected_rc=42 ;;
-      backend_build|migration|backend_up|frontend_build|frontend_up|chat_partial_migration|f2_frontend_build|billing_partial_migration) expected_rc=44 ;;
+      backend_build|migration|backend_up|frontend_build|frontend_up|chat_partial_migration|f2_frontend_build|billing_partial_migration|wallet_124_preinit_failure|wallet_124_partial) expected_rc=44 ;;
       assets) expected_rc=43 ;;
       chat_stop_failure|chat_stop_verification_failure) expected_rc=1 ;;
     esac
@@ -383,6 +439,30 @@ PY
       }
     fi
     case "$scenario" in
+      wallet_124_preinit_failure|wallet_124_empty_health|wallet_124_target_legacy)
+        expected_rollback=wallet_compatibility_gated
+        assert_contains "$workspace/output.log" '兼容门允许的应用层回滚完成'
+        assert_contains "$workspace/docker.log" "compose up -d --no-deps --no-build --pull never backend | release=$old_sha"
+        [[ ! -f "$workspace/releases/pending.env" ]]
+        if [[ "$scenario" == wallet_124_empty_health ]]; then
+          assert_contains "$workspace/output.log" '钱包订阅回滚门通过(state=empty, reader=legacy)'
+          [[ "$(cat "$db_revision_file")" == 124_wallet_subscription ]]
+        else
+          assert_contains "$workspace/output.log" '钱包订阅回滚门通过(state=absent, reader=legacy)'
+          [[ "$(cat "$db_revision_file")" == 123_admin_entitlement_token_grants ]]
+        fi
+        ;;
+      wallet_124_partial|wallet_124_used_health|wallet_124_unknown_health|wallet_124_missing_base)
+        expected_rollback=wallet_compatibility_gated
+        assert_contains "$workspace/docker.log" 'compose stop backend'
+        assert_not_contains "$workspace/docker.log" "compose up -d --no-deps --no-build --pull never backend | release=$old_sha"
+        [[ -f "$workspace/stopped" && -f "$workspace/releases/pending.env" ]]
+        case "$scenario" in
+          wallet_124_partial) assert_contains "$workspace/output.log" '124 钱包表或数据与当前迁移版本不一致' ;;
+          wallet_124_used_health) assert_contains "$workspace/output.log" '数据库已有钱包扣款、授权或充值记录' ;;
+          wallet_124_unknown_health|wallet_124_missing_base) assert_contains "$workspace/output.log" '无法核验 124 钱包表及扣款、授权数据' ;;
+        esac
+        ;;
       billing_partial_preexisting|billing_partial_migration|billing_post_migration_old_refused)
         expected_rollback=billing_compatibility_gated
         assert_contains "$workspace/docker.log" 'compose stop backend'

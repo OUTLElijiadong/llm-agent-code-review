@@ -35,9 +35,12 @@ from app.models.billing_ledger import (
     BillingWallet,
 )
 from app.models.user import User
+from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebit
 from app.schemas.common import Resp, StrictInputModel
 from app.services import (
     billing_admin_entitlement_service,
+    billing_admin_wallet_service,
+    billing_platform_overview_service,
     billing_c4_reviewer_service,
     billing_checkout_service,
     billing_entitlement_service,
@@ -48,6 +51,7 @@ from app.services import (
     billing_rate_reviewer_service,
     billing_refund_reviewer_service,
     billing_reservation_reconciliation_service,
+    billing_wallet_subscription_service,
     enterprise_org_service,
 )
 from app.services.billing_payment_verification import PaymentVerificationError, extract_wechat_order_no
@@ -99,6 +103,33 @@ class AdminEntitlementGrantInput(StrictInputModel):
 
 class AdminEntitlementRevokeInput(StrictInputModel):
     reason: str = Field(min_length=1, max_length=500)
+
+
+class AdminWalletTopUpInput(StrictInputModel):
+    owner_type: Literal["user", "enterprise"]
+    owner_id: int = Field(strict=True, gt=0, le=2**63 - 1)
+    amount_milli: int = Field(strict=True, ge=1, le=2**63 - 1)
+    reason: str = Field(min_length=1, max_length=500)
+    client_request_id: str = Field(min_length=1, max_length=80)
+
+
+class WalletSubscriptionQuoteInput(StrictInputModel):
+    product: Literal["reviewer_month", "enterprise_renew"]
+    quantity: int = Field(strict=True, ge=1, le=10000)
+    enterprise_id: int | None = Field(default=None, strict=True, gt=0, le=2**63 - 1)
+
+
+class WalletSubscriptionPurchaseInput(WalletSubscriptionQuoteInput):
+    client_request_id: str = Field(min_length=1, max_length=80)
+    expected_pricing_version: str = Field(min_length=1, max_length=64)
+    expected_amount_milli: int = Field(strict=True, ge=1, le=2**63 - 1)
+
+
+class WalletRenewalInput(StrictInputModel):
+    enterprise_id: int | None = Field(default=None, strict=True, gt=0, le=2**63 - 1)
+    enabled: bool = Field(strict=True)
+    quantity: int | None = Field(default=None, strict=True, ge=1, le=10000)
+    max_amount_milli: int | None = Field(default=None, strict=True, ge=1, le=2**63 - 1)
 
 
 class PermanentReviewerChange(StrictInputModel):
@@ -551,6 +582,80 @@ def revoke_admin_entitlement_grant(grant_id: int, payload: AdminEntitlementRevok
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/admin/overview")
+def admin_billing_overview(days: int = Query(default=30, ge=1, le=90),
+                           db: Session = Depends(get_db), admin: User = Depends(require_super_admin)):
+    return Resp(data=billing_platform_overview_service.load_overview(db, days=days))
+
+
+@router.post("/wallet/subscriptions/quote")
+def wallet_subscription_quote(payload: WalletSubscriptionQuoteInput, db: Session = Depends(get_db),
+                              user: User = Depends(get_current_user)):
+    try:
+        return Resp(data=billing_wallet_subscription_service.quote(db, user_id=int(user.id), **payload.model_dump()))
+    except billing_ledger_service.BillingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/wallet/subscriptions/purchase")
+def wallet_subscription_purchase(payload: WalletSubscriptionPurchaseInput, db: Session = Depends(get_db),
+                                 user: User = Depends(get_current_user)):
+    try:
+        result = billing_wallet_subscription_service.purchase(db, user_id=int(user.id), **payload.model_dump())
+        db.commit()
+        return Resp(data=result)
+    except billing_checkout_service.BillingQuoteChanged as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail={"code": "PRICING_CHANGED", "message": str(exc)}) from exc
+    except billing_ledger_service.InsufficientCredits as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail={"code": "INSUFFICIENT_BALANCE", "message": str(exc)}) from exc
+    except billing_ledger_service.IdempotencyConflict as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except billing_ledger_service.BillingError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/wallet/subscriptions/auto-renewal")
+def wallet_subscription_renewal(enterprise_id: int | None = Query(default=None, gt=0),
+                                db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return Resp(data=billing_wallet_subscription_service.get_auto_renewal(
+        db, user_id=int(user.id), enterprise_id=enterprise_id,
+    ))
+
+
+@router.put("/wallet/subscriptions/auto-renewal")
+def update_wallet_subscription_renewal(payload: WalletRenewalInput, db: Session = Depends(get_db),
+                                       user: User = Depends(get_current_user)):
+    try:
+        result = billing_wallet_subscription_service.set_auto_renewal(db, user_id=int(user.id), **payload.model_dump())
+        db.commit()
+        return Resp(data=result)
+    except billing_ledger_service.BillingError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/admin/wallet-topups")
+def admin_wallet_top_up(payload: AdminWalletTopUpInput, db: Session = Depends(get_db),
+                        admin: User = Depends(require_super_admin)):
+    try:
+        result = billing_admin_wallet_service.top_up(
+            db, actor_id=int(admin.id), owner_type=payload.owner_type, owner_id=payload.owner_id,
+            amount_milli=payload.amount_milli, reason=payload.reason, client_request_id=payload.client_request_id,
+        )
+        db.commit()
+        return Resp(data=result)
+    except billing_ledger_service.IdempotencyConflict as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except billing_ledger_service.BillingError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/enterprises/{enterprise_id}/wallet")
 def enterprise_wallet(enterprise_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     enterprise_org_service.require_enterprise_admin(db, enterprise_id, user.id)
@@ -738,11 +843,8 @@ def set_enterprise_limit(enterprise_id: int, payload: MonthlyLimitSet, db: Sessi
 
 @router.get("/orders")
 def orders(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    rows = (db.query(BillingOrder).filter_by(user_id=user.id)
-            .order_by(BillingOrder.id.desc()).limit(100).all())
-    return Resp(data=[{"order_no": r.order_no, "product": r.product, "amount_fen": r.amount_fen,
-                       "quantity": r.quantity, "channel": r.channel, "status": r.status,
-                       "payment_status": r.payment_status, "created_at": r.created_at} for r in rows])
+    items = _order_list(db, BillingOrder.user_id == user.id)
+    return Resp(data=items)
 
 
 @router.get("/enterprises/{enterprise_id}/orders")
@@ -750,12 +852,17 @@ def enterprise_orders(enterprise_id: int, db: Session = Depends(get_db),
                       user: User = Depends(get_current_user)):
     """Company-wide purchase history is visible only to the owner and admins."""
     enterprise_org_service.require_enterprise_admin(db, enterprise_id, user.id)
-    rows = (db.query(BillingOrder).filter_by(enterprise_id=enterprise_id)
-            .order_by(BillingOrder.id.desc()).limit(100).all())
-    return Resp(data=[{"order_no": r.order_no, "enterprise_id": r.enterprise_id,
-                       "product": r.product, "amount_fen": r.amount_fen,
-                       "quantity": r.quantity, "channel": r.channel, "status": r.status,
-                       "payment_status": r.payment_status, "created_at": r.created_at} for r in rows])
+    return Resp(data=_order_list(db, BillingOrder.enterprise_id == enterprise_id))
+
+
+def _order_list(db: Session, scope):
+    rows = (db.query(BillingOrder, BillingWalletSubscriptionDebit.amount_milli)
+            .outerjoin(BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebit.order_no == BillingOrder.order_no)
+            .filter(scope).order_by(BillingOrder.id.desc()).limit(100).all())
+    return [{"order_no": order.order_no, "enterprise_id": order.enterprise_id, "product": order.product,
+             "amount_fen": order.amount_fen, "amount_milli": amount_milli, "quantity": order.quantity,
+             "channel": order.channel, "status": order.status, "payment_status": order.payment_status,
+             "created_at": order.created_at} for order, amount_milli in rows]
 
 
 def _sales_ready(channel: str, db: Session, *, model_pricing_ready: bool | None = None) -> bool:
@@ -976,7 +1083,11 @@ def create_payment_order(payload: OrderRequest, db: Session = Depends(get_db), u
 @router.get("/orders/{order_no}")
 def order_detail(order_no: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     order = _accessible_order(db, order_no, user)
-    return Resp(data=_order_view(order))
+    result = _order_view(order)
+    if order.channel == "wallet":
+        result["amount_milli"] = (db.query(BillingWalletSubscriptionDebit.amount_milli)
+                                  .filter_by(order_no=order.order_no).scalar())
+    return Resp(data=result)
 
 
 def _accessible_order(db: Session, order_no: str, user: User) -> BillingOrder:
@@ -1080,7 +1191,9 @@ def cancel_payment_order(order_no: str, db: Session = Depends(get_db), user: Use
 def request_order_refund(order_no: str, payload: RefundRequest, db: Session = Depends(get_db),
                          user: User = Depends(get_current_user)):
     try:
-        _accessible_order(db, order_no, user)
+        order = _accessible_order(db, order_no, user)
+        if order.channel == "wallet":
+            raise HTTPException(status_code=409, detail="积分付款不适用渠道退款，请联系平台处理")
         refund = billing_checkout_service.request_refund(
             db, order_no=order_no, requester_id=user.id, reason=payload.reason,
         )
@@ -1545,6 +1658,8 @@ def download_payment_statement(
         if payload.channel == "alipay":
             if payload.bill_type != "trade":
                 raise StatementImportError("支付宝仅支持 trade 账单")
+            if settings.alipay_gateway_mode == "sandbox":
+                raise StatementImportError("支付宝沙箱请通过订单查单核对结果")
             if not settings.alipay_app_id:
                 raise PaymentVerificationError("支付宝商户应用尚未配置")
             downloaded = billing_statement_gateway.download_alipay_trade_statement(

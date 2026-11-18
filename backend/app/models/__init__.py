@@ -17,6 +17,7 @@ _MODEL_MODULES = (
     "audit_log",
     "billing_ledger",
     "billing_admin_entitlement",
+    "billing_wallet_subscription",
     "platform_model_cost_attempt",
     "beta_invite_code",
     "code_file",

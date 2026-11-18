@@ -27,6 +27,7 @@ def run_billing_cycle_once(*, session_factory=None, now: datetime | None = None)
     try:
         from app.services.billing_checkout_service import activate_due_periods
         from app.services.billing_entitlement_service import issue_permanent_month, sync_reviewer_role
+        from app.services.billing_wallet_subscription_service import due_auto_renewal_ids, process_auto_renewal
 
         activated = 0
         try:
@@ -36,6 +37,23 @@ def run_billing_cycle_once(*, session_factory=None, now: datetime | None = None)
         except Exception:
             db.rollback()
             logger.exception("[billing-cycle] paid period activation failed")
+
+        renewed = 0
+        try:
+            pending_renewals = due_auto_renewal_ids(db, now=observed_at)
+            db.rollback()
+        except Exception:
+            db.rollback()
+            pending_renewals = []
+            logger.exception("[billing-cycle] wallet renewal scan failed")
+        for authorization_id in pending_renewals:
+            try:
+                result = process_auto_renewal(db, authorization_id=authorization_id, now=observed_at)
+                db.commit()
+                renewed += int(result["status"] == "paid")
+            except Exception:
+                db.rollback()
+                logger.exception("[billing-cycle] wallet renewal failed authorization_id={}", authorization_id)
 
         processed = 0
         permanent_ids = (db.query(BillingPermanentReviewer.user_id)
@@ -64,8 +82,8 @@ def run_billing_cycle_once(*, session_factory=None, now: datetime | None = None)
                     db.rollback()
                     logger.exception("[billing-cycle] reviewer role reconciliation failed user_id={}", user_id)
 
-        return {"activated_periods": activated, "permanent_allowances_processed": processed,
-                "reviewer_roles_reconciled": reconciled}
+        return {"activated_periods": activated, "wallet_renewals": renewed,
+                "permanent_allowances_processed": processed, "reviewer_roles_reconciled": reconciled}
     finally:
         db.close()
 

@@ -11,6 +11,7 @@ import hashlib
 import os
 import pathlib
 import signal
+import sys
 
 GIFT_ENTITLEMENT_MODULE = 'services/billing_admin_entitlement_service.py'
 
@@ -133,10 +134,31 @@ PRE_ENTITLEMENT_MODULES = (
     'services/billing_metered_call.py',
 )
 
+# Wallet debit issuance, evidence reads, and scheduler must ship as one profile.
+REVIEWED_WALLET_SUBSCRIPTION_PROFILE = {
+    'api/v1/billing.py': 'd8b1a686c200647be827eeb0b8bbfee4dd4831d3d1283466913d2b9c9d972105',
+    'models/__init__.py': '3cd8ea01194807b2c249c9c911b631374b9b5968b6207a0d76396b9ccbd6f14b',
+    'models/billing_wallet_subscription.py': '5f89030e4b7b927373049b30524ad89df443e6b663492db18d7c4520071b6fed',
+    'services/billing_admin_wallet_service.py': '0407d3aaa40a71ff26a1c5e02dce1505b509c8db1003d8646d1e9751514c029d',
+    'services/billing_checkout_service.py': 'ec9dab3bd2f0a65d6f69b279c6aecd91ac9c4e1978769c91e98bed9b5b395ae2',
+    'services/billing_entitlement_service.py': '3f694ba77546b708bfc140cbb13b7ea33b8d4f0c6e08e244896e4491f912885f',
+    'services/billing_ledger_service.py': '93ba90d95ede61250a877a2ef7b0e48bd2d78de4981baf32a9c69edb86ff29e0',
+    'services/billing_products.py': '3166308c3dbe56dd2040adf67676492f869e8196005646b360ae21214c08976a',
+    'services/billing_subscription_runtime.py': 'c4181285b55f49c7aaee750b3c6b3cbd506b752425929458f4aca72b0a165445',
+    'services/billing_wallet_subscription_service.py': 'd3f98db7cecb157d06fc20d53df6526796b78240dbc8d75214499b02e9502a33',
+}
+WALLET_ONLY_MODULES = (
+    'models/billing_wallet_subscription.py',
+    'services/billing_admin_wallet_service.py',
+    'services/billing_wallet_subscription_service.py',
+)
+WALLET_LEDGER_MODULE = 'services/billing_ledger_service.py'
+
 REVIEWED_TRANSITION_PROFILES = (
     REVIEWED_SPONSORED_SCOPE_PROFILE,
     REVIEWED_BOUNDED_ENTERPRISE_PROFILE,
     REVIEWED_GIFT_RECONCILIATION_PROFILE,
+    REVIEWED_WALLET_SUBSCRIPTION_PROFILE,
 )
 
 
@@ -149,12 +171,31 @@ def module_is_reviewed(path: str, digest: str) -> bool:
     return digest in REVIEWED_MODULE_PROFILES.get(path, {EXPECTED_MODULES[path]})
 
 
+def wallet_reader(root: pathlib.Path, digests: dict[str, str] | None = None) -> str:
+    profile = REVIEWED_WALLET_SUBSCRIPTION_PROFILE
+    if digests is None:
+        digests = {path: module_digest(root / path) for path in profile if (root / path).is_file()}
+    matching = {path for path, digest in profile.items() if digests.get(path) == digest}
+    if matching == set(profile):
+        return "supported"
+    if matching or any(os.path.lexists(root / path) for path in WALLET_ONLY_MODULES):
+        return "incompatible"
+    return "legacy"
+
+
 def probe(root: pathlib.Path) -> bool:
     # Parse one module at a time to fit the isolated image probe memory cap.
     transition_paths = set().union(*REVIEWED_TRANSITION_PROFILES)
     digests = {path: module_digest(root / path) for path in transition_paths if (root / path).is_file()}
+    wallet_mode = wallet_reader(root, digests)
+    if wallet_mode == "incompatible":
+        return False
     approved = set()
     for profile in REVIEWED_TRANSITION_PROFILES:
+        if profile is REVIEWED_SPONSORED_SCOPE_PROFILE and wallet_mode == "supported":
+            # The wallet version changes grant validation in the already
+            # reviewed sponsored ledger. The other three modules stay pinned.
+            profile = {**profile, WALLET_LEDGER_MODULE: REVIEWED_WALLET_SUBSCRIPTION_PROFILE[WALLET_LEDGER_MODULE]}
         matching = {path for path, digest in profile.items() if digests.get(path) == digest}
         if matching and len(matching) != len(profile):
             return False
@@ -180,15 +221,20 @@ def main():
     def timeout(_signum, _frame):
         raise TimeoutError("billing evidence probe deadline exceeded")
 
+    arguments = sys.argv[1:]
+    if arguments not in ([], ["--wallet-reader"]):
+        sys.exit(2)
+    wallet_mode = bool(arguments)
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(8)
     try:
-        supported = probe(pathlib.Path(os.environ.get("PRISM_APP_ROOT", "/app/app")))
+        root = pathlib.Path(os.environ.get("PRISM_APP_ROOT", "/app/app"))
+        result = wallet_reader(root) if wallet_mode else ("supported" if probe(root) else "unsupported")
     except (OSError, SyntaxError, ValueError, TimeoutError):
-        supported = False
+        result = "incompatible" if wallet_mode else "unsupported"
     finally:
         signal.alarm(0)
-    print("supported" if supported else "unsupported")
+    print(result)
 
 
 if __name__ == "__main__":

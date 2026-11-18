@@ -1,0 +1,116 @@
+"""124 wallet data and reader compatibility at the deployment boundary."""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+LIB = ROOT / "deploy/lib"
+sys.path.insert(0, str(LIB))
+
+import billing_evidence_compatibility as reader
+import wallet_subscription_schema_compatibility as schema
+
+
+@pytest.mark.parametrize("key,index,field,value", [
+    ("tables", 0, "engine", "MyISAM"),
+    ("tables", 0, "type", "VIEW"),
+    ("columns", 0, "type", "int"),
+    ("columns", 4, "nullable", "YES"),
+    ("indexes", 1, "non_unique", 1),
+    ("indexes", 1, "prefix", 8),
+    ("checks", 0, "enforced", "NO"),
+    ("checks", 0, "clause", "amount_milli > 0"),
+    ("checks", 2, "clause", "active IN (0,1) OR quantity BETWEEN 1 AND 10000 AND max_amount_milli > 0"),
+])
+def test_wallet_schema_rejects_partial_or_unenforced_contract(key, index, field, value):
+    snapshot = schema.fixture()
+    snapshot[key][index][field] = value
+    assert schema.classify(snapshot) == "partial 11"
+
+
+def test_absent_wallet_tables_are_distinguished_from_unverified_database():
+    fixture = {key: [] for key in schema.fixture()}
+    fixture["base"] = [schema.ORDER, schema.BATCH]
+    assert schema.classify(fixture) == "absent 11"
+    absent_sql = schema.data_query("absent", "11")
+    assert "FROM `billing_order` WHERE channel = 'wallet'" in absent_sql
+    assert "FROM `billing_credit_batch` WHERE kind = 'admin_topup'" in absent_sql
+    assert schema.DEBIT not in absent_sql
+    with pytest.raises(ValueError):
+        schema.classify({"tables": []})
+    with pytest.raises(ValueError):
+        schema.data_query("complete", "01")
+
+
+def test_wallet_schema_accepts_mysql_normalization_with_exact_checks():
+    snapshot = schema.fixture()
+    snapshot["checks"][-1]["clause"] = (
+        "((`active` in (0,1)) and (`quantity` between 1 and 10000) and (`max_amount_milli` > 0))"
+    )
+    assert schema.classify(snapshot) == "complete 11"
+
+
+def test_wallet_reader_rejects_unreviewed_or_mixed_modules(tmp_path):
+    app = ROOT / "backend/app"
+    assert reader.wallet_reader(app) == "supported"
+    assert reader.probe(app)
+    for relative in reader.REVIEWED_WALLET_SUBSCRIPTION_PROFILE:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(app / relative, target)
+    assert reader.wallet_reader(tmp_path) == "supported"
+    db_evidence = tmp_path / "services/billing_checkout_service.py"
+    db_evidence.write_text(db_evidence.read_text() + "\nunsafe_fallback = True\n")
+    assert reader.wallet_reader(tmp_path) == "incompatible"
+    db_evidence.unlink()
+    assert reader.wallet_reader(tmp_path) == "incompatible"
+    for relative in reader.REVIEWED_WALLET_SUBSCRIPTION_PROFILE:
+        (tmp_path / relative).unlink(missing_ok=True)
+    assert reader.wallet_reader(tmp_path) == "legacy"
+
+
+@pytest.mark.parametrize(("mode", "first", "after_stop", "revision", "accepted", "stop"), [
+    ("legacy", "absent", "absent", "123_admin_entitlement_token_grants", True, False),
+    ("legacy", "empty", "empty", "124_wallet_subscription", True, True),
+    ("legacy", "empty", "used", "124_wallet_subscription", False, True),
+    ("legacy", "empty", "unknown", "124_wallet_subscription", False, True),
+    ("legacy", "used", "used", "124_wallet_subscription", False, False),
+    ("supported", "used", "used", "124_wallet_subscription", True, False),
+    ("supported", "absent", "absent", "123_admin_entitlement_token_grants", False, False),
+    ("supported", "partial", "partial", "123_admin_entitlement_token_grants", False, False),
+    ("supported", "empty", "empty", "123_admin_entitlement_token_grants", False, False),
+    ("supported", "unknown", "unknown", "124_wallet_subscription", False, False),
+    ("incompatible", "empty", "empty", "124_wallet_subscription", False, False),
+])
+def test_wallet_manual_rollback_checks_for_writes_after_quiescing(
+    tmp_path, mode, first, after_stop, revision, accepted, stop,
+):
+    script = r'''
+source "$1"
+wallet_subscription_database_state() {
+  local reported="$FIRST"
+  [[ ! -e "$MARKER" ]] || reported="$AFTER_STOP"
+  [[ "$reported" != unknown ]] || return 1
+  printf '%s\n' "$reported"
+}
+current_alembic_revision() { printf '%s\n' "$REVISION"; }
+wallet_subscription_image_mode() { printf '%s\n' "$MODE"; }
+stop_chat_authority_writers() { : > "$MARKER"; }
+assert_wallet_subscription_rollback_compatible "sha256:$(printf '%064d' 0)"
+'''
+    marker = tmp_path / "writer-stopped"
+    result = subprocess.run(
+        ["bash", "-c", script, "_", str(LIB / "common.sh")],
+        env={**os.environ, "MODE": mode, "FIRST": first, "AFTER_STOP": after_stop,
+             "REVISION": revision, "MARKER": str(marker)},
+        text=True, capture_output=True, check=False,
+    )
+    assert (result.returncode == 0) is accepted, result.stderr
+    assert marker.exists() is stop

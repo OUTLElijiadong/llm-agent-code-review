@@ -15,13 +15,13 @@
     <!-- 服务器状态 + 安全态势 -->
     <div class="row-2 prism-stagger" :class="{ 'single-column': !canViewServer }">
       <!-- 服务器状态 -->
-      <section v-if="canViewServer" class="card prism-glass-card" :data-state="systemState.status" :aria-busy="systemState.status === 'loading'">
+      <section v-if="canViewServer" class="card prism-glass-card" :data-state="systemState.status" :aria-busy="isSectionBusy(systemState)">
         <header class="card-head">
           <h3><el-icon><Monitor /></el-icon>服务器状态</h3>
           <span class="uptime font-mono" v-if="system?.uptime_seconds">运行 {{ formatUptime(system.uptime_seconds) }}</span>
-          <button type="button" class="retry-button" :disabled="systemState.status === 'loading'" @click="loadSystem()">{{ loadButtonText(systemState) }}</button>
+          <button type="button" class="retry-button" :disabled="isSectionBusy(systemState)" @click="loadSystem()">{{ loadButtonText(systemState) }}</button>
         </header>
-        <p v-if="systemState.status === 'loading'" class="section-state muted" role="status">正在加载服务器状态…<span v-if="systemState.hasResult">显示上次成功数据，等待更新。</span></p>
+        <p v-if="systemState.status === 'loading'" class="section-state muted" role="status">正在加载服务器状态…</p>
         <p v-if="systemState.error" class="section-state error" role="alert">服务器状态加载失败：{{ systemState.error }}<span v-if="systemState.hasResult" class="stale-note">上次成功数据已过期</span></p>
         <div v-if="systemState.status === 'empty'" class="muted">{{ system?.available === false ? '服务器已返回：指标采集不可用' : '未取得服务器指标' }}</div>
         <div v-if="system?.available" class="metrics">
@@ -48,13 +48,13 @@
       </section>
 
       <!-- 安全态势 -->
-      <section class="card prism-glass-card" :data-state="postureState.status" :aria-busy="postureState.status === 'loading'">
+      <section class="card prism-glass-card" :data-state="postureState.status" :aria-busy="isSectionBusy(postureState)">
         <header class="card-head">
           <h3><el-icon><Aim /></el-icon>安全态势</h3>
           <span class="muted sm">基于应用日志</span>
-          <button type="button" class="retry-button" :disabled="postureState.status === 'loading'" @click="loadPosture()">{{ loadButtonText(postureState) }}</button>
+          <button type="button" class="retry-button" :disabled="isSectionBusy(postureState)" @click="loadPosture()">{{ loadButtonText(postureState) }}</button>
         </header>
-        <p v-if="postureState.status === 'loading'" class="section-state muted" role="status">正在加载安全态势…<span v-if="postureState.hasResult">显示上次成功数据，等待更新。</span></p>
+        <p v-if="postureState.status === 'loading'" class="section-state muted" role="status">正在加载安全态势…</p>
         <p v-if="postureState.error" class="section-state error" role="alert">安全态势加载失败：{{ postureState.error }}<span v-if="postureState.hasResult" class="stale-note">上次成功数据已过期</span></p>
         <p v-if="postureState.status === 'empty'" class="muted">未取得安全态势，无法判断是否存在异常。</p>
         <div class="posture-grid">
@@ -96,7 +96,7 @@
     </div>
 
     <!-- 平台级模型 Token 用量趋势 -->
-    <section v-if="canViewServer" class="card token-usage-card prism-glass-card" :data-state="tokenUsageState.status" :aria-busy="tokenUsageState.status === 'loading'">
+    <section v-if="canViewServer" class="card token-usage-card prism-glass-card" :data-state="tokenUsageState.status" :aria-busy="isSectionBusy(tokenUsageState)">
       <header class="card-head token-usage-head">
         <div class="token-heading">
           <h3><el-icon><TrendCharts /></el-icon>每日 Token 用量</h3>
@@ -109,17 +109,17 @@
             type="button"
             class="range-button"
             :aria-pressed="tokenUsageDays === days"
-            :disabled="tokenUsageState.status === 'loading'"
+            :disabled="isSectionBusy(tokenUsageState)"
             @click="selectTokenUsageRange(days)"
           >{{ days }} 天</button>
-          <button type="button" class="retry-button" :disabled="tokenUsageState.status === 'loading'" @click="loadTokenUsage()">{{ loadButtonText(tokenUsageState) }}</button>
+          <button type="button" class="retry-button" :disabled="isSectionBusy(tokenUsageState)" @click="loadTokenUsage()">{{ loadButtonText(tokenUsageState) }}</button>
         </div>
       </header>
-      <p v-if="tokenUsageState.status === 'loading'" class="section-state muted" role="status">正在加载每日 Token 用量…<span v-if="tokenUsageState.hasResult">显示上次成功数据，等待更新。</span></p>
+      <p v-if="tokenUsageState.status === 'loading'" class="section-state muted" role="status">正在加载每日 Token 用量…</p>
       <p v-if="tokenUsageState.error" class="section-state error" role="alert">Token 用量加载失败：{{ tokenUsageState.error }}<span v-if="tokenUsageState.hasResult" class="stale-note">上次成功数据已过期</span></p>
       <p v-if="tokenUsageState.status === 'empty' && !tokenUsage" class="section-state muted" role="status">尚未取得 Token 用量数据。</p>
       <div v-if="tokenUsage" class="token-usage-content">
-        <div :key="tokenUsageRevision" class="token-kpis">
+        <div class="token-kpis" :class="{ 'is-entering': playTokenEntrance }">
           <div class="token-kpi token-kpi-primary">
             <span class="token-kpi-label">已记录 Token</span>
             <strong>{{ formatTokens(animatedTotalTokens) }}</strong>
@@ -147,13 +147,13 @@
               <span v-for="weekday in tokenWeekdayLabels" :key="weekday">{{ weekday }}</span>
             </div>
             <div class="token-heatmap" role="group" aria-label="每日 Token 用量日历热力图" :style="{ '--heat-columns': tokenHeatmapColumnCount }">
-            <template v-for="cell in tokenHeatmapCells" :key="`${tokenUsageRevision}:${cell.key}`">
+            <template v-for="cell in tokenHeatmapCells" :key="cell.key">
               <span v-if="cell.kind === 'spacer'" class="token-heat-spacer" aria-hidden="true"></span>
               <button
                 v-else
                 type="button"
                 class="token-heat-cell"
-                :class="[`level-${cell.level}`, `wave-${tokenUsageRevision % 2 ? 'b' : 'a'}`]"
+                :class="[`level-${cell.level}`, { 'is-entering': playTokenEntrance }]"
                 :data-date="cell.day.date"
                 :data-usage="cell.usage"
                 :aria-label="tokenHeatCellLabel(cell.day)"
@@ -206,28 +206,28 @@
     <!-- 登录来源地图 + Agent 活跃 -->
     <div class="row-2 prism-stagger">
       <!-- 世界地图 -->
-      <section class="card map-card prism-glass-card" :data-state="geoState.status" :aria-busy="geoState.status === 'loading'">
+      <section class="card map-card prism-glass-card" :data-state="geoState.status" :aria-busy="isSectionBusy(geoState)">
         <header class="card-head">
           <h3><el-icon><MapLocation /></el-icon>登录来源分布</h3>
-          <span class="muted sm">近30天成功登录 · <template v-if="geoState.hasResult">{{ geoState.status === 'loading' || geoState.error ? '上次结果：' : '' }}{{ geoPoints.length }} 个来源</template><template v-else>来源数未知</template></span>
-          <button type="button" class="retry-button" :disabled="geoState.status === 'loading'" @click="loadGeo()">{{ loadButtonText(geoState) }}</button>
+          <span class="muted sm">近30天成功登录 · <template v-if="geoState.hasResult">{{ geoState.error ? '上次结果：' : '' }}{{ geoPoints.length }} 个来源</template><template v-else>来源数未知</template></span>
+          <button type="button" class="retry-button" :disabled="isSectionBusy(geoState)" @click="loadGeo()">{{ loadButtonText(geoState) }}</button>
         </header>
-        <p v-if="geoState.status === 'loading'" class="section-state muted" role="status">正在加载登录来源…<span v-if="geoState.hasResult">显示上次成功数据，等待更新。</span></p>
+        <p v-if="geoState.status === 'loading'" class="section-state muted" role="status">正在加载登录来源…</p>
         <p v-if="geoState.error" class="section-state error" role="alert">登录来源数据加载失败：{{ geoState.error }}<span v-if="geoState.hasResult" class="stale-note">上次成功数据已过期</span></p>
         <div ref="mapRef" class="world-map"></div>
         <div v-if="geoState.status === 'empty'" class="map-state muted">{{ geoState.hasResult ? '暂无可定位的成功登录来源' : '未取得登录来源数据' }}</div>
       </section>
 
       <!-- Agent 活跃 -->
-      <section class="card prism-glass-card" :data-state="agentsState.status" :aria-busy="agentsState.status === 'loading'">
+      <section class="card prism-glass-card" :data-state="agentsState.status" :aria-busy="isSectionBusy(agentsState)">
         <header class="card-head">
           <h3><el-icon><Cpu /></el-icon>Agent 活跃状态</h3>
           <div class="live-status" :class="`live-${eventStreamStatus}`">
             <span class="live-dot"></span>{{ liveStatusText }} · <template v-if="agentsState.hasResult && (agentsState.status === 'success' || agentsState.status === 'empty')">{{ workingCount }} 个运行中</template><template v-else>运行状态未知</template>
           </div>
-          <button type="button" class="retry-button" :disabled="agentsState.status === 'loading'" @click="loadAgents()">{{ loadButtonText(agentsState) }}</button>
+          <button type="button" class="retry-button" :disabled="isSectionBusy(agentsState)" @click="loadAgents()">{{ loadButtonText(agentsState) }}</button>
         </header>
-        <p v-if="agentsState.status === 'loading'" class="section-state muted" role="status">正在加载 Agent 活跃状态…<span v-if="agentsState.hasResult">显示上次成功数据，等待更新。</span></p>
+        <p v-if="agentsState.status === 'loading'" class="section-state muted" role="status">正在加载 Agent 活跃状态…</p>
         <p v-if="agentsState.error" class="section-state error" role="alert">Agent 数据加载失败：{{ agentsState.error }}<span v-if="agentsState.hasResult" class="stale-note">上次成功数据已过期</span></p>
         <ul class="agent-list">
           <li v-for="a in agents" :key="a.agent_code" class="agent-item" :class="a.status">
@@ -267,7 +267,7 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
 import PlatformCostUsagePanel from '@/components/usage/PlatformCostUsagePanel.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Aim, Cpu, MapLocation, Monitor, TrendCharts, WarningFilled } from '@element-plus/icons-vue'
 import * as echarts from 'echarts/core'
@@ -323,7 +323,7 @@ const geoPoints = ref<GeoPoint[]>([])
 const agents = ref<AgentActivity[]>([])
 const tokenUsage = ref<TokenUsageTrend | null>(null)
 const tokenUsageDays = ref(30)
-const tokenUsageRevision = ref(0)
+const playTokenEntrance = ref(false)
 const selectedTokenDayDate = ref<string | null>(null)
 const tokenUsageRanges = [7, 30, 90] as const
 const tokenWeekdayLabels = ['日', '一', '二', '三', '四', '五', '六']
@@ -333,24 +333,27 @@ type TokenHeatmapCell =
   | { kind: 'day'; key: string; day: TokenUsageDay; dayIndex: number; usage: 'unknown' | 'zero' | 'used'; level: number }
 interface LoadState {
   status: 'loading' | 'error' | 'empty' | 'success'
+  pending: 'manual' | 'background' | null
   error: string
   hasResult: boolean
   permissionDenied: boolean
 }
 function createLoadState(): LoadState {
-  return reactive({ status: 'loading', error: '', hasResult: false, permissionDenied: false })
+  return reactive({ status: 'loading', pending: null, error: '', hasResult: false, permissionDenied: false })
 }
 const systemState = createLoadState()
 const postureState = createLoadState()
 const geoState = createLoadState()
 const agentsState = createLoadState()
 const tokenUsageState = createLoadState()
-const pendingRequests = new Set<LoadState>()
+const pendingRequests = new Map<LoadState, symbol>()
 const expandedUsageCode = ref<string | null>(null)
 const mapRef = ref<HTMLElement | null>(null)
 const tokenChartRef = ref<HTMLElement | null>(null)
 let mapChart: echarts.EChartsType | null = null
 let tokenChart: echarts.EChartsType | null = null
+let renderedMapData: string | null = null
+let renderedTokenData: string | null = null
 let tokenChartResizeObserver: ResizeObserver | null = null
 let timer: ReturnType<typeof setInterval> | null = null
 let tokenUsageTimer: ReturnType<typeof setInterval> | null = null
@@ -475,6 +478,9 @@ function renderMap(): void {
     echarts.registerMap('world', worldJson as never)
     mapChart = echarts.init(mapRef.value)
   }
+  const snapshot = JSON.stringify(geoPoints.value)
+  if (renderedMapData === snapshot) return
+  const initialRender = renderedMapData === null
   const data = geoPoints.value.map((p) => ({
     name: `${p.city || p.country || p.ip}(${p.count})`,
     value: [p.longitude, p.latitude, p.count],
@@ -483,24 +489,27 @@ function renderMap(): void {
   }))
   const max = Math.max(0, ...geoPoints.value.map((p) => p.count))
   mapChart.setOption({
-    backgroundColor: 'transparent',
-    tooltip: {
-      trigger: 'item',
-      appendTo: 'body',
-      formatter: (p: { data?: { label?: string; value?: number[]; ip?: string } }) => {
-        const d = p.data
-        if (!d?.value) return ''
-        return `<b>${d.label || ''}</b><br/>IP:${d.ip || ''}<br/>登录 ${formatMetric(d.value[2])} 次`
+    animation: initialRender,
+    ...(initialRender ? {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'item',
+        appendTo: 'body',
+        formatter: (p: { data?: { label?: string; value?: number[]; ip?: string } }) => {
+          const d = p.data
+          if (!d?.value) return ''
+          return `<b>${d.label || ''}</b><br/>IP:${d.ip || ''}<br/>登录 ${formatMetric(d.value[2])} 次`
+        },
       },
-    },
-    geo: {
-      map: 'world',
-      roam: true,
-      zoom: 1.15,
-      label: { show: false },
-      itemStyle: { areaColor: '#EEF1F7', borderColor: '#C9D2E3', borderWidth: 0.5 },
-      emphasis: { itemStyle: { areaColor: '#C7CBE8' }, label: { show: false } },
-    },
+      geo: {
+        map: 'world',
+        roam: true,
+        zoom: 1.15,
+        label: { show: false },
+        itemStyle: { areaColor: '#EEF1F7', borderColor: '#C9D2E3', borderWidth: 0.5 },
+        emphasis: { itemStyle: { areaColor: '#C7CBE8' }, label: { show: false } },
+      },
+    } : {}),
     visualMap: data.length ? {
       show: true,
       min: 0, max, left: 8, bottom: 8,
@@ -519,17 +528,19 @@ function renderMap(): void {
         zlevel: 2,
       },
     ],
-  }, true)
+  })
+  renderedMapData = snapshot
 }
 
-function renderTokenChart(): void {
+function renderTokenChart(animate: boolean): void {
   if (disposed || !tokenChartRef.value || !tokenUsage.value) return
   if (!tokenChart) tokenChart = echarts.init(tokenChartRef.value)
   const daily = tokenUsage.value.daily
+  const snapshot = JSON.stringify([tokenUsage.value.days, daily])
+  if (renderedTokenData === snapshot) return
   const finiteValues = daily.flatMap((item) => item.tokens === null ? [] : [item.tokens])
   const maximum = Math.max(1, ...finiteValues)
-  const motionEnabled = typeof window === 'undefined'
-    || !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const motionEnabled = animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
   tokenChart.setOption({
     animation: motionEnabled,
     animationDuration: motionEnabled ? 720 : 0,
@@ -594,8 +605,30 @@ function renderTokenChart(): void {
       },
       emphasis: { focus: 'series', scale: 1.35 },
     }],
-  }, true)
+  })
+  renderedTokenData = snapshot
   observeTokenChartContainer()
+}
+
+function disposeMap(): void {
+  mapChart?.dispose()
+  mapChart = null
+  renderedMapData = null
+}
+
+function disposeTokenChart(): void {
+  tokenChartResizeObserver?.disconnect()
+  tokenChartResizeObserver = null
+  tokenChart?.dispose()
+  tokenChart = null
+  renderedTokenData = null
+}
+
+function clearTokenUsage(): void {
+  tokenUsage.value = null
+  selectedTokenDayDate.value = null
+  playTokenEntrance.value = false
+  disposeTokenChart()
 }
 
 function observeTokenChartContainer(): void {
@@ -610,8 +643,12 @@ function observeTokenChartContainer(): void {
   tokenChartResizeObserver.observe(container)
 }
 
+function isSectionBusy(state: LoadState): boolean {
+  return state.status === 'loading' || state.pending !== null
+}
+
 function loadButtonText(state: LoadState): string {
-  if (state.status === 'loading') return '加载中…'
+  if (state.status === 'loading' || state.pending === 'manual') return '加载中…'
   return state.status === 'error' ? '重试' : '刷新'
 }
 
@@ -630,26 +667,43 @@ function loadErrorDetails(error: unknown): { message: string; permissionDenied: 
   return { message, permissionDenied: forbidden }
 }
 
-async function loadSection<T>(state: LoadState, request: () => Promise<T>, accept: (value: T) => boolean, manual: boolean): Promise<void> {
-  if (disposed || pendingRequests.has(state) || (!manual && state.permissionDenied)) return
-  pendingRequests.add(state)
-  state.status = 'loading'
+async function loadSection<T>(
+  state: LoadState,
+  request: () => Promise<T>,
+  accept: (value: T) => boolean,
+  manual: boolean,
+  clearRestrictedData: () => void,
+): Promise<boolean> {
+  if (disposed || pendingRequests.has(state) || (!manual && state.permissionDenied)) return false
+  const requestId = Symbol()
+  pendingRequests.set(state, requestId)
+  state.pending = manual ? 'manual' : 'background'
+  const isCurrent = () => !disposed && pendingRequests.get(state) === requestId
   try {
     const result = await request()
-    if (disposed) return
+    if (!isCurrent()) return false
     state.status = accept(result) ? 'success' : 'empty'
     state.hasResult = result != null
     state.error = ''
     state.permissionDenied = false
+    return true
   } catch (error) {
-    if (!disposed) {
+    if (isCurrent()) {
       state.status = 'error'
       const failure = loadErrorDetails(error)
       state.error = failure.message
       state.permissionDenied = failure.permissionDenied
+      if (failure.permissionDenied) {
+        clearRestrictedData()
+        state.hasResult = false
+      }
     }
+    return false
   } finally {
-    pendingRequests.delete(state)
+    if (isCurrent()) {
+      pendingRequests.delete(state)
+      state.pending = null
+    }
   }
 }
 
@@ -658,58 +712,70 @@ async function loadSystem(manual = true): Promise<void> {
   await loadSection(systemState, getSystemStatus, (value) => {
     system.value = value ?? null
     return value?.available === true
-  }, manual)
+  }, manual, () => { system.value = null })
 }
 
 async function loadPosture(manual = true): Promise<void> {
   await loadSection(postureState, getSecurityPosture, (value) => {
     posture.value = value ?? null
     return value != null
-  }, manual)
+  }, manual, () => { posture.value = null })
 }
 
 async function loadGeo(manual = true): Promise<void> {
   await loadSection(geoState, () => {
-    renderMap()
+    if (renderedMapData === null) renderMap()
     return getLoginGeo()
   }, (value) => {
     geoPoints.value = value ?? []
     renderMap()
     return geoPoints.value.length > 0
-  }, manual)
+  }, manual, () => {
+    geoPoints.value = []
+    disposeMap()
+  })
 }
 
 async function loadAgents(manual = true): Promise<void> {
   await loadSection(agentsState, getAgentsActivity, (value) => {
     agents.value = value ?? []
     return agents.value.length > 0
-  }, manual)
+  }, manual, () => {
+    agents.value = []
+    expandedUsageCode.value = null
+  })
 }
 
 async function loadTokenUsage(manual = true): Promise<void> {
   if (!canViewServer.value) return
-  await loadSection(tokenUsageState, () => getTokenUsageTrend(tokenUsageDays.value), (value) => {
-    tokenUsage.value = value ?? null
-    tokenUsageRevision.value += 1
-    if (selectedTokenDayDate.value && !value?.daily.some((item) => item.date === selectedTokenDayDate.value)) {
+  const accepted = await loadSection(tokenUsageState, () => getTokenUsageTrend(tokenUsageDays.value), (value) => {
+    if (!value) {
+      clearTokenUsage()
+      return false
+    }
+    playTokenEntrance.value = !tokenUsage.value || (manual && tokenUsage.value.days !== value.days)
+    tokenUsage.value = value
+    if (selectedTokenDayDate.value && !value.daily.some((item) => item.date === selectedTokenDayDate.value)) {
       selectedTokenDayDate.value = null
     }
-    return (value?.daily || []).some((item) => item.calls > 0)
-  }, manual)
-  // v-if 在数据接受后才挂载图表容器，需等 Vue 完成这一轮 DOM 更新再初始化 ECharts。
-  if (tokenUsage.value && !disposed) {
-    await nextTick()
-    try {
-      renderTokenChart()
-    } catch (error) {
-      tokenUsageState.status = 'error'
-      tokenUsageState.error = error instanceof Error ? error.message : '图表渲染失败'
-    }
+    return value.daily.some((item) => item.calls > 0)
+  }, manual, clearTokenUsage)
+  if (!accepted || !tokenUsage.value) return
+
+  // 首次取得数据后，等图表容器挂载再初始化。
+  await nextTick()
+  if (!canViewServer.value || disposed) return
+  try {
+    renderTokenChart(playTokenEntrance.value)
+  } catch (error) {
+    tokenUsageState.status = 'error'
+    tokenUsageState.error = error instanceof Error ? error.message : '图表渲染失败'
   }
 }
 
 function selectTokenUsageRange(days: number): void {
-  if (!tokenUsageRanges.includes(days as (typeof tokenUsageRanges)[number])) return
+  if (!tokenUsageRanges.includes(days as (typeof tokenUsageRanges)[number]) || isSectionBusy(tokenUsageState)) return
+  if (tokenUsageDays.value !== days) playTokenEntrance.value = false
   tokenUsageDays.value = days
   void loadTokenUsage()
 }
@@ -776,6 +842,25 @@ function applyAgentEvent(event: AgentEvent): void {
 
 function onResize(): void { mapChart?.resize(); tokenChart?.resize() }
 
+watch(canViewServer, (allowed) => {
+  if (allowed) {
+    if (document.visibilityState === 'visible') {
+      void loadSystem(false)
+      void loadTokenUsage(false)
+      startTokenUsagePolling()
+    }
+    return
+  }
+  for (const state of [systemState, tokenUsageState]) {
+    pendingRequests.delete(state)
+    Object.assign(state, createLoadState())
+  }
+  if (tokenUsageTimer) clearInterval(tokenUsageTimer)
+  tokenUsageTimer = null
+  system.value = null
+  clearTokenUsage()
+}, { flush: 'sync' })
+
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('resize', onResize)
@@ -794,12 +879,8 @@ onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
   if (tokenUsageTimer) clearInterval(tokenUsageTimer)
   eventStream?.close()
-  tokenChartResizeObserver?.disconnect()
-  tokenChartResizeObserver = null
-  mapChart?.dispose()
-  mapChart = null
-  tokenChart?.dispose()
-  tokenChart = null
+  disposeMap()
+  disposeTokenChart()
 })
 
 useAgentPageRefresh({
@@ -937,6 +1018,8 @@ useAgentPageRefresh({
   .token-kpi-label { color: var(--gray-500); font-size: 11px; }
   strong { margin-top: 4px; color: var(--gray-900); font-size: clamp(17px, 2vw, 24px); line-height: 1.25; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .token-kpi-foot { margin-top: 3px; color: var(--gray-400); font-size: 10.5px; }
+}
+.token-kpis.is-entering .token-kpi {
   animation: token-kpi-return var(--motion-duration-emphasis, 520ms) cubic-bezier(.2,.82,.25,1.12) var(--kpi-delay, 0ms) both;
 }
 .token-kpi:nth-child(1) { --kpi-delay: 0ms; }
@@ -971,11 +1054,6 @@ useAgentPageRefresh({
   font-size: 8px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-  animation-name: token-heat-wave-a;
-  animation-duration: var(--motion-duration-emphasis, 520ms);
-  animation-timing-function: var(--motion-ease-standard, cubic-bezier(.2,.75,.25,1));
-  animation-delay: var(--heat-delay, 0ms);
-  animation-fill-mode: both;
   transition: filter var(--motion-duration-fast, 160ms) ease, outline-color var(--motion-duration-fast, 160ms) ease;
   &:focus-visible { z-index: 1; outline: 2px solid #5146D9; outline-offset: 2px; }
   &:hover { filter: brightness(.94) saturate(1.12); }
@@ -987,13 +1065,10 @@ useAgentPageRefresh({
   &[data-usage='used'].level-4 { border-color: #5549CB; background: linear-gradient(135deg, #766CEB, #5144C8); color: #fff; box-shadow: 0 2px 7px rgba(81,68,200,.24); }
   &[aria-pressed='true'] { outline: 2px solid #342B9A; outline-offset: 2px; }
 }
-.token-heat-cell.wave-b { animation-name: token-heat-wave-b; }
-@keyframes token-heat-wave-a {
-  0% { opacity: .15; transform: scale(.62); filter: saturate(.6); }
-  68% { opacity: 1; transform: scale(1.1); filter: saturate(1.18); }
-  100% { opacity: 1; transform: scale(1); filter: saturate(1); }
+.token-heat-cell.is-entering {
+  animation: token-heat-wave var(--motion-duration-emphasis, 520ms) var(--motion-ease-standard, cubic-bezier(.2,.75,.25,1)) var(--heat-delay, 0ms) both;
 }
-@keyframes token-heat-wave-b {
+@keyframes token-heat-wave {
   0% { opacity: .15; transform: scale(.62); filter: saturate(.6); }
   68% { opacity: 1; transform: scale(1.1); filter: saturate(1.18); }
   100% { opacity: 1; transform: scale(1); filter: saturate(1); }

@@ -6,8 +6,9 @@ const mock = vi.hoisted(() => ({
   enterpriseOrders: vi.fn(),
   createOrder: vi.fn(), refreshOrder: vi.fn(), cancelOrder: vi.fn(), getOrder: vi.fn(),
   getRefund: vi.fn(), requestRefund: vi.fn(), listEnterprises: vi.fn(), qr: vi.fn(),
+  walletQuote: vi.fn(), walletPurchase: vi.fn(), getRenewal: vi.fn(), saveRenewal: vi.fn(),
 }))
-const account = vi.hoisted(() => ({ profile: { id: 1 }, token: null as string | null }))
+const account = vi.hoisted(() => ({ profile: { id: 1 }, token: null as string | null, isAdmin: () => false }))
 vi.mock('@/api/billing', () => ({
   getBillingPricing: mock.pricing, getBillingWallet: mock.wallet, getBillingEntitlement: mock.entitlement,
   getBillingOrders: mock.orders, getEnterpriseBillingWallet: mock.companyWallet,
@@ -15,6 +16,10 @@ vi.mock('@/api/billing', () => ({
   createBillingOrder: mock.createOrder, refreshBillingOrder: mock.refreshOrder,
   cancelBillingOrder: mock.cancelOrder, getBillingOrder: mock.getOrder,
   getBillingRefund: mock.getRefund, requestBillingRefund: mock.requestRefund,
+}))
+vi.mock('@/api/billingWallet', () => ({
+  quoteWalletSubscription: mock.walletQuote, buyWalletSubscription: mock.walletPurchase,
+  getWalletAutoRenewal: mock.getRenewal, updateWalletAutoRenewal: mock.saveRenewal,
 }))
 vi.mock('@/api/enterprise', () => ({ listMyEnterprises: mock.listEnterprises }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
@@ -66,6 +71,11 @@ beforeEach(() => {
   mock.listEnterprises.mockResolvedValue([])
   mock.qr.mockResolvedValue('data:image/png;base64,qr')
   mock.getRefund.mockResolvedValue(null)
+  mock.walletQuote.mockImplementation(async input => ({
+    ...input, enterprise_id: input.enterprise_id ?? null, pricing_version: 'catalog-v1',
+    amount_milli: 500_000, available_milli: 1_000_000,
+  }))
+  mock.getRenewal.mockResolvedValue({ enabled: false, quantity: null, max_amount_milli: null })
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
@@ -418,6 +428,172 @@ describe('计费中心', () => {
     await flushPromises()
     expect(wrapper.text()).not.toContain('pr_old_account')
     expect(mock.qr).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
+describe('积分余额支付与续费授权', () => {
+  it('关闭线上收款仍可使用个人积分购买会员，支付后同一弹窗显示积分回执', async () => {
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.get('select').setValue('reviewer_month')
+    await wrapper.findAll('button').find(item => item.text() === '选择支付方式')!.trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.get('.payment-dialog-stub')
+    expect(dialog.findAll('input[type="radio"]').map(option => option.attributes('value'))).toEqual(['wallet'])
+    expect(dialog.text()).toContain('500 积分')
+    expect(dialog.text()).toContain('1,000 积分')
+    expect(mock.walletPurchase).not.toHaveBeenCalled()
+
+    mock.walletPurchase.mockResolvedValue({
+      order_no: 'wallet-1', channel: 'wallet', product: 'reviewer_month', quantity: 1, status: 'paid',
+      amount_fen: 4900, amount_milli: 500_000, enterprise_id: null, pricing_version: 'catalog-v1',
+      starts_at: '2026-11-18T00:00:00Z', ends_at: '2026-12-18T00:00:00Z',
+      payment_status: 'paid', created_at: '2026-11-18T00:00:00Z',
+    })
+    await dialog.findAll('button').find(item => item.text() === '确认扣除积分')!.trigger('click')
+    await flushPromises()
+
+    expect(mock.walletPurchase).toHaveBeenCalledWith(expect.objectContaining({
+      product: 'reviewer_month', quantity: 1, expected_pricing_version: 'catalog-v1', expected_amount_milli: 500_000,
+      client_request_id: expect.any(String),
+    }), null)
+    expect(wrapper.findAll('.payment-dialog-stub')).toHaveLength(1)
+    expect(dialog.text()).toContain('wallet-1')
+    expect(dialog.text()).toContain('订阅周期')
+    expect(dialog.text()).not.toMatch(/查询支付状态|提交退款申请|¥49/)
+    expect(mock.getRefund).not.toHaveBeenCalled()
+    expect(mock.createOrder).not.toHaveBeenCalled()
+    expect(mock.qr).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('报价失败与余额不足都不能扣积分，额度变化后要求手动重新确认', async () => {
+    mock.walletQuote.mockRejectedValueOnce(new Error('报价不可用'))
+      .mockResolvedValueOnce({ product: 'reviewer_month', quantity: 1, enterprise_id: null,
+        pricing_version: 'catalog-v1', amount_milli: 500_000, available_milli: 100_000 })
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.get('select').setValue('reviewer_month')
+    await wrapper.findAll('button').find(item => item.text() === '选择支付方式')!.trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.get('.payment-dialog-stub')
+    const confirm = () => dialog.findAll('button').find(item => item.text() === '确认扣除积分')!
+    expect(confirm().attributes('disabled')).toBeDefined()
+    expect(dialog.get('[role="alert"]').text()).toContain('积分报价获取失败')
+    await dialog.findAll('button').find(item => item.text() === '重新报价')!.trigger('click')
+    await flushPromises()
+    expect(confirm().attributes('disabled')).toBeDefined()
+    expect(dialog.text()).toContain('积分余额不足')
+    expect(mock.walletPurchase).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('余额扣款报价变化后保留同一弹窗，以新版本和原请求标识重新确认', async () => {
+    mock.walletPurchase.mockRejectedValueOnce({ code: 40900, detail: { code: 'PRICING_CHANGED' } })
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.get('select').setValue('reviewer_month')
+    await wrapper.findAll('button').find(item => item.text() === '选择支付方式')!.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('.payment-dialog-stub')
+    const confirm = () => dialog.findAll('button').find(item => item.text() === '确认扣除积分')!
+    mock.walletQuote.mockResolvedValueOnce({ product: 'reviewer_month', quantity: 1, enterprise_id: null,
+      pricing_version: 'catalog-v2', amount_milli: 600_000, available_milli: 1_000_000 })
+    await confirm().trigger('click')
+    await flushPromises()
+    expect(dialog.text()).toContain('600 积分')
+    expect(dialog.text()).toContain('请核对后再次确认')
+    expect(mock.walletPurchase).toHaveBeenCalledOnce()
+    mock.walletPurchase.mockRejectedValueOnce(new Error('状态未知'))
+    await confirm().trigger('click')
+    await flushPromises()
+    const [oldRequest, newRequest] = mock.walletPurchase.mock.calls.map(([input]) => input)
+    expect(newRequest).toMatchObject({ client_request_id: oldRequest.client_request_id,
+      expected_pricing_version: 'catalog-v2', expected_amount_milli: 600_000 })
+    wrapper.unmount()
+  })
+
+  it('已有企业可选择企业余额，切换空间后迟到报价不渲染也不扣款', async () => {
+    mock.listEnterprises.mockResolvedValue([
+      { id: 10, name: '甲公司', role: 'owner' }, { id: 20, name: '乙公司', role: 'admin' },
+    ])
+    let finish!: (value: unknown) => void
+    mock.walletQuote.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.get('[role="tab"]:last-child').trigger('click')
+    await wrapper.findAll('button').find(item => item.text() === '选择支付方式')!.trigger('click')
+    await flushPromises()
+    expect(mock.walletQuote).toHaveBeenLastCalledWith({ product: 'enterprise_renew', quantity: 1, enterprise_id: 10 }, null)
+
+    await wrapper.findAll('select')[0]!.setValue('20')
+    finish({ product: 'enterprise_renew', quantity: 1, enterprise_id: 10, pricing_version: 'old',
+      amount_milli: 123_000, available_milli: 321_000 })
+    await flushPromises()
+    expect(wrapper.find('.payment-dialog-stub').exists()).toBe(false)
+    expect(mock.walletPurchase).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(item => item.text() === '选择支付方式')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.payment-dialog-stub').text()).toContain('乙公司')
+    expect(wrapper.get('.payment-dialog-stub').text()).not.toContain('123 积分')
+    wrapper.unmount()
+  })
+
+  it('自动续费默认关闭，设置积分上限后须确认授权，也可显式撤销', async () => {
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    const open = () => wrapper.findAll('button').find(item => item.text() === '自动续费设置')!
+    await open().trigger('click')
+    await flushPromises()
+    expect(mock.getRenewal).toHaveBeenCalledWith(null, null)
+    const dialog = () => wrapper.get('.payment-dialog-stub')
+    const checkbox = () => dialog().get('input[type="checkbox"]')
+    expect((checkbox().element as HTMLInputElement).checked).toBe(false)
+    await checkbox().setValue(true)
+    const button = () => dialog().findAll('button').find(item => item.text() === '确认授权')!
+    expect(button().attributes('disabled')).toBeDefined()
+    await dialog().get('input[inputmode="decimal"]').setValue('200.125')
+    expect(mock.saveRenewal).not.toHaveBeenCalled()
+    mock.saveRenewal.mockResolvedValueOnce({ enabled: true, quantity: 1, max_amount_milli: 200_125 })
+    await button().trigger('click')
+    await flushPromises()
+    expect(mock.saveRenewal).toHaveBeenLastCalledWith({ enabled: true, quantity: 1, max_amount_milli: 200_125 }, null)
+    expect(dialog().text()).toContain('已授权自动续费')
+    await dialog().findAll('button').find(item => item.text() === '关闭')!.trigger('click')
+
+    mock.getRenewal.mockResolvedValueOnce({ enabled: true, quantity: 1, max_amount_milli: 200_125 })
+    await open().trigger('click')
+    await flushPromises()
+    await checkbox().setValue(false)
+    expect(mock.saveRenewal).toHaveBeenCalledTimes(1)
+    mock.saveRenewal.mockResolvedValueOnce({ enabled: false, quantity: null, max_amount_milli: null })
+    await dialog().findAll('button').find(item => item.text() === '确认关闭续费')!.trigger('click')
+    await flushPromises()
+    expect(mock.saveRenewal).toHaveBeenLastCalledWith({ enabled: false }, null)
+    expect(dialog().text()).toContain('已关闭自动续费')
+    wrapper.unmount()
+  })
+
+  it('刷新个人订单时保留表格与 DOM，使用 aria-busy 说明该区状态', async () => {
+    const receipt = { order_no: 'visible-order', channel: 'wallet', product: 'reviewer_month',
+      amount_fen: 4900, amount_milli: 500_000, status: 'paid', created_at: '2026-11-18T00:00:00Z' }
+    mock.orders.mockResolvedValueOnce([receipt])
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    let finish!: (value: unknown) => void
+    mock.orders.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const section = wrapper.get('.orders-panel')
+    const originalRow = section.get('tbody tr').element
+    await section.findAll('button').find(item => item.text() === '刷新订单')!.trigger('click')
+    expect(section.attributes('aria-busy')).toBe('true')
+    expect(section.get('tbody tr').element).toBe(originalRow)
+    expect(section.get('tbody tr').text()).toContain('500 积分')
+    finish([receipt]); await flushPromises()
+    expect(section.attributes('aria-busy')).toBe('false')
+    expect(section.get('tbody tr').element).toBe(originalRow)
     wrapper.unmount()
   })
 })

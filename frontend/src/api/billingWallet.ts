@@ -1,0 +1,79 @@
+import http, { type Resp } from './http'
+
+export type WalletSubscription =
+  | { product: 'reviewer_month'; quantity: number; enterprise_id?: never }
+  | { product: 'enterprise_renew'; quantity: number; enterprise_id: number }
+
+export interface WalletSubscriptionQuote {
+  product: WalletSubscription['product']
+  quantity: number
+  enterprise_id: number | null
+  pricing_version: string
+  amount_milli: number
+  available_milli: number
+}
+
+export type WalletSubscriptionPurchase = WalletSubscription & {
+  client_request_id: string
+  expected_pricing_version: string
+  expected_amount_milli: number
+}
+
+export interface WalletSubscriptionReceipt {
+  order_no: string
+  status: string
+  payment_status: string
+  channel: 'wallet'
+  quantity: number
+  product: WalletSubscription['product']
+  amount_fen: number
+  amount_milli: number
+  pricing_version: string
+  enterprise_id: number | null
+  starts_at: string
+  ends_at: string
+  created_at: string
+}
+
+export interface WalletAutoRenewal {
+  enabled: boolean
+  quantity: number | null
+  max_amount_milli: number | null
+  authorized_at?: string | null
+  revoked_at?: string | null
+}
+
+export type WalletAutoRenewalUpdate = { enterprise_id?: number } & (
+  | { enabled: true; quantity: number; max_amount_milli: number }
+  | { enabled: false }
+)
+
+const basePath = '/billing/wallet/subscriptions'
+const requestConfig = (authTokenSnapshot: string | null) => ({
+  authTokenSnapshot,
+  silentStatuses: [400, 403, 404, 409, 422, 500, 502, 503, 504],
+  silentTransportError: true,
+})
+
+export async function quoteWalletSubscription(input: WalletSubscription, token: string | null): Promise<WalletSubscriptionQuote> {
+  const response = await http.post<Resp<WalletSubscriptionQuote>>(`${basePath}/quote`, input, requestConfig(token))
+  return response.data.data as WalletSubscriptionQuote
+}
+
+export async function buyWalletSubscription(input: WalletSubscriptionPurchase, token: string | null): Promise<WalletSubscriptionReceipt> {
+  const response = await http.post<Resp<WalletSubscriptionReceipt>>(`${basePath}/purchase`, input, requestConfig(token))
+  return response.data.data as WalletSubscriptionReceipt
+}
+
+export async function getWalletAutoRenewal(enterpriseId: number | null, token: string | null): Promise<WalletAutoRenewal> {
+  const response = await http.get<Resp<WalletAutoRenewal>>(`${basePath}/auto-renewal`, {
+    ...requestConfig(token),
+    params: enterpriseId === null ? undefined : { enterprise_id: enterpriseId },
+  })
+  return response.data.data as WalletAutoRenewal
+}
+
+export async function updateWalletAutoRenewal(input: WalletAutoRenewalUpdate, token: string | null): Promise<WalletAutoRenewal> {
+  const response = await http.put<Resp<WalletAutoRenewal>>(`${basePath}/auto-renewal`, input, requestConfig(token))
+  return response.data.data as WalletAutoRenewal
+}

@@ -10,7 +10,7 @@ EXPECTED = """(model_search_calls_evidence IS NULL AND model_fetch_calls_evidenc
 (model_search_calls_evidence IS NOT NULL AND model_fetch_calls_evidence IS NOT NULL
  AND model_search_calls_evidence = 0 AND model_fetch_calls_evidence = 0
  AND decision IN ('proposed', 'approved', 'rejected') AND resolution = 'settle')"""
-TOKEN = re.compile(r"\s*(?:(\b[a-z_][a-z_0-9]*\b)|('(?:[^']|'')*')|(\d+)|([(),=]))", re.I)
+TOKEN = re.compile(r"\s*(?:(\b[a-z_][a-z_0-9]*\b)|('(?:[^']|'')*')|(\d+)|([(),=>]))", re.I)
 ESCAPED_LITERAL = re.compile(
     r"(?<![a-z0-9_])_utf8mb4\\'(proposed|approved|rejected|settle)\\'(?=\s*[,)]|$)"
 )
@@ -68,8 +68,12 @@ def parse_check(expression: str):
                 take('not')
             take('null')
             return ('is-not-null' if negate else 'is-null', left)
-        if op == '=':
-            return ('eq', left, take())
+        if op in ('=', '>'):
+            return ('eq' if op == '=' else 'gt', left, take())
+        if op == 'between':
+            lower = take()
+            take('and')
+            return ('between', left, lower, take())
         if op == 'in':
             take('(')
             values = [take()]

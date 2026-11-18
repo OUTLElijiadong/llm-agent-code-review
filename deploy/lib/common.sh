@@ -438,6 +438,108 @@ assert_billing_evidence_database_compatible() {
   fi
 }
 
+# Validate 124's additive tables and check for durable wallet business records.
+wallet_subscription_database_state() {
+  local probe_file schema_sql schema_json analysis shape base data_sql data
+  probe_file="$(dirname "${BASH_SOURCE[0]}")/wallet_subscription_schema_compatibility.py"
+  [[ -r "$probe_file" ]] || return 1
+  schema_sql="$(python3 "$probe_file" --schema-query)" || return 1
+  schema_json="$(checkpoint_database_query "$schema_sql")" || return 1
+  analysis="$(printf '%s' "$schema_json" | python3 "$probe_file")" || return 1
+  read -r shape base <<<"$analysis"
+  case "$shape" in
+    partial) printf 'partial\n'; return ;;
+    absent|complete) ;;
+    *) return 1 ;;
+  esac
+  if [[ "$shape" == absent && "$base" != 11 && "${BILLING_EVIDENCE_DATABASE_STATE:-}" == complete ]]; then
+    return 1
+  fi
+  data_sql="$(python3 "$probe_file" --data-query "$shape" "$base")" || return 1
+  data="$(checkpoint_database_query "$data_sql")" || return 1
+  [[ "$data" =~ ^[01]{5}$ ]] || return 1
+  if [[ "$shape" == absent ]]; then
+    if [[ "$data" == 00000 ]]; then
+      printf 'absent\n'
+    else
+      printf 'partial\n'
+    fi
+  elif [[ "$data" == 00000 ]]; then
+    printf 'empty\n'
+  else
+    printf 'used\n'
+  fi
+}
+
+wallet_subscription_revision_relation() {
+  local revision="$1" lib_dir
+  lib_dir="$(dirname "${BASH_SOURCE[0]}")"
+  [[ -n "$revision" && "$revision" != unknown && "$revision" != ambiguous ]] || return 1
+  python3 "$lib_dir/alembic_revision_compatibility.py" \
+    "$lib_dir/../../backend/alembic/versions" "$revision" "124_wallet_subscription"
+}
+
+assert_wallet_subscription_database_compatible() {
+  local state revision relation
+  state="$(wallet_subscription_database_state)" \
+    || fatal "无法核验 124 钱包表及扣款、授权数据；拒绝切换应用"
+  revision="$(current_alembic_revision)"
+  relation="$(wallet_subscription_revision_relation "$revision")" \
+    || fatal "无法核验 124 钱包迁移版本；拒绝切换应用"
+  case "$state/$relation" in
+    absent/descendant|empty/compatible|used/compatible) ;;
+    *) fatal "124 钱包表或数据与当前迁移版本不一致；拒绝切换并前向核验" ;;
+  esac
+  WALLET_SUBSCRIPTION_DATABASE_STATE="$state"
+}
+
+wallet_subscription_image_mode() {
+  local image_id="$1" capability probe_file
+  probe_file="$(dirname "${BASH_SOURCE[0]}")/billing_evidence_compatibility.py"
+  [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ && -r "$probe_file" ]] || return 1
+  capability="$(docker run --rm -i --memory 128m --pids-limit 32 \
+    --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --entrypoint python "$image_id" - --wallet-reader < "$probe_file")" || return 1
+  case "$capability" in
+    supported|legacy|incompatible) printf '%s\n' "$capability" ;;
+    *) return 1 ;;
+  esac
+}
+
+assert_wallet_subscription_migration_target() {
+  local target_relation="$1" image_id="$2" mode
+  mode="$(wallet_subscription_image_mode "$image_id")" \
+    || fatal "无法核验目标镜像的钱包订阅读取能力"
+  case "$target_relation/$mode/$WALLET_SUBSCRIPTION_DATABASE_STATE" in
+    compatible/supported/absent|compatible/supported/empty|compatible/supported/used|descendant/legacy/absent) ;;
+    *) fatal "目标镜像、迁移链和数据库的钱包订阅能力不兼容，拒绝发布" ;;
+  esac
+}
+
+assert_wallet_subscription_rollback_compatible() {
+  local image_id="$1" mode
+  assert_wallet_subscription_database_compatible
+  mode="$(wallet_subscription_image_mode "$image_id")" \
+    || fatal "无法核验回退镜像的钱包订阅读取能力"
+  case "$mode/$WALLET_SUBSCRIPTION_DATABASE_STATE" in
+    legacy/absent|supported/empty|supported/used) ;;
+    legacy/empty)
+      # A newer Backend could insert its first debit after an empty check.
+      # Stop and verify the only Compose wallet writer, then check again
+      # before starting any legacy image under the same maintenance lock.
+      stop_chat_authority_writers
+      assert_wallet_subscription_database_compatible
+      [[ "$WALLET_SUBSCRIPTION_DATABASE_STATE" == empty ]] \
+        || fatal "停止写入后发现钱包业务记录或结构变化，拒绝启动旧镜像"
+      ;;
+    legacy/used)
+      fatal "数据库已有钱包扣款、授权或充值记录，回退需要支持钱包订阅的镜像"
+      ;;
+    *) fatal "回退镜像和数据库的钱包订阅能力不兼容，拒绝回滚" ;;
+  esac
+  log_info "钱包订阅回滚门通过(state=$WALLET_SUBSCRIPTION_DATABASE_STATE, reader=$mode)"
+}
+
 # 检查目标 Backend 镜像是否实现迁移 119 的消息写入和权限快照读取契约。
 # 参数: $1 已按 digest 绑定的 Backend 镜像。
 # 返回: 完整实现时 0；未知、旧版本或 probe 故障时终止发布/回滚。

@@ -100,6 +100,8 @@ if [[ "$BILLING_EVIDENCE_DATABASE_STATE" == complete ]]; then
   assert_billing_evidence_image_compatible "$BOUND_BACKEND_IMAGE_ID"
 fi
 
+assert_wallet_subscription_rollback_compatible "$BOUND_BACKEND_IMAGE_ID"
+
 log_warn "开始应用层回滚(target=$target, release=$previous_sha)；数据库保持当前 revision"
 if [[ "$target" == "all" || "$target" == "backend" ]]; then
   compose up -d --no-deps --no-build --pull never backend

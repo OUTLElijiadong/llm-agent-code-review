@@ -435,6 +435,11 @@ if [[ "$target" == "all" || "$target" == "backend" ]]; then
       || fatal "数据库已启用 121 计费证据，拒绝旧迁移目标" ;;
     *) fatal "目标迁移链与 121 计费证据不兼容" ;;
   esac
+  deploy_stage="wallet_subscription_preflight"
+  assert_wallet_subscription_database_compatible
+  wallet_target_relation="$(wallet_subscription_revision_relation "$MIGRATION_ALEMBIC_HEAD")" \
+    || fatal "无法确认目标迁移链是否包含 124 钱包订阅"
+  assert_wallet_subscription_migration_target "$wallet_target_relation" "$MIGRATION_BACKEND_IMAGE_ID"
   deploy_stage="migration"
   migration_attempted=1
   run_admin_alembic upgrade head
@@ -444,6 +449,11 @@ if [[ "$target" == "all" || "$target" == "backend" ]]; then
   if [[ "$billing_target_relation" == compatible ]]; then
     [[ "$BILLING_EVIDENCE_DATABASE_STATE" == complete ]] \
       || fatal "121 迁移后计费证据结构未完整生效"
+  fi
+  assert_wallet_subscription_database_compatible
+  if [[ "$wallet_target_relation" == compatible ]]; then
+    [[ "$WALLET_SUBSCRIPTION_DATABASE_STATE" == empty || "$WALLET_SUBSCRIPTION_DATABASE_STATE" == used ]] \
+      || fatal "124 迁移后钱包订阅结构未完整生效"
   fi
   if [[ "$chat_authority_gate_active" == "1" ]]; then
     chat_schema_state="$(chat_authority_database_state)" \

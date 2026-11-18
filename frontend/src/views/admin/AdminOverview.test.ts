@@ -109,8 +109,12 @@ function card(wrapper: VueWrapper, title: string) {
   return result
 }
 
+function mapOptionCalls() {
+  return mocks.setOption.mock.calls.map(([option]) => option).filter((option) => option?.series?.[0]?.type === 'effectScatter')
+}
+
 function mapOption() {
-  return mocks.setOption.mock.calls.map(([option]) => option).filter((option) => option?.geo).at(-1)
+  return mapOptionCalls().at(-1)
 }
 
 function tokenTrend(days = 30): TokenUsageTrend {
@@ -147,8 +151,12 @@ function tokenTrend(days = 30): TokenUsageTrend {
   }
 }
 
+function tokenOptionCalls() {
+  return mocks.setOption.mock.calls.map(([option]) => option).filter((option) => option?.series?.[0]?.type === 'line')
+}
+
 function tokenOption() {
-  return mocks.setOption.mock.calls.map(([option]) => option).filter((option) => option?.series?.some((item: { type?: string }) => item.type === 'line')).at(-1)
+  return tokenOptionCalls().at(-1)
 }
 
 beforeEach(() => {
@@ -656,6 +664,78 @@ describe('AdminOverview 真实状态与分区反馈', () => {
     await flushPromises()
     expect(section.attributes('data-state')).toBe('success')
     expect(section.text()).not.toContain('已过期')
+  })
+
+  it('后台拉取保持上一份结果和看板内容，数据成功后就地更新', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const pending = deferred<SecurityPosture>()
+    mocks.getSecurityPosture.mockReturnValueOnce(pending.promise)
+    const section = card(wrapper, '安全态势')
+    const postureBadge = wrapper.get('.posture-badge').element
+    const postureGrid = section.get('.posture-grid').element
+
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(section.attributes('data-state')).toBe('success')
+    expect(section.attributes('aria-busy')).toBe('true')
+    expect(section.find('.section-state').exists()).toBe(false)
+    expect(section.text()).toContain('23')
+    expect(wrapper.get('.posture-badge').classes()).toContain('lv-ok')
+    expect(mapOptionCalls()).toHaveLength(2)
+
+    pending.resolve(security({ login_success_24h: 29 }))
+    await flushPromises()
+    expect(section.attributes('aria-busy')).toBe('false')
+    expect(section.text()).toContain('29')
+    expect(wrapper.get('.posture-badge').element).toBe(postureBadge)
+    expect(section.get('.posture-grid').element).toBe(postureGrid)
+  })
+
+  it('Token 轮询保留日期按钮与选择，数据不同时才静态更新图表', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const section = card(wrapper, '每日 Token 用量')
+    const initialCell = section.get('[data-date="2026-10-15"]')
+    const chart = section.get('.token-chart').element
+    await initialCell.trigger('click')
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(tokenOptionCalls()).toHaveLength(1)
+    expect(section.get('[data-date="2026-10-15"]').element).toBe(initialCell.element)
+
+    const changed = tokenTrend()
+    changed.total_tokens = 1_500
+    changed.daily[0].tokens = 1_500
+    mocks.getTokenUsageTrend.mockResolvedValueOnce(changed)
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(section.get('[data-date="2026-10-15"]').element).toBe(initialCell.element)
+    expect(section.get('[data-date="2026-10-15"]').attributes('aria-pressed')).toBe('true')
+    expect(section.get('.token-chart').element).toBe(chart)
+    expect(section.get('.token-heat-selection').text()).toContain('1,500 Token')
+    expect(tokenOptionCalls()).toHaveLength(2)
+    expect(tokenOption()?.animation).toBe(false)
+  })
+
+  it('轮询收到权限撤回后清除之前的敏感结果并暂停对应请求', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    mocks.getSystemStatus.mockRejectedValueOnce({ response: { status: 403 } })
+    mocks.getTokenUsageTrend.mockRejectedValueOnce({ response: { status: 403 } })
+
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    const server = card(wrapper, '服务器状态')
+    const tokenUsage = card(wrapper, '每日 Token 用量')
+    expect(server.find('.metrics').exists()).toBe(false)
+    expect(server.text()).not.toContain('上次成功数据已过期')
+    expect(tokenUsage.find('.token-usage-content').exists()).toBe(false)
+    expect(tokenUsage.text()).toContain('自动刷新已暂停')
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mocks.getSystemStatus).toHaveBeenCalledTimes(2)
+    expect(mocks.getTokenUsageTrend).toHaveBeenCalledTimes(2)
   })
 
   it('某个接口持续未完成也不阻止其它分区轮询', async () => {

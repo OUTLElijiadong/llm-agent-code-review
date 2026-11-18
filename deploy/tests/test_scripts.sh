@@ -315,6 +315,24 @@ case "${1:-}" in
       build) : ;;
       exec)
         case "$*" in
+          *'prism_wallet_subscription_schema'*)
+            wallet_shape=absent
+            if [[ -n "${FAKE_WALLET_SCHEMA_FILE:-}" && -f "$FAKE_WALLET_SCHEMA_FILE" ]]; then
+              IFS= read -r wallet_shape < "$FAKE_WALLET_SCHEMA_FILE"
+            fi
+            case "$wallet_shape" in
+              absent) printf '{"tables":[],"base":["billing_order","billing_credit_batch"],"columns":[],"indexes":[],"checks":[]}\n' ;;
+              missing_base) printf '{"tables":[],"base":["billing_order"],"columns":[],"indexes":[],"checks":[]}\n' ;;
+              complete) cat "${FAKE_WALLET_COMPLETE_FIXTURE:?}" ;;
+              partial) printf '{"tables":[{}],"base":[],"columns":[],"indexes":[],"checks":[]}\n' ;;
+              *) exit 79 ;;
+            esac ;;
+          *'prism_wallet_subscription_data'*)
+            if [[ -n "${FAKE_WALLET_DATA_FILE:-}" ]]; then
+              cat "$FAKE_WALLET_DATA_FILE"
+            else
+              printf '00000\n'
+            fi ;;
           *'prism_billing_evidence_schema'*)
             evidence_state="${FAKE_BILLING_EVIDENCE_SCHEMA_STATE:-absent}"
             if [[ -n "${FAKE_BILLING_EVIDENCE_SCHEMA_FILE:-}" && -f "$FAKE_BILLING_EVIDENCE_SCHEMA_FILE" ]]; then
@@ -415,7 +433,13 @@ case "${1:-}" in
     case "$*" in
       *'--entrypoint python'* )
         probe_body="$(cat)"
-        if [[ "$probe_body" == *'Check pinned, reviewed 121 evidence reader'* ]]; then
+        if [[ "$*" == *--wallet-reader ]]; then
+          if [[ "$*" == *"$(printf '%064d' 0 | tr 0 3)"* ]]; then
+            printf '%s\n' "${FAKE_WALLET_TARGET_MODE:-legacy}"
+          else
+            printf '%s\n' "${FAKE_WALLET_OLD_MODE:-legacy}"
+          fi
+        elif [[ "$probe_body" == *'Check pinned, reviewed 121 evidence reader'* ]]; then
           [[ "${FAKE_BILLING_EVIDENCE_PROBE_FAILURE:-0}" != 1 ]] || exit 76
           if [[ -n "${FAKE_BILLING_OLD_IMAGE_ID:-}" && "$*" == *"$FAKE_BILLING_OLD_IMAGE_ID"* ]]; then
             printf '%s\n' "${FAKE_BILLING_OLD_CAPABILITY:-unsupported}"
@@ -458,6 +482,10 @@ case "${1:-}" in
           echo "$alembic_revision"
         fi ;;
       *'upgrade head'*)
+        if [[ "$alembic_head" == "124_wallet_subscription" ]]; then
+          printf '%s\n' "$alembic_head" > "${FAKE_DB_REVISION_FILE:?}"
+          printf 'complete\n' > "${FAKE_WALLET_SCHEMA_FILE:?}"
+        fi
         if [[ "$alembic_head" == "121_billing_model_evidence" ]]; then
           [[ -z "${FAKE_DB_REVISION_FILE:-}" ]] || printf '%s\n' "$alembic_head" > "$FAKE_DB_REVISION_FILE"
           [[ -z "${FAKE_CHAT_AUTHORITY_SCHEMA_FILE:-}" ]] || printf 'complete\n' > "$FAKE_CHAT_AUTHORITY_SCHEMA_FILE"
@@ -491,7 +519,7 @@ run_release_binding_case() {
   [[ ! -f lib/xiaoling_f2_compatibility.py ]] || cp lib/xiaoling_f2_compatibility.py "$workspace/deploy/lib/"
   [[ ! -f lib/chat_authority_schema_compatibility.py ]] || cp lib/chat_authority_schema_compatibility.py "$workspace/deploy/lib/"
   [[ ! -f lib/alembic_revision_compatibility.py ]] || cp lib/alembic_revision_compatibility.py "$workspace/deploy/lib/"
-  cp lib/billing_evidence_compatibility.py lib/billing_evidence_schema_compatibility.py "$workspace/deploy/lib/"
+  cp lib/billing_evidence_compatibility.py lib/billing_evidence_schema_compatibility.py lib/wallet_subscription_schema_compatibility.py "$workspace/deploy/lib/"
   cp -R ../backend/alembic/versions "$workspace/backend/alembic/"
   python3 "$workspace/deploy/lib/chat_authority_schema_compatibility.py" \
     "$workspace/backend/alembic/versions/119_chat_message_authority.py" --fixture \
@@ -2600,7 +2628,7 @@ run_deploy_failure_rollback_simulation() {
   cp lib/common.sh "$repo/deploy/lib/common.sh"
   cp lib/alembic_revision_compatibility.py "$repo/deploy/lib/alembic_revision_compatibility.py"
   cp lib/chat_authority_schema_compatibility.py "$repo/deploy/lib/chat_authority_schema_compatibility.py"
-  cp lib/billing_evidence_compatibility.py lib/billing_evidence_schema_compatibility.py "$repo/deploy/lib/"
+  cp lib/billing_evidence_compatibility.py lib/billing_evidence_schema_compatibility.py lib/wallet_subscription_schema_compatibility.py "$repo/deploy/lib/"
   cp -R ../backend/alembic/versions "$repo/backend/alembic/"
   printf '%s\n' '3.7.0' > "$repo/VERSION"
   printf '%s\n' 'test database' > "$repo/backend/GeoLite2-City.mmdb"
