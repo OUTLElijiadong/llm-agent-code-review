@@ -555,3 +555,25 @@ def test_site_verifier_records_the_actual_readback_call_identity(db, request, mo
     result = summarize_dependencies({"verify": _entry(**{key: value for key, value in verified.items()
                                                        if key != "status"})})
     assert _checks(result, "business_result")[0]["status"] == "supported"
+
+
+def test_review_members_disagreeing_on_same_finding_keep_both_evidence_items():
+    issue = {"project_id": 5, "file_path": "src/example.py", "line_number": 14, "title": "检测项"}
+    result = summarize_dependencies({
+        "first": _entry(findings=[{**issue, "severity": "high"}]),
+        "second": _entry(findings=[{**issue, "severity": "low"}]),
+    })
+    assert result["verification_status"] == "conflict"
+    assert result["conflicting_tasks"] == ["first", "second"]
+    assert {item["severity"] for item in result["findings"]} == {"low", "high"}
+    assert {check["status"] for check in _checks(result, "finding")} == {"conflict"}
+
+
+def test_review_members_with_different_locations_or_no_finding_are_not_contradictory():
+    issue = {"project_id": 5, "file_path": "src/example.py", "line_number": 14, "title": "检测项"}
+    result = summarize_dependencies({
+        "first": _entry(findings=[{**issue, "severity": "high"}]),
+        "second": _entry(findings=[{**issue, "severity": "low", "line_number": 15}]),
+        "third": _entry(findings=[]),
+    })
+    assert result["conflicting_tasks"] == []

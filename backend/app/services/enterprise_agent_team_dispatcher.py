@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
+import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import timedelta
+from contextlib import nullcontext
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from loguru import logger
@@ -27,6 +30,7 @@ from app.models.enterprise_chat import EnterpriseChatMessage
 from app.models.user import User
 from app.services import billing_ledger_service as ledger
 from app.services import enterprise_agent_team_runtime_service as runtime
+from app.services.enterprise_agent_team_worker_slots import hold_model_task_slot
 
 _scheduler = None
 
@@ -46,6 +50,7 @@ def dispatch_once(
     enterprise_id: int,
     batch_size: int = 20,
     concurrency: int = 4,
+    exclude_ordinary_models: bool = False,
 ) -> dict[str, int]:
     """Claim a bounded batch, execute it concurrently, and classify safe failures.
 
@@ -64,7 +69,9 @@ def dispatch_once(
     stats = {"claimed": 0, "completed": 0, "retryable": 0, "reconciliation": 0, "failed": 0}
     claims = []
     for _ in range(batch_size):
-        claim = runtime.claim_next_task(session_factory, enterprise_id=enterprise_id)
+        claim = runtime.claim_next_task(
+            session_factory, enterprise_id=enterprise_id, exclude_ordinary_models=exclude_ordinary_models,
+        )
         if claim is None:
             break
         if claim.get("dependency_rejected") is True:
@@ -82,66 +89,111 @@ def dispatch_once(
 
     workers = min(len(claims), concurrency)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="enterprise-agent-team") as pool:
-        futures = {pool.submit(execute_claimed, session_factory, claim): claim for claim in claims}
+        futures = [pool.submit(_execute_and_record, session_factory, claim, execute_claimed) for claim in claims]
         for future in as_completed(futures):
-            claim = futures[future]
-            try:
-                future.result()
-                with session_factory() as db:
-                    task = (
-                        db.query(EnterpriseAgentTeamTask.status)
-                        .filter_by(
-                            id=claim["task_id"],
-                            team_id=claim["team_id"],
-                        )
-                        .first()
-                    )
-                    task_status = str(task.status) if task is not None else "missing"
-                if task_status == "completed":
-                    stats["completed"] += 1
-                    continue
-                if task_status == "retryable":
-                    stats["retryable"] += 1
-                    continue
-                if task_status == "awaiting_reconciliation":
-                    stats["reconciliation"] += 1
-                    continue
-                if task_status in {"failed", "cancelled", "suppressed"}:
-                    stats["failed"] += 1
-                    continue
-                result = runtime.fail_task(
-                    session_factory,
-                    enterprise_id=enterprise_id,
-                    task_id=claim["task_id"],
-                    lease_token=claim["lease_token"],
-                    lease_generation=claim["lease_generation"],
-                    error_code="executor_returned_without_completion",
-                )
-                stats[_failure_stat_bucket(result["status"])] += 1
-            except Exception as exc:  # noqa: BLE001 - task state records retry/freeze decision
-                logger.exception(
-                    "[enterprise-agent-team] task executor failed enterprise={} team={} task={}",
-                    enterprise_id,
-                    claim["team_id"],
-                    claim["task_id"],
-                )
-                try:
-                    result = runtime.fail_task(
-                        session_factory,
-                        enterprise_id=enterprise_id,
-                        task_id=claim["task_id"],
-                        lease_token=claim["lease_token"],
-                        lease_generation=claim["lease_generation"],
-                        error_code=type(exc).__name__,
-                    )
-                    stats[_failure_stat_bucket(result["status"])] += 1
-                except Exception:  # noqa: BLE001 - stale workers cannot replace a newer task outcome
-                    logger.exception(
-                        "[enterprise-agent-team] task failure state could not be persisted enterprise={} task={}",
-                        enterprise_id,
-                        claim["task_id"],
-                    )
-                    stats["failed"] += 1
+            stats[future.result()] += 1
+    return stats
+
+
+def _execute_and_record(session_factory, claim: dict[str, Any], execute_claimed: Callable) -> str:
+    task_id, team_id, enterprise_id = claim["task_id"], claim["team_id"], claim["enterprise_id"]
+    retryable = None
+    hard_timeout = False
+    try:
+        execute_claimed(session_factory, claim)
+        with session_factory() as db:
+            task_status = db.query(EnterpriseAgentTeamTask.status).filter_by(
+                id=task_id, team_id=team_id,
+            ).scalar()
+        if task_status == "completed":
+            return "completed"
+        if task_status in {"retryable", "awaiting_reconciliation", "failed", "cancelled", "suppressed"}:
+            return _failure_stat_bucket(task_status)
+        error_code = "executor_returned_without_completion"
+    except subprocess.TimeoutExpired:
+        hard_timeout = "hard_deadline_at" in claim
+        retryable = False if hard_timeout else None
+        error_code = "task_hard_timeout" if hard_timeout else "TimeoutExpired"
+        logger.warning("[enterprise-agent-team] task timeout enterprise={} team={} task={}", enterprise_id, team_id, task_id)
+    except Exception as exc:  # noqa: BLE001 - durable state records retry or reconciliation
+        error_code = type(exc).__name__
+        logger.exception(
+            "[enterprise-agent-team] task executor failed enterprise={} team={} task={}",
+            enterprise_id, team_id, task_id,
+        )
+    try:
+        failure = runtime.fail_task(
+            session_factory,
+            enterprise_id=enterprise_id,
+            task_id=task_id,
+            lease_token=claim["lease_token"],
+            lease_generation=claim["lease_generation"],
+            error_code=error_code,
+            retryable=retryable,
+            hard_timeout=hard_timeout,
+        )
+        return _failure_stat_bucket(failure["status"])
+    except Exception:  # noqa: BLE001 - stale workers cannot persist a newer task's outcome
+        logger.exception(
+            "[enterprise-agent-team] task failure state could not be persisted enterprise={} team={} task={}",
+            enterprise_id, team_id, task_id,
+        )
+        # A child can commit just before the parent receives its timeout.
+        if hard_timeout:
+            with session_factory() as db:
+                status = db.query(EnterpriseAgentTeamTask.status).filter_by(id=task_id, team_id=team_id).scalar()
+            return "completed" if status == "completed" else _failure_stat_bucket(status or "")
+        return "failed"
+
+
+def _execute_model_subprocess(_session_factory, claim: dict[str, Any]) -> None:
+    deadline = datetime.fromisoformat(claim["hard_deadline_at"])
+    remaining = (deadline - runtime._now()).total_seconds()
+    command = [sys.executable, "-m", "app.services.enterprise_agent_team_dispatcher"]
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(command, 0)
+    # subprocess.run kills and joins the child on TimeoutExpired. The child
+    # opens its own connections; no session, socket or authorization lock is shared.
+    subprocess.run(command, input=json.dumps(claim, ensure_ascii=False), text=True, timeout=remaining, check=True)
+
+
+def _dispatch_bounded_models(
+    *, session_factory, enterprise_id: int, batch_size: int, concurrency: int,
+    hold_model_slot: Callable | None = None,
+) -> dict[str, int]:
+    stats = {"claimed": 0, "completed": 0, "retryable": 0, "reconciliation": 0, "failed": 0}
+
+    def work_one() -> tuple[bool, str | None]:
+        slot = hold_model_slot(session_factory) if hold_model_slot is not None else nullcontext(True)
+        with slot as acquired:
+            if not acquired:
+                return False, None
+            claim = runtime.claim_next_task(
+                session_factory, enterprise_id=enterprise_id,
+                model_task_timeout=int(settings.enterprise_model_task_timeout_seconds),
+            )
+            if claim is None:
+                return False, None
+            if claim.get("dependency_rejected") is True:
+                return False, _failure_stat_bucket(claim["status"])
+            claim["enterprise_id"] = int(enterprise_id)
+            return True, _execute_and_record(session_factory, claim, _execute_model_subprocess)
+
+    with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="enterprise-model-task") as pool:
+        remaining = batch_size
+        while remaining > 0:
+            wave_size = min(concurrency, remaining)
+            remaining -= wave_size
+            futures = [pool.submit(work_one) for _ in range(wave_size)]
+            progressed = False
+            for future in as_completed(futures):
+                claimed, result_bucket = future.result()
+                if result_bucket is not None:
+                    stats[result_bucket] += 1
+                    stats["claimed"] += int(claimed)
+                    progressed = True
+            if not progressed:
+                break
     return stats
 
 
@@ -165,17 +217,23 @@ def _task_billing_scope(
     from app.models.enterprise_chat import EnterpriseAssistantRun
     from app.services import billing_metered_call
     from app.services import enterprise_assistant_billing_group as billing_group
+    from app.services.agent_scheduler_runtime import agent_execution_scope
     from app.services.billing_runtime_gate import billing_scope
 
     enterprise_id = int(team.enterprise_id)
     user_id = int(team.initiator_user_id)
     team_id, task_id = int(team.id), int(task.id)
+    conversation_id = int(team.conversation_id)
+    member_id, member_address = int(member.id), str(member.address)
     lease_token = str(claim["lease_token"])
     lease_generation = int(claim["lease_generation"])
     prefix = f"ent-team:{team_id}:{task_id}:{int(claim['attempt'])}"
+    hard_deadline = (
+        datetime.fromisoformat(claim["hard_deadline_at"]) if "hard_deadline_at" in claim else None
+    )
     with factory() as db:
         parent_run = db.query(EnterpriseAssistantRun).filter_by(
-            id=int(team.assistant_run_id), enterprise_id=enterprise_id, conversation_id=int(team.conversation_id),
+            id=int(team.assistant_run_id), enterprise_id=enterprise_id, conversation_id=conversation_id,
         ).first()
         if parent_run is None:
             raise runtime.ForbiddenError("企业 Agent 团队父运行不存在")
@@ -208,8 +266,8 @@ def _task_billing_scope(
         if (
             int(live_team.id) != team_id
             or int(live_task.id) != task_id
-            or int(live_member.id) != int(member.id)
-            or live_member.address != member.address
+            or int(live_member.id) != member_id
+            or live_member.address != member_address
             or live_member.kind != "registered"
         ):
             raise runtime.ForbiddenError("企业团队成员或任务绑定已变化")
@@ -223,7 +281,10 @@ def _task_billing_scope(
             call_index = _request_call_index(request_key)
             if call_index > int(context["plan"].get("max_calls_per_task") or 0):
                 raise runtime.PaymentRequiredError("团队任务模型调用次数达到计划上限")
-        live_task.lease_expires_at = runtime._now() + timedelta(seconds=300)
+        if hard_deadline is None:
+            live_task.lease_expires_at = runtime._now() + timedelta(seconds=300)
+        elif not runtime._ordinary_model_task(context) or live_task.lease_expires_at != hard_deadline:
+            raise runtime.ConflictError("企业普通模型任务硬截止与当前租约不一致")
         return context
 
     def attempt_guard(db: Session, request_key: str) -> None:
@@ -234,10 +295,10 @@ def _task_billing_scope(
             EnterpriseAgentTeamEvent(
                 team_id=team_id,
                 task_id=task_id,
-                member_id=int(member.id),
+                member_id=member_id,
                 enterprise_id=enterprise_id,
-                conversation_id=int(team.conversation_id),
-                actor_address=str(member.address)[:200],
+                conversation_id=conversation_id,
+                actor_address=member_address[:200],
                 correlation_id=hashlib.sha256(request_key.encode("utf-8")).hexdigest()[:64],
                 event_type=event_type,
                 detail_json=runtime._canonical_json(
@@ -297,10 +358,27 @@ def _task_billing_scope(
                 )
                 if reservation is None or reservation.provider_attempt_started_at is None:
                     raise runtime.ConflictError("企业团队模型预占失效，拒绝发送")
-                context["task"].lease_expires_at = runtime._now() + timedelta(seconds=900)
+                if hard_deadline is None:
+                    context["task"].lease_expires_at = runtime._now() + timedelta(seconds=900)
+                send_scope = nullcontext()
+                if runtime._ordinary_model_task(context):
+                    # The provider transaction already holds these authorization rows.
+                    # The async transport must not re-lock them from another connection.
+                    lease_deadline = context["task"].lease_expires_at
+                    team_deadline = context["team"].deadline_at
+                    if team_deadline is not None:
+                        lease_deadline = min(lease_deadline, team_deadline)
+
+                    def check_provider_deadline() -> None:
+                        if runtime._now() >= lease_deadline:
+                            raise runtime.ConflictError("企业普通模型任务已超过授权截止时间")
+
+                    check_provider_deadline()
+                    send_scope = agent_execution_scope(check_provider_deadline)
                 sent = True
                 try:
-                    response = send()
+                    with send_scope:
+                        response = send()
                     with db.begin_nested():
                         record_success(db, request_key, response[0], response[1])
                 except BaseException as exc:
@@ -325,10 +403,10 @@ def _task_billing_scope(
                         EnterpriseAgentTeamEvent(
                             team_id=team_id,
                             task_id=task_id,
-                            member_id=int(member.id),
+                            member_id=member_id,
                             enterprise_id=enterprise_id,
-                            conversation_id=int(team.conversation_id),
-                            actor_address=str(member.address)[:200],
+                            conversation_id=conversation_id,
+                            actor_address=member_address[:200],
                             correlation_id=hashlib.sha256(request_key.encode("utf-8")).hexdigest()[:64],
                             event_type="billing.not_sent",
                             detail_json=runtime._canonical_json(
@@ -415,6 +493,10 @@ def _message_for_claim(team: EnterpriseAgentTeam, claim: dict[str, Any]) -> dict
     }
     if agent_code == "security_sentinel":
         context["project_id"] = int(team.project_id)
+    if agent_code in {"code_reviewer", "language_detector"}:
+        max_input_tokens = plan_snapshot.get("max_input_tokens_per_call")
+        if type(max_input_tokens) is int and max_input_tokens > 0:
+            context["dependency_context_limit"] = max_input_tokens // 4
     return {
         "message_id": f"enterprise-team-{team_id}-{task_id}-{claim['attempt']}",
         "user_id": int(team.initiator_user_id),
@@ -544,6 +626,11 @@ def execute_registered_agent(session_factory, claim: dict[str, Any]) -> dict[str
             task_id=int(claim["task_id"]),
         )
         team, task, member = context["team"], context["task"], context["member"]
+        if "hard_deadline_at" in claim and (
+            not runtime._ordinary_model_task(context)
+            or task.lease_expires_at != datetime.fromisoformat(claim["hard_deadline_at"])
+        ):
+            raise runtime.ConflictError("企业普通模型任务硬截止与当前租约不一致")
         code = str(member.address).split(":", 1)[-1]
         if (
             member.kind != "registered"
@@ -601,6 +688,11 @@ def execute_registered_agent(session_factory, claim: dict[str, Any]) -> dict[str
             "agent_team_task_id": task_id,
             "root_agent_run_id": int(team.assistant_run_id),
         }
+        message = _message_for_claim(team, claim)
+        if runtime._ordinary_model_task(context):
+            # Inspect while locked, then let both the durable lease checker and
+            # the billing fence obtain their own current locks.
+            db.rollback()
         try:
             with agent_execution_scope(check_lease), usage_context(int(user.id), attribution, db=db), scope:
                 check_agent_execution()
@@ -608,7 +700,7 @@ def execute_registered_agent(session_factory, claim: dict[str, Any]) -> dict[str
                     db,
                     user,
                     str(claim["member_address"]),
-                    _message_for_claim(team, claim),
+                    message,
                     trusted_team_execution=True,
                 )
                 check_agent_execution()
@@ -841,15 +933,26 @@ def dispatch_due_once() -> dict[str, int]:
         ]
     stats["enterprises"] = len(enterprise_ids)
     for enterprise_id in enterprise_ids:
-        result = dispatch_once(
+        batch_size = int(settings.enterprise_assistant_worker_batch_size)
+        concurrency = int(settings.enterprise_assistant_worker_concurrency)
+        ordinary = _dispatch_bounded_models(
+            session_factory=SessionLocal,
+            enterprise_id=enterprise_id,
+            batch_size=batch_size,
+            concurrency=concurrency,
+            hold_model_slot=hold_model_task_slot,
+        )
+        other_budget = batch_size - ordinary["claimed"]
+        specialized = dispatch_once(
             session_factory=SessionLocal,
             execute_claimed=execute_registered_agent,
             enterprise_id=enterprise_id,
-            batch_size=int(settings.enterprise_assistant_worker_batch_size),
-            concurrency=int(settings.enterprise_assistant_worker_concurrency),
-        )
+            batch_size=other_budget,
+            concurrency=concurrency,
+            exclude_ordinary_models=True,
+        ) if other_budget else {}
         for key in ("claimed", "completed", "retryable", "reconciliation", "failed"):
-            stats[key] += int(result.get(key, 0))
+            stats[key] += ordinary[key] + int(specialized.get(key, 0))
         with SessionLocal() as db:
             terminal_ids = [
                 int(row[0])
@@ -910,3 +1013,16 @@ def stop_enterprise_agent_team_dispatcher() -> None:
     finally:
         _scheduler = None
         logger.info("[enterprise-agent-team] dispatcher stopped")
+
+
+
+if __name__ == "__main__":
+    # Internal child entry point. The durable tenant, account and lease checks
+    # are still executed before the registered handler and before each send.
+    hard_claim = json.load(sys.stdin)
+    if not isinstance(hard_claim, dict) or not hard_claim.get("hard_deadline_at"):
+        raise ValueError("企业普通模型任务子进程缺少有效声明")
+    from app.models import load_all_models
+
+    load_all_models()
+    execute_registered_agent(SessionLocal, hard_claim)

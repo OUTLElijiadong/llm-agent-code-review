@@ -111,6 +111,18 @@ REVIEWED_SPONSORED_SCOPE_PROFILE = {
     'services/billing_runtime_gate.py': '8a232c650b6ab06dc8d5aa7cac66469189807202b588308e6f5d1c2e14568e18',
 }
 
+# The runtime, timed dispatcher, and cross-replica slot guard share the send fence.
+REVIEWED_BOUNDED_ENTERPRISE_PROFILE = {
+    'services/enterprise_agent_team_runtime_service.py': 'bbdddf6ede09d1ae8c899febf18cd7ae986b525f80796df4f70701bf83714daf',
+    'services/enterprise_agent_team_dispatcher.py': '98afb8ddedf2433885cca347f3e70024fc746cf0fa7ba91659ba93b4f6c74e70',
+    'services/enterprise_agent_team_worker_slots.py': '430daafa47cf9296e3e26d5afc8bcde84340035669f6bc70456f3b28a1622921',
+}
+
+REVIEWED_TRANSITION_PROFILES = (
+    REVIEWED_SPONSORED_SCOPE_PROFILE,
+    REVIEWED_BOUNDED_ENTERPRISE_PROFILE,
+)
+
 
 def module_digest(path: pathlib.Path) -> str:
     module = ast.parse(path.read_text(encoding='utf-8'))
@@ -123,20 +135,18 @@ def module_is_reviewed(path: str, digest: str) -> bool:
 
 def probe(root: pathlib.Path) -> bool:
     # Parse one module at a time to fit the isolated image probe memory cap.
-    new_scope_digests = {}
-    for path in REVIEWED_SPONSORED_SCOPE_PROFILE:
-        candidate = root / path
-        if candidate.is_file():
-            new_scope_digests[path] = module_digest(candidate)
-    sponsored_scope = new_scope_digests == REVIEWED_SPONSORED_SCOPE_PROFILE
-    if not sponsored_scope and any(
-        value == REVIEWED_SPONSORED_SCOPE_PROFILE[path] for path, value in new_scope_digests.items()
-    ):
-        return False
+    transition_paths = set().union(*REVIEWED_TRANSITION_PROFILES)
+    digests = {path: module_digest(root / path) for path in transition_paths if (root / path).is_file()}
+    approved = set()
+    for profile in REVIEWED_TRANSITION_PROFILES:
+        matching = {path for path, digest in profile.items() if digests.get(path) == digest}
+        if matching and len(matching) != len(profile):
+            return False
+        approved.update(matching)
     for path in EXPECTED_MODULES:
-        if path in ENTRY_MODULES or (sponsored_scope and path in new_scope_digests):
+        if path in ENTRY_MODULES or path in approved:
             continue
-        if not module_is_reviewed(path, new_scope_digests.get(path) or module_digest(root / path)):
+        if not module_is_reviewed(path, digests.get(path) or module_digest(root / path)):
             return False
     main, handlers, hook = (root / path for path in ENTRY_MODULES)
     hook_digest = module_digest(hook) if os.path.lexists(hook) else None

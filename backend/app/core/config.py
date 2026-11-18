@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     openapi_enabled: bool = True
     app_release: str = "dev"
-    app_version: str = "4.1.77"
+    app_version: str = "4.1.78"
     # 小菱每日模型 Token 提醒阈值；仅告警，不阻断交互会话。0 表示关闭。
     assistant_daily_token_alert_threshold: int = Field(default=5_000_000, ge=0, le=100_000_000)
     # 注册验证码开关:生产默认开(dev/test 可关以便自动化测试)
@@ -167,6 +167,7 @@ class Settings(BaseSettings):
     agent_team_max_active_children: int = Field(default=3, ge=1, le=32)
     agent_team_max_queue_length: int = Field(default=100, ge=1, le=10000)
     agent_team_task_lease_seconds: int = Field(default=300, ge=1, le=3600)
+    agent_team_model_task_timeout_seconds: int = Field(default=180, ge=5, le=300)
     agent_team_dispatch_interval_seconds: int = Field(default=2, ge=1, le=60)
     agent_team_default_max_attempts: int = Field(default=3, ge=1, le=10)
     # 企业小菱队列只自动领取尚未开始的任务；运行中租约过期的任务仍需用户显式恢复，
@@ -175,6 +176,7 @@ class Settings(BaseSettings):
     enterprise_assistant_worker_interval_seconds: int = Field(default=5, ge=1, le=60)
     enterprise_assistant_worker_batch_size: int = Field(default=5, ge=1, le=50)
     enterprise_assistant_worker_concurrency: int = Field(default=2, ge=1, le=8)
+    enterprise_model_task_timeout_seconds: int = Field(default=180, ge=5, le=300)
     # 企业注册 Agent 团队首批只读成员只接收短文本片段；每个任务独立预占，
     # 单团队总预算同时受此上限、企业积分余额及适用的月度额度剩余共同约束。
     enterprise_agent_team_max_calls_per_task: int = Field(default=3, ge=1, le=20)

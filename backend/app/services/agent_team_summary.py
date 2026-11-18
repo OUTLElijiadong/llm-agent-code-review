@@ -442,13 +442,41 @@ def summarize_dependencies(dependencies: dict[str, Any], *, _depth: int = 0) -> 
                                    "origin": source(f"/business_results/{index}"),
                                    "sources": [source(f"/business_results/{index}")]}
 
+    # Compare only explicit assessments for an identifiable finding. A member's
+    # failure to list an issue does not prove that the same location was checked.
+    ratings: dict[tuple, list[tuple[tuple, list[str]]]] = {}
+    known_severities = {"critical", "high", "medium", "low", "info"}
+    for key, item in findings.items():
+        project, file_ref, line, title, severity = key
+        if (project.startswith("task:") or file_ref.startswith("unlocated:")
+                or not line.isdecimal() or int(line) <= 0 or severity not in known_severities):
+            continue
+        completed_sources = sorted({part["source_task"] for part in finding_sources[key] if part["completed"]})
+        if completed_sources:
+            ratings.setdefault((project, file_ref, int(line), " ".join(title.casefold().split())), []).append(
+                (key, completed_sources)
+            )
+    rating_conflicts: dict[tuple, list[str]] = {}
+    for variants in ratings.values():
+        if len({key[-1] for key, _ in variants}) < 2:
+            continue
+        source_tasks = sorted({task for _, sources in variants for task in sources})
+        if len(source_tasks) < 2:
+            continue
+        conflicts.extend(source_tasks)
+        for key, _ in variants:
+            rating_conflicts[key] = source_tasks
+
     for index, (key, item) in enumerate(findings.items()):
         sources = finding_sources[key]
+        conflicted = key in rating_conflicts
+        status = "conflict" if conflicted else "supported" if all(part["completed"] for part in sources) else "incomplete"
+        reason = ("同一项目、文件、行号的问题被成员赋予不同严重级别，保留各条证据待复核"
+                  if conflicted else "已与成员返回的问题逐条对账；不代表漏洞实测确认")
         check("finding", f"/findings/{index}", item,
               **{k: v for k, v in sources[0].items() if k != "completed"},
-              status="supported" if all(part["completed"] for part in sources) else "incomplete",
-              source_tasks=item["source_tasks"], sources=sources,
-              reason="已与成员返回的问题逐条对账；不代表漏洞实测确认")
+              status=status, source_tasks=item["source_tasks"], sources=sources,
+              reason=reason, **({"conflicting_source_tasks": rating_conflicts[key]} if conflicted else {}))
     business_results = []
     for index, record in enumerate(businesses.values()):
         value, state = record["value"], record["state"]

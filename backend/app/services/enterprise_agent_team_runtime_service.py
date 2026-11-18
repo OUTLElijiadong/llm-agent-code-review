@@ -26,6 +26,7 @@ from app.services import billing_metered_call, enterprise_chat_service, enterpri
 from app.services import enterprise_assistant_service as assistant_service
 
 _LEASE_SECONDS = 300
+_ORDINARY_MODEL_ADDRESSES = frozenset({"agent:language_detector", "agent:code_reviewer"})
 _MAX_LEASE_SECONDS = 900
 _MAX_RESULT_BYTES = 200_000
 _MAX_DEPENDENCY_CONTEXT_BYTES = 32_000
@@ -494,7 +495,21 @@ def _require_approved_plan(db: Session, context: Mapping[str, Any]) -> None:
         raise ForbiddenError("企业 Agent 团队审批权限类型不受支持")
 
 
-def _check_lease(context: Mapping[str, Any], *, lease_token: str, lease_generation: int, now: datetime) -> None:
+def _ordinary_model_task(context: Mapping[str, Any]) -> bool:
+    member, capabilities = context["member"], context["capabilities"]
+    return (
+        member.address in _ORDINARY_MODEL_ADDRESSES
+        and member.kind == "registered"
+        and capabilities.get("execution_mode") in {"model_only", "prompt_only"}
+        and capabilities.get("tools", []) in ([], None)
+        and capabilities.get("external_effects", False) is False
+    )
+
+
+def _check_lease(
+    context: Mapping[str, Any], *, lease_token: str, lease_generation: int,
+    now: datetime, allow_expired: bool = False,
+) -> None:
     team, task = context["team"], context["task"]
     if (
         team.stop_requested
@@ -503,7 +518,7 @@ def _check_lease(context: Mapping[str, Any], *, lease_token: str, lease_generati
         or task.lease_token != lease_token
         or int(task.lease_generation) != int(lease_generation)
         or task.lease_expires_at is None
-        or task.lease_expires_at <= now
+        or (not allow_expired and task.lease_expires_at <= now)
     ):
         raise ConflictError("企业 Agent 团队任务租约已过期或被取消")
     _require_approved_plan_from_context(context)
@@ -654,7 +669,8 @@ def _reject_unclaimed_dependency_task(
 
 
 def _claim_task_in_tx(
-    db: Session, *, enterprise_id: int, task_id: int, now: datetime, lease_seconds: int
+    db: Session, *, enterprise_id: int, task_id: int, now: datetime, lease_seconds: int,
+    model_task_timeout: int | None = None,
 ) -> dict[str, Any] | None:
     context = _lock_live_context(
         db,
@@ -663,6 +679,8 @@ def _claim_task_in_tx(
         require_active_billing=False,
     )
     team, task, member = context["team"], context["task"], context["member"]
+    if model_task_timeout is not None and not _ordinary_model_task(context):
+        return None
     if team.stop_requested or team.status not in {"queued", "running"}:
         return None
     deadline_expired = team.deadline_at is not None and team.deadline_at <= now
@@ -691,7 +709,7 @@ def _claim_task_in_tx(
             return {"status": task.status, "team_id": int(team.id), "task_id": int(task.id)}
         task.status = (
             "failed"
-            if deadline_expired or int(task.attempt_count) >= int(task.max_attempts)
+            if deadline_expired or model_task_timeout is not None or int(task.attempt_count) >= int(task.max_attempts)
             else "queued"
         )
         task.lease_token = None
@@ -699,7 +717,10 @@ def _claim_task_in_tx(
         _append_event(
             db,
             context,
-            event_type="task.deadline_expired" if deadline_expired else "task.lease_expired_without_billing",
+            event_type=(
+                "task.deadline_expired" if deadline_expired else
+                "task.hard_timeout" if model_task_timeout is not None else "task.lease_expired_without_billing"
+            ),
             from_status=old,
             to_status=task.status,
             detail={"reason": "team_deadline_expired"} if deadline_expired else None,
@@ -832,6 +853,12 @@ def _claim_task_in_tx(
     task.lease_generation = int(task.lease_generation) + 1
     task.lease_token = secrets.token_urlsafe(32)
     task.lease_expires_at = now + timedelta(seconds=lease_seconds)
+    if model_task_timeout is not None:
+        task.lease_expires_at = now + timedelta(seconds=model_task_timeout)
+        if team.deadline_at is not None:
+            task.lease_expires_at = min(task.lease_expires_at, team.deadline_at)
+        # Match the persisted MySQL DATETIME precision at the child fence.
+        task.lease_expires_at = task.lease_expires_at.replace(microsecond=0)
     task.started_at = task.started_at or now
     team.status = "running"
     team.started_at = team.started_at or now
@@ -860,6 +887,7 @@ def _claim_task_in_tx(
         "lease_token": task.lease_token,
         "lease_generation": int(task.lease_generation),
         "lease_expires_at": task.lease_expires_at.isoformat(),
+        **({"hard_deadline_at": task.lease_expires_at.isoformat()} if model_task_timeout is not None else {}),
     }
 
 
@@ -870,14 +898,22 @@ def claim_task(
     task_id: int,
     now: datetime | None = None,
     lease_seconds: int = _LEASE_SECONDS,
+    model_task_timeout: int | None = None,
 ) -> dict[str, Any] | None:
     if type(enterprise_id) is not int or enterprise_id <= 0 or type(task_id) is not int or task_id <= 0:
         raise ValidationError("企业 Agent 团队任务范围无效")
     if type(lease_seconds) is not int or not 1 <= lease_seconds <= _MAX_LEASE_SECONDS:
         raise ValidationError("企业 Agent 团队租约长度无效")
-    now = now or _now()
+    if model_task_timeout is not None and (
+        type(model_task_timeout) is not int or not 1 <= model_task_timeout <= _LEASE_SECONDS
+    ):
+        raise ValidationError("企业普通模型任务硬超时配置无效")
+    explicit_now = now
     with session_factory.begin() as db:
-        return _claim_task_in_tx(db, enterprise_id=enterprise_id, task_id=task_id, now=now, lease_seconds=lease_seconds)
+        return _claim_task_in_tx(
+            db, enterprise_id=enterprise_id, task_id=task_id, now=explicit_now or _now(),
+            lease_seconds=lease_seconds, model_task_timeout=model_task_timeout,
+        )
 
 
 def claim_next_task(
@@ -887,12 +923,15 @@ def claim_next_task(
     limit: int = 50,
     now: datetime | None = None,
     lease_seconds: int = _LEASE_SECONDS,
+    model_task_timeout: int | None = None,
+    exclude_ordinary_models: bool = False,
 ) -> dict[str, Any] | None:
     if type(enterprise_id) is not int or enterprise_id <= 0:
         raise ValidationError("企业 Agent 团队队列企业范围无效")
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValidationError("企业 Agent 团队队列扫描数量无效")
-    now = now or _now()
+    if model_task_timeout is not None and exclude_ordinary_models:
+        raise ValidationError("普通模型任务领取条件冲突")
     with session_factory() as db:
         candidates = (
             db.query(EnterpriseAgentTeamTask.id)
@@ -905,14 +944,22 @@ def claim_next_task(
                 EnterpriseAgentTeam.status.in_({"queued", "running"}),
                 EnterpriseAgentTeamTask.status.in_({"queued", "retryable", "running"}),
             )
-            .order_by(EnterpriseAgentTeamTask.priority.desc(), EnterpriseAgentTeamTask.id.asc())
-            .limit(limit)
-            .all()
         )
-        task_ids = [int(row.id) for row in candidates]
+        if model_task_timeout is not None or exclude_ordinary_models:
+            candidates = candidates.join(
+                EnterpriseAgentTeamMember,
+                (EnterpriseAgentTeamMember.id == EnterpriseAgentTeamTask.member_id)
+                & (EnterpriseAgentTeamMember.team_id == EnterpriseAgentTeamTask.team_id),
+            )
+            ordinary = EnterpriseAgentTeamMember.address.in_(_ORDINARY_MODEL_ADDRESSES)
+            candidates = candidates.filter(~ordinary if exclude_ordinary_models else ordinary)
+        task_ids = [int(row.id) for row in candidates.order_by(
+            EnterpriseAgentTeamTask.priority.desc(), EnterpriseAgentTeamTask.id.asc(),
+        ).limit(limit).all()]
     for task_id in task_ids:
         result = claim_task(
-            session_factory, enterprise_id=int(enterprise_id), task_id=task_id, now=now, lease_seconds=lease_seconds
+            session_factory, enterprise_id=int(enterprise_id), task_id=task_id, now=now,
+            lease_seconds=lease_seconds, model_task_timeout=model_task_timeout,
         )
         if result is not None and (
             result.get("status") == "running" or result.get("dependency_rejected") is True
@@ -994,7 +1041,6 @@ def complete_task(
     encoded = _canonical_json(result)
     if len(encoded.encode("utf-8")) > _MAX_RESULT_BYTES:
         raise ValidationError("企业 Agent 团队任务结果超出上限")
-    now = now or _now()
     with session_factory.begin() as db:
         context = _lock_live_context(
             db,
@@ -1004,6 +1050,7 @@ def complete_task(
             require_security_scan_grant=security_artifact is not None,
         )
         _verify_approval_for_live_context(db, context)
+        now = now or _now()
         _check_lease(context, lease_token=lease_token, lease_generation=lease_generation, now=now)
         task, team = context["task"], context["team"]
         reservations = _attempt_reservations(db, team, task, int(task.attempt_count))
@@ -1089,8 +1136,11 @@ def fail_task(
     retryable: bool | None = None,
     security_artifact: dict[str, Any] | None = None,
     now: datetime | None = None,
+    hard_timeout: bool = False,
 ) -> dict[str, Any]:
     now = now or _now()
+    if hard_timeout and (retryable is not False or security_artifact is not None):
+        raise ValidationError("普通模型任务硬超时必须走无重试收敛")
     error_code = (error_code or "execution_failed")[:64]
     if retryable is not None and type(retryable) is not bool:
         raise ValidationError("企业 Agent 团队失败结果的重试标记无效")
@@ -1112,7 +1162,12 @@ def fail_task(
             require_security_scan_grant=security_artifact is not None,
         )
         _verify_approval_for_live_context(db, context)
-        _check_lease(context, lease_token=lease_token, lease_generation=lease_generation, now=now)
+        if hard_timeout and not _ordinary_model_task(context):
+            raise ForbiddenError("硬超时收敛仅用于普通无工具模型任务")
+        _check_lease(
+            context, lease_token=lease_token, lease_generation=lease_generation,
+            now=now, allow_expired=hard_timeout,
+        )
         task, team = context["task"], context["team"]
         old = task.status
         reservations = _attempt_reservations(db, team, task, int(task.attempt_count))

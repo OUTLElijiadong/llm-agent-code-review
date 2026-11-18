@@ -1031,6 +1031,177 @@ def test_dispatch_once_consumes_persistent_queue_and_records_completion(monkeypa
     assert agent_team_service.get_team(db, user, created["team_id"])["status"] == "completed"
 
 
+def test_ordinary_model_lane_partitions_persisted_task_contracts(db, monkeypatch):
+    import json
+
+    monkeypatch.setattr(agent_team_dispatcher.rbac_service, "check_permission", lambda *_args: True)
+    user = User(username="ordinary-lane", password="x", email="ordinary@test", role="user", status=1)
+    db.add(user)
+    db.commit()
+    payload = AgentTeamCreateIn.model_validate({
+        "surface": "user", "session_id": "ordinary-lane", "title": "任务分流", "objective": "按能力分流",
+        "members": [
+            {"member_key": "language", "display_name": "语言", "address": "agent:language_detector"},
+            {"member_key": "review", "display_name": "质量", "address": "agent:code_reviewer"},
+            {"member_key": "analyzer", "display_name": "范围", "address": "agent:project_analyzer"},
+            {"member_key": "qa", "display_name": "问答", "address": "temporary:qa",
+             "definition": {"purpose": "回答普通文本问题", "instructions": "只回答给定文本"}},
+        ],
+        "tasks": [
+            {"task_key": "language", "member_key": "language", "title": "语言", "instructions": "识别语言"},
+            {"task_key": "review", "member_key": "review", "title": "质量", "instructions": "审查质量"},
+            {"task_key": "analyzer", "member_key": "analyzer", "title": "范围", "instructions": "分析范围"},
+            {"task_key": "question", "member_key": "qa", "title": "问答", "instructions": "回答文本",
+             "input": {"operation": "answer_question", "text": "简述变量命名"}},
+        ],
+    })
+    team_id = agent_team_service.create_team_from_xiaoling(db, user, payload)["team_id"]
+    assert agent_team_dispatcher._candidate_teams(db, 10, ordinary_models=True) == [team_id]
+    assert agent_team_dispatcher._candidate_teams(db, 10, ordinary_models=False) == [team_id]
+
+    def bounded_keys():
+        return {task.task_key for task in db.query(AgentTeamTask).join(
+            AgentTeamMember, AgentTeamMember.id == AgentTeamTask.member_id,
+        ).filter(agent_team_service.ordinary_model_task_filter()).all()}
+
+    assert bounded_keys() == {"language", "review", "question"}
+    task = db.query(AgentTeamTask).filter_by(team_id=team_id, task_key="question").one()
+    task.input_json = json.dumps({"operation": "execute_capability", "capability": "untrusted-placeholder"})
+    review = db.query(AgentTeamMember).filter_by(team_id=team_id, member_key="review").one()
+    review.capabilities_json = "invalid json"
+    db.commit()
+    assert bounded_keys() == {"language"}
+
+    claim = agent_team_service.claim_next_task(db, team_id, ordinary_models=True)
+    assert claim["task_key"] == "language" and "hard_deadline_at" in claim
+    member = db.get(AgentTeamMember, claim["member_id"])
+    task = db.get(AgentTeamTask, claim["task_id"])
+    assert agent_team_service._ordinary_model_task(task, member)
+
+    review.capabilities_json = json.dumps({
+        "code": "language_detector", "dispatch_state": "executable", "requires_project_scope": False,
+    })
+    db.commit()
+    assert agent_team_service.claim_next_task(db, team_id, ordinary_models=True) is None
+    invalid = db.query(AgentTeamTask).filter_by(team_id=team_id, task_key="review").one()
+    assert invalid.status == "blocked" and "invalid_model_task_contract" in invalid.errors_json
+    assert invalid.lease_token is None and invalid.attempt_count == 0
+
+
+def test_ordinary_model_worker_kills_stuck_process_and_fences_late_results(db, monkeypatch, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    user = User(username="deadline-owner", password="x", email="deadline@test", role="user", status=1)
+    db.add(user)
+    db.commit()
+    payload = AgentTeamCreateIn.model_validate({
+        "surface": "user", "session_id": "ordinary-deadline", "title": "超时验证", "objective": "回收超时任务",
+        "members": [
+            {"member_key": "language", "display_name": "语言", "address": "agent:language_detector"},
+        ],
+        "tasks": [
+            {"task_key": "language", "member_key": "language", "title": "语言", "instructions": "识别语言"},
+        ],
+    })
+    team_id = agent_team_service.create_team_from_xiaoling(db, user, payload)["team_id"]
+    claim = agent_team_service.claim_next_task(db, team_id, ordinary_models=True)
+    pid_path = tmp_path / "worker.pid"
+    real_run = subprocess.run
+
+    def stuck_child(command, *, input, text, timeout):
+        assert command[-1] == "app.services.agent_team_dispatcher" and timeout > 0 and text is True
+        return real_run([
+            sys.executable, "-c",
+            "import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(30)",
+            str(pid_path),
+        ], timeout=0.5)
+
+    monkeypatch.setattr(agent_team_dispatcher, "SessionLocal", lambda: db)
+    monkeypatch.setattr(agent_team_dispatcher.subprocess, "run", stuck_child)
+    assert agent_team_dispatcher._execute_model_subprocess(team_id, claim) == {"success": False}
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_path.read_text()), 0)
+    task = db.get(AgentTeamTask, claim["task_id"], populate_existing=True)
+    assert task.status == "failed" and task.attempt_count == 1
+    assert "task_hard_timeout" in task.errors_json
+    with pytest.raises(agent_team_service.AgentTeamLeaseError):
+        agent_team_service.complete_task(
+            db, team_id, task.id, lease_token=claim["lease_token"], result={"summary": "迟到结果"},
+        )
+    db.rollback()
+    assert agent_team_service.claim_next_task(db, team_id, ordinary_models=True) is None
+
+
+@pytest.mark.parametrize("surface", ("user", "admin"))
+def test_ordinary_model_recovery_freezes_holds_after_team_replaces_lease(db, monkeypatch, surface):
+    import json
+    from app.services.billing_runtime_gate import begin_attempt, before_stream_send
+
+    user = User(username=f"deadline-{surface}", password="x", email=f"deadline-{surface}@test",
+                role=surface, status=1)
+    db.add(user)
+    db.commit()
+    team, task, member, _wallet, claim = _billable_personal_team_task(db, user)
+    team.surface = surface
+    member.kind = "runtime"
+    member.address = "agent:language_detector"
+    member.capabilities_json = json.dumps({
+        "code": "language_detector", "dispatch_state": "executable", "requires_project_scope": False,
+    })
+    claim["address"] = member.address
+    db.commit()
+    monkeypatch.setattr(agent_team_dispatcher.settings, "billing_commercial_metering_ready", True)
+    monkeypatch.setattr(agent_team_dispatcher, "_owner_access_error", lambda *_args, **_kwargs: "")
+    model = "deepseek-v4-pro" if surface == "admin" else "deepseek-flash"
+    with agent_team_dispatcher._task_billing_scope(db, team, task, member, claim):
+        ticket = begin_attempt(
+            model_name=model, payload={"input": "给出名称建议", "max_output_tokens": 24},
+            provider_name="deepseek", base_url="https://api.deepseek.com/v1", credential_source="system",
+        )
+        before_stream_send(ticket)
+    hold = PlatformModelCostAttempt if surface == "admin" else BillingReservation
+    assert db.query(hold).one().status == "reserved"
+
+    team.deadline_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=1)
+    db.commit()
+    assert agent_team_service.expire_due_teams(db) == 1
+    db.refresh(task)
+    assert task.status == "expired" and task.lease_token is None
+    assert db.query(hold).one().status == "reserved"
+
+    agent_team_service.recover_expired_leases(db, ordinary_models=True)
+    db.expire_all()
+    assert db.query(hold).one().status == "unknown"
+    assert task.attempt_count == 1 and task.status == "expired"
+
+
+def test_platform_ordinary_dispatch_job_runs_while_special_job_is_waiting(monkeypatch):
+    special_started = threading.Event()
+    special_release = threading.Event()
+    ordinary_overlapped = threading.Event()
+
+    def dispatch(*, ordinary_models, execution_slots):
+        assert execution_slots is not None
+        if ordinary_models:
+            if special_started.wait(timeout=2) and not special_release.is_set():
+                ordinary_overlapped.set()
+        else:
+            special_started.set()
+            special_release.wait(timeout=4)
+
+    monkeypatch.setattr(agent_team_dispatcher.settings, "agent_team_enabled", True)
+    monkeypatch.setattr(agent_team_dispatcher.settings, "agent_team_dispatch_interval_seconds", 1)
+    monkeypatch.setattr(agent_team_dispatcher, "dispatch_once", dispatch)
+    agent_team_dispatcher.start_agent_team_dispatcher()
+    try:
+        assert ordinary_overlapped.wait(timeout=3)
+    finally:
+        special_release.set()
+        agent_team_dispatcher.stop_agent_team_dispatcher()
+
+
 def test_dispatch_once_runs_three_independent_children_concurrently(monkeypatch, db):
     user = User(username="parallel-owner", password="x", email="parallel@example.test", role="user", status=1)
     db.add(user)

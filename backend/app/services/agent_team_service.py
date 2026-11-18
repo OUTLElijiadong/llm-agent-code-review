@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping, Optional
 
-from sqlalchemy import func, or_, update
+from sqlalchemy import JSON, String, and_, case, cast, func, literal, or_, type_coerce, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -63,6 +63,80 @@ _REQUEST_TERMINAL_STATUSES = frozenset({"completed", "failed", "blocked", "cance
 _TERMINAL_TASK = frozenset({"completed", "failed", "blocked", "cancelled", "dead_letter", "expired"})
 _TEAM_GOVERNED_RUNTIME_CODES = frozenset({"sandbox_deployer", "test_verifier", "operations", "site_operator"})
 MAX_CUSTOM_TEAM_CODE_CHARS = 12_000
+MAX_DEPENDENCY_CONTEXT_BYTES = 32_000  # 与企业团队既有前序上下文预算保持一致。
+_DEPENDENCY_CONTEXT_TRUNCATION_MARKER = "…[前序上下文按 UTF-8 字节上限截断]"
+
+
+def _json_size_bytes(value: Any) -> int:
+    return len(_json(value).encode("utf-8"))
+
+
+def _shrink_dependency_value(value: Any) -> Any:
+    """缩减一个 JSON 值；保留前部信息，字符串只在 UTF-8 字符边界截断。"""
+
+    if isinstance(value, str):
+        raw = value.encode("utf-8")
+        keep = len(raw) // 2
+        prefix = raw[:keep].decode("utf-8", errors="ignore")
+        return prefix + _DEPENDENCY_CONTEXT_TRUNCATION_MARKER
+    if isinstance(value, list):
+        if len(value) > 1:
+            del value[(len(value) + 1) // 2 :]
+            return value
+        if value:
+            before = _json_size_bytes(value[0])
+            value[0] = _shrink_dependency_value(value[0])
+            if _json_size_bytes(value[0]) >= before:
+                value.clear()
+            return value
+        return value
+    if isinstance(value, dict):
+        if not value:
+            return value
+        key = max(value, key=lambda item: _json_size_bytes(value[item]))
+        before = _json_size_bytes(value[key])
+        value[key] = _shrink_dependency_value(value[key])
+        if _json_size_bytes(value[key]) >= before:
+            del value[key]
+        return value
+    return value
+
+
+def _limit_dependency_context_bytes(context: dict[str, Any]) -> dict[str, Any]:
+    """给注入下游 Agent 的完整前序上下文设置严格 UTF-8 JSON 字节上限。"""
+
+    if _json_size_bytes(context) <= MAX_DEPENDENCY_CONTEXT_BYTES:
+        return context
+
+    bounded = json.loads(_json(context))
+    for entry in bounded.values():
+        if isinstance(entry, dict):
+            entry["context_truncated"] = True
+
+    while _json_size_bytes(bounded) > MAX_DEPENDENCY_CONTEXT_BYTES:
+        candidates = []
+        for task_key, entry in bounded.items():
+            if not isinstance(entry, dict):
+                continue
+            for field, value in entry.items():
+                if field in {"status", "verified_review_task_id", "context_truncated"}:
+                    continue
+                size = _json_size_bytes(value)
+                if size:
+                    candidates.append((size, task_key, field))
+        if not candidates:
+            # 任务键和状态本身有界（任务最多 100 个，键最多 80 字符），不会触及此兜底。
+            break
+        _, task_key, field = max(candidates)
+        entry = bounded[task_key]
+        before = _json_size_bytes(entry[field])
+        entry[field] = _shrink_dependency_value(entry[field])
+        if _json_size_bytes(entry[field]) >= before:
+            del entry[field]
+
+    if _json_size_bytes(bounded) > MAX_DEPENDENCY_CONTEXT_BYTES:
+        raise AgentTeamValidationError("前序任务上下文元数据超过平台字节上限")
+    return bounded
 
 
 def _now() -> datetime:
@@ -197,7 +271,7 @@ def _dependency_context(db: Session, team: AgentTeam, task: AgentTeamTask) -> di
             # 正式 ReviewTask 的库记录、归属和结果标记同时吻合才允许生成审查链接。
             entry["verified_review_task_id"] = int(review.id)
         context[key] = entry
-    return context
+    return _limit_dependency_context_bytes(context)
 
 
 def _ensure_session(db: Session, team_user: User, *, surface: str, session_key: str, title: str) -> None:
@@ -3027,7 +3101,73 @@ def _record_task_strategy(
         return
 
 
-def claim_next_task(db: Session, team_id: int, *, lease_seconds: Optional[int] = None) -> Optional[dict[str, Any]]:
+_ORDINARY_MODEL_CODES = frozenset({"language_detector", "code_reviewer"})
+
+
+def _valid_team_json(column):
+    return type_coerce(case((func.json_valid(column) == 1, column), else_="{}"), JSON)
+
+
+def ordinary_model_task_filter():
+    """Classify only persisted ordinary ability snapshots; nulls select neither by accident."""
+    task_input = _valid_team_json(AgentTeamTask.input_json)
+    member_snapshot = _valid_team_json(AgentTeamMember.capabilities_json)
+    builtins = tuple(
+        f"agent:{code}" for code in _ORDINARY_MODEL_CODES
+        if CONTRACTS[code].execution_mode == "runtime" and not CONTRACTS[code].protected
+    )
+    return func.coalesce(or_(
+        and_(
+            AgentTeamMember.kind == "runtime",
+            AgentTeamMember.address.in_(builtins),
+            member_snapshot["dispatch_state"].as_string() == "executable",
+        ),
+        and_(
+            AgentTeamMember.kind == "temporary",
+            AgentTeamMember.address.like("temporary:%"),
+            task_input["operation"].as_string() == "answer_question",
+            task_input["project_id"].as_string().is_(None),
+            task_input["file_id"].as_string().is_(None),
+            task_input["file_ids"].as_string().is_(None),
+        ),
+    ), False)
+
+
+def _ordinary_model_task(task: AgentTeamTask, member: AgentTeamMember | None) -> bool:
+    if member is None or member.team_id != task.team_id:
+        return False
+    snapshot = _unjson(member.capabilities_json, {})
+    if not isinstance(snapshot, dict):
+        return False
+    if member.kind == "runtime":
+        code = str(member.address).removeprefix("agent:")
+        contract = CONTRACTS.get(code)
+        return (
+            contract is not None and code in _ORDINARY_MODEL_CODES and member.address == f"agent:{code}"
+            and contract.execution_mode == "runtime" and not contract.protected
+            and snapshot.get("code") == code and snapshot.get("dispatch_state") == "executable"
+            and snapshot.get("requires_project_scope") is False
+        )
+    if member.kind != "temporary" or member.address != f"temporary:{member.member_key}":
+        return False
+    value = _unjson(task.input_json, {})
+    if not isinstance(value, dict) or value.get("operation") != "answer_question":
+        return False
+    if any(value.get(key) is not None for key in ("project_id", "file_id", "file_ids")):
+        return False
+    try:
+        definition = TemporaryAgentDefinition.model_validate(snapshot.get("temporary_definition")).model_dump()
+    except ValueError:
+        return False
+    return secrets.compare_digest(
+        temporary_definition_checksum(definition), str(snapshot.get("definition_checksum") or ""),
+    )
+
+
+def claim_next_task(
+    db: Session, team_id: int, *, lease_seconds: Optional[int] = None,
+    ordinary_models: bool | None = None,
+) -> Optional[dict[str, Any]]:
     team = (
         db.query(AgentTeam).filter(AgentTeam.id == int(team_id)).populate_existing().with_for_update().first()
     )
@@ -3039,6 +3179,9 @@ def claim_next_task(db: Session, team_id: int, *, lease_seconds: Optional[int] =
         if deadline.tzinfo is None:
             deadline = deadline.replace(tzinfo=timezone.utc)
         if deadline <= now:
+            if ordinary_models is True:
+                db.rollback()
+                return None
             _expire_team(db, team, reason="deadline_reached")
             db.commit()
             _cleanup_team_runtime_resources(db, team, reason="deadline_reached")
@@ -3056,25 +3199,50 @@ def claim_next_task(db: Session, team_id: int, *, lease_seconds: Optional[int] =
     if active_count >= int(team.max_active_children or 1):
         db.commit()
         return None
-    candidate = (
-        db.query(AgentTeamTask)
-        .filter(AgentTeamTask.team_id == team.id, AgentTeamTask.status == "queued")
-        .filter(or_(AgentTeamTask.next_attempt_at.is_(None), AgentTeamTask.next_attempt_at <= now))
-        .order_by(AgentTeamTask.priority.desc(), AgentTeamTask.create_time.asc(), AgentTeamTask.id.asc())
-        .populate_existing()
-        .with_for_update()
-        .first()
+    candidates = db.query(AgentTeamTask).filter(
+        AgentTeamTask.team_id == team.id, AgentTeamTask.status == "queued",
+        or_(AgentTeamTask.next_attempt_at.is_(None), AgentTeamTask.next_attempt_at <= now),
     )
+    if ordinary_models is not None:
+        candidates = candidates.join(
+            AgentTeamMember, and_(AgentTeamMember.id == AgentTeamTask.member_id, AgentTeamMember.team_id == team.id),
+        ).filter(ordinary_model_task_filter() == ordinary_models)
+    candidate = candidates.order_by(
+        AgentTeamTask.priority.desc(), AgentTeamTask.create_time.asc(), AgentTeamTask.id.asc(),
+    ).populate_existing().with_for_update().first()
     if candidate is None:
         db.commit()
         return None
-    member = db.get(AgentTeamMember, candidate.member_id)
+    member = db.get(AgentTeamMember, candidate.member_id, populate_existing=True)
+    if ordinary_models is True and not _ordinary_model_task(candidate, member):
+        reason = "普通模型任务的成员合同快照无效"
+        candidate.status = "blocked"
+        candidate.completed_at = now
+        candidate.next_attempt_at = None
+        candidate.result_json = _json({"status": "blocked", "summary": reason, "retryable": False})
+        candidate.errors_json = _json([{"code": "invalid_model_task_contract", "message": reason}])
+        _event(
+            db, team, "task.blocked", task=candidate, member=member,
+            from_status="queued", to_status="blocked", detail={"reason": "invalid_model_task_contract"},
+        )
+        _promote_dependencies(db, team)
+        _refresh_team_status(db, team)
+        _refresh_member_statuses(db, team)
+        db.commit()
+        return None
     effective_lease_seconds = max(1, int(lease_seconds or settings.agent_team_task_lease_seconds))
     if member is not None and member.address == "agent:security_sentinel":
         # 全项目语义审计有独立的全局时限，租约需覆盖模型执行和结果提交。
         effective_lease_seconds = max(effective_lease_seconds, int(settings.security_semantic_timeout_seconds) + 60)
     token = secrets.token_urlsafe(32)
     expires = now + timedelta(seconds=effective_lease_seconds)
+    if ordinary_models is True:
+        expires = now + timedelta(seconds=int(settings.agent_team_model_task_timeout_seconds))
+        if team.deadline_at is not None:
+            deadline = team.deadline_at
+            deadline = deadline if deadline.tzinfo else deadline.replace(tzinfo=timezone.utc)
+            expires = min(expires, deadline)
+        expires = expires.replace(microsecond=0)
     result = db.execute(
         update(AgentTeamTask)
         .where(AgentTeamTask.id == candidate.id, AgentTeamTask.status == "queued")
@@ -3129,6 +3297,7 @@ def claim_next_task(db: Session, team_id: int, *, lease_seconds: Optional[int] =
         request_message.agent_execution_event_id = int(execution_event.id)
     db.commit()
     return {
+        **({"hard_deadline_at": expires.isoformat()} if ordinary_models is True else {}),
         "team_id": int(team.id),
         "task_id": int(candidate.id),
         "task_key": candidate.task_key,
@@ -3147,6 +3316,27 @@ def claim_next_task(db: Session, team_id: int, *, lease_seconds: Optional[int] =
     }
 
 
+def _freeze_interrupted_ordinary_attempt(db: Session, team: AgentTeam, task: AgentTeamTask) -> None:
+    if team.surface == "admin":
+        from app.services import platform_model_cost_service
+
+        platform_model_cost_service.mark_interrupted_run_attempts(
+            db, f"admin-agent-team-task:{team.id}:{task.id}",
+        )
+    elif team.surface == "user":
+        from app.models.billing_ledger import BillingReservation
+        from app.services import billing_ledger_service
+
+        prefix = f"agent-team:{team.id}:task:{task.id}:attempt-{task.attempt_count}:"
+        holds = db.query(BillingReservation.request_key).filter(
+            BillingReservation.request_key.like(f"{prefix}%"),
+            BillingReservation.user_id == team.user_id,
+            BillingReservation.status == "reserved",
+        ).with_for_update().all()
+        for row in holds:
+            billing_ledger_service.mark_unknown(db, row.request_key)
+
+
 def complete_task(
     db: Session,
     team_id: int,
@@ -3156,6 +3346,7 @@ def complete_task(
     result: dict[str, Any],
     success: bool = True,
     error: str = "",
+    hard_timeout: bool = False,
 ) -> dict[str, Any]:
     parent_team = db.get(AgentTeam, int(team_id), populate_existing=True)
     if parent_team is not None and _has_browser_tasks(db, parent_team.id):
@@ -3181,14 +3372,17 @@ def complete_task(
     if task.status != "running" or not lease_token or task.lease_token != lease_token:
         raise AgentTeamLeaseError("团队任务租约已失效")
     now = _now()
-    for expires_at in (team.deadline_at, task.lease_expires_at):
+    member = db.get(AgentTeamMember, task.member_id, populate_existing=True)
+    if hard_timeout:
+        if success or result.get("retryable") is not False or not _ordinary_model_task(task, member):
+            raise AgentTeamLeaseError("硬超时收敛仅用于普通任务且不得重试")
+    for expires_at in (() if hard_timeout else (team.deadline_at, task.lease_expires_at)):
         if expires_at is not None:
             normalized = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=timezone.utc)
             if normalized <= now:
                 raise AgentTeamLeaseError("团队任务租约或截止时间已过期，结果未写入")
     task.lease_token = None
     task.lease_expires_at = None
-    member = db.get(AgentTeamMember, task.member_id)
     normalized_result = dict(result or {})
     task.result_json = _json(normalized_result)
     task.artifacts_json = _json(normalized_result.get("artifacts") or [])
@@ -3395,19 +3589,105 @@ def expire_due_teams(db: Session, *, limit: int = 100) -> int:
     return len(rows)
 
 
-def recover_expired_leases(db: Session, *, limit: int = 100) -> int:
+def _recover_expired_ordinary_models(db: Session, *, limit: int, now: datetime) -> int:
+    rows = db.query(AgentTeamTask.id, AgentTeamTask.team_id, AgentTeamTask.lease_token).join(
+        AgentTeamMember, and_(
+            AgentTeamMember.id == AgentTeamTask.member_id,
+            AgentTeamMember.team_id == AgentTeamTask.team_id,
+        ),
+    ).filter(
+        AgentTeamTask.status == "running",
+        AgentTeamTask.lease_expires_at <= now,
+        ordinary_model_task_filter(),
+    ).order_by(AgentTeamTask.id.asc()).limit(limit).all()
+    count = 0
+    for task_id, team_id, lease_token in rows:
+        try:
+            _complete_ordinary_timeout(db, team_id, task_id, lease_token)
+        except AgentTeamError:
+            db.rollback()
+        else:
+            count += 1
+    return count
+
+
+def _complete_ordinary_timeout(
+    db: Session, team_id: int, task_id: int, lease_token: str, *,
+    error_code: str = "task_hard_timeout",
+) -> None:
+    message = (
+        "任务已达到执行时限" if error_code == "task_hard_timeout" else "任务的执行进程已异常退出"
+    ) + "。如产生未确认的模型用量，请先核对账单。"
+    complete_task(
+        db, team_id, task_id, lease_token=lease_token, success=False, error=message, hard_timeout=True,
+        result={"status": "failed", "summary": message, "errors": [{"code": error_code}],
+                "retryable": False},
+    )
+
+
+def _reconcile_stopped_ordinary_models(db: Session, *, limit: int) -> None:
+    """Freeze interrupted holds after the terminal lease commits, without holding queue locks."""
+    from app.models.billing_ledger import BillingReservation
+    from app.models.platform_model_cost_attempt import PlatformModelCostAttempt
+
+    task_scope = cast(AgentTeamTask.team_id, String) + literal(":") + cast(AgentTeamTask.id, String)
+    platform_run = literal("admin-agent-team-task:") + task_scope
+    personal_prefix = (
+        literal("agent-team:") + cast(AgentTeamTask.team_id, String) + literal(":task:")
+        + cast(AgentTeamTask.id, String) + literal(":attempt-")
+        + cast(AgentTeamTask.attempt_count, String) + literal(":%")
+    )
+    platform_hold = db.query(PlatformModelCostAttempt.id).filter(
+        PlatformModelCostAttempt.run_id == platform_run,
+        PlatformModelCostAttempt.actor_user_id == AgentTeam.user_id,
+        PlatformModelCostAttempt.status == "reserved",
+    ).exists()
+    personal_hold = db.query(BillingReservation.id).filter(
+        BillingReservation.request_key.like(personal_prefix),
+        BillingReservation.user_id == AgentTeam.user_id,
+        BillingReservation.status == "reserved",
+    ).exists()
+    rows = db.query(AgentTeam, AgentTeamTask).join(
+        AgentTeamTask, AgentTeamTask.team_id == AgentTeam.id,
+    ).join(
+        AgentTeamMember, and_(
+            AgentTeamMember.id == AgentTeamTask.member_id,
+            AgentTeamMember.team_id == AgentTeamTask.team_id,
+        ),
+    ).filter(
+        AgentTeamTask.status.in_(("cancelled", "expired", "failed", "blocked")),
+        ordinary_model_task_filter(),
+        or_(
+            and_(AgentTeam.surface == "admin", platform_hold),
+            and_(AgentTeam.surface == "user", personal_hold),
+        ),
+    ).order_by(AgentTeamTask.id.asc()).limit(limit).all()
+    if not rows:
+        return
+    for team, task in rows:
+        _freeze_interrupted_ordinary_attempt(db, team, task)
+    db.commit()
+
+
+def recover_expired_leases(db: Session, *, limit: int = 100, ordinary_models: bool | None = None) -> int:
     initial_now = _now()
+    limit = max(1, min(int(limit), 500))
+    if ordinary_models is True:
+        recovered = _recover_expired_ordinary_models(db, limit=limit, now=initial_now)
+        _reconcile_stopped_ordinary_models(db, limit=limit)
+        return recovered
+    task_query = db.query(AgentTeamTask.id, AgentTeamTask.team_id)
     task_refs = [
         (int(row[0]), int(row[1]))
         for row in (
-            db.query(AgentTeamTask.id, AgentTeamTask.team_id)
+            task_query
             .filter(
                 AgentTeamTask.status == "running",
                 AgentTeamTask.lease_expires_at.is_not(None),
                 AgentTeamTask.lease_expires_at <= initial_now,
             )
             .order_by(AgentTeamTask.id.asc())
-            .limit(max(1, min(int(limit), 500)))
+            .limit(limit)
             .all()
         )
     ]
@@ -3432,6 +3712,9 @@ def recover_expired_leases(db: Session, *, limit: int = 100) -> int:
             .first()
         )
         if task is None or task.lease_expires_at is None:
+            db.rollback()
+            continue
+        if ordinary_models is False and _ordinary_model_task(task, db.get(AgentTeamMember, task.member_id)):
             db.rollback()
             continue
         lease_expiry = task.lease_expires_at

@@ -2371,6 +2371,117 @@ def test_cancel_after_reservation_before_send_releases_hold_and_blocks_provider(
         assert any(event.event_type == "billing.not_sent" for event in db.query(EnterpriseAgentTeamEvent).all())
 
 
+def test_bounded_dispatch_kills_stuck_process_and_releases_slot(runtime_factory, monkeypatch, tmp_path):
+    import os
+    import subprocess
+    import sys
+    from contextlib import contextmanager
+
+    factory, _ = runtime_factory
+    with factory.begin() as db:
+        db.get(EnterpriseAgentTeamMember, 500).address = "agent:code_reviewer"
+        db.add(EnterpriseAgentTeamTask(
+            id=601, team_id=400, member_id=500, task_key="later", title="下一任务",
+            instructions="处理下一任务", status="queued", priority=-1,
+        ))
+    pid_file = tmp_path / "worker.pid"
+    late_file = tmp_path / "late"
+    real_subprocess_run = subprocess.run
+    claims = []
+
+    @contextmanager
+    def hold_slot(_factory):
+        yield True
+        if len(claims) == 1:
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), 0)
+
+    def controlled_child(command, *, input, text, timeout, check):
+        claim = json.loads(input)
+        claims.append(claim)
+        assert timeout > 0 and check is True and text is True
+        assert command[-1] == "app.services.enterprise_agent_team_dispatcher"
+        if claim["task_id"] == 600:
+            return real_subprocess_run(
+                [sys.executable, "-c",
+                 "import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); "
+                 "time.sleep(30); pathlib.Path(sys.argv[2]).touch()", str(pid_file), str(late_file)],
+                timeout=0.5, check=True,
+            )
+        runtime.fail_task(
+            factory, enterprise_id=10, task_id=601, lease_token=claim["lease_token"],
+            lease_generation=claim["lease_generation"], error_code="test_done", retryable=False,
+        )
+
+    monkeypatch.setattr(enterprise_agent_team_dispatcher.subprocess, "run", controlled_child)
+    for _ in range(2):
+        stats = enterprise_agent_team_dispatcher._dispatch_bounded_models(
+            session_factory=factory, enterprise_id=10, batch_size=1, concurrency=1, hold_model_slot=hold_slot,
+        )
+        assert stats == {"claimed": 1, "completed": 0, "retryable": 0, "reconciliation": 0, "failed": 1}
+
+    assert [claim["task_id"] for claim in claims] == [600, 601]
+    first = claims[0]
+    assert not late_file.exists()
+    with factory() as db:
+        task = db.get(EnterpriseAgentTeamTask, 600)
+        assert task.status == "failed" and task.attempt_count == 1
+        assert json.loads(task.errors_json)[-1]["code"] == "task_hard_timeout"
+    with pytest.raises(ConflictError, match="租约"):
+        runtime.complete_task(
+            factory, enterprise_id=10, task_id=600, lease_token=first["lease_token"],
+            lease_generation=first["lease_generation"], result={"summary": "迟到结果"},
+        )
+
+
+def test_expired_model_task_preserves_provider_attempt_for_reconciliation(runtime_factory):
+    factory, now = runtime_factory
+    with factory.begin() as db:
+        db.get(EnterpriseAgentTeamMember, 500).address = "agent:code_reviewer"
+    claim = runtime.claim_next_task(factory, enterprise_id=10, now=now, model_task_timeout=5)
+    assert claim["hard_deadline_at"] == (now + timedelta(seconds=5)).replace(microsecond=0).isoformat()
+    with factory.begin() as db:
+        team = db.get(EnterpriseAgentTeam, 400)
+        task = db.get(EnterpriseAgentTeamTask, 600)
+        db.add(BillingReservation(
+            request_key=runtime._reservation_key(team, task, 1, 1),
+            model_name="deepseek-flash", enterprise_id=10, user_id=2, usage_kind="member",
+            requested_milli=1000, status="reserved", enterprise_wallet_id=900,
+            provider_attempt_started_at=now,
+        ))
+    expired = now + timedelta(seconds=6)
+    with pytest.raises(ConflictError, match="租约"):
+        runtime.complete_task(
+            factory, enterprise_id=10, task_id=600, lease_token=claim["lease_token"],
+            lease_generation=claim["lease_generation"], result={"summary": "迟到结果"}, now=expired,
+        )
+    outcome = runtime.fail_task(
+        factory, enterprise_id=10, task_id=600, lease_token=claim["lease_token"],
+        lease_generation=claim["lease_generation"], error_code="task_hard_timeout",
+        retryable=False, hard_timeout=True, now=expired,
+    )
+    assert outcome["status"] == "awaiting_reconciliation"
+    assert runtime.claim_next_task(factory, enterprise_id=10, now=expired, model_task_timeout=5) is None
+    with factory() as db:
+        task = db.get(EnterpriseAgentTeamTask, 600)
+        reservation = db.query(BillingReservation).one()
+        assert task.lease_token is None and task.attempt_count == 1
+        assert reservation.status == "reserved" and reservation.provider_attempt_started_at is not None
+
+
+def test_bounded_dispatch_denied_slot_does_not_claim(runtime_factory):
+    from contextlib import nullcontext
+
+    factory, _ = runtime_factory
+    stats = enterprise_agent_team_dispatcher._dispatch_bounded_models(
+        session_factory=factory, enterprise_id=10, batch_size=1, concurrency=1,
+        hold_model_slot=lambda _factory: nullcontext(False),
+    )
+    assert not any(stats.values())
+    with factory() as db:
+        assert db.get(EnterpriseAgentTeamTask, 600).attempt_count == 0
+
+
 def test_dispatcher_marks_only_unbilled_executor_failure_retryable(runtime_factory):
     factory, _ = runtime_factory
 
@@ -2447,11 +2558,20 @@ def test_registered_agent_dispatcher_bills_through_enterprise_wallet(
             return {"usage": provider_usage}
 
     def fake_handle(_db, _user, code, _message, *, trusted_team_execution):
+        from app.services.agent_scheduler_runtime import check_agent_execution
+
         assert trusted_team_execution is True
+
+        def send():
+            # Real team transports re-check the execution guard before network I/O.
+            check_agent_execution()
+            sends.append(code)
+            return Response(), 0.01
+
         metered_response_request(
             model_name="deepseek-flash",
             payload={"model": "deepseek-flash", "input": "Check this code", "max_tokens": 20},
-            send=lambda: (sends.append(code) or Response(), 0.01),
+            send=send,
             provider_name="deepseek",
             base_url="https://api.deepseek.com/v1",
             credential_source="system",

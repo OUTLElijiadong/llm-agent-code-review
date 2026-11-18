@@ -71,6 +71,72 @@ def _payload(**overrides):
     return AgentTeamCreateIn.model_validate(value)
 
 
+def test_dependency_context_has_strict_utf8_byte_budget_and_preserves_task_states():
+    context = {
+        f"dependency_{index}": {
+            "status": "completed" if index % 2 == 0 else "failed",
+            "result": {"summary": "前序结论🙂" * 50_000, "findings": [{"title": "结论"} for _ in range(300)]},
+            "finding_summary": {"items": [{"title": "发现" * 100} for _ in range(200)]},
+            "coverage_summary": {"coverage_status": "partial"},
+        }
+        for index in range(4)
+    }
+
+    context["dependency_0"]["verified_review_task_id"] = 481
+    bounded = agent_team_service._limit_dependency_context_bytes(context)
+
+    encoded = json.dumps(bounded, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert len(encoded) <= agent_team_service.MAX_DEPENDENCY_CONTEXT_BYTES
+    assert set(bounded) == set(context)
+    assert {key: value["status"] for key, value in bounded.items()} == {
+        key: value["status"] for key, value in context.items()
+    }
+    assert all(value["context_truncated"] is True for value in bounded.values())
+    assert bounded["dependency_0"]["verified_review_task_id"] == 481
+    assert encoded.decode("utf-8")
+
+
+def test_dependency_context_bounds_nested_singleton_values():
+    context = {"previous": {"status": "completed", "result": {"nested": [{"detail": "🙂" * 50_000}]}}}
+
+    bounded = agent_team_service._limit_dependency_context_bytes(context)
+
+    encoded_size = len(json.dumps(bounded, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    assert encoded_size <= agent_team_service.MAX_DEPENDENCY_CONTEXT_BYTES
+    assert bounded["previous"]["status"] == "completed"
+    assert bounded["previous"]["context_truncated"] is True
+
+
+def test_dependency_context_truncates_inside_multibyte_character_safely():
+    source = "ab🙂" * 10_001 + "a"
+    context = {"previous": {"status": "completed", "result": {"summary": source}}}
+
+    bounded = agent_team_service._limit_dependency_context_bytes(context)
+
+    encoded = json.dumps(bounded, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert len(encoded) <= agent_team_service.MAX_DEPENDENCY_CONTEXT_BYTES
+    summary = bounded["previous"]["result"]["summary"]
+    marker = "…[前序上下文按 UTF-8 字节上限截断]"
+    raw_source = source.encode("utf-8")
+    expected_prefix = raw_source[: len(raw_source) // 2].decode("utf-8", errors="ignore")
+    assert summary == expected_prefix + marker
+    assert len(expected_prefix.encode("utf-8")) < len(raw_source) // 2  # 截断点落在 emoji 字节序列中部。
+    assert encoded.decode("utf-8")
+
+
+def test_dependency_context_fails_closed_if_task_metadata_exceeds_budget():
+    context = {"dependency_" + "x" * 40_000: {"status": "completed"}}
+
+    with pytest.raises(agent_team_service.AgentTeamValidationError, match="字节上限"):
+        agent_team_service._limit_dependency_context_bytes(context)
+
+
+def test_dependency_context_under_budget_is_returned_unchanged():
+    context = {"previous": {"status": "completed", "result": {"summary": "上游结果"}}}
+
+    assert agent_team_service._limit_dependency_context_bytes(context) is context
+
+
 def test_client_cannot_inject_server_owned_team_retry_metadata():
     payload = _payload()
     payload.tasks[0].input = {

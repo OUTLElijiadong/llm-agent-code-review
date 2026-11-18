@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import nullcontext
+from datetime import datetime, timezone
+from threading import BoundedSemaphore
 from typing import Any
 from uuid import uuid4
 
 from loguru import logger
+from sqlalchemy import and_
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.permission_codes import PermissionCode
-from app.models.agent_team import AgentTeam, AgentTeamEvent, AgentTeamTask
+from app.models.agent_team import AgentTeam, AgentTeamEvent, AgentTeamMember, AgentTeamTask
 from app.models.billing_ledger import BillingReservation, BillingWallet
 from app.models.user import User
 from app.services import agent_team_service, rbac_service
@@ -31,14 +36,23 @@ from app.services.billing_runtime_gate import billing_scope
 _scheduler = None
 
 
-def _candidate_teams(db: Session, limit: int) -> list[int]:
-    rows = (
-        db.query(AgentTeam.id)
-        .filter(AgentTeam.status.in_(("queued", "running", "verifying")))
-        .order_by(AgentTeam.priority.desc(), AgentTeam.create_time.asc(), AgentTeam.id.asc())
-        .limit(max(1, min(int(limit), 100)))
-        .all()
-    )
+def _candidate_teams(db: Session, limit: int, *, ordinary_models: bool | None = None) -> list[int]:
+    candidates = db.query(AgentTeam.id).filter(AgentTeam.status.in_(("queued", "running", "verifying")))
+    if ordinary_models is not None:
+        available = db.query(AgentTeamTask.id).join(
+            AgentTeamMember, and_(
+                AgentTeamMember.id == AgentTeamTask.member_id,
+                AgentTeamMember.team_id == AgentTeamTask.team_id,
+            ),
+        ).filter(
+            AgentTeamTask.team_id == AgentTeam.id,
+            AgentTeamTask.status.in_(("queued", "waiting_dependency")),
+            agent_team_service.ordinary_model_task_filter() == ordinary_models,
+        )
+        candidates = candidates.filter(available.exists())
+    rows = candidates.order_by(
+        AgentTeam.priority.desc(), AgentTeam.create_time.asc(), AgentTeam.id.asc(),
+    ).limit(max(1, min(int(limit), 100))).all()
     return [int(row[0]) for row in rows]
 
 
@@ -220,6 +234,15 @@ def _execute_claimed(team_id: int, claimed: dict[str, Any]) -> dict[str, bool]:
             )
             if int(member.id) != int(claimed["member_id"]) or member.address != claimed["address"]:
                 raise agent_team_service.AgentTeamLeaseError("团队成员声明与持久化任务不匹配")
+            if "hard_deadline_at" in claimed:
+                expires = _task.lease_expires_at
+                if expires is not None and expires.tzinfo is None:
+                    expires = expires.replace(tzinfo=timezone.utc)
+                if (
+                    not agent_team_service._ordinary_model_task(_task, member)
+                    or expires != datetime.fromisoformat(claimed["hard_deadline_at"])
+                ):
+                    raise agent_team_service.AgentTeamLeaseError("普通模型任务硬截止与当前租约不一致")
         except agent_team_service.AgentTeamError as exc:
             db.rollback()
             logger.info("[agent-team-dispatcher] skip inactive team={} task={}: {}", team_id, claimed["task_id"], exc)
@@ -452,7 +475,43 @@ def _execute_claimed(team_id: int, claimed: dict[str, Any]) -> dict[str, bool]:
         db.close()
 
 
-def dispatch_once(*, limit: int = 20) -> dict[str, int]:
+def _execute_model_subprocess(team_id: int, claimed: dict[str, Any]) -> dict[str, bool]:
+    deadline = datetime.fromisoformat(claimed["hard_deadline_at"])
+    remaining = (deadline - agent_team_service._now()).total_seconds()
+    command = [sys.executable, "-m", "app.services.agent_team_dispatcher"]
+    error_code = "task_hard_timeout"
+    if remaining > 0:
+        try:
+            reply = subprocess.run(
+                command, input=json.dumps(claimed, ensure_ascii=False), text=True, timeout=remaining,
+            )
+            if reply.returncode in (0, 2):
+                return {"success": reply.returncode == 0}
+            error_code = "task_child_exit"
+        except subprocess.TimeoutExpired:
+            # subprocess.run has terminated and reaped the child before raising.
+            pass
+        except OSError:
+            error_code = "task_child_start_failed"
+
+    with SessionLocal() as db:
+        try:
+            agent_team_service._complete_ordinary_timeout(
+                db, team_id, claimed["task_id"], claimed["lease_token"], error_code=error_code,
+            )
+            logger.warning("[agent-team-dispatcher] {} team={} task={}", error_code, team_id, claimed["task_id"])
+        except agent_team_service.AgentTeamError:
+            db.rollback()
+            # A child may commit immediately before the parent notices the deadline.
+            task = db.get(AgentTeamTask, claimed["task_id"], populate_existing=True)
+            return {"success": bool(task is not None and task.team_id == team_id and task.status == "completed")}
+    return {"success": False}
+
+
+def dispatch_once(
+    *, limit: int = 20, ordinary_models: bool | None = None,
+    execution_slots: BoundedSemaphore | None = None,
+) -> dict[str, int]:
     """恢复过期租约并公平消费团队任务队列。"""
 
     stats = {
@@ -468,12 +527,21 @@ def dispatch_once(*, limit: int = 20) -> dict[str, int]:
         return stats
     db = SessionLocal()
     try:
-        stats["expired"] = agent_team_service.expire_due_teams(db)
-        stats["recovered"] = agent_team_service.recover_expired_leases(db)
-        stats["cleaned"] = agent_team_service.cleanup_terminal_team_resources(db)
-        team_ids = _candidate_teams(db, limit)
+        if ordinary_models is not True:
+            stats["expired"] = agent_team_service.expire_due_teams(db)
+        if ordinary_models is None:
+            stats["recovered"] = agent_team_service.recover_expired_leases(db)
+            team_ids = _candidate_teams(db, limit)
+        else:
+            stats["recovered"] = agent_team_service.recover_expired_leases(db, ordinary_models=ordinary_models)
+            team_ids = _candidate_teams(db, limit, ordinary_models=ordinary_models)
+        if ordinary_models is not True:
+            stats["cleaned"] = agent_team_service.cleanup_terminal_team_resources(db)
         stats["teams"] = len(team_ids)
         worker_count = max(1, min(int(settings.agent_team_max_active_children), 32))
+        if ordinary_models is False:
+            # Reserve capacity for ordinary work even while specialized handlers wait.
+            worker_count = max(1, worker_count - 1)
         # 全量沙箱验证可等待到 agent_full_validation_wait_seconds；租约必须覆盖
         # 这段时间和提交余量，否则恢复器会把仍在运行的任务重复入队。
         effective_lease_seconds = max(
@@ -481,6 +549,8 @@ def dispatch_once(*, limit: int = 20) -> dict[str, int]:
             int(settings.agent_full_validation_wait_seconds) + 60,
         )
         remaining_claims = max(1, min(int(limit), 100)) * worker_count
+        execute = _execute_model_subprocess if ordinary_models is True else _execute_claimed
+        lane = {} if ordinary_models is None else {"ordinary_models": ordinary_models}
         with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="agent-team") as executor:
             future_map = {}
             team_cursor = 0
@@ -488,23 +558,30 @@ def dispatch_once(*, limit: int = 20) -> dict[str, int]:
                 # 仅补满空闲槽；每完成一个 Future 就重新读取依赖并立即补槽，
                 # 不等待本批次/波次里其他较慢的任务结束。
                 while remaining_claims > 0 and len(future_map) < worker_count and team_ids:
-                    claimed_item = None
-                    team_id = 0
-                    # 按团队轮转，保持多团队公平；若当前均无可运行节点则等待
-                    # 任一在途节点完成后再刷新其提交结果并重试领取。
-                    for _ in range(len(team_ids)):
-                        team_id = team_ids[team_cursor]
-                        team_cursor = (team_cursor + 1) % len(team_ids)
-                        claimed_item = agent_team_service.claim_next_task(
-                            db,
-                            team_id,
-                            lease_seconds=effective_lease_seconds,
-                        )
-                        if claimed_item is not None:
-                            break
-                    if claimed_item is None:
+                    if execution_slots is not None and not execution_slots.acquire(blocking=False):
                         break
-                    future = executor.submit(_execute_claimed, team_id, claimed_item)
+                    future = None
+                    try:
+                        claimed_item = None
+                        team_id = 0
+                        # Round-robin; a completed task immediately gives a ready successor a slot.
+                        for _ in range(len(team_ids)):
+                            team_id = team_ids[team_cursor]
+                            team_cursor = (team_cursor + 1) % len(team_ids)
+                            claimed_item = agent_team_service.claim_next_task(
+                                db, team_id, lease_seconds=effective_lease_seconds, **lane,
+                            )
+                            if claimed_item is not None:
+                                break
+                        if claimed_item is None:
+                            break
+                        future = executor.submit(execute, team_id, claimed_item)
+                    finally:
+                        if execution_slots is not None:
+                            if future is None:
+                                execution_slots.release()
+                            else:
+                                future.add_done_callback(lambda _completed: execution_slots.release())
                     future_map[future] = (team_id, claimed_item["task_id"])
                     stats["claimed"] += 1
                     remaining_claims -= 1
@@ -541,10 +618,22 @@ def start_agent_team_dispatcher() -> None:
     from apscheduler.schedulers.background import BackgroundScheduler
 
     scheduler = BackgroundScheduler()
+    execution_slots = BoundedSemaphore(max(1, min(int(settings.agent_team_max_active_children), 32)))
     scheduler.add_job(
         dispatch_once,
         "interval",
         id="agent-team-dispatch",
+        kwargs={"ordinary_models": False, "execution_slots": execution_slots},
+        seconds=max(1, int(settings.agent_team_dispatch_interval_seconds)),
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        dispatch_once,
+        "interval",
+        id="agent-team-model-dispatch",
+        kwargs={"ordinary_models": True, "execution_slots": execution_slots},
         seconds=max(1, int(settings.agent_team_dispatch_interval_seconds)),
         replace_existing=True,
         max_instances=1,
@@ -565,3 +654,15 @@ def stop_agent_team_dispatcher() -> None:
     finally:
         _scheduler = None
         logger.info("[agent-team-dispatcher] stopped")
+
+
+
+if __name__ == "__main__":
+    from app.models import load_all_models
+
+    hard_claim = json.load(sys.stdin)
+    if not isinstance(hard_claim, dict) or not hard_claim.get("hard_deadline_at"):
+        raise ValueError("普通模型任务子进程缺少有效声明")
+    load_all_models()
+    worker_outcome = _execute_claimed(int(hard_claim["team_id"]), hard_claim)
+    sys.exit(0 if worker_outcome["success"] else 2)
