@@ -138,9 +138,11 @@ class CopilotSecurityKillSwitchIn(StrictInputModel):
 
 # ▎重置会话 IP 绑定：只接受安全中心已展示的会话标识。
 class CopilotSecuritySessionBindingResetIn(StrictInputModel):
-    """管理员显式重置某一会话的 IP 绑定。"""
+    """管理员显式重置某账号、页面中的会话 IP 绑定。"""
 
     session_id: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    user_id: int = Field(gt=0)
+    surface: Literal["user", "admin"]
 
 
 # ▎演练扫描：只做检测与脱敏，不落库、不拦截。

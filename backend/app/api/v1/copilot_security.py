@@ -198,6 +198,8 @@ def reset_session_binding(
         db,
         actor=admin,
         session_id=payload.session_id,
+        user_id=payload.user_id,
+        surface=payload.surface,
         client_ip=service.resolve_client_ip(request, policy=policy),
     )
     return Resp(data=result)

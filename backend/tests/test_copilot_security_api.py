@@ -197,22 +197,29 @@ class TestWrite:
         )
 
         rejected = client_factory(actors["ops"]).post(
-            f"{BASE}/session-binding/reset", json={"session_id": "sess-api-reset"},
+            f"{BASE}/session-binding/reset", json={"session_id": "sess-api-reset", "user_id": actors["super_admin"].id, "surface": "admin"},
         )
         assert rejected.status_code == 403
-        assert service._session_binding(db, "sess-api-reset") is not None
+        assert service._session_binding(db, "sess-api-reset", actor=actors["super_admin"], surface="admin") is not None
 
         accepted = client_factory(actors["super_admin"]).post(
-            f"{BASE}/session-binding/reset", json={"session_id": "sess-api-reset"},
+            f"{BASE}/session-binding/reset", json={"session_id": "sess-api-reset", "user_id": actors["super_admin"].id, "surface": "admin"},
         )
         assert accepted.status_code == 200, accepted.text
         assert accepted.json()["data"] == {
             "session_id": "sess-api-reset",
-            "removed_bindings": 2,
+            "removed_bindings": 1,
         }
-        assert service._session_binding(db, "sess-api-reset") is None
+        assert service._session_binding(db, "sess-api-reset", actor=actors["super_admin"], surface="admin") is None
         assert db.query(AuditLog).filter(
             AuditLog.action == "copilot_security.session_binding_reset",
+            AuditLog.target_type == "copilot_security",
+            AuditLog.target_id == "sess-api-reset",
+        ).count() == 1
+        assert db.query(AuditLog).filter(
+            AuditLog.action == "copilot_security.session_binding_reset",
+            AuditLog.target_type == "copilot_session_binding:admin",
+            AuditLog.actor_id == actors["super_admin"].id,
             AuditLog.target_id == "sess-api-reset",
         ).count() == 1
 

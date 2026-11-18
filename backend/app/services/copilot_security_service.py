@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 from dataclasses import replace
@@ -30,7 +31,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ForbiddenError, ValidationError
-from app.models.agent_governance import PolicyDecisionLog, ToolCallLog
+from app.models.agent_governance import AgentAlert, PolicyDecisionLog, ToolCallLog
 from app.models.agent_response_run import (
     AgentResponseRun,
     AgentResponseTranscriptMessage,
@@ -53,6 +54,7 @@ _LIST_MAX_ITEMS = 100
 _LIST_MAX_CHARS = 200
 # 会话绑定行的审计动作。
 _SESSION_BIND_ACTION = f"{EVENT_PREFIX}session_bind"
+_SESSION_BINDING_RESET_ACTION = f"{EVENT_PREFIX}session_binding_reset"
 SESSION_BINDING_TTL = timedelta(hours=12)
 
 # 决策优先级：只允许向上收紧。
@@ -453,20 +455,68 @@ def record_event(
 
 
 def _alert(db: Session, *, policy: dict, kind: str, title: str, detail: dict, severity: str = "high") -> None:
-    """按策略开关生成治理告警，供管理台弹窗与告警列表。"""
+    """按策略生成治理告警，并折叠同一会话持续触发的 IP mismatch。"""
     if not policy.get("alert_on_block", True) or not _is_orm_session(db):
         return
     try:
+        fingerprint = None
+        alert_detail = dict(detail or {})
+        if kind == "session_ip_mismatch":
+            actor_id = alert_detail.get("actor_id")
+            surface = str(alert_detail.get("surface") or "").strip().lower()
+            session_id = str(alert_detail.get("session") or "").strip()
+            if isinstance(actor_id, int) and actor_id > 0 and surface in {"admin", "user"} and session_id:
+                fingerprint_material = f"{session_id}\0{alert_detail.get('current_ip') or ''}"
+                session_digest = hashlib.sha256(fingerprint_material.encode("utf-8")).hexdigest()[:32]
+                fingerprint = f"copilot_session_ip_mismatch:{actor_id}:{surface}:{session_digest}"
+                existing = (
+                    db.query(AgentAlert)
+                    .filter(
+                        AgentAlert.status == "open",
+                        AgentAlert.fingerprint == fingerprint,
+                    )
+                    .order_by(AgentAlert.id.desc())
+                    .first()
+                )
+                if existing is not None:
+                    try:
+                        previous_detail = json.loads(existing.detail_json or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        previous_detail = {}
+                    if not isinstance(previous_detail, dict):
+                        previous_detail = {}
+                    try:
+                        repeat_count = max(1, int(previous_detail.get("repeat_count") or 1)) + 1
+                    except (TypeError, ValueError):
+                        repeat_count = 2
+                    existing.detail_json = json.dumps(
+                        {
+                            **previous_detail,
+                            **alert_detail,
+                            "repeat_count": repeat_count,
+                            "last_seen": datetime.now(timezone.utc).isoformat(),
+                        },
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                    db.commit()
+                    return
+                alert_detail["repeat_count"] = 1
+                alert_detail["last_seen"] = datetime.now(timezone.utc).isoformat()
+
         observability_service.create_alert(
             db,
             alert_type=f"copilot_security.{kind}",
             severity=severity,
             title=title,
-            detail=detail,
+            detail=alert_detail,
             category="security",
             source="copilot_security",
+            fingerprint=fingerprint,
         )
     except Exception:  # noqa: BLE001 - 告警失败不影响拦截本身
+        if _is_orm_session(db):
+            db.rollback()
         logger.exception("生成小菱安全告警失败: %s", kind)
 
 
@@ -549,48 +599,156 @@ def resolve_client_ip(request: Any, *, policy: Optional[dict] = None) -> str:
     return peer
 
 
-# 审计表 target_id 只有 80 字符，写入与查询必须用同一个截断口径。
+# 审计表 target_id 只有 80 字符，长会话必须用稳定键避免前缀碰撞。
 _SESSION_KEY_LIMIT = 80
 
 
-def _session_key(session_id: str) -> str:
-    """绑定用的会话键：统一截断，避免超长 session_id 永远查不到绑定。"""
+def _legacy_session_key(session_id: str) -> str:
+    """返回旧版审计行使用的截断键，仅用于读取无 scope 的历史记录。"""
     return str(session_id or "")[:_SESSION_KEY_LIMIT]
 
 
-def _session_binding_state(db: Session, session_id: str) -> tuple[Optional[AuditLog], bool]:
-    """读取仍在有效期内的 IP 绑定，并标明是否因 TTL 过期而忽略。"""
+def _session_key(session_id: str) -> str:
+    """返回可存入审计 target_id 且长会话 ID 不碰撞的稳定键。"""
+    normalized = str(session_id or "")
+    if len(normalized) <= _SESSION_KEY_LIMIT:
+        return normalized
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:32]
+    prefix_length = _SESSION_KEY_LIMIT - len(digest) - 1
+    return f"{normalized[:prefix_length]}:{digest}"
+
+
+_SESSION_BINDING_TARGET_PREFIX = "copilot_session_binding:"
+
+
+def _session_binding_target_type(surface: str) -> str:
+    """返回按产品面隔离的会话绑定对象类型。"""
+    normalized = str(surface or "").strip().lower()
+    if normalized not in {"admin", "user"}:
+        raise ValidationError("会话绑定页面类型无效")
+    return f"{_SESSION_BINDING_TARGET_PREFIX}{normalized}"
+
+
+def _legacy_binding_surface_matches(
+    db: Session,
+    *,
+    actor_id: int,
+    session_id: str,
+    surface: str,
+) -> bool:
+    """只有短 session 键且持久历史唯一证明归属时，才继承旧版绑定。"""
+    if len(session_id) > _SESSION_KEY_LIMIT:
+        # 旧 target_id 已截断，无法证明它唯一对应这个长 ID，不能猜测继承。
+        return False
+    run_surfaces = {
+        str(value[0])
+        for value in db.query(AgentResponseRun.surface)
+        .filter(
+            AgentResponseRun.user_id == actor_id,
+            AgentResponseRun.session_key == session_id,
+        )
+        .distinct()
+        .all()
+    }
+    transcript_surfaces = {
+        str(value[0])
+        for value in db.query(AgentResponseTranscriptMessage.surface)
+        .filter(
+            AgentResponseTranscriptMessage.user_id == actor_id,
+            AgentResponseTranscriptMessage.session_key == session_id,
+        )
+        .distinct()
+        .all()
+    }
+    known_surfaces = run_surfaces | transcript_surfaces
+    return known_surfaces == {surface}
+
+
+def _session_binding_state(
+    db: Session,
+    session_id: str,
+    *,
+    actor: Optional[User],
+    surface: str,
+) -> tuple[Optional[AuditLog], bool, bool]:
+    """读取当前用户、当前页面的有效 IP 绑定，并标识 TTL 过期或旧版绑定。"""
     if not _is_orm_session(db):
-        return None, False
+        return None, False, False
+    actor_id = getattr(actor, "id", None) if actor is not None else None
+    if not isinstance(actor_id, int):
+        return None, False, False
+
+    key = _session_key(session_id)
+    target_type = _session_binding_target_type(surface)
     row = (
         db.query(AuditLog)
         .filter(
             AuditLog.action == _SESSION_BIND_ACTION,
-            AuditLog.target_id == _session_key(session_id),
+            AuditLog.target_type == target_type,
+            AuditLog.actor_id == actor_id,
+            AuditLog.target_id == key,
         )
         .order_by(AuditLog.id.desc())
         .first()
     )
+    legacy = False
+    if row is None:
+        # 精确页面的 reset 围栏只屏蔽这个页面的旧行，其他页面独立处理。
+        reset_exists = (
+            db.query(AuditLog.id)
+            .filter(
+                AuditLog.action == _SESSION_BINDING_RESET_ACTION,
+                AuditLog.target_type == target_type,
+                AuditLog.actor_id == actor_id,
+                AuditLog.target_id == key,
+            )
+            .first()
+        )
+        if reset_exists is None:
+            legacy_row = (
+                db.query(AuditLog)
+                .filter(
+                    AuditLog.action == _SESSION_BIND_ACTION,
+                    AuditLog.target_type == "copilot_security",
+                    AuditLog.actor_id == actor_id,
+                    AuditLog.target_id == _legacy_session_key(session_id),
+                )
+                .order_by(AuditLog.id.desc())
+                .first()
+            )
+            if legacy_row is not None and _legacy_binding_surface_matches(
+                db, actor_id=actor_id, session_id=session_id, surface=surface
+            ):
+                row = legacy_row
+                legacy = True
+
     created = getattr(row, "create_time", None) if row is not None else None
     if created is None:
-        return row, False
+        return row, False, legacy
     if created.tzinfo is not None:
         created = created.astimezone(timezone.utc).replace(tzinfo=None)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     if now - created >= SESSION_BINDING_TTL:
-        return None, True
-    return row, False
+        return None, True, False
+    return row, False, legacy
 
-
-def _session_binding(db: Session, session_id: str) -> Optional[AuditLog]:
-    """读取有效期内的最新绑定；过期记录不再锁死会话。"""
-    return _session_binding_state(db, session_id)[0]
-
+def _session_binding(
+    db: Session,
+    session_id: str,
+    *,
+    actor: Optional[User],
+    surface: str,
+) -> Optional[AuditLog]:
+    """读取指定用户与页面上仍有效的最新绑定。"""
+    return _session_binding_state(
+        db, session_id, actor=actor, surface=surface
+    )[0]
 
 def _write_session_binding(
     db: Session,
     *,
     actor: Optional[User],
+    surface: str,
     session_id: str,
     client_ip: str,
 ) -> None:
@@ -600,15 +758,16 @@ def _write_session_binding(
     ``AuditLog.ip`` 列，detail 只放长度这类无害信息，避免脱敏把 IP 抹成占位符
     导致每次请求都被判成"IP 不一致"而自锁。
     """
-    if not _is_orm_session(db):
+    actor_id = getattr(actor, "id", None) if actor is not None else None
+    if not _is_orm_session(db) or not isinstance(actor_id, int):
         return
     row = AuditLog(
-        actor_id=getattr(actor, "id", None) if actor is not None else None,
+        actor_id=actor_id,
         actor_name=(getattr(actor, "username", "") or "")[:80] or None,
         action=_SESSION_BIND_ACTION,
-        target_type="copilot_security",
+        target_type=_session_binding_target_type(surface),
         target_id=_session_key(session_id) or None,
-        detail=json.dumps({"bound": True}, ensure_ascii=False),
+        detail=json.dumps({"bound": True, "surface": surface}, ensure_ascii=False),
         status="success",
         ip=(client_ip or "")[:64] or None,
         create_time=datetime.now(timezone.utc).replace(tzinfo=None),
@@ -626,24 +785,52 @@ def reset_session_binding(
     *,
     actor: Optional[User],
     session_id: str,
+    user_id: int,
+    surface: str,
     client_ip: str = "",
 ) -> dict[str, Any]:
-    """删除指定会话的 IP 绑定，由管理端显式恢复。"""
+    """按目标用户与页面删除绑定，并用审计围栏阻止旧版共享绑定复活。"""
     key = _session_key(session_id)
     if not key:
         raise ValidationError("会话标识不能为空")
+    if not isinstance(user_id, int) or user_id <= 0:
+        raise ValidationError("会话所属账号无效")
+    target_type = _session_binding_target_type(surface)
     if not _is_orm_session(db):
         return {"session_id": key, "removed_bindings": 0}
 
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     try:
         removed = (
             db.query(AuditLog)
             .filter(
                 AuditLog.action == _SESSION_BIND_ACTION,
+                AuditLog.target_type == target_type,
+                AuditLog.actor_id == user_id,
                 AuditLog.target_id == key,
             )
             .delete(synchronize_session=False)
         )
+        # 旧版绑定没有页面维度且必须保留审计。这个独立围栏让旧行不会
+        # 在重置后被重新解释成当前绑定，也不影响其他账号。
+        db.add(AuditLog(
+            actor_id=user_id,
+            actor_name=None,
+            action=_SESSION_BINDING_RESET_ACTION,
+            target_type=target_type,
+            target_id=key,
+            detail=json.dumps(
+                {
+                    "surface": surface,
+                    "reset_by": getattr(actor, "id", None) if actor is not None else None,
+                    "removed_bindings": int(removed or 0),
+                },
+                ensure_ascii=False,
+            ),
+            status="info",
+            ip=(client_ip or "")[:64] or None,
+            create_time=now,
+        ))
         db.commit()
     except Exception:
         db.rollback()
@@ -656,10 +843,13 @@ def reset_session_binding(
         client_ip=client_ip,
         status="info",
         target=key,
-        detail={"removed_bindings": int(removed or 0)},
+        detail={
+            "user_id": user_id,
+            "surface": surface,
+            "removed_bindings": int(removed or 0),
+        },
     )
     return {"session_id": key, "removed_bindings": int(removed or 0)}
-
 
 def _session_timeout_hit(
     db: Session,
@@ -810,48 +1000,71 @@ def guard_request(
             )
             raise CopilotSecurityError(timeout_reason, reason_code="session_timeout")
 
-    # 4) 会话绑定 IP：白名单内的可信换网允许重新绑定，其他来源仍严格拦截。
+    # 4) 会话绑定按账号与页面隔离；白名单内的可信换网允许重新绑定。
     if guarded and active.get("bind_session_to_ip") and session_id and client_ip:
-        binding, binding_expired = _session_binding_state(db, session_id)
+        binding, binding_expired, binding_legacy = _session_binding_state(
+            db, session_id, actor=actor, surface=surface
+        )
         if binding is None:
-            _write_session_binding(db, actor=actor, session_id=session_id, client_ip=client_ip)
+            _write_session_binding(
+                db, actor=actor, surface=surface, session_id=session_id, client_ip=client_ip
+            )
             if binding_expired:
                 record_event(
                     db, kind="session_ip_rebound", actor=actor, client_ip=client_ip,
                     status="info", target=_session_key(session_id),
-                    detail={"reason": "binding_ttl_expired"},
+                    detail={"reason": "binding_ttl_expired", "surface": surface},
                 )
             else:
                 record_event(
                     db, kind="session_bind", actor=actor, client_ip=client_ip,
                     status="info", target=_session_key(session_id),
-                    detail={"bound": True, "user_agent_len": len(user_agent or "")},
+                    detail={"bound": True, "user_agent_len": len(user_agent or ""), "surface": surface},
                 )
         else:
             # 绑定 IP 取不脱敏的 AuditLog.ip 列。
             bound_ip = str(binding.ip or "")
-            if bound_ip and bound_ip != client_ip:
+            if binding_legacy and bound_ip == client_ip:
+                # 旧绑定没有页面字段；首次同源访问时迁入当前用户/页面的独立命名空间。
+                _write_session_binding(
+                    db, actor=actor, surface=surface, session_id=session_id, client_ip=client_ip
+                )
+            elif bound_ip and bound_ip != client_ip:
                 if allowlist and rules.ip_allowed(client_ip, allowlist):
-                    _write_session_binding(db, actor=actor, session_id=session_id, client_ip=client_ip)
+                    _write_session_binding(
+                        db, actor=actor, surface=surface, session_id=session_id, client_ip=client_ip
+                    )
                     record_event(
                         db, kind="session_ip_rebound", actor=actor, client_ip=client_ip,
                         status="info", target=_session_key(session_id),
-                        detail={"reason": "trusted_allowlist"},
+                        detail={"reason": "trusted_allowlist", "surface": surface},
                     )
                 else:
                     record_event(
                         db, kind="session_ip_mismatch", actor=actor, client_ip=client_ip,
-                        status="failed", target=session_id, detail={"bound_ip": bound_ip},
+                        status="failed", target=_session_key(session_id),
+                        detail={"bound_ip": bound_ip, "surface": surface},
                     )
                     _alert(
                         db, policy=active, kind="session_ip_mismatch", severity="critical",
                         title="管理小菱会话来源 IP 变化，疑似会话被劫持",
-                        detail={"bound_ip": bound_ip, "current_ip": client_ip, "session": session_id},
+                        detail={
+                            "bound_ip": bound_ip,
+                            "current_ip": client_ip,
+                            "session": session_id,
+                            "actor_id": getattr(actor, "id", None),
+                            "surface": surface,
+                        },
                     )
                     raise CopilotSecurityError(
                         "会话来源 IP 与创建时不一致，请重新登录后新建会话",
                         reason_code="session_ip_mismatch",
                     )
+            elif binding_legacy:
+                # 空 IP 的旧行不能成为跨页面共享状态，按白名单校验后的当前来源重建。
+                _write_session_binding(
+                    db, actor=actor, surface=surface, session_id=session_id, client_ip=client_ip
+                )
 
     # 5) 单条消息长度。
     max_chars = int(active.get("max_message_chars") or 0)

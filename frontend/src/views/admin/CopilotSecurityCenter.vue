@@ -467,13 +467,13 @@
         <el-table-column label="操作" width="118" fixed="right">
           <template #default="{ row }">
             <el-button
-              v-if="canWrite && row.kind === 'session_ip_mismatch' && row.target"
+              v-if="canWrite && row.kind === 'session_ip_mismatch' && canResetBinding(row)"
               :loading="resettingSessionBinding"
               data-testid="reset-session-binding"
               link
               type="warning"
               size="small"
-              @click="onResetSessionBinding(row.target)"
+              @click="onResetSessionBinding(row)"
             >
               重置绑定
             </el-button>
@@ -745,12 +745,43 @@ function reloadEvents(): void {
   void loadEvents()
 }
 
-async function onResetSessionBinding(sessionId: string): Promise<void> {
-  const normalized = String(sessionId || '').trim()
-  if (!canWrite.value || !normalized || resettingSessionBinding.value) return
+function bindingResetScope(row: CopilotSecurityEventOut): {
+  session_id: string
+  user_id: number
+  surface: "user" | "admin"
+} | null {
+  const sessionId = String(row.target || "").trim()
+  let detail = row.detail
+  if (typeof detail === "string") {
+    try {
+      detail = JSON.parse(detail) as Record<string, unknown>
+    } catch {
+      return null
+    }
+  }
+  const surface = detail && typeof detail === "object" ? detail.surface : null
+  const userId = Number(row.actor_id)
+  if (
+    !sessionId
+    || !Number.isSafeInteger(userId)
+    || userId <= 0
+    || (surface !== "user" && surface !== "admin")
+  ) {
+    return null
+  }
+  return { session_id: sessionId, user_id: userId, surface }
+}
+
+function canResetBinding(row: CopilotSecurityEventOut): boolean {
+  return bindingResetScope(row) !== null
+}
+
+async function onResetSessionBinding(row: CopilotSecurityEventOut): Promise<void> {
+  const scope = bindingResetScope(row)
+  if (!canWrite.value || !scope || resettingSessionBinding.value) return
   try {
     await ElMessageBox.confirm(
-      '重置会话 ' + normalized + ' 的 IP 绑定后，下次请求会按当前白名单重新校验。',
+      '重置账号 ' + scope.user_id + ' 在' + scope.surface + '页面的会话绑定。',
       '重置会话绑定',
       { type: 'warning', confirmButtonText: '重置绑定', cancelButtonText: '取消' },
     )
@@ -759,7 +790,7 @@ async function onResetSessionBinding(sessionId: string): Promise<void> {
   }
   resettingSessionBinding.value = true
   try {
-    const result = await resetCopilotSecuritySessionBinding({ session_id: normalized })
+    const result = await resetCopilotSecuritySessionBinding(scope)
     ElMessage.success('已重置绑定，清除 ' + result.removed_bindings + ' 条绑定记录')
     await Promise.all([loadCenter(), loadEvents()])
   } catch (error) {

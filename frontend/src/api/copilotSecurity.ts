@@ -78,7 +78,7 @@ export function listCopilotSecurityEvents(
 
 /** 仅超级管理员可重置指定会话的来源 IP 绑定。 */
 export function resetCopilotSecuritySessionBinding(
-  payload: { session_id: string },
+  payload: { session_id: string; user_id: number; surface: "user" | "admin" },
 ): Promise<CopilotSecuritySessionBindingResetOut> {
   return post<CopilotSecuritySessionBindingResetOut>(BASE + '/session-binding/reset', payload)
 }

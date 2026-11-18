@@ -62,7 +62,9 @@
 | GET | `/posture` | — | `CopilotSecurityPostureOut` |
 | POST | `/scan` | `{text}` | `{injection{score,hits[],obfuscation}, redacted, redaction_hits[], original_length}` |
 
-会话绑定规则：有效 IP 绑定保留 12 小时；会话当前 IP 与绑定不一致时，若当前 IP 命中已配置的 `ip_allowlist`，则追加新绑定并记录 `session_ip_rebound`（info）；否则仍记录 `session_ip_mismatch` 并拒绝。空闲/绝对超时先于 IP 绑定执行，绝对起点取运行记录与 transcript 中最早的会话时间，删除运行检查点不会让旧会话 ID 重新开始计时。`POST /session-binding/reset` 只删除指定 session 的 IP 绑定并记录 `session_binding_reset`；它不绕过 IP 白名单、会话超时或其他守卫。
+会话绑定规则：有效 IP 绑定保留 12 小时；会话当前 IP 与绑定不一致时，若当前 IP 命中已配置的 `ip_allowlist`，则追加新绑定并记录 `session_ip_rebound`（info）；否则仍记录 `session_ip_mismatch` 并拒绝。空闲/绝对超时先于 IP 绑定执行，绝对起点取运行记录与 transcript 中最早的会话时间，删除运行检查点不会让旧会话 ID 重新开始计时。`POST /session-binding/reset` 要求 `session_id + user_id + surface`，只删除对应账号和页面的 IP 绑定；按页面写入审计围栏；旧版无页面字段的绑定仅在服务端运行记录/transcript 唯一证明页面归属时继承，长于 80 字符的 ID 不继承旧截断行。长度不超过 80 的会话键原样存储，超长 ID 映射为稳定的前缀和 SHA-256 摘要键，防止同前缀碰撞；安全中心展示的该键可用于精确重置。重置不吊销登录令牌，下一次通过守卫的请求会按当前来源重新绑定。它不绕过 IP 白名单、会话超时或其他守卫。
+
+`session_ip_mismatch` 告警使用账号、页面、会话和当前来源 IP 的稳定指纹；相同指纹且仍为 `open` 时更新 `repeat_count` 与 `last_seen`，不新增告警。每次拒绝仍写独立 `audit_log` 事件；新来源 IP 或已关闭告警后的复发会建立新告警。
 | GET | `/events` | `page, page_size, kind?, status?, days=7` | `{items[], total, page, page_size, pages}` |
 
 错误口径：

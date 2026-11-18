@@ -11,12 +11,13 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from app.core.exceptions import ValidationError
-from app.models.agent_governance import PolicyDecisionLog
+from app.models.agent_governance import AgentAlert, PolicyDecisionLog
 from app.models.agent_response_run import AgentToolExecution
 from app.models.audit_log import AuditLog
 from app.models.user import User
@@ -437,6 +438,35 @@ class TestSessionGuard:
             )
         assert exc.value.reason_code == "session_ip_mismatch"
 
+    def test_repeated_session_ip_mismatch_updates_one_open_alert(self, db, admin_actor):
+        service.save_policy(db, patch={"bind_session_to_ip": True}, actor=admin_actor)
+        session_id = "sess-repeated-mismatch"
+        service.guard_request(
+            db, actor=admin_actor, surface="admin", session_id=session_id,
+            texts=["创建初始绑定"], client_ip="10.0.0.5",
+        )
+
+        for _ in range(2):
+            with pytest.raises(service.CopilotSecurityError) as exc:
+                service.guard_request(
+                    db, actor=admin_actor, surface="admin", session_id=session_id,
+                    texts=["尝试其他来源"], client_ip="10.0.0.6",
+                )
+            assert exc.value.reason_code == "session_ip_mismatch"
+
+        alerts = db.query(AgentAlert).filter(
+            AgentAlert.alert_type == "copilot_security.session_ip_mismatch",
+            AgentAlert.status == "open",
+        ).all()
+        assert len(alerts) == 1
+        assert alerts[0].fingerprint
+        assert session_id not in alerts[0].fingerprint
+        assert json.loads(alerts[0].detail_json)["repeat_count"] == 2
+        assert db.query(AuditLog).filter(
+            AuditLog.action == f"{service.EVENT_PREFIX}session_ip_mismatch",
+            AuditLog.target_id == session_id,
+        ).count() == 2
+
     def test_allowlisted_ip_change_rebinds_without_mismatch(self, db, admin_actor):
         service.save_policy(
             db,
@@ -454,7 +484,7 @@ class TestSessionGuard:
         )
 
         assert result["allowed"] is True
-        binding = service._session_binding(db, "sess-rebind")
+        binding = service._session_binding(db, "sess-rebind", actor=admin_actor, surface="admin")
         assert binding is not None and binding.ip == "10.0.0.6"
         assert db.query(AuditLog).filter(
             AuditLog.action == f"{service.EVENT_PREFIX}session_ip_rebound",
@@ -466,13 +496,61 @@ class TestSessionGuard:
             AuditLog.target_id == "sess-rebind",
         ).count() == 0
 
+    def test_session_ip_mismatch_alert_fingerprint_is_scoped_and_reopens(self, db, admin_actor):
+        policy = {"alert_on_block": True}
+        base_detail = {
+            "actor_id": admin_actor.id,
+            "surface": "admin",
+            "session": "sess-alert-scope",
+            "bound_ip": "10.0.0.5",
+            "current_ip": "10.0.0.6",
+        }
+
+        service._alert(
+            db, policy=policy, kind="session_ip_mismatch", severity="critical",
+            title="会话 IP 不一致", detail=base_detail,
+        )
+        service._alert(
+            db, policy=policy, kind="session_ip_mismatch", severity="critical",
+            title="会话 IP 不一致", detail=base_detail,
+        )
+        original = db.query(AgentAlert).filter(
+            AgentAlert.alert_type == "copilot_security.session_ip_mismatch",
+            AgentAlert.status == "open",
+        ).one()
+        assert json.loads(original.detail_json)["repeat_count"] == 2
+
+        # 新来源、其他账号、其他页面分别保留独立告警，不会互相压掉。
+        for detail in (
+            {**base_detail, "current_ip": "10.0.0.7"},
+            {**base_detail, "actor_id": admin_actor.id + 1000},
+            {**base_detail, "surface": "user"},
+        ):
+            service._alert(
+                db, policy=policy, kind="session_ip_mismatch", severity="critical",
+                title="会话 IP 不一致", detail=detail,
+            )
+        assert db.query(AgentAlert).filter(
+            AgentAlert.alert_type == "copilot_security.session_ip_mismatch",
+        ).count() == 4
+
+        original.status = "resolved"
+        db.commit()
+        service._alert(
+            db, policy=policy, kind="session_ip_mismatch", severity="critical",
+            title="会话 IP 不一致", detail=base_detail,
+        )
+        assert db.query(AgentAlert).filter(
+            AgentAlert.alert_type == "copilot_security.session_ip_mismatch",
+        ).count() == 5
+
     def test_expired_binding_is_rebound_after_twelve_hours(self, db, admin_actor):
         service.save_policy(db, patch={"bind_session_to_ip": True}, actor=admin_actor)
         service.guard_request(
             db, actor=admin_actor, surface="admin", session_id="sess-expired-bind",
             texts=["第一句"], client_ip="10.0.0.5",
         )
-        binding = service._session_binding(db, "sess-expired-bind")
+        binding = service._session_binding(db, "sess-expired-bind", actor=admin_actor, surface="admin")
         assert binding is not None
         binding.create_time = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=13)
         db.commit()
@@ -483,7 +561,7 @@ class TestSessionGuard:
         )
 
         assert result["allowed"] is True
-        current = service._session_binding(db, "sess-expired-bind")
+        current = service._session_binding(db, "sess-expired-bind", actor=admin_actor, surface="admin")
         assert current is not None and current.ip == "10.0.0.6"
         rebound = db.query(AuditLog).filter(
             AuditLog.action == f"{service.EVENT_PREFIX}session_ip_rebound",
@@ -491,6 +569,140 @@ class TestSessionGuard:
             AuditLog.status == "info",
         ).one()
         assert '"binding_ttl_expired"' in (rebound.detail or "")
+
+    def test_long_session_ids_with_same_prefix_keep_distinct_bindings(self, db, admin_actor):
+        service.save_policy(db, patch={"bind_session_to_ip": True}, actor=admin_actor)
+        common_prefix = "s" * 80
+        first_session = common_prefix + "-first"
+        second_session = common_prefix + "-second"
+
+        service.guard_request(
+            db, actor=admin_actor, surface="admin", session_id=first_session,
+            texts=["第一个长会话"], client_ip="10.0.0.5",
+        )
+        service.guard_request(
+            db, actor=admin_actor, surface="admin", session_id=second_session,
+            texts=["第二个长会话"], client_ip="10.0.0.6",
+        )
+
+        first_binding = service._session_binding(
+            db, first_session, actor=admin_actor, surface="admin"
+        )
+        second_binding = service._session_binding(
+            db, second_session, actor=admin_actor, surface="admin"
+        )
+        assert first_binding is not None and first_binding.ip == "10.0.0.5"
+        assert second_binding is not None and second_binding.ip == "10.0.0.6"
+        assert first_binding.target_id != second_binding.target_id
+        assert len(first_binding.target_id) <= 80
+        assert len(second_binding.target_id) <= 80
+
+        # 安全中心展示的稳定键可直接用于重置；下次请求按完整 ID 重绑。
+        reset = service.reset_session_binding(
+            db, actor=admin_actor, session_id=first_binding.target_id,
+            user_id=admin_actor.id, surface="admin",
+        )
+        assert reset == {"session_id": first_binding.target_id, "removed_bindings": 1}
+        service.guard_request(
+            db, actor=admin_actor, surface="admin", session_id=first_session,
+            texts=["重置后重绑"], client_ip="10.0.0.7",
+        )
+        assert service._session_binding(
+            db, first_session, actor=admin_actor, surface="admin"
+        ).ip == "10.0.0.7"
+        assert service._session_binding(
+            db, second_session, actor=admin_actor, surface="admin"
+        ).ip == "10.0.0.6"
+
+    def test_session_bindings_are_scoped_by_actor_and_surface(self, db, admin_actor):
+        service.save_policy(
+            db,
+            patch={
+                "bind_session_to_ip": True,
+                "session_guard_surfaces": ["admin", "user"],
+            },
+            actor=admin_actor,
+        )
+        session_id = "sess-shared-owner-surface"
+        legacy = AuditLog(
+            actor_id=admin_actor.id,
+            actor_name=admin_actor.username,
+            action=f"{service.EVENT_PREFIX}session_bind",
+            target_type="copilot_security",
+            target_id=session_id,
+            detail='{"bound": true}',
+            status="info",
+            ip="10.0.0.5",
+            create_time=datetime.now(timezone.utc).replace(tzinfo=None),
+        )
+        other_actor = User(
+            username="second_user",
+            password="x",
+            email="second@example.test",
+            nickname="第二用户",
+            role="user",
+            status=1,
+        )
+        from app.models.agent_response_run import AgentResponseRun
+
+        legacy_run = AgentResponseRun(
+            run_id="run-legacy-scope",
+            user_id=admin_actor.id,
+            surface="admin",
+            session_key=session_id,
+            status="completed",
+            checkpoint_json="{}",
+        )
+        db.add_all([legacy, legacy_run, other_actor])
+        db.commit()
+
+        service.guard_request(
+            db, actor=admin_actor, surface="admin", session_id=session_id,
+            texts=["迁移旧绑定"], client_ip="10.0.0.5",
+        )
+        service.guard_request(
+            db, actor=other_actor, surface="admin", session_id=session_id,
+            texts=["相同会话键的另一个账号"], client_ip="10.0.0.6",
+        )
+        service.guard_request(
+            db, actor=admin_actor, surface="user", session_id=session_id,
+            texts=["同账号的另一个页面"], client_ip="10.0.0.7",
+        )
+
+        admin_binding = service._session_binding(
+            db, session_id, actor=admin_actor, surface="admin"
+        )
+        user_binding = service._session_binding(
+            db, session_id, actor=admin_actor, surface="user"
+        )
+        other_binding = service._session_binding(
+            db, session_id, actor=other_actor, surface="admin"
+        )
+        assert admin_binding is not None and admin_binding.ip == "10.0.0.5"
+        assert user_binding is not None and user_binding.ip == "10.0.0.7"
+        assert other_binding is not None and other_binding.ip == "10.0.0.6"
+        assert admin_binding.target_type == "copilot_session_binding:admin"
+        assert user_binding.target_type == "copilot_session_binding:user"
+        assert other_binding.actor_id == other_actor.id
+
+        reset = service.reset_session_binding(
+            db,
+            actor=admin_actor,
+            session_id=session_id,
+            user_id=other_actor.id,
+            surface="admin",
+            client_ip="10.0.0.5",
+        )
+        assert reset == {"session_id": session_id, "removed_bindings": 1}
+        assert service._session_binding(
+            db, session_id, actor=other_actor, surface="admin"
+        ) is None
+        assert service._session_binding(
+            db, session_id, actor=admin_actor, surface="admin"
+        ).ip == "10.0.0.5"
+        assert service._session_binding(
+            db, session_id, actor=admin_actor, surface="user"
+        ).ip == "10.0.0.7"
 
     def test_reset_session_binding_removes_binding_rows_and_audits(self, db, admin_actor):
         service.save_policy(db, patch={"bind_session_to_ip": True}, actor=admin_actor)
@@ -500,17 +712,19 @@ class TestSessionGuard:
         )
 
         result = service.reset_session_binding(
-            db, actor=admin_actor, session_id="sess-reset", client_ip="10.0.0.5",
+            db, actor=admin_actor, session_id="sess-reset", user_id=admin_actor.id,
+            surface="admin", client_ip="10.0.0.5",
         )
 
-        assert result == {"session_id": "sess-reset", "removed_bindings": 2}
-        assert service._session_binding(db, "sess-reset") is None
+        assert result == {"session_id": "sess-reset", "removed_bindings": 1}
+        assert service._session_binding(db, "sess-reset", actor=admin_actor, surface="admin") is None
         reset_event = db.query(AuditLog).filter(
             AuditLog.action == f"{service.EVENT_PREFIX}session_binding_reset",
+            AuditLog.target_type == "copilot_security",
             AuditLog.target_id == "sess-reset",
             AuditLog.status == "info",
         ).one()
-        assert '"removed_bindings": 2' in (reset_event.detail or "")
+        assert '"removed_bindings": 1' in (reset_event.detail or "")
 
     def test_idle_timeout_blocks_stale_session(self, db, admin_actor):
         from app.models.agent_response_run import AgentResponseRun
@@ -549,7 +763,7 @@ class TestSessionGuard:
             )
 
         assert exc.value.reason_code == "session_timeout"
-        assert service._session_binding(db, "sess-deleted-run") is None
+        assert service._session_binding(db, "sess-deleted-run", actor=admin_actor, surface="admin") is None
 
     def test_audit_events_are_redacted(self, db, admin_actor):
         service.save_policy(db, patch={"ip_allowlist": ["10.0.0.0/8"]}, actor=admin_actor)

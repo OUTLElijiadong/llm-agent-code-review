@@ -218,7 +218,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   api.getCopilotSecurityCenter.mockResolvedValue(center)
   api.listCopilotSecurityEvents.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
-  api.resetCopilotSecuritySessionBinding.mockResolvedValue({ session_id: 'e2e-pos-0001', removed_bindings: 2 })
+  api.resetCopilotSecuritySessionBinding.mockResolvedValue({ session_id: 'e2e-pos-0001', removed_bindings: 1 })
   api.getSecOpsDigest.mockResolvedValue({
     window_hours: 24,
     generated_at: '2026-11-17T12:00:00Z',
@@ -334,7 +334,7 @@ describe('小菱安全中心', () => {
       items: [{
         id: 77, kind: 'session_ip_mismatch', status: 'failed', actor_id: 1,
         actor_name: 'admin', target: 'e2e-pos-0001', ip: '183.6.24.15',
-        detail: { bound_ip: '81.70.251.90' }, create_time: '2026-11-18T04:00:00',
+        detail: { bound_ip: '81.70.251.90', surface: 'admin' }, create_time: '2026-11-18T04:00:00',
       }],
       total: 1, page: 1, page_size: 20, pages: 1,
     })
@@ -343,9 +343,26 @@ describe('小菱安全中心', () => {
     vi.mocked(ElMessageBox.confirm).mockResolvedValueOnce('confirm' as never)
     await wrapper.get('[data-testid="reset-session-binding"]').trigger('click')
     await flushPromises()
-    expect(api.resetCopilotSecuritySessionBinding).toHaveBeenCalledWith({ session_id: 'e2e-pos-0001' })
-    expect(ElMessage.success).toHaveBeenCalledWith('已重置绑定，清除 2 条绑定记录')
+    expect(api.resetCopilotSecuritySessionBinding).toHaveBeenCalledWith({ session_id: 'e2e-pos-0001', user_id: 1, surface: 'admin' })
+    expect(ElMessage.success).toHaveBeenCalledWith('已重置绑定，清除 1 条绑定记录')
     expect(api.getCopilotSecurityCenter).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('旧事件缺少账号或页面范围时不提供重置操作', async () => {
+    const user = useUserStore()
+    user.profile = { id: 1, username: 'admin', role: 'super_admin', status: 1 }
+    api.listCopilotSecurityEvents.mockResolvedValue({
+      items: [{
+        id: 79, kind: 'session_ip_mismatch', status: 'failed', actor_id: 1,
+        actor_name: 'admin', target: 'e2e-pos-0001', ip: '183.6.24.15',
+        detail: { bound_ip: '81.70.251.90' }, create_time: '2026-11-18T04:00:00',
+      }],
+      total: 1, page: 1, page_size: 20, pages: 1,
+    })
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="reset-session-binding"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -356,7 +373,7 @@ describe('小菱安全中心', () => {
       items: [{
         id: 78, kind: 'session_ip_mismatch', status: 'failed', actor_id: 1,
         actor_name: 'admin', target: 'e2e-pos-0001', ip: '183.6.24.15',
-        detail: { bound_ip: '81.70.251.90' }, create_time: '2026-11-18T04:00:00',
+        detail: { bound_ip: '81.70.251.90', surface: 'admin' }, create_time: '2026-11-18T04:00:00',
       }],
       total: 1, page: 1, page_size: 20, pages: 1,
     })
