@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping, Optional
 
-from sqlalchemy import JSON, String, and_, case, cast, func, literal, or_, type_coerce, update
+from sqlalchemy import JSON, LargeBinary, String, and_, case, cast, func, literal, or_, type_coerce, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -3637,6 +3637,10 @@ def _reconcile_stopped_ordinary_models(db: Session, *, limit: int) -> None:
         + cast(AgentTeamTask.id, String) + literal(":attempt-")
         + cast(AgentTeamTask.attempt_count, String) + literal(":%")
     )
+    if db.get_bind().dialect.name == "mysql":
+        # These generated keys are ASCII identifiers, independent of connection collation.
+        platform_run = cast(platform_run, LargeBinary)
+        personal_prefix = cast(personal_prefix, LargeBinary)
     platform_hold = db.query(PlatformModelCostAttempt.id).filter(
         PlatformModelCostAttempt.run_id == platform_run,
         PlatformModelCostAttempt.actor_user_id == AgentTeam.user_id,
