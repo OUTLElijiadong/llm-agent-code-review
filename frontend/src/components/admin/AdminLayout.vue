@@ -240,10 +240,7 @@ async function logout(): Promise<void> {
 
     <section class="admin-main">
       <header class="admin-header">
-        <div>
-          <div class="admin-kicker font-mono">管理控制台</div>
-          <h1>{{ route.meta.title || '管理后台' }}</h1>
-        </div>
+        <h1>{{ route.meta.title || '管理后台' }}</h1>
         <div class="admin-user">
           <el-dropdown trigger="click">
             <button type="button" class="admin-user-trigger" aria-label="打开账号菜单">
@@ -329,10 +326,6 @@ async function logout(): Promise<void> {
   color: rgba(255, 255, 255, 0.8);
   background: rgba(255, 255, 255, 0.05);
   cursor: pointer;
-}
-
-.admin-content :deep(.support-center .support-header) {
-  display: none;
 }
 
 .admin-content :deep(main > header h1) {
@@ -476,13 +469,8 @@ async function logout(): Promise<void> {
   -webkit-backdrop-filter: blur(18px) saturate(1.1);
 }
 
-.admin-kicker {
-  font-size: 11px;
-  color: var(--gray-500);
-}
-
 .admin-header h1 {
-  margin: 3px 0 0;
+  margin: 0;
   font-size: 22px;
   line-height: 1.2;
   letter-spacing: 0;

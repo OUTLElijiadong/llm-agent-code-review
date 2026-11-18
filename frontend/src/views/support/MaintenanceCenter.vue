@@ -129,26 +129,19 @@ useAgentPageRefresh({ pages: ['/support'], refresh: load, canRefresh: () => !sub
 
 <template>
   <div class="maintenance-page">
-    <div class="page-header">
-      <div>
-        <h2>支持工单</h2>
-        <p class="page-sub">遇到平台故障、账号异常或功能报错，提交工单由管理员跟进处理。</p>
-      </div>
-      <el-button type="primary" @click="submitVisible = true">提交工单</el-button>
-    </div>
-
-    <el-card shadow="never" class="filter-card">
+    <div class="support-toolbar">
       <div class="filter-row">
-        <el-radio-group v-if="isAdmin" v-model="scope" @change="() => { page = 1; load() }">
+        <el-radio-group v-if="isAdmin" v-model="scope" aria-label="工单范围" @change="() => { page = 1; load() }">
           <el-radio-button value="mine">我的工单</el-radio-button>
           <el-radio-button value="all">全部工单</el-radio-button>
         </el-radio-group>
-        <el-select v-model="statusFilter" placeholder="全部状态" clearable style="width: 160px"
+        <el-select v-model="statusFilter" aria-label="工单状态" placeholder="全部状态" clearable style="width: 160px"
           @change="() => { page = 1; load() }">
           <el-option v-for="(label, val) in STATUS" :key="val" :label="label" :value="val" />
         </el-select>
       </div>
-    </el-card>
+      <el-button type="primary" @click="submitVisible = true">提交工单</el-button>
+    </div>
 
     <el-alert v-if="loadError" type="error" :closable="false" :title="loadError"><el-button :loading="loading" @click="load">重新加载</el-button></el-alert>
     <el-alert v-if="actionError && !submitVisible" type="error" :closable="false" :title="actionError" />
@@ -160,7 +153,7 @@ useAgentPageRefresh({ pages: ['/support'], refresh: load, canRefresh: () => !sub
           <details><summary>查看问题与回复</summary><p>{{ row.description }}</p><p v-if="row.admin_reply">管理员回复：{{ row.admin_reply }}</p></details>
           <footer><time>{{ formatDate(row.create_time) }}</time><div><el-button v-if="isAdmin" link type="primary" :disabled="loading || actionBusy" @click="openHandle(row)">受理</el-button><el-button v-if="row.status !== 'closed'" link type="info" :disabled="loading || actionBusy" @click="close(row)">关闭工单</el-button></div></footer>
         </article>
-        <el-empty v-if="!loading && !loadError && !tickets.length" description="暂无工单，需要帮助时可提交问题" />
+        <el-empty v-if="!loading && !loadError && !tickets.length" description="暂无工单" />
       </div>
       <div class="pager">
         <el-pagination layout="total, prev, pager, next" :total="total" :page-size="pageSize"
@@ -234,13 +227,8 @@ useAgentPageRefresh({ pages: ['/support'], refresh: load, canRefresh: () => !sub
 .support-record summary { cursor: pointer; color: var(--el-color-primary); }
 .support-record footer { margin-top: 14px; font-size: 12px; color: var(--el-text-color-secondary); }
 .record-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.page-header { flex-wrap: wrap; gap: 14px; }
-
 .maintenance-page { padding: 4px; }
-.page-header { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 16px; }
-.page-header h2 { margin: 0; }
-.page-sub { color: var(--el-text-color-secondary); margin: 4px 0 0; font-size: 13px; }
-.filter-card { margin-bottom: 12px; }
+.support-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .filter-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .pager { display: flex; justify-content: flex-end; margin-top: 12px; }
 </style>

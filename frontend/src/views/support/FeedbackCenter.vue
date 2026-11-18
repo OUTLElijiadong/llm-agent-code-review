@@ -227,17 +227,7 @@ useAgentPageRefresh({ pages: ['/support'], refresh: () => load(true), canRefresh
 
 <template>
   <div class="feedback-page">
-    <div class="page-header">
-      <div><h2>{{ isAdmin ? '反馈管理' : '向管理员反馈' }}</h2>
-        <p class="page-sub">{{ isAdmin ? '查看、回复并跟进反馈处理进度。' : '提交建议或问题，在这里查看管理员的回复与处理进度。' }}</p>
-      </div>
-      <div class="header-actions">
-        <el-button :loading="loading" :disabled="busy" @click="refresh">刷新反馈</el-button>
-        <el-button type="primary" :disabled="busy" @click="openSubmit">提交反馈</el-button>
-      </div>
-    </div>
-
-    <el-card shadow="never" class="filter-card">
+    <div class="support-toolbar">
       <div class="filters">
         <el-radio-group v-if="isAdmin" v-model="scope" aria-label="反馈范围" :disabled="loading || busy" @change="changeFilters">
           <el-radio-button value="all">全部反馈</el-radio-button><el-radio-button value="mine">我的反馈</el-radio-button>
@@ -253,8 +243,11 @@ useAgentPageRefresh({ pages: ['/support'], refresh: () => load(true), canRefresh
           </el-select>
         </label>
       </div>
-      <p class="refresh-note">此页显示时每 30 秒更新一次，编辑期间暂停；也可手动刷新。</p>
-    </el-card>
+      <div class="header-actions">
+        <el-button :loading="loading" :disabled="busy" @click="refresh">刷新反馈</el-button>
+        <el-button type="primary" :disabled="busy" @click="openSubmit">提交反馈</el-button>
+      </div>
+    </div>
 
     <el-alert v-if="progressNotice" title="反馈处理进度有更新，请展开详情查看。" type="success" @close="progressNotice = false" />
     <el-alert v-if="loadError" type="error" :closable="false" :title="loadError"><el-button :loading="loading" :disabled="busy" @click="refresh">重新加载</el-button></el-alert>
@@ -284,7 +277,7 @@ useAgentPageRefresh({ pages: ['/support'], refresh: () => load(true), canRefresh
             </div>
           </footer>
         </article>
-        <el-empty v-if="!loading && !loadError && !list.length" :description="statusFilter || typeFilter ? '当前筛选下暂无反馈记录' : '暂无反馈记录，可提交你的建议'" />
+        <el-empty v-if="!loading && !loadError && !list.length" :description="statusFilter || typeFilter ? '当前筛选下暂无反馈记录' : '暂无反馈记录'" />
       </div>
       <div class="pager"><el-pagination layout="total, prev, pager, next" :pager-count="5" :total="total" :page-size="pageSize"
         :current-page="page" :disabled="loading || busy" @current-change="changePage" /></div>
@@ -325,12 +318,9 @@ useAgentPageRefresh({ pages: ['/support'], refresh: () => load(true), canRefresh
 
 <style scoped>
 .feedback-page { padding: 4px; min-width: 0; }
-.page-header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; }
-.page-header h2 { margin: 0; }
-.page-sub { color: var(--el-text-color-secondary); margin: 4px 0 0; font-size: 14px; line-height: 1.6; }
+.support-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .header-actions, .filters, .record-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .header-actions :deep(.el-button), .record-actions :deep(.el-button) { margin-left: 0; }
-.filter-card { margin-bottom: 12px; }
 .filters { align-items: flex-end; gap: 12px; }
 .filter-field { display: grid; gap: 6px; flex: 0 1 160px; min-width: 120px; font-size: 13px; }
 .refresh-note, .snapshot-note { font-size: 12px; line-height: 1.6; color: var(--el-text-color-secondary); }

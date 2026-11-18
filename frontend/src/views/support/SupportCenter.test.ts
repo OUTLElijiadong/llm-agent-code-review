@@ -1,6 +1,7 @@
 import { defineComponent, onMounted, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { createPinia } from 'pinia'
 import { ElTabPane, ElTabs } from 'element-plus'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -13,14 +14,17 @@ vi.mock('./FeedbackCenter.vue', () => ({ default: defineComponent({
 }) }))
 import SupportCenter from './SupportCenter.vue'
 import { currentPageContext } from '@/utils/pageContext'
+import { useUserStore } from '@/stores/user'
 
 const wrappers: ReturnType<typeof mount>[] = []
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); mountedFeedback.mockClear() })
-async function render(query = '') {
+async function render(query = '', role: 'user' | 'admin' = 'user') {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/support', component: SupportCenter }] })
   await router.push('/support' + query); await router.isReady()
+  const pinia = createPinia()
+  useUserStore(pinia).profile = { id: 101, username: 'test', role, status: 1 }
   const wrapper = mount(SupportCenter, { attachTo: document.body,
-    global: { plugins: [router], components: { ElTabs, ElTabPane }, stubs: { ElTag: { template: '<span><slot/></span>' } } } })
+    global: { plugins: [pinia, router], components: { ElTabs, ElTabPane }, stubs: { ElTag: { template: '<span><slot/></span>' } } } })
   wrappers.push(wrapper)
   await flushPromises()
   return { wrapper, router }
@@ -37,6 +41,7 @@ it('真实tab切换控制反馈激活，草稿和组件实例保留，查询参�
   await wrapper.get('#tab-feedback').trigger('click'); await flushPromises()
   expect(router.currentRoute.value.query).toEqual({ ticket: '42', section: 'feedback' })
   expect(wrapper.text()).toContain('反馈激活')
+  expect(currentPageContext('/support', '')?.section).toBe('feedback')
   await wrapper.get('input').setValue('未提交的反馈草稿')
   await wrapper.get('#tab-maintenance').trigger('click'); await flushPromises()
   expect(wrapper.text()).toContain('反馈暂停')
@@ -58,4 +63,11 @@ it('浏览器查询参数切换会同步激活状态，未知section按既有规
   await router.replace({ query: { section: 'feedback' } }); await flushPromises()
   expect(wrapper.text()).toContain('反馈激活')
   expect(mountedFeedback).toHaveBeenCalledTimes(1)
+})
+
+it('管理员使用外壳给出的标题并保留支持页对小菱的分区标记', async () => {
+  const { wrapper } = await render('?section=feedback', 'admin')
+  expect(wrapper.find('h1').exists()).toBe(false)
+  expect(wrapper.get('#tab-feedback').attributes('aria-selected')).toBe('true')
+  expect(currentPageContext('/support', '')?.section).toBe('feedback')
 })
