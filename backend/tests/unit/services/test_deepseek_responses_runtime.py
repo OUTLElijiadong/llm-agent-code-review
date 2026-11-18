@@ -28,6 +28,7 @@ from app.services.deepseek_responses_runtime import (
     ToolCall,
     ToolExecutionResult,
     compact_transcript,
+    emergency_compact_transcript,
     estimate_tokens,
 )
 
@@ -232,6 +233,126 @@ async def test_coordinator_never_restores_historical_image_pixels_to_model_paylo
     assert checkpoint is not None
     assert checkpoint.context_metadata["coordinator_input_has_images"] is True
     assert "input_image" in str(checkpoint.transcript)
+
+
+def _folding_tool_pair(call_id: str, text: str) -> list[dict[str, Any]]:
+    return [
+        {"type": "function_call", "call_id": call_id, "name": "lookup", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": call_id, "output": text},
+    ]
+
+
+def test_layered_folding_stops_after_soft_tool_folding_preserves_complete_turns() -> None:
+    old_output = "旧订单轧账详情" * 120
+    historical = [
+        {"role": "system", "content": "按账户读取资料"},
+        {"role": "user", "content": "核对账单规则"},
+        *_folding_tool_pair("old-1", old_output),
+        *_folding_tool_pair("old-2", old_output),
+    ]
+    recent = [
+        item
+        for index in range(5)
+        for item in (
+            {"role": "user", "content": f"核对 #{index}"},
+            *_folding_tool_pair(f"recent-{index}", "当前处理结果" * 20),
+            {"role": "assistant", "content": f"已记录 #{index}"},
+        )
+    ]
+    transcript = historical + recent
+    original = json.dumps(transcript, ensure_ascii=False)
+    estimate = estimate_tokens(transcript)
+    context_budget = estimate * 10 // 8
+    projected, metadata = compact_transcript(
+        transcript, context_window_tokens=context_budget + 600, max_output_tokens=400,
+        compaction_threshold_tokens=context_budget, overhead_tokens=200,
+        keep_recent_tokens=180, layered_folding=True,
+    )
+
+    assert metadata["compaction_stage"] == "tools"
+    assert metadata["folded_tool_outputs"] >= 1
+    assert metadata["duplicate_tool_outputs"] == 1
+    assert metadata["summary_sha256"] == ""
+    assert metadata["transcript_budget_tokens"] == context_budget
+    assert estimate_tokens(projected) <= context_budget * 75 // 100
+    assert projected[:3] == historical[:3]
+    assert projected[-len(recent):] == recent
+    assert [item.get("call_id") for item in projected if item.get("type") == "function_call"] == [
+        item.get("call_id") for item in projected if item.get("type") == "function_call_output"
+    ]
+    assert json.dumps(transcript, ensure_ascii=False) == original
+
+
+@pytest.mark.asyncio
+async def test_layered_soft_folding_keeps_response_streaming_without_extra_model_round() -> None:
+    transcript = [
+        {"role": "user", "content": "按对账标准处理"},
+        *_folding_tool_pair("archived", "旧订单明细" * 1_800),
+        *({"role": "user", "content": f"继续对账 {index}"} for index in range(5)),
+    ]
+
+    async def answer() -> AsyncIterator[Mapping[str, Any]]:
+        yield {"type": "response.output_text.delta", "delta": "对账"}
+        yield {"type": "response.output_text.delta", "delta": "完成"}
+        yield {"type": "response.completed", "response": _message_response("对账完成")}
+
+    transport = ScriptedTransport([answer])
+    runtime = DeepSeekResponsesRuntime(
+        transport=transport, tool_executor=RecordingExecutor(),
+        checkpoint_store=InMemoryCheckpointStore(), context_window_tokens=35_000,
+        max_output_tokens=1_000, compaction_threshold_tokens=30_000, keep_recent_tokens=3_000,
+        layered_folding=True,
+    )
+
+    result = await runtime.start(transcript, run_id="stream_after_soft_folding")
+    checkpoint = await runtime.get_checkpoint("stream_after_soft_folding")
+    assert result.status == COMPLETED
+    assert result.output_text == "对账完成"
+    assert [event["delta"] for event in result.events if event["type"] == "response.output_text.delta"] == [
+        "对账", "完成",
+    ]
+    assert len(transport.payloads) == 1
+    assert transport.payloads[0]["stream"] is True
+    assert checkpoint is not None
+    assert checkpoint.transcript[:len(transcript)] == transcript
+    assert checkpoint.context_metadata["compaction_stage"] == "tools"
+
+
+def test_layered_folding_preserves_system_first_goal_and_recent_complete_turns_in_summary() -> None:
+    transcript = [
+        {"role": "system", "content": "系统约束"},
+        {"role": "user", "content": "核对账单与退款"},
+        {"role": "assistant", "content": "旧账单明细" * 1800},
+    ]
+    for index in range(5):
+        transcript.extend([
+            {"role": "user", "content": f"完整用户轮 #{index}"},
+            *_folding_tool_pair(f"active-{index}", "完整工具资料" * 15),
+            {"role": "assistant", "content": f"完整回复 #{index}"},
+        ])
+    projected, metadata = compact_transcript(
+        transcript, context_window_tokens=10_000, max_output_tokens=500,
+        compaction_threshold_tokens=8000, overhead_tokens=500,
+        keep_recent_tokens=200, semantic_summary="旧账单摘要", layered_folding=True,
+    )
+    assert metadata["compaction_stage"] == "semantic"
+    assert metadata["omitted_indices"] == [2]
+    assert projected[1:3] == transcript[:2]
+    assert projected[3:] == transcript[3:]
+    assert estimate_tokens(projected) <= metadata["fallback_threshold_tokens"]
+
+
+def test_layered_folding_does_not_shorten_recent_oversized_turn_to_force_success() -> None:
+    transcript = [
+        {"role": "user", "content": "核对账单"},
+        *_folding_tool_pair("in-progress", "正在处理的原始资料" * 300),
+    ]
+    result = emergency_compact_transcript(
+        transcript, context_window_tokens=1000, max_output_tokens=200,
+        compaction_threshold_tokens=800, keep_recent_tokens=300, layered_folding=True,
+    )
+
+    assert result is None
 
 
 @pytest.mark.asyncio
@@ -487,6 +608,34 @@ async def test_cached_semantic_summary_adds_facts_relevant_to_new_query() -> Non
     assert not transport.payloads
     assert critical_fact in summary
     assert "[相关历史用户原文摘录 来源#0" in summary
+
+
+@pytest.mark.asyncio
+async def test_semantic_compaction_only_resends_changed_source_chunks() -> None:
+    transport = SummarizingTransport()
+    runtime = _runtime(transport, RecordingExecutor())
+    checkpoint = RunCheckpoint(
+        run_id="incremental_summary", model="deepseek-v4-flash",
+        transcript=[
+            {"role": "assistant", "content": f"账单模板事实 {index}"} for index in range(129)
+        ],
+        tools=[],
+    )
+    await runtime._store.create(checkpoint)
+    await runtime._semantic_compact(
+        checkpoint, {"summary_sha256": "first", "omitted_indices": list(range(128))},
+        summary_budget=40_000,
+    )
+    assert len(transport.payloads) == 2
+
+    await runtime._semantic_compact(
+        checkpoint, {"summary_sha256": "extended", "omitted_indices": list(range(129))},
+        summary_budget=40_000,
+    )
+    assert len(transport.payloads) == 3
+    assert checkpoint.context_metadata["semantic_summary"]["reused_chunk_count"] == 2
+    assert "来源#128" in str(transport.payloads[-1]["input"])
+    assert "来源#0:" not in str(transport.payloads[-1]["input"])
 
 
 @pytest.mark.asyncio

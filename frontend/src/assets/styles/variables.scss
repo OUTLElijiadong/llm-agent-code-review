@@ -379,6 +379,10 @@ $dim-security: #B85AC4;
  * 暗色模式（加 html.dark 启用）
  * ============================================================ */
 html.dark {
+  --workspace-backdrop:
+    radial-gradient(ellipse at 84% 5%, color-mix(in srgb, var(--el-color-primary) 14%, transparent), transparent 46%),
+    linear-gradient(180deg, var(--app-bg-soft), var(--app-bg) 65%);
+
   --el-bg-color:         #161A24;
   --el-bg-color-page:    #0F1219;
   --el-bg-color-overlay: #1F2330;

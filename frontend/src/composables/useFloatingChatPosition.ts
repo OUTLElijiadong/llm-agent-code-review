@@ -97,8 +97,10 @@ export function useFloatingChatPosition(
     if (!saved) {
       const storedKey = currentStorageKey()
       try {
-        const raw = (storedKey && window.localStorage.getItem(storageName(storedKey)))
-          || window.localStorage.getItem(storageName(storageKey))
+        const raw = storedKey
+          ? window.localStorage.getItem(storageName(storedKey))
+            || window.localStorage.getItem(storageName(storageKey))
+          : null
         const parsed = JSON.parse(raw || 'null')
         if (parsed && Number.isFinite(parsed.left) && Number.isFinite(parsed.top)) saved = parsed
       } catch { /* 本地偏好损坏不影响打开聊天 */ }
@@ -256,5 +258,8 @@ export function useFloatingChatPosition(
 
 /** The main Xiaoling surfaces share geometry, but keep their own panel elements. */
 export function useXiaolingFloatingChatPosition(surface: 'admin' | 'user') {
-  return useFloatingChatPosition(surface, 520, inject(xiaolingFloatingGeometryKey, undefined))
+  const shared = inject(xiaolingFloatingGeometryKey, undefined)
+  // A missing root provider is a configuration error; keep that fallback ephemeral
+  // instead of reusing the legacy surface key across accounts.
+  return useFloatingChatPosition(surface, 520, shared ?? createFloatingChatGeometry(() => ''))
 }

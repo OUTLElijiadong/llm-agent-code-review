@@ -271,11 +271,13 @@ def test_agent_response_page_context_is_a_validated_start_only_hint() -> None:
 def db():
     engine = create_engine("sqlite:///:memory:")
     from app.models.api_config import UserApiConfig
+    from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
     from app.models.system_config import SystemConfig
 
     SystemConfig.__table__.create(engine)
     AuditLog.__table__.create(engine)
     UserApiConfig.__table__.create(engine)
+    BillingAdminEntitlementGrant.__table__.create(engine)
     AgentMeshConversation.__table__.create(engine)
     AgentResponseRun.__table__.create(engine)
     AgentResponseTranscriptMessage.__table__.create(engine)
@@ -333,6 +335,28 @@ async def test_database_checkpoint_store_is_owner_and_session_isolated(db) -> No
 
     with pytest.raises(InvalidRunStateError):
         await other.save(checkpoint)
+
+
+def test_semantic_summary_reuse_is_owner_surface_and_session_scoped(db) -> None:
+    for index, (owner, surface, session, status) in enumerate([
+        (1, "user", "dialog", "completed"),
+        (1, "user", "dialog", "failed"),
+        (2, "user", "dialog", "completed"),
+        (1, "admin", "dialog", "completed"),
+        (1, "user", "another", "completed"),
+    ]):
+        db.add(AgentResponseRun(
+            run_id=f"fold-cache-{index}", user_id=owner, surface=surface, session_key=session,
+            status=status, checkpoint_json=json.dumps({
+                "context_metadata": {"semantic_summary": {"source_sha256": f"source-{index}"}},
+            }),
+        ))
+    db.flush()
+
+    store = DatabaseCheckpointStore(db, user_id=1, surface="user", session_key="dialog")
+    assert store.previous_semantic_summary() == {"source_sha256": "source-0"}
+    empty = DatabaseCheckpointStore(db, user_id=3, surface="user", session_key="dialog")
+    assert empty.previous_semantic_summary() is None
 
 
 @pytest.mark.asyncio

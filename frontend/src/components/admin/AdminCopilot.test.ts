@@ -4,6 +4,7 @@ import { nextTick, type Plugin } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentTeamDetail, AgentTeamStatus } from '@/api/agentTeams'
+import { createFloatingChatGeometry, xiaolingFloatingGeometryKey } from '@/composables/useFloatingChatPosition'
 
 const streams = vi.hoisted(() => ({
   start: vi.fn(),
@@ -443,12 +444,21 @@ function flushSessionRestore(): Promise<void> {
   })
 }
 
-function mountCopilot(extraPlugins: Plugin[] = []): VueWrapper {
+function mountCopilot(extraPlugins: Plugin[] = [], testAccountId?: number): VueWrapper {
   const pinia = createPinia()
   setActivePinia(pinia)
+  const userStore = useUserStore(pinia)
+  if (testAccountId != null) {
+    userStore.profile = { id: testAccountId, username: 'test-admin', role: 'admin', status: 1 }
+  }
+  const geometry = createFloatingChatGeometry(() => {
+    const id = userStore.profile?.id
+    return id ? `xiaoling:${id}` : ''
+  })
   const wrapper = mount(AdminCopilot, {
     global: {
       plugins: [pinia, ...extraPlugins],
+      provide: { [xiaolingFloatingGeometryKey]: geometry },
       stubs: {
         'el-icon': { template: '<span class="el-icon-stub"><slot /></span>' },
         ChatDotRound: true,
@@ -2017,6 +2027,8 @@ describe('AdminCopilot 历史bug回归(本PR补齐项)', () => {
       vm.sessionId = 'admin-alert-session'
       vm.appendErrorCard('模型超时', { requestId: 'request-alert-1' })
       vm.appendErrorCard('模型超时', { requestId: 'request-alert-1' })
+      vm.sessionId = 'admin-alert-session-2'
+      vm.appendErrorCard('模型超时', { requestId: 'request-alert-1' })
       vm.appendErrorCard('工具调用失败', { requestId: 'request-alert-2' })
       vm.appendErrorCard('已停止本次回答', { notifyUnread: false })
       await nextTick()
@@ -2024,7 +2036,7 @@ describe('AdminCopilot 历史bug回归(本PR补齐项)', () => {
       expect(wrapper.emitted('unread-change')?.at(-1)).toEqual([2])
       expect(document.querySelector('.copilot-trigger')?.getAttribute('aria-label')).toContain('有2项未读异常')
 
-      expect(vm.messages.filter((entry: any) => entry.payload?.type === 'error')).toHaveLength(4)
+      expect(vm.messages.filter((entry: any) => entry.payload?.type === 'error')).toHaveLength(5)
     } finally {
       wrapper.unmount()
     }
@@ -2105,7 +2117,9 @@ describe('AdminCopilot 窄桌面布局回归', () => {
   it('1280x800 默认展开时不覆盖用户管理表格右侧操作区', async () => {
     const restoreViewport = setViewport(1280, 800)
     const restorePanelSize = mockPanelSize(400, 620)
-    const wrapper = mountCopilot()
+    window.localStorage.removeItem('prism-floating-chat-position:admin')
+    window.localStorage.removeItem('prism-floating-chat-position:xiaoling:1')
+    const wrapper = mountCopilot([], 1)
 
     try {
       await openCopilot(wrapper)
@@ -2125,10 +2139,12 @@ describe('AdminCopilot 窄桌面布局回归', () => {
     }
   })
 
-  it('1280x800 安全停靠后仍可拖动并保存位置', async () => {
+  it('1280x800 安全停靠后仍可拖动并保存账号位置', async () => {
     const restoreViewport = setViewport(1280, 800)
     const restorePanelSize = mockPanelSize(400, 620)
-    const wrapper = mountCopilot()
+    window.localStorage.removeItem('prism-floating-chat-position:admin')
+    window.localStorage.removeItem('prism-floating-chat-position:xiaoling:1')
+    const wrapper = mountCopilot([], 1)
 
     try {
       await openCopilot(wrapper)
@@ -2151,7 +2167,7 @@ describe('AdminCopilot 窄桌面布局回归', () => {
       await panel.trigger('pointerup', { pointerId: 1 })
 
       expect(Number.parseFloat(panel.element.style.left)).toBe(initialLeft - 80)
-      expect(window.localStorage.getItem('prism-floating-chat-position:admin')).toContain(`"left":${initialLeft - 80}`)
+      expect(window.localStorage.getItem('prism-floating-chat-position:xiaoling:1')).toContain(`"left":${initialLeft - 80}`)
     } finally {
       wrapper.unmount()
       restorePanelSize()
@@ -2168,20 +2184,21 @@ describe('AdminCopilot 窄桌面布局回归', () => {
       await openCopilot(wrapper)
       await flushSessionRestore()
       const panel = wrapper.find<HTMLElement>('.copilot-panel')
-      const resizeHandle = wrapper.find<HTMLButtonElement>('.panel-resize-handle')
+      const resizeHandle = wrapper.find<HTMLButtonElement>('.panel-resize-handle[data-direction="se"]')
+      const mouseResizeHandle = wrapper.find<HTMLButtonElement>('.panel-resize-handle[data-direction="sw"]')
 
       expect(resizeHandle.attributes('aria-label')).toContain('方向键')
       await resizeHandle.trigger('keydown', { key: 'ArrowRight' })
       expect(panel.attributes('style')).toContain('width: 416px')
 
-      await resizeHandle.trigger('pointerdown', {
+      await mouseResizeHandle.trigger('pointerdown', {
         button: 0,
         clientX: 300,
         clientY: 300,
         pointerId: 2,
       })
       expect(panel.classes()).toContain('is-resizing')
-      await panel.trigger('pointermove', { clientX: 340, clientY: 330, pointerId: 2 })
+      await panel.trigger('pointermove', { clientX: 260, clientY: 330, pointerId: 2 })
       await panel.trigger('pointerup', { pointerId: 2 })
       expect(panel.attributes('style')).toContain('width: 456px')
       expect(panel.attributes('style')).toContain('height: 632px') // 800px 视口减去 top=156px 与 12px 下边距

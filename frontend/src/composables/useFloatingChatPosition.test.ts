@@ -414,6 +414,35 @@ describe('小菱双 surface 几何共享', () => {
 
   beforeEach(() => setViewport(1280, 900))
 
+  it('根 provider 缺失时不读取或覆盖共享的旧 surface 位置', async () => {
+    setViewport(1280, 900)
+    const legacyKey = 'prism-floating-chat-position:admin'
+    const legacyValue = JSON.stringify({ left: 300, top: 120, width: 400, height: 600 })
+    localStorage.setItem(legacyKey, legacyValue)
+    const getItem = vi.spyOn(Storage.prototype, 'getItem')
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    const AdminSurface = defineComponent({
+      setup: () => useXiaolingFloatingChatPosition('admin'),
+      template: '<div ref="panelRef" :style="style" />',
+    })
+    const wrapper = mount(AdminSurface)
+    try {
+      mockSize(wrapper.element, 480, 620)
+      wrapper.vm.restoreOrAnchor()
+      await nextTick()
+      expect(wrapper.attributes('style')).not.toContain('left: 300px')
+      expect(getItem).not.toHaveBeenCalledWith(legacyKey)
+
+      wrapper.vm.beginResize(pointer(900, 700), 'se')
+      wrapper.vm.moveDrag(pointer(940, 740))
+      wrapper.vm.endDrag()
+      expect(setItem).not.toHaveBeenCalledWith(legacyKey, expect.any(String))
+      expect(localStorage.getItem(legacyKey)).toBe(legacyValue)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('跨 surface 共用拖拽尺寸，按账号持久化并在重新挂载后恢复', async () => {
     localStorage.setItem('prism-floating-chat-position:xiaoling:41', JSON.stringify({
       left: 150, top: 90, width: 480, height: 620,

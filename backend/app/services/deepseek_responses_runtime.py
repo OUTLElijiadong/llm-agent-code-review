@@ -463,6 +463,7 @@ class DeepSeekResponsesRuntime:
         image_assets: Optional[Mapping[str, str]] = None,
         coordinator_only: bool = False,
         reject_tool_calls: bool = False,
+        layered_folding: bool = False,
     ) -> None:
         if max_rounds < 1:
             raise ValueError("max_rounds 必须大于 0")
@@ -490,6 +491,7 @@ class DeepSeekResponsesRuntime:
         self._image_assets: Dict[str, str] = dict(image_assets) if image_assets else {}
         self._coordinator_only = coordinator_only
         self._reject_tool_calls = reject_tool_calls
+        self._layered_folding = layered_folding
         self._locks: Dict[str, asyncio.Lock] = {}
         self._cancel_events: Dict[str, asyncio.Event] = {}
         self._cancel_reasons: Dict[str, str] = {}
@@ -1004,10 +1006,31 @@ class DeepSeekResponsesRuntime:
         if not chunks:
             raise ContextBudgetError("需压缩的来源为空，拒绝构造虚假摘要")
 
+        old_chunks = cached.get("chunk_summaries") if (
+            isinstance(cached, Mapping) and cached.get("format_version") == SEMANTIC_SUMMARY_FORMAT_VERSION
+        ) else None
+        chunk_summaries: Dict[str, str] = {}
         batch_summaries: List[str] = []
+        reused_chunks = 0
         for chunk_index, chunk in enumerate(chunks, 1):
             if await self._refresh_cancelled_checkpoint(checkpoint) is not None:
                 raise ContextBudgetError("语义压缩期间运行已取消")
+            # The fingerprint includes ordered source ids, persisted roles and exact text.
+            # A change in an earlier history item only invalidates its own chunk.
+            fingerprint = hashlib.sha256(json.dumps(
+                chunk, ensure_ascii=False, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
+            previous_chunk = old_chunks.get(fingerprint) if isinstance(old_chunks, Mapping) else None
+            markers = [f"[{segment[0]}]" for segment in chunk]
+            if (
+                isinstance(previous_chunk, str)
+                and estimate_tokens(previous_chunk) <= summary_budget
+                and re.findall(r"\[来源#\d+:片段\d+/\d+\]", previous_chunk) == markers
+            ):
+                reused_chunks += 1
+                chunk_summaries[fingerprint] = previous_chunk
+                batch_summaries.append(f"[压缩块#{chunk_index}]\n{previous_chunk}")
+                continue
             summary = await self._call_compactor_with_split_fallback(
                 checkpoint,
                 instruction=(
@@ -1029,6 +1052,7 @@ class DeepSeekResponsesRuntime:
                 source_texts=source_texts,
                 source_roles=source_roles,
             )
+            chunk_summaries[fingerprint] = summary
             batch_summaries.append(f"[压缩块#{chunk_index}]\n{summary}")
 
         # 模型摘要无法证明语义无损。除来源锚点外，把历史用户消息里可
@@ -1122,6 +1146,8 @@ class DeepSeekResponsesRuntime:
             "text": result,
             "source_count": len(source_indices),
             "chunk_count": len(chunks),
+            "reused_chunk_count": reused_chunks,
+            "chunk_summaries": chunk_summaries if estimate_tokens(chunk_summaries) <= 65_536 else {},
         }
         await self._store.save(checkpoint)
         observe_event("xiaoling_semantic_compaction")
@@ -1392,6 +1418,9 @@ class DeepSeekResponsesRuntime:
             output_budget = int(checkpoint.context_metadata.get("output_budget_tokens") or self._max_output_tokens)
             force_tool_rounds = int(checkpoint.context_metadata.get("force_tool_rounds") or 0)
             tool_choice = _tool_choice_for_round(checkpoint.model, force_tool_rounds)
+            layered_folding = self._layered_folding and not checkpoint.context_metadata.get(
+                "trusted_terminal_team_snapshot"
+            )
             overhead_tokens = estimate_tokens(
                 {
                     "instructions": checkpoint.instructions,
@@ -1412,14 +1441,17 @@ class DeepSeekResponsesRuntime:
                     ),
                     overhead_tokens=overhead_tokens,
                     semantic_summary="[平台上下文压缩] 正在生成带来源锚点的语义摘要。",
+                    layered_folding=layered_folding,
                 )
-                if context_metadata["compacted"]:
+                if context_metadata["summary_sha256"]:
                     for _ in range(len(checkpoint.transcript) + 1):
                         selected_tokens = estimate_tokens(projected_input) - estimate_tokens(
                             projected_input[0]
                         )
                         summary_budget = (
-                            context_metadata["transcript_budget_tokens"] - selected_tokens - 96
+                            context_metadata.get("projection_budget_tokens",
+                                                 context_metadata["transcript_budget_tokens"])
+                            - selected_tokens - 96
                         )
                         if summary_budget < 128:
                             raise ContextBudgetError(
@@ -1442,6 +1474,7 @@ class DeepSeekResponsesRuntime:
                             ),
                             overhead_tokens=overhead_tokens,
                             semantic_summary=semantic_summary,
+                            layered_folding=layered_folding,
                         )
                         saved_summary = checkpoint.context_metadata["semantic_summary"]
                         if context_metadata["summary_sha256"] == saved_summary["source_sha256"]:
@@ -1462,6 +1495,7 @@ class DeepSeekResponsesRuntime:
                         self._keep_recent_tokens, self._context_window_tokens - output_budget,
                     ),
                     overhead_tokens=overhead_tokens,
+                    layered_folding=layered_folding,
                 )
                 if emergency is None:
                     persisted_cancelled = await self._refresh_cancelled_checkpoint(checkpoint)
@@ -2153,6 +2187,72 @@ def _context_source_role(item: Mapping[str, Any]) -> str:
     return "unclassified"
 
 
+def _protected_folding_indices(items: Sequence[Mapping[str, Any]]) -> set[int]:
+    """Keep the first goal, system messages, four completed turns and the active turn."""
+    from app.services.multimodal_service import transcript_has_images
+
+    user_indices = [index for index, item in enumerate(items) if item.get("role") == "user"]
+    protected = set(range(user_indices[-5] if len(user_indices) >= 5 else 0, len(items)))
+    if user_indices:
+        protected.add(user_indices[0])
+    protected.update(
+        index for index, item in enumerate(items)
+        if item.get("role") in ("system", "developer") or transcript_has_images([item])
+    )
+    paired_ids = {
+        str(items[index]["call_id"]) for index in protected
+        if items[index].get("type") in ("function_call", "function_call_output") and items[index].get("call_id")
+    }
+    protected.update(
+        index for index, item in enumerate(items)
+        if item.get("type") in ("function_call", "function_call_output")
+        and str(item.get("call_id") or "") in paired_ids
+    )
+    return protected
+
+
+def _fold_old_tool_outputs(
+    items: list[dict[str, Any]], protected: set[int], *, original_tokens: int, target_tokens: int,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Reference older stored tool bodies while retaining both sides of each call."""
+    projected = list(items)
+    calls = {item.get("call_id") for item in items if item.get("type") == "function_call"}
+    latest_by_digest: dict[str, int] = {}
+    candidates = []
+    for index in range(len(items) - 1, -1, -1):
+        item = items[index]
+        output = item.get("output")
+        if (item.get("type") != "function_call_output" or item.get("call_id") not in calls
+                or not isinstance(output, str) or len(output) < 180):
+            continue
+        digest = hashlib.sha256(output.encode("utf-8")).hexdigest()
+        latest = latest_by_digest.setdefault(digest, index)
+        if index not in protected:
+            candidates.append((latest != index, len(output), index, latest, digest))
+
+    folded = duplicates = 0
+    projected_tokens = original_tokens
+    for duplicate, _, index, latest, digest in sorted(candidates, reverse=True):
+        if projected_tokens <= target_tokens:
+            break
+        item = items[index]
+        reference = f"原始会话项 #{index}，SHA-256 {digest}"
+        if duplicate:
+            payload = f"[历史工具结果重复，见原始会话项 #{latest}，{reference}]"
+        else:
+            preview = _shorten_text(item["output"], 240)
+            payload = f"[历史工具结果已折叠，{reference}]\n{preview}"
+        replacement = {**item, "output": payload}
+        savings = estimate_tokens(item) - estimate_tokens(replacement)
+        if savings <= 0:
+            continue
+        projected[index] = replacement
+        projected_tokens -= savings
+        folded += 1
+        duplicates += int(duplicate)
+    return projected, folded, duplicates
+
+
 def compact_transcript(
     transcript: Sequence[Mapping[str, Any]],
     *,
@@ -2162,6 +2262,8 @@ def compact_transcript(
     keep_recent_tokens: int,
     overhead_tokens: int = 0,
     semantic_summary: Optional[str] = None,
+    layered_folding: bool = False,
+    _emergency_projection: bool = False,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """为单次模型请求生成可审计的上下文投影。
 
@@ -2187,7 +2289,35 @@ def compact_transcript(
         )
 
     effective_threshold = min(compaction_threshold_tokens, transcript_budget)
+    source_items = items
+    projection_budget = transcript_budget
+    protected: set[int] = set()
+    folding_metadata: dict[str, Any] = {}
+    if layered_folding:
+        effective_threshold = min(effective_threshold, max(1, transcript_budget * 85 // 100))
+        soft = min(effective_threshold, max(1, transcript_budget * 75 // 100))
+        fallback = max(effective_threshold, transcript_budget * 95 // 100)
+        projection_budget = fallback
+        folded = duplicates = 0
+        if original_tokens > soft:
+            protected = _protected_folding_indices(items)
+            if not _emergency_projection:
+                items, folded, duplicates = _fold_old_tool_outputs(
+                    items, protected, original_tokens=original_tokens, target_tokens=soft,
+                )
+            # Preserve protected items even if they consume the usual fallback headroom.
+            if estimate_tokens([items[index] for index in sorted(protected)]) > fallback:
+                projection_budget = transcript_budget
+        folding_metadata = {
+            "compaction_stage": "tools" if folded else "none",
+            "soft_threshold_tokens": soft,
+            "fallback_threshold_tokens": fallback,
+            "projection_budget_tokens": projection_budget,
+            "folded_tool_outputs": folded,
+            "duplicate_tool_outputs": duplicates,
+        }
     base_metadata: Dict[str, Any] = {
+        **folding_metadata,
         "strategy_version": COMPACTION_STRATEGY_VERSION,
         "token_estimate_kind": "serialized_utf8_byte_upper_bound",
         "context_window_tokens": context_window_tokens,
@@ -2197,11 +2327,14 @@ def compact_transcript(
         "compaction_threshold_tokens": effective_threshold,
         "original_tokens": original_tokens,
     }
-    if original_tokens <= effective_threshold:
+    projected_tokens = estimate_tokens(items) if items is not source_items else original_tokens
+    if projected_tokens <= effective_threshold or (
+        layered_folding and len(protected) == len(items) and projected_tokens <= projection_budget
+    ):
         return items, {
             **base_metadata,
-            "projected_tokens": original_tokens,
-            "compacted": False,
+            "projected_tokens": projected_tokens,
+            "compacted": bool(folding_metadata.get("folded_tool_outputs")),
             "omitted_items": 0,
             "summary_sha256": "",
         }
@@ -2213,7 +2346,7 @@ def compact_transcript(
 
     # 图片无法用文本摘要替代；当轮图文必须贯穿工具循环保留。
     image_indices = {index for index, item in enumerate(items) if transcript_has_images([item])}
-    selected = {0} | image_indices
+    selected = {0} | image_indices | protected
     recent_cost = 0
     for index in range(len(items) - 1, 0, -1):
         related = _paired_item_indices(items, index)
@@ -2230,8 +2363,14 @@ def compact_transcript(
         if sum(estimate_tokens(items[index]) for index in latest) <= transcript_budget:
             selected.update(latest)
 
-    protected = {0, max(selected)} | image_indices
+    protected.update({0, max(selected)} | image_indices)
     protected.update(_paired_item_indices(items, max(selected)))
+    if layered_folding:
+        base_metadata["compaction_stage"] = "semantic"
+        if len(selected) == len(items):
+            oldest = min(selected - protected, default=None)
+            if oldest is not None:
+                selected.difference_update(_paired_item_indices(items, oldest))
 
     while True:
         projected, metadata = _build_compacted_projection(
@@ -2239,15 +2378,16 @@ def compact_transcript(
             selected,
             base_metadata=base_metadata,
             semantic_summary=semantic_summary,
+            source_items=source_items,
         )
-        if metadata["projected_tokens"] <= transcript_budget:
+        if metadata["projected_tokens"] <= projection_budget:
             return projected, metadata
 
         removable = sorted(selected - protected)
         if not removable:
             raise ContextBudgetError(
                 f"首条目标、图片输入与最近完整调用预估 {metadata['projected_tokens']} tokens，"
-                f"超过可用输入预算 {transcript_budget} tokens"
+                f"超过可用输入预算 {projection_budget} tokens"
             )
         selected.difference_update(_paired_item_indices(items, removable[0]))
 
@@ -2263,10 +2403,12 @@ def _shorten_text(text: str, limit_chars: int) -> str:
     return text[:head] + _TRUNCATION_NOTE + text[-tail:]
 
 
-def _shorten_non_user_items(items: List[Dict[str, Any]], limit_chars: int) -> List[Dict[str, Any]]:
+def _shorten_non_user_items(
+    items: List[Dict[str, Any]], limit_chars: int, *, protected: Optional[set[int]] = None,
+) -> List[Dict[str, Any]]:
     """缩短助手文本与工具输出；用户消息（目标与约束）一字不改。"""
     for index, item in enumerate(items):
-        if index == 0 or str(item.get("role") or "") == "user":
+        if index == 0 or (protected and index in protected) or str(item.get("role") or "") == "user":
             continue
         item_type = str(item.get("type") or "")
         if item_type == "function_call_output" and isinstance(item.get("output"), str):
@@ -2290,6 +2432,7 @@ def emergency_compact_transcript(
     compaction_threshold_tokens: int,
     keep_recent_tokens: int,
     overhead_tokens: int = 0,
+    layered_folding: bool = False,
 ) -> Optional[Tuple[List[Dict[str, Any]], Dict[str, Any]]]:
     """语义压缩失败时的兜底投影，返回 None 表示确实无法安全发送。
 
@@ -2299,8 +2442,11 @@ def emergency_compact_transcript(
     budget = context_window_tokens - max_output_tokens - overhead_tokens
     if budget <= 0 or not transcript:
         return None
+    protected = _protected_folding_indices(transcript) if layered_folding else None
     for limit_chars in (2000, 600, 160):
-        items = _shorten_non_user_items([copy.deepcopy(dict(item)) for item in transcript], limit_chars)
+        items = _shorten_non_user_items(
+            [copy.deepcopy(dict(item)) for item in transcript], limit_chars, protected=protected,
+        )
         try:
             projected, metadata = compact_transcript(
                 items,
@@ -2310,9 +2456,14 @@ def emergency_compact_transcript(
                 keep_recent_tokens=keep_recent_tokens,
                 overhead_tokens=overhead_tokens,
                 semantic_summary=None,
+                layered_folding=layered_folding,
+                _emergency_projection=True,
             )
         except (ContextBudgetError, ValueError):
             continue
+        if layered_folding:
+            metadata["compaction_stage"] = "fallback"
+            metadata["compacted"] = True
         return projected, {**metadata, "emergency_compaction": True, "emergency_limit_chars": limit_chars}
     return None
 
@@ -2448,9 +2599,11 @@ def _build_compacted_projection(
     *,
     base_metadata: Mapping[str, Any],
     semantic_summary: Optional[str] = None,
+    source_items: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     omitted_indices = [index for index in range(len(items)) if index not in selected]
-    omitted = [copy.deepcopy(dict(items[index])) for index in omitted_indices]
+    sources = items if source_items is None else source_items
+    omitted = [copy.deepcopy(dict(sources[index])) for index in omitted_indices]
     omitted_json = json.dumps(
         list(zip(omitted_indices, omitted)),
         ensure_ascii=False, separators=(",", ":"), default=str,

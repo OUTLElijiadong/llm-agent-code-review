@@ -621,8 +621,8 @@ function appendErrorCard(
     ? 'request:' + metadata.requestId
     : sessionRun.value?.run_id
       ? 'run:' + sessionRun.value.run_id + ':' + normalizedContent
-      : 'message:' + normalizedContent
-  if (metadata.notifyUnread !== false) markUnreadAlert('error:' + sessionKey + ':' + incidentKey)
+      : 'message:' + sessionKey + ':' + normalizedContent
+  if (metadata.notifyUnread !== false) markUnreadAlert('error:' + incidentKey)
   void scrollToBottom()
 }
 

@@ -558,6 +558,30 @@ class DatabaseCheckpointStore:
         self._surface = surface
         self._session_key = session_key
 
+    def previous_semantic_summary(self) -> dict[str, Any] | None:
+        """Load only the latest completed run's cache in this account and session."""
+        row = (
+            self._db.query(AgentResponseRun.checkpoint_json)
+            .filter(
+                AgentResponseRun.user_id == self._user_id,
+                AgentResponseRun.surface == self._surface,
+                AgentResponseRun.session_key == self._session_key,
+                AgentResponseRun.status == COMPLETED,
+                AgentResponseRun.mesh_message_id.is_(None),
+            )
+            .order_by(AgentResponseRun.id.desc())
+            .first()
+        )
+        if row is None:
+            return None
+        try:
+            checkpoint = json.loads(row[0])
+        except (TypeError, ValueError):
+            return None
+        metadata = checkpoint.get("context_metadata") if isinstance(checkpoint, dict) else None
+        summary = metadata.get("semantic_summary") if isinstance(metadata, dict) else None
+        return summary if isinstance(summary, dict) else None
+
     def _lock_active_conversation(self) -> bool:
         """锁定会话生命周期，和归档共享同一事务串行化点。"""
 
@@ -3973,6 +3997,10 @@ class AgentResponsesService:
         except Exception:  # noqa: BLE001 - 记忆检索降级不能阻断小菱主链路
             self._db.rollback()
         context_metadata: dict[str, Any] = {}
+        if server_history_transcript:
+            previous_summary = self._store.previous_semantic_summary()
+            if previous_summary is not None:
+                context_metadata["semantic_summary"] = previous_summary
         if isinstance(trusted_terminal_team_snapshot, Mapping):
             try:
                 team_id = int(trusted_terminal_team_snapshot.get("team_id") or 0)
@@ -4275,6 +4303,7 @@ class AgentResponsesService:
             ),
             on_round=_write_ai_call_log,
             coordinator_only=True,
+            layered_folding=True,
         )
         return executor, runtime
 

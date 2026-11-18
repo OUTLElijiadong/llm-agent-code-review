@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
@@ -11,6 +13,7 @@ vi.mock('vue-router', async (importOriginal) => ({
 }))
 
 const styles = source.split('<style scoped lang="scss">')[1].split('</style>')[0]
+const themeSource = readFileSync(resolve(process.cwd(), 'src/assets/styles/variables.scss'), 'utf8')
 
 describe('全站工作台背景', () => {
   it('用户工作台使用共享主题背景，报告打印继续使用白底', () => {
@@ -18,6 +21,11 @@ describe('全站工作台背景', () => {
     const print = styles.split('@media print')[1] ?? ''
     expect(shell).toContain('background: var(--workspace-backdrop)')
     expect(print).toContain('background: #fff')
+  })
+
+  it('暗色主题使用低强度主题色光晕', () => {
+    expect(themeSource).toMatch(/html\.dark[\s\S]*?--workspace-backdrop:/)
+    expect(themeSource).toMatch(/html\.dark[\s\S]*?var\(--el-color-primary\) 14%/)
   })
 })
 
