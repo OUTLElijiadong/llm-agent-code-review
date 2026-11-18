@@ -67,11 +67,12 @@ def test_billing_attribution_errors_are_distinct_from_chat_access_revocation(mat
     monkeypatch.setattr(runtime.assistant_service, "_require_subscription", lambda *_args: None)
     path = "/api/enterprises/851/conversations/871/assistant-runs"
 
-    response = _request(matrix_env, "member_a", "POST", path, json={"source_message_id": 881})
-    assert response.status_code == 403 and response.json()["code"] == 40360
+    with monkeypatch.context() as denied:
+        denied.setattr(runtime, "manual_run_kind", lambda _kind: None)
+        unavailable = _request(matrix_env, "member_a", "POST", path, json={"source_message_id": 881})
+    assert unavailable.status_code == 403 and unavailable.json()["code"] == 40360
     outsider_response = _request(matrix_env, "owner_b", "POST", path, json={"source_message_id": 881})
     assert outsider_response.status_code == 403 and outsider_response.json()["code"] == 40300
 
-    monkeypatch.setattr(runtime, "_CROSS_SCOPE_ATTRIBUTION_VERIFIED", True)
     missing_default = _request(matrix_env, "member_a", "POST", path, json={"source_message_id": 881})
     assert missing_default.status_code == 403 and missing_default.json()["code"] == 40361

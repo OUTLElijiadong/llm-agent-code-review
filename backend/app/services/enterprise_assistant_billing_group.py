@@ -96,16 +96,18 @@ def capture(db: Session, *, enterprise_id: int, user_id: int, conversation_id: i
 
 def validate(db: Session, run, *, lock_company: bool = True) -> int | None:
     """Return the frozen group only after checking new-format attribution; legacy is unchanged."""
-    version = getattr(run, "billing_attribution_version", 0)
-    frozen_group_id = frozen(run)
-    if version == 0:
-        return frozen_group_id
-    # A queued or resumed run can outlive a feature-gate rollback. The gate
-    # protects each new action, not only initial creation; historical frozen
-    # attribution remains readable for settling already-sent requests.
     from app.services import enterprise_assistant_runtime_service as runtime
 
-    if not runtime._CROSS_SCOPE_ATTRIBUTION_VERIFIED:
+    version = getattr(run, "billing_attribution_version", 0)
+    frozen_group_id = frozen(run)
+    trigger_kind = getattr(run, "trigger_kind", "manual")
+    if version == 0:
+        if trigger_kind == runtime.MANUAL_TEXT_RUN:
+            raise ForbiddenError("企业小菱文字会话缺少计费归属")
+        return frozen_group_id
+    # Historical frozen attribution remains readable for settling already-sent
+    # requests. New attempts require the gate for their original trigger mode.
+    if not runtime.permits_cross_scope_run(trigger_kind):
         raise BillingAttributionUnavailable("企业会话计费归属正在验证，暂不能继续执行小菱任务")
     live = capture(db, enterprise_id=int(run.enterprise_id), user_id=int(run.initiator_user_id),
                    conversation_id=int(run.conversation_id), lock_company=lock_company,
@@ -113,6 +115,8 @@ def validate(db: Session, run, *, lock_company: bool = True) -> int | None:
     room = enterprise_chat_service.get_conversation(
         db, int(run.enterprise_id), int(run.initiator_user_id), int(run.conversation_id),
     )
+    if trigger_kind == runtime.MANUAL_TEXT_RUN and room.kind not in {"company", "direct"}:
+        raise ForbiddenError("企业小菱文字会话范围无效")
     expected_scope = int(room.group_id) if room.kind == "group" and room.group_id is not None else None
     if run.group_id != expected_scope:
         raise ForbiddenError("企业小菱会话权限范围已变化")

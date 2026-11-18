@@ -74,11 +74,11 @@ def billing_scope(*, session_factory, user_id, max_input_tokens, max_output_toke
                   enterprise_wallet_id=None, personal_wallet_id=None, enterprise_id=None,
                   group_id=None, allow_personal=False, usage_kind="member", request_key_prefix=None,
                   attempt_guard=None, send_guard=None, on_reserved=None, on_unknown=None, on_settled=None,
-                  allow_streaming=True, before_stream_send=None, sponsored_only=False):
+                  allow_streaming=True, before_stream_send=None, on_not_sent=None, sponsored_only=False):
     if (not callable(session_factory) or type(max_input_tokens) is not int or max_input_tokens <= 0
             or type(max_output_tokens) is not int or max_output_tokens <= 0
             or any(callback is not None and not callable(callback) for callback in
-                   (attempt_guard, send_guard, on_reserved, on_unknown, on_settled, before_stream_send))):
+                   (attempt_guard, send_guard, on_reserved, on_unknown, on_settled, before_stream_send, on_not_sent))):
         raise ledger.BillingError("计费调用缺少可信用量上界")
     data = {"session_factory": session_factory, "user_id": user_id, "max_input_tokens": max_input_tokens,
             "max_output_tokens": max_output_tokens, "enterprise_wallet_id": enterprise_wallet_id,
@@ -87,7 +87,8 @@ def billing_scope(*, session_factory, user_id, max_input_tokens, max_output_toke
             "request_key_prefix": request_key_prefix, "request_counter": 0,
             "request_lock": Lock(), "attempt_guard": attempt_guard, "sponsored_only": sponsored_only}
     data.update(send_guard=send_guard, on_reserved=on_reserved, on_unknown=on_unknown,
-                on_settled=on_settled, allow_streaming=bool(allow_streaming), before_stream_send=before_stream_send)
+                on_settled=on_settled, allow_streaming=bool(allow_streaming), before_stream_send=before_stream_send,
+                on_not_sent=on_not_sent)
     token = _scope.set(data)
     try:
         yield
@@ -629,6 +630,10 @@ def before_stream_send(ticket):
 
                 with ticket["scope"]["session_factory"].begin() as db:
                     platform_model_cost_service.mark_not_sent(db, ticket["key"])
+                ticket["done"] = True
+            elif ticket["scope"].get("on_not_sent") is not None:
+                with ticket["scope"]["session_factory"].begin() as db:
+                    ticket["scope"]["on_not_sent"](db, ticket["key"])
                 ticket["done"] = True
             raise
 

@@ -187,7 +187,29 @@ REVIEWED_WALLET_REFUND_PROFILE = {
     **REVIEWED_GIFT_RECONCILIATION_PROFILE,
     **REVIEWED_WALLET_SUBSCRIPTION_PROFILE,
     **WALLET_REFUND_CHANGED_MODULES,
+    'services/enterprise_assistant_billing_group.py': EXPECTED_MODULES['services/enterprise_assistant_billing_group.py'],
+    'services/enterprise_assistant_runtime_service.py': EXPECTED_MODULES['services/enterprise_assistant_runtime_service.py'],
+    'api/v1/enterprise_chat.py': 'e8ac94aad3a6da0603e6a6c716ef44af66ebfeced5b26faebc9ae6cf1feebddd',
+    'services/enterprise_assistant_service.py': 'f6b4704c0070cd95229d69cc4efb50da1a88f88948ab2e5fcdf0725386c2a8a5',
 }
+
+# The 4.3.4 text-only entry, model admission, attribution and send fence
+# must replace all five reviewed 4.3.3 dependencies together.
+ENTERPRISE_PAID_TEXT_CHANGED_MODULES = {
+    'api/v1/enterprise_chat.py': 'edeeef875ed1ef7259bd90763bedb11212ca85d364dd8f5d0657736aaac684eb',
+    'services/billing_runtime_gate.py': '8e807efd01b7981e901d70c9f433430dd83423fae1fa3e9faaa47c170d84e69a',
+    'services/enterprise_assistant_billing_group.py': '6950fa83ef3fd1ab6cb404746c704665afc7234ce0670e7386095a2703fc5b46',
+    'services/enterprise_assistant_runtime_service.py': '45c3277176b9bcae1e215f22b79f558abbf495acef7704f62540a9e00709c901',
+    'services/enterprise_assistant_service.py': '6bce46b5deca1d0121933a8c30a9fe94466d7c8818d1c06e24fb3b7bc823804c',
+}
+REVIEWED_ENTERPRISE_PAID_TEXT_PROFILE = {
+    **REVIEWED_WALLET_REFUND_PROFILE,
+    **ENTERPRISE_PAID_TEXT_CHANGED_MODULES,
+}
+REVIEWED_WALLET_REFUND_GENERATIONS = (
+    REVIEWED_WALLET_REFUND_PROFILE,
+    REVIEWED_ENTERPRISE_PAID_TEXT_PROFILE,
+)
 
 
 def module_digest(path: pathlib.Path) -> str:
@@ -203,6 +225,7 @@ def _wallet_refund_generation(root: pathlib.Path, digests: dict[str, str]) -> bo
     return (
         any(os.path.lexists(root / path) for path in WALLET_REFUND_ONLY_MODULES)
         or any(digests.get(path) == digest for path, digest in WALLET_REFUND_CHANGED_MODULES.items())
+        or any(digests.get(path) == digest for path, digest in ENTERPRISE_PAID_TEXT_CHANGED_MODULES.items())
     )
 
 
@@ -211,11 +234,10 @@ def wallet_reader(root: pathlib.Path, digests: dict[str, str] | None = None) -> 
         paths = REVIEWED_WALLET_REFUND_PROFILE.keys()
         digests = {path: module_digest(root / path) for path in paths if (root / path).is_file()}
     if _wallet_refund_generation(root, digests):
-        return (
-            "supported_refunds"
-            if all(digests.get(path) == digest for path, digest in REVIEWED_WALLET_REFUND_PROFILE.items())
-            else "incompatible"
-        )
+        for profile in REVIEWED_WALLET_REFUND_GENERATIONS:
+            if all(digests.get(path) == digest for path, digest in profile.items()):
+                return "supported_refunds"
+        return "incompatible"
     profile = REVIEWED_WALLET_SUBSCRIPTION_PROFILE
     matching = {path for path, digest in profile.items() if digests.get(path) == digest}
     if matching == set(profile):
@@ -232,7 +254,8 @@ def probe(root: pathlib.Path) -> bool:
     wallet_mode = wallet_reader(root, digests)
     if wallet_mode == "incompatible":
         return False
-    if _wallet_refund_generation(root, digests):
+    if wallet_mode == "supported_refunds":
+        # Both reviewed refund generations cover the same module paths.
         approved = set(REVIEWED_WALLET_REFUND_PROFILE)
     else:
         approved = set()

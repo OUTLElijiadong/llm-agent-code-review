@@ -25,6 +25,9 @@ from app.models.enterprise_org import Enterprise
 from app.models.user import User
 from app.services import (
     billing_checkout_service,
+    billing_quota_service,
+    billing_rate_catalog_service,
+    enterprise_assistant_billing_group as billing_group,
     enterprise_chat_service,
     enterprise_knowledge_attachment_service,
     enterprise_knowledge_service,
@@ -61,6 +64,22 @@ def _model_config(db: Session):
         ledger.quote_milli(model, 1, 1)
     except ledger.BillingError as exc:
         raise ServiceUnavailableError("企业问答模型尚未配置可靠价格") from exc
+    return config, model
+
+
+def billable_model_config(db: Session):
+    """Check the same approved model and managed provider used for paid text."""
+    config, model = _model_config(db)
+    if not config.billing_eligible:
+        raise ServiceUnavailableError("平台企业问答模型尚未配置")
+    try:
+        ledger.resolve_billing_provider_identity(
+            provider_name=config.provider, base_url=config.base_url,
+            credential_source=config.source, model_name=model,
+        )
+        billing_rate_catalog_service.rate_snapshot(db, model)
+    except (ledger.BillingError, billing_rate_catalog_service.RateCatalogError) as exc:
+        raise ServiceUnavailableError("企业问答模型或计费标准暂不可用") from exc
     return config, model
 
 
@@ -129,9 +148,9 @@ def _require_subscription(db: Session, enterprise_id: int) -> None:
         raise PaymentRequiredError("企业订阅已到期，请续费后再使用企业小菱")
 
 
-def _require_active_limit(db: Session, *, enterprise_id: int, group_id: int | None, user_id: int) -> None:
+def _active_limits(db: Session, *, enterprise_id: int, group_id: int | None, user_id: int):
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    query = db.query(BillingLimit.id).filter(
+    return db.query(BillingLimit).filter(
         BillingLimit.enterprise_id == enterprise_id,
         BillingLimit.category == "normal",
         BillingLimit.period_start <= now,
@@ -139,7 +158,11 @@ def _require_active_limit(db: Session, *, enterprise_id: int, group_id: int | No
         (BillingLimit.group_id.is_(None) | (BillingLimit.group_id == group_id)),
         (BillingLimit.user_id.is_(None) | (BillingLimit.user_id == user_id)),
     )
-    if query.first() is None:
+
+
+def _require_active_limit(db: Session, *, enterprise_id: int, group_id: int | None, user_id: int) -> None:
+    query = _active_limits(db, enterprise_id=enterprise_id, group_id=group_id, user_id=user_id)
+    if query.with_entities(BillingLimit.id).first() is None:
         raise PaymentRequiredError("企业尚未为当前会话范围配置本月积分额度")
 
 
@@ -522,5 +545,49 @@ def capability_available(db: Session, enterprise_id: int) -> bool:
         # against its exact encoded payload and current enterprise/group limits.
         return ledger.available_milli(db, wallet.id) > 0 and bool(model)
     except Exception:  # noqa: BLE001 - capability hints must degrade closed
+        db.rollback()
+        return False
+
+
+def conversation_capability_available(
+    db: Session, *, enterprise_id: int, user_id: int, conversation_id: int,
+    expected_token_version: int | None,
+) -> bool:
+    """Preview paid manual chat in the current room; reserve/send recheck live state."""
+    if not settings.billing_commercial_metering_ready or type(expected_token_version) is not int:
+        return False
+    from app.services import enterprise_assistant_runtime_service as runtime
+
+    try:
+        _member, room = _check_scope(db, enterprise_id, user_id, conversation_id)
+        if runtime.manual_run_kind(room.kind) is None:
+            return False
+        if room.kind == "group":
+            if not db.query(User.id).filter_by(id=user_id, status=1, token_version=expected_token_version).first():
+                return False
+            group_id = int(room.group_id)
+        else:
+            group_id = billing_group.capture(
+                db, enterprise_id=enterprise_id, user_id=user_id, conversation_id=conversation_id,
+                expected_token_version=expected_token_version,
+                lock_company=False, shared_member_lock=True,
+            ).group_id
+        _require_subscription(db, enterprise_id)
+        limits = _active_limits(db, enterprise_id=enterprise_id, group_id=group_id, user_id=user_id).all()
+        wallet = db.query(BillingWallet).filter_by(owner_type="enterprise", owner_id=enterprise_id).first()
+        if wallet is None or not limits or ledger.available_milli(db, wallet.id) <= 0:
+            return False
+        for limit in limits:
+            if limit.accounting_version == 1:
+                used, reserved = limit.used_milli, limit.reserved_milli
+            elif limit.accounting_version == 0:
+                used, reserved = billing_quota_service._reconcile_limit(db, limit, int(wallet.id), attach=False)
+            else:
+                return False
+            if used + reserved >= limit.limit_milli:
+                return False
+        billable_model_config(db)
+        return True
+    except Exception:  # noqa: BLE001 - a capability hint cannot fail a normal chat request
         db.rollback()
         return False

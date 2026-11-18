@@ -12,22 +12,11 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.core.exceptions import ConflictError, ForbiddenError, PaymentRequiredError
-from app.models.billing_ledger import (
-    BillingCreditBatch,
-    BillingLimit,
-    BillingRateCatalog,
-    BillingRateCatalogEvent,
-    BillingRateCatalogItem,
-    BillingReservation,
-    BillingReservationLimit,
-    BillingReservationPart,
-    BillingReservationReconciliationEvent,
-    BillingWallet,
-)
+from app.models import load_all_models
+from app.models.billing_ledger import BillingReservation
 from app.models.enterprise_asset import EnterpriseAssistantAssetInvocation
 from app.models.enterprise_assistant_runtime import EnterpriseAssistantApproval, EnterpriseAssistantRuntimeState
 from app.models.enterprise_chat import EnterpriseAssistantRun, EnterpriseChatMessage
-from app.models.enterprise_org import EnterpriseAuditEvent
 from app.services import billing_reservation_reconciliation_service as reconciliation
 from app.services import enterprise_assistant_runtime_service as runtime
 from app.services.billing_ledger_service import available_milli, get_or_create_wallet, grant
@@ -37,25 +26,8 @@ from app.services.deepseek_responses_runtime import PendingAction, RunCheckpoint
 
 def _runtime_db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    tables = (
-        EnterpriseAssistantRun.__table__,
-        EnterpriseAssistantAssetInvocation.__table__,
-        EnterpriseAssistantApproval.__table__,
-        EnterpriseAssistantRuntimeState.__table__,
-        EnterpriseChatMessage.__table__,
-        EnterpriseAuditEvent.__table__,
-        BillingWallet.__table__,
-        BillingCreditBatch.__table__,
-        BillingLimit.__table__,
-        BillingReservation.__table__,
-        BillingReservationPart.__table__,
-        BillingReservationLimit.__table__,
-        BillingReservationReconciliationEvent.__table__,
-        BillingRateCatalog.__table__,
-        BillingRateCatalogItem.__table__,
-        BillingRateCatalogEvent.__table__,
-    )
-    Base.metadata.create_all(engine, tables=tables)
+    load_all_models()
+    Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     checkpoint = RunCheckpoint(
         run_id="ear_settlement_checkpoint",

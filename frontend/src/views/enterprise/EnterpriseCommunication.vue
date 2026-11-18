@@ -97,10 +97,10 @@
                     <button class="icon-button floating-toggle" type="button" :aria-label="chatFloating ? '收回聊天窗口' : '弹出悬浮聊天窗口'" :title="chatFloating ? '收回聊天窗口' : '弹出悬浮聊天窗口'" @click="toggleChatWindow">{{ chatFloating ? '▣' : '□' }}</button>
                   </div>
                 </header>
-                <div v-if="chatError" class="chat-inline-error" role="alert">
-                  <span>{{ chatError }}</span>
-                  <button v-if="assistantRetry && assistantRetry.conversationId === roomId" type="button"
-                    :disabled="sending" @click="retryAssistant">检查后重试小菱</button>
+                <div v-if="chatError || canReassociateAssistant" class="chat-inline-error" :role="chatError ? 'alert' : undefined">
+                  <span v-if="chatError">{{ chatError }}</span>
+                  <button v-if="canReassociateAssistant" type="button"
+                    :disabled="sending || assistantActionLoading" @click="retryAssistant('message')">检查后重试小菱</button>
                 </div>
                 <div ref="messagesContainer" class="message-list" aria-live="polite" aria-relevant="additions text">
                   <button v-if="hasMore" class="load-older" type="button" :disabled="loadingMessages" @click="loadOlderMessages">{{ loadingMessages ? '加载中…' : '加载更多消息' }}</button>
@@ -175,7 +175,7 @@
                     <button type="submit" :disabled="assistantActionLoading || !assistantAnswer.trim()">{{ assistantActionLoading ? '提交中…' : '继续' }}</button>
                   </form>
                   <div class="assistant-run-actions">
-                    <button v-if="assistantRun.recoverable" type="button" :disabled="assistantActionLoading" @click="retryAssistant">恢复运行</button>
+                    <button v-if="assistantRun.recoverable" type="button" :disabled="assistantActionLoading" @click="retryAssistant('run')">恢复运行</button>
                     <button v-if="assistantRun.status === 'waiting_approval' && canManageCompany" type="button"
                       @click="switchSection('assistant-approvals')">查看审批</button>
                     <button v-if="assistantRunCanCancel" type="button" class="assistant-cancel" :disabled="assistantActionLoading" @click="cancelAssistant">停止本次运行</button>
@@ -191,9 +191,9 @@
                     {{ billingContextLabel }}
                     <button v-if="billingContextState === 'error'" type="button" data-action="retry-billing-context" @click="loadBillingContext">重试</button>
                   </p>
-                  <div class="composer-footer"><span>{{ draft.length }}/10000 · @小菱</span><button type="submit" :disabled="!roomVerified || sending || !draft.trim()">{{ sending ? '发送中…' : '发送' }}</button></div>
+                  <div class="composer-footer"><span>{{ draft.length }}/10000<template v-if="roomVerified && assistantAvailable"> · @小菱</template></span><button type="submit" :disabled="!roomVerified || sending || !draft.trim()">{{ sending ? '发送中…' : '发送' }}</button></div>
                 </form>
-                <p v-if="!assistantAvailable" class="assistant-status-note" role="status">小菱暂不可用，请检查订阅与积分，或联系管理员。</p>
+                <p v-if="roomVerified && !assistantAvailable" class="assistant-status-note" role="status">小菱暂不可用。</p>
               </template>
               <div v-else class="chat-welcome"><span class="welcome-avatar">企</span><h2>选择一个会话</h2><p>选择公司群、小组群，或开启同事私聊。</p><button type="button" @click="openCompany">打开公司群</button></div>
               <FloatingChatResizeHandles v-if="chatFloating" @resize-start="beginChatResize" @resize-keydown="resizeChatByKeyboard" />
@@ -318,9 +318,16 @@ const billingContextLabel = computed(() => {
   if (!context) return ''
   const label = context.status === 'group' ? `预计计费：${context.group_name}`
     : context.status === 'unassigned' ? '预计计费：未分组' : '请联系管理员设置默认小组'
-  return context.enabled ? label : `计费归属尚未启用 · ${label}`
+  return context.enabled ? label : `跨会话计费归属尚未启用 · ${label}`
 })
 const activeAssistantRoom = computed(() => Boolean(assistantRun.value && assistantRunConversationId.value === roomId.value))
+const canReassociateAssistant = computed(() => {
+  const pending = assistantRetry.value
+  if (!pending || !roomVerified.value || !assistantAvailable.value) return false
+  const hasRun = activeAssistantRoom.value && assistantRun.value?.source_message_id === pending.sourceMessageId
+  return !hasRun && pending.accountId === currentUserId.value && pending.enterpriseId === companyId.value
+    && pending.conversationId === roomId.value
+})
 const assistantRunCanCancel = computed(() => Boolean(assistantRun.value &&
   ['queued', 'running', 'waiting_input', 'waiting_approval', 'awaiting_clarification'].includes(assistantRun.value.status)))
 const otherMembers = computed(() => directory.value.filter(item => item.user_id !== currentUserId.value))
@@ -359,6 +366,8 @@ let resourcesStale = false
 let workspaceGeneration = 0
 let companyGeneration = 0
 let roomGeneration = 0
+let assistantAvailabilitySequence = 0
+let assistantAvailabilityApplied = 0
 let openGeneration = 0
 let fetchedCursor = 0
 let oldestCursor = 0
@@ -469,9 +478,7 @@ function clearEnterpriseAccess() {
   if (currentUserId.value && companyId.value && roomId.value) {
     clearAssistantRecovery(currentUserId.value, companyId.value, roomId.value)
   }
-  assistantRetry.value = null
-  assistantRun.value = null; assistantRunConversationId.value = null; assistantAnswer.value = ''
-  clearAssistantClarification()
+  clearRoomAssistant()
   closeChatWindow(false)
   teamProgressOpen.value = false
   resourcesStale = true
@@ -606,6 +613,22 @@ function acceptAssistantRun(run: EnterpriseAssistantRun, enterpriseId: number, c
     clearAssistantRecovery(accountId, enterpriseId, conversationId)
   }
 }
+function updateAssistantAvailability(sequence: number, available: boolean) {
+  if (sequence < assistantAvailabilityApplied) return
+  assistantAvailabilityApplied = sequence
+  assistantAvailable.value = available
+}
+
+function clearRoomAssistant() {
+  assistantAvailable.value = false
+  assistantRetry.value = null
+  assistantRun.value = null
+  assistantRunConversationId.value = null
+  assistantAnswer.value = ''
+  assistantActionLoading.value = false
+  clearAssistantClarification()
+}
+
 function clearAssistantClarification() {
   ++clarificationGeneration
   assistantClarification.value = null
@@ -644,9 +667,12 @@ function assistantRequestIsCurrent(auth: number, accountId: number, token: strin
 async function restoreAssistantRun(enterpriseId: number, conversationId: number,
                                    accountId: number, token: string | null, generation: number) {
   const auth = authGeneration
+  const isCurrent = () => assistantRequestIsCurrent(auth, accountId, token, generation, enterpriseId, conversationId)
+  if (!roomVerified.value || !isCurrent()) return
+  const previousRun = assistantRun.value, previousRetry = assistantRetry.value
   try {
-    const result = await listEnterpriseAssistantRuns(enterpriseId, conversationId)
-    if (!assistantRequestIsCurrent(auth, accountId, token, generation, enterpriseId, conversationId)) return
+    const result = await listEnterpriseAssistantRuns(enterpriseId, conversationId, token)
+    if (!isCurrent() || assistantRun.value !== previousRun || assistantRetry.value !== previousRetry) return
     const active = result.items[0]
     if (active) {
       acceptAssistantRun(active, enterpriseId, conversationId, accountId, token)
@@ -656,7 +682,7 @@ async function restoreAssistantRun(enterpriseId: number, conversationId: number,
     const sourceMessageId = loadAssistantRecovery(accountId, enterpriseId, conversationId)
     if (sourceMessageId) {
       assistantRetry.value = { enterpriseId, conversationId, sourceMessageId, accountId, token }
-      chatError.value = '发现一条未确认的小菱请求；可安全重新关联原请求，不会再次发送聊天消息。'
+      chatError.value = '发现一条未确认的小菱请求。'
     } else {
       assistantRetry.value = null
       assistantRun.value = null
@@ -664,7 +690,7 @@ async function restoreAssistantRun(enterpriseId: number, conversationId: number,
       clearAssistantClarification()
     }
   } catch (error) {
-    if (!assistantRequestIsCurrent(auth, accountId, token, generation, enterpriseId, conversationId)) return
+    if (!isCurrent()) return
     const code = typeof error === 'object' && error !== null && 'code' in error ? Number(error.code) : 0
     if ((code >= 40300 && code < 40500) || code === 403 || code === 404) clearEnterpriseAccess()
   }
@@ -752,9 +778,13 @@ function backToConversations() {
   rememberRoomDraft()
   closeChatWindow()
   teamProgressOpen.value = false
+  ++openGeneration
+  ++roomGeneration
+  roomVerified.value = false
   roomId.value = null
+  clearRoomAssistant()
   messages.value = []
-  draft.value = ''; roomVerified.value = false
+  draft.value = ''
 }
 function handleComposerKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -803,20 +833,12 @@ async function refreshWorkspaceResources(id: number, current: number, includeCon
         || (item.group_id != null && permittedGroupIds.has(item.group_id)))
     if (room && !refreshedRooms.some(item => item.id === room.id)) refreshedRooms.push(room)
     rooms.value = refreshedRooms
-    if (conversations) assistantAvailable.value = conversations.assistant_available
     if (room?.kind === 'group' && !groupData.some(group => group.id === room.group_id && group.my_role)) {
       closeChatWindow(false)
       if (currentUserId.value && companyId.value) {
         clearAssistantRecovery(currentUserId.value, companyId.value, room.id)
       }
-      if (assistantRetry.value?.conversationId === room.id) assistantRetry.value = null
-      if (assistantRunConversationId.value === room.id) {
-        assistantRun.value = null
-        assistantRunConversationId.value = null
-        clearAssistantClarification()
-      }
-      assistantAnswer.value = ''
-      assistantActionLoading.value = false
+      clearRoomAssistant()
       ++openGeneration; ++roomGeneration; roomId.value = null; messages.value = []; draft.value = ''; roomVerified.value = false
       hasMore.value = false; fetchedCursor = 0; oldestCursor = 0; messagesInitialized = false
       chatError.value = '小组会话权限已变化，已关闭当前内容。'
@@ -890,14 +912,13 @@ async function chooseCompany(id: number) {
   ++openGeneration
   ++roomGeneration
   if (companyId.value !== id) activeSection.value = 'chat'
+  roomVerified.value = false
   companyId.value = id
   roomId.value = null
   groups.value = []; directory.value = []; rooms.value = []; messages.value = []
-  assistantAvailable.value = false
-  assistantRun.value = null; assistantRunConversationId.value = null; assistantAnswer.value = ''
-  clearAssistantClarification()
+  clearRoomAssistant()
   hasMore.value = false; directoryHasMore.value = false; directUserId.value = 0
-  fetchedCursor = 0; loadingMessages.value = false; draft.value = ''; roomVerified.value = false; chatError.value = ''
+  fetchedCursor = 0; loadingMessages.value = false; draft.value = ''; chatError.value = ''
   try {
     const [groupData, people, conversations] = await Promise.all([
       listEnterpriseGroups(id), listEnterpriseDirectory(id), listEnterpriseConversations(id),
@@ -908,7 +929,6 @@ async function chooseCompany(id: number) {
       new Set(groupData.filter(group => Boolean(group.my_role)).map(group => group.id)))
     groups.value = groupData; directory.value = people; directoryHasMore.value = people.length === 100
     rooms.value = conversations.items
-    assistantAvailable.value = conversations.assistant_available
   } catch { if (current === companyGeneration) chatError.value = '企业会话加载失败，请刷新后重试。' }
 }
 async function loadMoreMembers() {
@@ -998,15 +1018,17 @@ async function selectRoom(id: number) {
   if (roomId.value === id && roomVerified.value) { await refreshMessages(); return }
   rememberRoomDraft()
   teamProgressOpen.value = false
-  roomId.value = id; ++roomGeneration; messages.value = []; hasMore.value = false
+  const accountId = currentUserId.value, enterpriseId = companyId.value
+  const auth = authGeneration, token = getToken(), generation = ++roomGeneration
+  roomVerified.value = false
+  roomId.value = id; messages.value = []; hasMore.value = false
   fetchedCursor = 0; oldestCursor = 0; messagesInitialized = false
-  loadingMessages.value = false; draft.value = ''; roomVerified.value = false; chatError.value = ''
-  assistantRun.value = null; assistantRunConversationId.value = null; assistantAnswer.value = ''
-  clearAssistantClarification()
+  loadingMessages.value = false; draft.value = ''; chatError.value = ''
+  clearRoomAssistant()
   await refreshMessages()
-  const accountId = currentUserId.value
-  const enterpriseId = companyId.value
-  if (accountId && enterpriseId) await restoreAssistantRun(enterpriseId, id, accountId, getToken(), roomGeneration)
+  if (accountId && enterpriseId && assistantRequestIsCurrent(auth, accountId, token, generation, enterpriseId, id)) {
+    await restoreAssistantRun(enterpriseId, id, accountId, token, generation)
+  }
 }
 
 function invalidateBillingScope() {
@@ -1069,7 +1091,10 @@ async function refreshMessages() { await loadMessages(false) }
 async function loadOlderMessages() { await loadMessages(true) }
 async function loadMessages(older: boolean) {
   const enterpriseId = companyId.value, conversationId = roomId.value, current = roomGeneration
-  if (!enterpriseId || !conversationId || loadingRoomGeneration === current || (older && !oldestCursor)) return
+  const accountId = currentUserId.value, auth = authGeneration, token = getToken()
+  if (!accountId || !enterpriseId || !conversationId || loadingRoomGeneration === current || (older && !oldestCursor)) return
+  const isCurrent = () => assistantRequestIsCurrent(auth, accountId, token, current, enterpriseId, conversationId)
+  const availability = ++assistantAvailabilitySequence
   loadingRoomGeneration = current
   loadingMessages.value = true
   const messageList = messagesContainer.value
@@ -1078,14 +1103,14 @@ async function loadMessages(older: boolean) {
   try {
     const initial = !messagesInitialized
     const result = older
-      ? await getEnterpriseMessages(enterpriseId, conversationId, undefined, oldestCursor)
-      : await getEnterpriseMessages(enterpriseId, conversationId, initial ? undefined : fetchedCursor)
-    if (current !== roomGeneration || enterpriseId !== companyId.value || conversationId !== roomId.value) return
-    if (initial && currentUserId.value) {
-      draft.value = roomDrafts.get(roomDraftKey(currentUserId.value, enterpriseId, conversationId))?.content || ''
+      ? await getEnterpriseMessages(enterpriseId, conversationId, undefined, oldestCursor, token)
+      : await getEnterpriseMessages(enterpriseId, conversationId, initial ? undefined : fetchedCursor, undefined, token)
+    if (!isCurrent()) return
+    if (initial) {
+      draft.value = roomDrafts.get(roomDraftKey(accountId, enterpriseId, conversationId))?.content || ''
       roomVerified.value = true
     }
-    assistantAvailable.value = result.assistant_available
+    updateAssistantAvailability(availability, result.assistant_available === true)
     const seen = new Set(messages.value.map(item => item.id))
     messages.value.push(...result.items.filter(item => !seen.has(item.id)))
     messages.value.sort((a, b) => a.id - b.id)
@@ -1097,12 +1122,12 @@ async function loadMessages(older: boolean) {
     messagesInitialized = true
     chatError.value = ''
     await nextTick()
-    if (current !== roomGeneration) return
+    if (!isCurrent()) return
     if (older && messageList) messageList.scrollTop = messageList.scrollHeight - previousHeight + previousTop
     else if (initial) scrollToBottom()
     else if (result.items.length && messagesPinned.value) followIfPinned()
   } catch (error) {
-    if (current === roomGeneration) {
+    if (isCurrent()) {
       const code = typeof error === 'object' && error !== null && 'code' in error ? Number(error.code) : 0
       if ((code >= 40300 && code < 40500) || code === 403 || code === 404) {
         clearEnterpriseAccess()
@@ -1110,13 +1135,17 @@ async function loadMessages(older: boolean) {
     }
   }
   finally {
-    if (loadingRoomGeneration === current) loadingRoomGeneration = null
-    if (current === roomGeneration) loadingMessages.value = false
+    if (loadingRoomGeneration === current) {
+      loadingRoomGeneration = null
+      if (current === roomGeneration) loadingMessages.value = false
+    }
   }
 }
 async function runAssistant(enterpriseId: number, conversationId: number, sourceMessageId: number,
                             accountId: number, token: string | null, current: number) {
   const auth = authGeneration
+  if (!roomVerified.value || !assistantAvailable.value
+    || !assistantRequestIsCurrent(auth, accountId, token, current, enterpriseId, conversationId)) return
   assistantRetry.value = { enterpriseId, conversationId, sourceMessageId, accountId, token }
   saveAssistantRecovery(accountId, enterpriseId, conversationId, sourceMessageId)
   try {
@@ -1147,23 +1176,26 @@ async function runAssistant(enterpriseId: number, conversationId: number, source
     }
   }
 }
-async function retryAssistant() {
+async function retryAssistant(target: 'run' | 'message') {
+  const enterpriseId = companyId.value, conversationId = roomId.value, accountId = currentUserId.value
+  if (!enterpriseId || !conversationId || !accountId || !roomVerified.value || assistantActionLoading.value) return
+  const token = getToken(), currentAuth = authGeneration, currentRoom = roomGeneration
+  const isCurrent = () => assistantRequestIsCurrent(currentAuth, accountId, token, currentRoom, enterpriseId, conversationId)
   const pending = assistantRetry.value
-  if (!pending || pending.conversationId !== roomId.value || pending.enterpriseId !== companyId.value) return
-  if (assistantActionLoading.value) return
-  const currentToken = getToken(), currentAuth = authGeneration, currentRoom = roomGeneration
+  if (!pending || pending.accountId !== accountId || pending.token !== token
+    || pending.enterpriseId !== enterpriseId || pending.conversationId !== conversationId) return
+  const run = target === 'run' ? assistantRun.value : null
+  if (target === 'run' ? !run?.recoverable || !activeAssistantRoom.value : !canReassociateAssistant.value) return
   assistantActionLoading.value = true
   try {
-    const result = assistantRun.value?.run_id && assistantRun.value.recoverable
-      ? await retryEnterpriseAssistantRun(pending.enterpriseId, pending.conversationId, assistantRun.value.run_id, currentToken)
-      : await requestEnterpriseAssistant(pending.enterpriseId, pending.conversationId, pending.sourceMessageId, currentToken)
-    if (!assistantRequestIsCurrent(currentAuth, pending.accountId, currentToken, currentRoom,
-      pending.enterpriseId, pending.conversationId)) return
-    acceptAssistantRun(result, pending.enterpriseId, pending.conversationId, pending.accountId, currentToken)
+    const result = run
+      ? await retryEnterpriseAssistantRun(enterpriseId, conversationId, run.run_id, token)
+      : await requestEnterpriseAssistant(enterpriseId, conversationId, pending.sourceMessageId, token)
+    if (!isCurrent()) return
+    acceptAssistantRun(result, enterpriseId, conversationId, accountId, token)
     chatError.value = ''
   } catch (error) {
-    if (assistantRequestIsCurrent(currentAuth, pending.accountId, currentToken, currentRoom,
-      pending.enterpriseId, pending.conversationId)) {
+    if (isCurrent()) {
       const code = typeof error === 'object' && error !== null && 'code' in error ? Number(error.code) : 0
       const unavailable = assistantBillingUnavailable(error)
       if (unavailable) chatError.value = unavailable
@@ -1174,7 +1206,7 @@ async function retryAssistant() {
       }
     }
   } finally {
-    assistantActionLoading.value = false
+    if (isCurrent()) assistantActionLoading.value = false
   }
 }
 async function answerAssistant() {
@@ -1196,7 +1228,11 @@ async function answerAssistant() {
       else if ((code >= 40300 && code < 40500) || code === 403 || code === 404) clearEnterpriseAccess()
       else { chatError.value = '补充信息提交结果暂未确认；请刷新小菱状态后再继续。'; await pollAssistantRun() }
     }
-  } finally { assistantActionLoading.value = false }
+  } finally {
+    if (assistantRequestIsCurrent(currentAuth, accountId, token, currentRoom, enterpriseId, conversationId)) {
+      assistantActionLoading.value = false
+    }
+  }
 }
 async function decideAssistantClarification(sourceMessageId: number, decision: EnterpriseAssistantClarificationChoice) {
   const run = assistantRun.value, clarification = assistantClarification.value
@@ -1224,7 +1260,11 @@ async function decideAssistantClarification(sourceMessageId: number, decision: E
         await pollAssistantRun()
       }
     }
-  } finally { assistantActionLoading.value = false }
+  } finally {
+    if (assistantRequestIsCurrent(currentAuth, accountId, token, currentRoom, enterpriseId, conversationId)) {
+      assistantActionLoading.value = false
+    }
+  }
 }
 async function resumeAssistantClarification() {
   const run = assistantRun.value, clarification = assistantClarification.value
@@ -1250,7 +1290,11 @@ async function resumeAssistantClarification() {
         await pollAssistantRun()
       }
     }
-  } finally { assistantActionLoading.value = false }
+  } finally {
+    if (assistantRequestIsCurrent(currentAuth, accountId, token, currentRoom, enterpriseId, conversationId)) {
+      assistantActionLoading.value = false
+    }
+  }
 }
 async function cancelAssistant() {
   const run = assistantRun.value, enterpriseId = companyId.value, conversationId = roomId.value
@@ -1270,7 +1314,11 @@ async function cancelAssistant() {
       else if ((code >= 40300 && code < 40500) || code === 403 || code === 404) clearEnterpriseAccess()
       else { chatError.value = '停止请求暂未确认；请刷新运行状态核实。'; await pollAssistantRun() }
     }
-  } finally { assistantActionLoading.value = false }
+  } finally {
+    if (assistantRequestIsCurrent(currentAuth, accountId, token, currentRoom, enterpriseId, conversationId)) {
+      assistantActionLoading.value = false
+    }
+  }
 }
 async function send() {
   const enterpriseId = companyId.value, conversationId = roomId.value, content = draft.value.trim(), current = roomGeneration
@@ -1278,33 +1326,36 @@ async function send() {
   if (!accountId || !enterpriseId || !conversationId || !content || !roomVerified.value || sending.value) return
   const auth = authGeneration
   const token = getToken()
+  const isCurrent = () => assistantRequestIsCurrent(auth, accountId, token, current, enterpriseId, conversationId)
   const roomKey = `${accountId}:${enterpriseId}:${conversationId}`
   sendingRooms.value = new Set(sendingRooms.value).add(roomKey)
   chatError.value = ''
   try {
     const request = await pendingMessageKey(accountId, enterpriseId, conversationId, content)
-    if (!assistantRequestIsCurrent(auth, accountId, token, current, enterpriseId, conversationId)) return
+    if (!isCurrent()) return
+    const availability = ++assistantAvailabilitySequence
     const result = await sendEnterpriseMessage(enterpriseId, conversationId, content, request.id, token)
     clearPendingMessage(request.key)
     if (auth === authGeneration && currentUserId.value === accountId && token === getToken()
       && roomDrafts.get(roomKey)?.content.trim() === content) roomDrafts.delete(roomKey)
-    if (!assistantRequestIsCurrent(auth, accountId, token, current, enterpriseId, conversationId)) return
-    assistantAvailable.value = result.assistant_available
+    if (!isCurrent()) return
+    const available = result.assistant_available === true
+    updateAssistantAvailability(availability, available)
     if (!messages.value.some(item => item.id === result.message.id)) messages.value.push(result.message)
     if (draft.value.trim() === content) draft.value = ''
     await nextTick()
-    if (current === roomGeneration) scrollToBottom()
-    if (content.includes('@小菱') && !result.assistant_available && current === roomGeneration) {
+    if (!isCurrent()) return
+    scrollToBottom()
+    if (!content.includes('@小菱')) return
+    if (!available || !assistantAvailable.value) {
       assistantRetry.value = { enterpriseId, conversationId, sourceMessageId: result.message.id, accountId, token }
       saveAssistantRecovery(accountId, enterpriseId, conversationId, result.message.id)
-      chatError.value = '消息已发送；企业订阅、积分或平台计量条件未满足，小菱没有启动。'
+      chatError.value = '消息已发送，小菱暂未启动。'
+      return
     }
-    if (content.includes('@小菱') && result.assistant_available && auth === authGeneration
-      && currentUserId.value === accountId && token === getToken()) {
-      await runAssistant(enterpriseId, conversationId, result.message.id, accountId, token, current)
-    }
+    await runAssistant(enterpriseId, conversationId, result.message.id, accountId, token, current)
   } catch (error) {
-    if (current === roomGeneration) {
+    if (isCurrent()) {
       const code = typeof error === 'object' && error !== null && 'code' in error ? Number(error.code) : 0
       if ((code >= 40300 && code < 40500) || code === 403 || code === 404) clearEnterpriseAccess()
       else chatError.value = '消息发送失败，请重试。'
@@ -1337,11 +1388,7 @@ watch([currentUserId, () => user.token], ([current, token], [previous, previousT
   roomFilter.value = ''; chatFloating.value = false
   proactiveSettingsOpen.value = false
   chatWindowReturnFocus.value = null
-  assistantAvailable.value = false
-  assistantRetry.value = null
-  assistantRun.value = null; assistantRunConversationId.value = null; assistantAnswer.value = ''
-  clearAssistantClarification()
-  assistantActionLoading.value = false
+  clearRoomAssistant()
   lastWorkspaceRefreshAt = 0
   lastResumeRefreshAt = Number.NEGATIVE_INFINITY
   sendingRooms.value = new Set(); pendingIds.clear(); pageError.value = ''; chatError.value = ''

@@ -35,7 +35,8 @@ def test_preview_refreshes_old_mysql_snapshot_after_default_group_change_and_rem
             org.set_default_group(writer, company, owner, user, group_b)
             writer.get(EnterpriseGroup, group_b).name = "归属新名称"
         data = assistant_billing_context(company, room_id, db=stale, user=actor).data
-        assert data["group_id"] == group_b and data["group_name"] == "归属新名称" and data["enabled"] is False
+        assert data["group_id"] == group_b and data["group_name"] == "归属新名称" and data["enabled"] is True
+        assert runtime.manual_run_kind("company") == "manual_text"
         stale.rollback()
     with factory() as stale:
         actor = stale.get(User, user)

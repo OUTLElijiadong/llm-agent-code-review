@@ -99,6 +99,13 @@ def _require_current_room_member(db: Session, enterprise_id: int, conversation_i
     return service.get_conversation(db, enterprise_id, user_id, conversation_id)
 
 
+def _assistant_available(db: Session, enterprise_id: int, conversation_id: int, user: User) -> bool:
+    return assistant_service.conversation_capability_available(
+        db, enterprise_id=enterprise_id, conversation_id=conversation_id, user_id=int(user.id),
+        expected_token_version=getattr(user, "_authenticated_token_version", None),
+    )
+
+
 @router.get("", response_model=Resp[dict])
 def list_conversations(enterprise_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     rows = service.list_conversations(db, enterprise_id, user.id)
@@ -144,8 +151,9 @@ def list_messages(enterprise_id: int, conversation_id: int, after_id: int | None
                   user: User = Depends(get_current_user)):
     rows = service.list_messages(db, enterprise_id, user.id, conversation_id, after_id=after_id,
                                  before_id=before_id, limit=limit)
-    return Resp(data={"items": [_message(row) for row in rows],
-                      "assistant_available": assistant_service.capability_available(db, enterprise_id),
+    messages = [_message(row) for row in rows]
+    return Resp(data={"items": messages,
+                      "assistant_available": _assistant_available(db, enterprise_id, conversation_id, user),
                       "assistant_mode": "enterprise_agent_runtime"})
 
 
@@ -174,7 +182,7 @@ def assistant_billing_context(enterprise_id: int, conversation_id: int, db: Sess
             raise ForbiddenError("默认小组无效，请联系企业管理员重新设置")
         status, group_name = ("group", group.name) if group is not None else ("unassigned", None)
     return Resp(data={"status": status, "group_id": group_id, "group_name": group_name,
-                      "enabled": bool(assistant_runtime._CROSS_SCOPE_ATTRIBUTION_VERIFIED)})
+                      "enabled": assistant_runtime.manual_run_kind(room.kind) is not None})
 
 
 @router.post("/{conversation_id}/messages", response_model=Resp[dict])
@@ -185,8 +193,9 @@ def send_message(enterprise_id: int, conversation_id: int, payload: MessageIn, d
         raise ForbiddenError("登录状态无法核验，请重新登录")
     row = service.send_message(db, enterprise_id, user.id, conversation_id, payload.client_message_id, payload.content,
                                expected_token_version=token_version)
-    return Resp(data={"message": _message(row),
-                      "assistant_available": assistant_service.capability_available(db, enterprise_id),
+    message = _message(row)
+    return Resp(data={"message": message,
+                      "assistant_available": _assistant_available(db, enterprise_id, conversation_id, user),
                       "assistant_mode": "enterprise_agent_runtime"})
 
 
@@ -194,11 +203,14 @@ def send_message(enterprise_id: int, conversation_id: int, payload: MessageIn, d
 async def request_assistant(enterprise_id: int, conversation_id: int, payload: AssistantRunIn,
                             background_tasks: BackgroundTasks = None,
                             db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """从当前用户本人发送的 @小菱 消息开始企业隔离、企业钱包计量的工具运行。"""
+    """从当前用户本人发送的 @小菱 消息开始企业隔离、企业钱包计量的运行。"""
+    token_version = getattr(user, "_authenticated_token_version", None)
+    if type(token_version) is not int:
+        raise ForbiddenError("登录状态无法核验，请重新登录")
     _require_current_room_member(db, enterprise_id, conversation_id, int(user.id))
     result = await assistant_runtime.run_for_message(
         db, enterprise_id=enterprise_id, user_id=int(user.id), conversation_id=conversation_id,
-        source_message_id=payload.source_message_id,
+        source_message_id=payload.source_message_id, expected_token_version=token_version,
     )
     if background_tasks is not None and result.get("status") == "queued":
         bind = db.get_bind()

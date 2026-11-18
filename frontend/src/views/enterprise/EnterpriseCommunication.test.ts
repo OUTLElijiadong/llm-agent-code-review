@@ -755,12 +755,12 @@ describe('企业沟通', () => {
     expect(wrapper.text()).toContain('加载更多消息')
     await vi.advanceTimersByTimeAsync(5000)
     await flushPromises()
-    expect(mock.getEnterpriseMessages).toHaveBeenLastCalledWith(10, 9, 105)
+    expect(mock.getEnterpriseMessages).toHaveBeenLastCalledWith(10, 9, 105, undefined, null)
     expect(wrapper.text()).toContain('消息106')
     expect(wrapper.text()).toContain('加载更多消息')
     await wrapper.findAll('button').find(item => item.text() === '加载更多消息')!.trigger('click')
     await flushPromises()
-    expect(mock.getEnterpriseMessages).toHaveBeenLastCalledWith(10, 9, undefined, 6)
+    expect(mock.getEnterpriseMessages).toHaveBeenLastCalledWith(10, 9, undefined, 6, null)
     expect(wrapper.findAll('.message p').map(item => item.text())).toEqual(
       Array.from({ length: 106 }, (_, i) => `消息${i + 1}`),
     )
@@ -781,6 +781,141 @@ describe('企业沟通', () => {
     expect(wrapper.get('.assistant-status-note').text()).toContain('小菱暂不可用')
     wrapper.unmount()
   })
+  it('当前房间返回不可用时仍保存普通消息，不发起小菱或放行本地重试', async () => {
+    vi.stubGlobal('crypto', { randomUUID: () => 'availability-message', subtle: undefined })
+    mock.listEnterpriseConversations.mockResolvedValue({ items: [], assistant_available: true })
+    mock.getEnterpriseMessages.mockResolvedValue({ items: [], assistant_available: true })
+    mock.sendEnterpriseMessage.mockImplementation(async (_enterprise, conversation, content, clientId) => ({
+      message: { id: 91, conversation_id: conversation, sender_id: 1, content, client_message_id: clientId },
+      assistant_available: false,
+    }))
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '公司群')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('#message-content').setValue('@小菱 记录普通讨论')
+      await wrapper.get('.composer').trigger('submit')
+      await flushPromises()
+      expect(wrapper.text()).toContain('@小菱 记录普通讨论')
+      expect(wrapper.text()).toContain('小菱暂不可用')
+      expect(wrapper.text()).not.toContain('检查后重试小菱')
+      expect(mock.requestEnterpriseAssistant).not.toHaveBeenCalled()
+
+      await wrapper.get('[aria-label="刷新消息"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('button').some(button => button.text() === '检查后重试小菱')).toBe(true)
+      expect(mock.requestEnterpriseAssistant).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('本地重试关联新消息，即使同房保留上一条已完成运行', async () => {
+    vi.stubGlobal('crypto', { randomUUID: () => 'availability-message', subtle: undefined })
+    mock.getEnterpriseMessages.mockResolvedValue({ items: [], assistant_available: true })
+    mock.sendEnterpriseMessage.mockImplementation(async (_enterprise, conversation, content, clientId) => ({
+      message: { id: content.endsWith('甲') ? 81 : 82, conversation_id: conversation,
+        sender_id: 1, content, client_message_id: clientId },
+      assistant_available: content.endsWith('甲'),
+    }))
+    mock.requestEnterpriseAssistant.mockResolvedValueOnce({ run_id: 'old-completed', status: 'completed',
+      source_message_id: 81, assistant_mode: 'enterprise_agent_runtime' })
+      .mockResolvedValueOnce({ run_id: 'new-completed', status: 'completed',
+        source_message_id: 82, assistant_mode: 'enterprise_agent_runtime' })
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '公司群')!.trigger('click')
+      await flushPromises()
+      for (const message of ['@小菱 记录甲', '@小菱 记录乙']) {
+        await wrapper.get('#message-content').setValue(message)
+        await wrapper.get('.composer').trigger('submit')
+        await flushPromises()
+      }
+      expect(mock.requestEnterpriseAssistant).toHaveBeenCalledOnce()
+      await wrapper.get('[aria-label="刷新消息"]').trigger('click')
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '检查后重试小菱')!.trigger('click')
+      await flushPromises()
+      expect(mock.requestEnterpriseAssistant).toHaveBeenLastCalledWith(10, 9, 82, null)
+      expect(mock.retryEnterpriseAssistantRun).not.toHaveBeenCalled()
+      expect(mock.sendEnterpriseMessage).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
+  })
+
+  it('消息发送确认不可用后，忽略较早刷新返回的可用状态', async () => {
+    vi.stubGlobal('crypto', { randomUUID: () => 'availability-message', subtle: undefined })
+    mock.getEnterpriseMessages.mockResolvedValueOnce({ items: [], assistant_available: true })
+    let resolveOldRefresh!: (result: unknown) => void
+    mock.getEnterpriseMessages.mockReturnValueOnce(new Promise(resolve => { resolveOldRefresh = resolve }))
+    mock.sendEnterpriseMessage.mockResolvedValue({
+      message: { id: 91, conversation_id: 9, sender_id: 1, content: '@小菱 记录',
+        client_message_id: 'availability-refresh' },
+      assistant_available: false,
+    })
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '公司群')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('[aria-label="刷新消息"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('#message-content').setValue('@小菱 记录')
+      await wrapper.get('.composer').trigger('submit')
+      await flushPromises()
+      resolveOldRefresh({ items: [], assistant_available: true })
+      await flushPromises()
+      expect(wrapper.get('.assistant-status-note').text()).toContain('小菱暂不可用')
+      expect(wrapper.text()).not.toContain('检查后重试小菱')
+      expect(mock.requestEnterpriseAssistant).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('切房后忽略旧房消息回执，不继续从旧房查询小菱运行', async () => {
+    let resolveOld!: (result: unknown) => void
+    mock.openEnterpriseConversation.mockImplementation(async (enterprise, input) => ({
+      id: input.kind === 'direct' ? 20 : 9, enterprise_id: enterprise, kind: input.kind, group_id: null,
+      participant_low_id: 1, participant_high_id: 2,
+    }))
+    mock.getEnterpriseMessages.mockImplementation((_enterprise, conversation) =>
+      conversation === 9 ? new Promise(resolve => { resolveOld = resolve })
+        : Promise.resolve({ items: [], assistant_available: true }))
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '公司群')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('#direct-member').setValue('2')
+      await wrapper.get('.direct-start').trigger('submit')
+      await flushPromises()
+      resolveOld({ items: [{ id: 13, conversation_id: 9, sender_id: 1, content: '旧房内容' }],
+        assistant_available: false })
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('旧房内容')
+      expect(wrapper.find('.assistant-status-note').exists()).toBe(false)
+      expect(mock.listEnterpriseAssistantRuns.mock.calls.map(([, id]) => id)).toEqual([20])
+    } finally { wrapper.unmount() }
+  })
+
+  it('直接更换凭据时丢弃旧账号迟到的会话消息', async () => {
+    localStorage.setItem('review_token', 'account-a')
+    let resolveOld!: (result: unknown) => void
+    mock.getEnterpriseMessages.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '公司群')!.trigger('click')
+      await flushPromises()
+      localStorage.setItem('review_token', 'account-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'review_token' }))
+      resolveOld({ items: [{ id: 13, conversation_id: 9, sender_id: 1, content: '旧账号内容' }],
+        assistant_available: true })
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('旧账号内容')
+      expect(wrapper.get('#message-content').attributes('disabled')).toBeDefined()
+      expect(mock.listEnterpriseAssistantRuns).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
   it('打开公司群，普通消息只落聊天；艾特小菱时显示企业运行状态和答复', async () => {
     vi.stubGlobal('crypto', { subtle: undefined })
     mock.sendEnterpriseMessage.mockImplementation(async (_enterprise, conversation, content, clientId) => ({
@@ -1074,6 +1209,7 @@ describe('企业沟通', () => {
     expect(sessionStorage.getItem('prism:assistant-recovery:1:10:99')).toBeNull()
     firstTab.unmount()
 
+    mock.getEnterpriseMessages.mockResolvedValue({ items: [], assistant_available: true })
     const reloadedTab = mount(EnterpriseCommunication)
     await flushPromises()
     await reloadedTab.findAll('button').find(item => item.text() === '公司群')!.trigger('click')

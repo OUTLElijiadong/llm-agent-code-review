@@ -261,12 +261,14 @@ export const listEnterpriseConversations = (enterpriseId: number) =>
 export const openEnterpriseConversation = (enterpriseId: number, input:
   { kind: 'company' | 'group' | 'direct'; group_id?: number; other_user_id?: number }) =>
   post<EnterpriseConversation>(`/enterprises/${enterpriseId}/conversations`, input)
-export const getEnterpriseMessages = (enterpriseId: number, conversationId: number, afterId?: number, beforeId?: number) =>
+export const getEnterpriseMessages = (enterpriseId: number, conversationId: number, afterId?: number, beforeId?: number,
+                                      token?: string | null) =>
   get<{ items: EnterpriseMessage[]; assistant_available: boolean }>(
     `/enterprises/${enterpriseId}/conversations/${conversationId}/messages`,
     { limit: 100, ...(afterId === undefined ? {} : { after_id: afterId }),
       ...(beforeId === undefined ? {} : { before_id: beforeId }) },
     [40300, 40301, 40303, 40400], true,
+    token === undefined ? undefined : { authTokenSnapshot: token },
   )
 export const getEnterpriseAssistantBillingContext = (enterpriseId: number, conversationId: number,
   token: string | null, signal: AbortSignal) =>
@@ -286,10 +288,11 @@ export const requestEnterpriseAssistant = (enterpriseId: number, conversationId:
     { source_message_id: sourceMessageId }, undefined, [40200, 40300, 40301, 40303, 40360, 40361, 40400, 40901], true,
     { authTokenSnapshot: token },
   )
-export const listEnterpriseAssistantRuns = (enterpriseId: number, conversationId: number) =>
+export const listEnterpriseAssistantRuns = (enterpriseId: number, conversationId: number, token?: string | null) =>
   get<{ items: EnterpriseAssistantRun[]; assistant_mode: 'enterprise_agent_runtime' }>(
     `/enterprises/${enterpriseId}/conversations/${conversationId}/assistant-runs`,
     undefined, [40300, 40301, 40303, 40400], true,
+    token === undefined ? undefined : { authTokenSnapshot: token },
   )
 export const getEnterpriseAssistantRun = (enterpriseId: number, conversationId: number, runId: string,
                                           token?: string | null) =>

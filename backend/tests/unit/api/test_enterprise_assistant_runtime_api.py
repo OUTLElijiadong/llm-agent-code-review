@@ -1,5 +1,8 @@
 """企业小菱运行 API 契约与路由层当前会话授权。"""
 
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
 from fastapi import FastAPI, Header
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -11,13 +14,21 @@ from app.api.v1.enterprise_chat import router
 from app.core.database import Base, get_db
 from app.core.dependencies import get_current_user
 from app.core.exceptions import AppError
+from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
 from app.models.billing_ledger import (
+    BillingCreditBatch,
+    BillingLimit,
     BillingOrder,
     BillingPaymentEvent,
     BillingRefund,
+    BillingReservation,
+    BillingReservationLimit,
+    BillingReservationPart,
     BillingSubscription,
     BillingSubscriptionPeriod,
+    BillingWallet,
 )
+from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebitPart
 from app.models.enterprise_assistant_runtime import EnterpriseAssistantApproval, EnterpriseAssistantRuntimeState
 from app.models.enterprise_chat import EnterpriseAssistantRun, EnterpriseChatMessage, EnterpriseConversation
 from app.models.enterprise_org import (
@@ -27,8 +38,11 @@ from app.models.enterprise_org import (
     EnterpriseGroupMember,
     EnterpriseMember,
 )
+from app.models.system_config import SystemConfig
 from app.models.user import User
+from app.services import billing_rate_catalog_service
 from app.services import enterprise_assistant_runtime_service as runtime
+from app.services import enterprise_assistant_service as assistant_service
 from app.services import enterprise_chat_service
 
 
@@ -43,6 +57,10 @@ def _client():
         EnterpriseAssistantApproval.__table__,
         BillingOrder.__table__, BillingPaymentEvent.__table__,
         BillingRefund.__table__, BillingSubscription.__table__, BillingSubscriptionPeriod.__table__,
+        BillingWallet.__table__, BillingCreditBatch.__table__, BillingLimit.__table__,
+        BillingReservation.__table__, BillingReservationLimit.__table__, BillingReservationPart.__table__,
+        BillingWalletSubscriptionDebit.__table__, BillingWalletSubscriptionDebitPart.__table__,
+        BillingAdminEntitlementGrant.__table__, SystemConfig.__table__,
     ])
     db = sessionmaker(bind=engine, expire_on_commit=False)()
     db.add_all([
@@ -132,8 +150,10 @@ def test_active_run_list_returns_call_id_for_refresh_and_scopes_to_room(monkeypa
 def test_start_route_returns_queued_contract_and_schedules_background_runner(monkeypatch):
     engine, db, client, room, message = _client()
     scheduled = []
+    attempted = []
 
     async def enqueue(_db, **kwargs):
+        attempted.append(kwargs)
         return {"run_id": "ear_queued", "status": "queued", "message": message, "pending": None,
                 "recoverable": True, "initiator_user_id": 2}
 
@@ -142,11 +162,16 @@ def test_start_route_returns_queued_contract_and_schedules_background_runner(mon
 
     monkeypatch.setattr(runtime, "run_for_message", enqueue)
     monkeypatch.setattr(runtime, "execute_queued_run", background)
-    response = client.post(
-        f"/enterprises/10/conversations/{room.id}/assistant-runs",
-        headers={"x-test-user": "2"}, json={"source_message_id": message.id},
-    )
+    url = f"/enterprises/10/conversations/{room.id}/assistant-runs"
+    headers, payload = {"x-test-user": "2"}, {"source_message_id": message.id}
+    assert client.post(url, headers=headers, json=payload).status_code == 403
+    assert not attempted and not scheduled
+    actor = db.get(User, 2)
+    actor._authenticated_token_version = int(actor.token_version)
+    response = client.post(url, headers=headers, json=payload)
     assert response.status_code == 200
+    assert attempted == [{"enterprise_id": 10, "conversation_id": room.id, "user_id": 2,
+                         "source_message_id": message.id, "expected_token_version": actor.token_version}]
     data = response.json()["data"]
     assert (data["run_id"], data["status"], data["assistant_mode"]) == (
         "ear_queued", "queued", "enterprise_agent_runtime",
@@ -252,7 +277,69 @@ def test_company_admin_can_stop_group_run_without_reading_or_retrying_group_cont
     engine.dispose()
 
 
-def test_billing_context_previews_current_user_group_and_closed_gate_without_authorizing_execution():
+def test_message_capability_uses_current_room_actor_and_approved_rate(monkeypatch):
+    engine, db, client, company, _ = _client()
+    actor = db.get(User, 2)
+    actor._authenticated_token_version = int(actor.token_version)
+    group = enterprise_chat_service.open_conversation(db, 10, 2, "group", group_id=100)
+    headers = {"x-test-user": "2"}
+    company_url = f"/enterprises/10/conversations/{company.id}/messages"
+    group_url = f"/enterprises/10/conversations/{group.id}/messages"
+    monkeypatch.setattr(assistant_service.settings, "billing_commercial_metering_ready", True)
+    monkeypatch.setattr(assistant_service, "_require_subscription", lambda *_a: None)
+    monkeypatch.setattr(assistant_service, "resolve_api_config", lambda _db: SimpleNamespace(
+        billing_eligible=True, api_key="test-fixture", base_url="https://api.deepseek.com",
+        provider="deepseek", source="global", model="deepseek-flash",
+    ))
+    monkeypatch.setattr(billing_rate_catalog_service, "rate_snapshot", lambda _db, _model: None)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    wallet = BillingWallet(owner_type="enterprise", owner_id=10)
+    db.add(wallet)
+    db.flush()
+    db.add_all([
+        BillingCreditBatch(wallet_id=wallet.id, grant_key="test-message-capability", kind="subscription",
+                           issued_milli=100_000, remaining_milli=100_000),
+        BillingLimit(limit_key="group-only", enterprise_id=10, group_id=100, user_id=2,
+                     period_start=now - timedelta(days=1), period_end=now + timedelta(days=1),
+                     limit_milli=100_000),
+    ])
+    db.commit()
+
+    assert client.get(group_url, headers=headers).json()["data"]["assistant_available"] is True
+    assert client.get(company_url, headers=headers).json()["data"]["assistant_available"] is False
+    member = db.query(EnterpriseMember).filter_by(enterprise_id=10, user_id=2).one()
+    member.default_group_id = 100
+    db.commit()
+    assert client.get(company_url, headers=headers).json()["data"]["assistant_available"] is True
+    limit = db.query(BillingLimit).filter_by(limit_key="group-only").one()
+    limit.accounting_version = 1
+    limit.reserved_milli = limit.limit_milli
+    db.commit()
+    assert client.get(group_url, headers=headers).json()["data"]["assistant_available"] is False
+    assert client.get(company_url, headers=headers).json()["data"]["assistant_available"] is False
+    limit.reserved_milli = 0
+    db.commit()
+
+    def unavailable_rate(_db, _model):
+        raise billing_rate_catalog_service.RateCatalogError("缺少批准价格证据")
+
+    monkeypatch.setattr(billing_rate_catalog_service, "rate_snapshot", unavailable_rate)
+    assert assistant_service._model_config(db)[1] == "deepseek-flash"
+    result = client.post(company_url, headers=headers, json={
+        "client_message_id": "ordinary-message", "content": "正常聊天",
+    })
+    assert result.status_code == 200
+    assert result.json()["data"]["assistant_available"] is False
+    assert result.json()["data"]["message"]["content"] == "正常聊天"
+    result = client.get(company_url, headers=headers)
+    assert result.json()["data"]["assistant_available"] is False
+    assert any(row["client_message_id"] == "ordinary-message" for row in result.json()["data"]["items"])
+    client.close()
+    db.close()
+    engine.dispose()
+
+
+def test_billing_context_previews_current_user_group_for_text_path_without_authorizing_payment():
     engine, db, client, room, _ = _client()
     member = db.query(EnterpriseMember).filter_by(enterprise_id=10, user_id=2).one()
     member.default_group_id = 100
@@ -263,21 +350,21 @@ def test_billing_context_previews_current_user_group_and_closed_gate_without_aut
     response = client.get(url, headers={"x-test-user": "2"})
     assert response.status_code == 200
     assert response.json()["data"] == {
-        "status": "group", "group_id": 100, "group_name": "研发组", "enabled": False,
+        "status": "group", "group_id": 100, "group_name": "研发组", "enabled": True,
     }
     member.default_group_id = None
     db.commit()
     response = client.get(url, headers={"x-test-user": "2"})
     assert response.status_code == 200
     assert response.json()["data"] == {
-        "status": "default_group_required", "group_id": None, "group_name": None, "enabled": False,
+        "status": "default_group_required", "group_id": None, "group_name": None, "enabled": True,
     }
     db.query(EnterpriseGroupMember).filter_by(enterprise_id=10, user_id=2, group_id=100).one().status = "removed"
     db.commit()
     response = client.get(url, headers={"x-test-user": "2"})
     assert response.status_code == 200
     assert response.json()["data"] == {
-        "status": "unassigned", "group_id": None, "group_name": None, "enabled": False,
+        "status": "unassigned", "group_id": None, "group_name": None, "enabled": True,
     }
     client.close()
     db.close()

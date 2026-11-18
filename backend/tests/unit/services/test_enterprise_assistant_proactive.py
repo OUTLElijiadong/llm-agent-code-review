@@ -89,19 +89,25 @@ def test_private_chat_is_never_automatically_triggered(db, monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["company", "direct"])
-def test_new_manual_company_and_direct_billing_stays_closed_until_verified(db, monkeypatch, kind):
+def test_manual_text_requires_default_group_with_wider_tools_closed(db, monkeypatch, kind):
+    from app.models.billing_ledger import BillingReservation
     from app.services import enterprise_assistant_runtime_service as runtime
+    from app.services.enterprise_assistant_billing_group import DefaultBillingGroupRequired
 
+    assert runtime.manual_run_kind(kind) == runtime.MANUAL_TEXT_RUN
+    assert not runtime.permits_cross_scope_run("manual")
     monkeypatch.setattr(runtime.assistant_service, "_require_subscription", lambda *_args: None)
     options = {"other_user_id": 1} if kind == "direct" else {}
     room = chat.open_conversation(db, 10, 2, kind, **options)
     source = chat.send_message(db, 10, 2, room.id, "manual-gate", "@小菱 请检查")
     monkeypatch.setattr(runtime.assistant_service, "_model_config",
-                        lambda *_a: pytest.fail("closed billing path must not inspect provider configuration"))
-    with pytest.raises(ForbiddenError, match="计费归属正在验证"):
+                        lambda *_a: pytest.fail("missing billing group must precede provider configuration"))
+    with pytest.raises(DefaultBillingGroupRequired, match="默认小组") as blocked:
         asyncio.run(runtime.run_for_message(db, enterprise_id=10, user_id=2, conversation_id=room.id,
                                            source_message_id=source.id))
+    assert blocked.value.code == 40361
     assert db.query(EnterpriseAssistantRun).count() == 0
+    assert db.query(BillingReservation).count() == 0
 
 
 @pytest.mark.parametrize("kind,group_limit,change_default", [

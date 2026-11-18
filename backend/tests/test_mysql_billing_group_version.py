@@ -100,9 +100,12 @@ def test_stale_mysql_snapshot_cannot_reuse_old_group_version(fresh_chain):
         assert (member.default_group_id, member.billing_group_version) == (second, 6)
 
 
-def test_mysql_repeatable_read_rejects_old_billing_run_after_default_group_aba(fresh_chain, monkeypatch):
+@pytest.mark.parametrize("trigger_kind", ["manual", "manual_text"])
+def test_mysql_repeatable_read_rejects_old_billing_run_after_default_group_aba(
+    fresh_chain, monkeypatch, trigger_kind,
+):
     """An old RR snapshot cannot authorize a run after its default group changes A→B→A."""
-    monkeypatch.setattr(assistant_runtime, "_CROSS_SCOPE_ATTRIBUTION_VERIFIED", True)
+    monkeypatch.setattr(assistant_runtime, "_CROSS_SCOPE_ATTRIBUTION_VERIFIED", trigger_kind == "manual")
     factory = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
     company, owner, user, first, second = _seed(factory)
     with factory.begin() as db:
@@ -115,6 +118,7 @@ def test_mysql_repeatable_read_rejects_old_billing_run_after_default_group_aba(f
             db, enterprise_id=company, user_id=user, conversation_id=room_id,
         )
     run = SimpleNamespace(
+        trigger_kind=trigger_kind,
         enterprise_id=company,
         initiator_user_id=user,
         conversation_id=room_id,

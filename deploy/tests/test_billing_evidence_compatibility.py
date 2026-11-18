@@ -249,6 +249,8 @@ def _rollback_reviewed_digests():
     digests = {}
     for profile in reader_gate.REVIEWED_TRANSITION_PROFILES:
         digests.update(profile)
+    for relative in reader_gate.ENTERPRISE_PAID_TEXT_CHANGED_MODULES.keys() & FINGERPRINTS.keys():
+        digests.setdefault(relative, FINGERPRINTS[relative])
     return digests
 
 
@@ -284,6 +286,48 @@ def test_wallet_refund_reader_rejects_missing_or_mixed_dependencies(tmp_path, re
     (tmp_path / relative).unlink()
     assert reader_gate.wallet_reader(tmp_path) == 'incompatible'
     assert not probe(tmp_path)
+
+
+def test_paid_text_and_433_accept_only_whole_release_profiles(tmp_path, monkeypatch):
+    _copy_reviewed_reader(tmp_path)
+    profile = reader_gate.REVIEWED_WALLET_REFUND_PROFILE
+    changes = reader_gate.ENTERPRISE_PAID_TEXT_CHANGED_MODULES
+    paths = {
+        'api/v1/enterprise_chat.py',
+        'services/billing_runtime_gate.py',
+        'services/enterprise_assistant_billing_group.py',
+        'services/enterprise_assistant_runtime_service.py',
+        'services/enterprise_assistant_service.py',
+    }
+    assert set(changes) == paths
+    assert all(changes[path] != profile[path] for path in paths)
+    assert reader_gate.wallet_reader(tmp_path) == 'supported_refunds'
+    assert probe(tmp_path)
+
+    original_digest = reader_gate.module_digest
+    old_paths = paths.copy()
+
+    def digest_with_433_modules(path):
+        relative = path.relative_to(tmp_path).as_posix()
+        return profile[relative] if relative in old_paths else original_digest(path)
+
+    monkeypatch.setattr(reader_gate, 'module_digest', digest_with_433_modules)
+    assert reader_gate.wallet_reader(tmp_path) == 'supported_refunds'
+    assert probe(tmp_path)
+    for relative in sorted(paths):
+        old_paths.clear()
+        old_paths.add(relative)
+        assert reader_gate.wallet_reader(tmp_path) == 'incompatible'
+        assert not probe(tmp_path)
+
+    old_paths.clear()
+    for relative in sorted(paths):
+        path = tmp_path / relative
+        original = path.read_text(encoding='utf-8')
+        path.write_text(original + '\nunaudited_change = True\n', encoding='utf-8')
+        assert reader_gate.wallet_reader(tmp_path) == 'incompatible'
+        assert not probe(tmp_path)
+        path.write_text(original, encoding='utf-8')
 
 
 def _legacy_4153_entry_and_handlers(root):
