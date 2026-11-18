@@ -437,6 +437,81 @@ class TestSessionGuard:
             )
         assert exc.value.reason_code == "session_ip_mismatch"
 
+    def test_allowlisted_ip_change_rebinds_without_mismatch(self, db, admin_actor):
+        service.save_policy(
+            db,
+            patch={"ip_allowlist": ["10.0.0.0/8"], "bind_session_to_ip": True},
+            actor=admin_actor,
+        )
+        service.guard_request(
+            db, actor=admin_actor, surface="admin", session_id="sess-rebind",
+            texts=["第一句"], client_ip="10.0.0.5",
+        )
+
+        result = service.guard_request(
+            db, actor=admin_actor, surface="admin", session_id="sess-rebind",
+            texts=["办公室出口切换"], client_ip="10.0.0.6",
+        )
+
+        assert result["allowed"] is True
+        binding = service._session_binding(db, "sess-rebind")
+        assert binding is not None and binding.ip == "10.0.0.6"
+        assert db.query(AuditLog).filter(
+            AuditLog.action == f"{service.EVENT_PREFIX}session_ip_rebound",
+            AuditLog.target_id == "sess-rebind",
+            AuditLog.status == "info",
+        ).count() == 1
+        assert db.query(AuditLog).filter(
+            AuditLog.action == f"{service.EVENT_PREFIX}session_ip_mismatch",
+            AuditLog.target_id == "sess-rebind",
+        ).count() == 0
+
+    def test_expired_binding_is_rebound_after_twelve_hours(self, db, admin_actor):
+        service.save_policy(db, patch={"bind_session_to_ip": True}, actor=admin_actor)
+        service.guard_request(
+            db, actor=admin_actor, surface="admin", session_id="sess-expired-bind",
+            texts=["第一句"], client_ip="10.0.0.5",
+        )
+        binding = service._session_binding(db, "sess-expired-bind")
+        assert binding is not None
+        binding.create_time = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=13)
+        db.commit()
+
+        result = service.guard_request(
+            db, actor=admin_actor, surface="admin", session_id="sess-expired-bind",
+            texts=["绑定过期后重建"], client_ip="10.0.0.6",
+        )
+
+        assert result["allowed"] is True
+        current = service._session_binding(db, "sess-expired-bind")
+        assert current is not None and current.ip == "10.0.0.6"
+        rebound = db.query(AuditLog).filter(
+            AuditLog.action == f"{service.EVENT_PREFIX}session_ip_rebound",
+            AuditLog.target_id == "sess-expired-bind",
+            AuditLog.status == "info",
+        ).one()
+        assert '"binding_ttl_expired"' in (rebound.detail or "")
+
+    def test_reset_session_binding_removes_binding_rows_and_audits(self, db, admin_actor):
+        service.save_policy(db, patch={"bind_session_to_ip": True}, actor=admin_actor)
+        service.guard_request(
+            db, actor=admin_actor, surface="admin", session_id="sess-reset",
+            texts=["绑定"], client_ip="10.0.0.5",
+        )
+
+        result = service.reset_session_binding(
+            db, actor=admin_actor, session_id="sess-reset", client_ip="10.0.0.5",
+        )
+
+        assert result == {"session_id": "sess-reset", "removed_bindings": 2}
+        assert service._session_binding(db, "sess-reset") is None
+        reset_event = db.query(AuditLog).filter(
+            AuditLog.action == f"{service.EVENT_PREFIX}session_binding_reset",
+            AuditLog.target_id == "sess-reset",
+            AuditLog.status == "info",
+        ).one()
+        assert '"removed_bindings": 2' in (reset_event.detail or "")
+
     def test_idle_timeout_blocks_stale_session(self, db, admin_actor):
         from app.models.agent_response_run import AgentResponseRun
 
@@ -454,6 +529,27 @@ class TestSessionGuard:
                 texts=["继续"], client_ip="10.0.0.5",
             )
         assert exc.value.reason_code == "session_timeout"
+
+    def test_absolute_timeout_uses_transcript_after_run_rows_are_deleted(self, db, admin_actor):
+        from app.models.agent_response_run import AgentResponseTranscriptMessage
+
+        service.save_policy(db, patch={"session_absolute_timeout_seconds": 3600}, actor=admin_actor)
+        stale = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=2)
+        db.add(AgentResponseTranscriptMessage(
+            user_id=int(admin_actor.id), surface="admin", session_key="sess-deleted-run",
+            position=1, run_id=None, message_json='{"role":"user","content":"test"}',
+            message_sha256="a" * 64, create_time=stale, update_time=stale,
+        ))
+        db.commit()
+
+        with pytest.raises(service.CopilotSecurityError) as exc:
+            service.guard_request(
+                db, actor=admin_actor, surface="admin", session_id="sess-deleted-run",
+                texts=["继续"], client_ip="10.0.0.5",
+            )
+
+        assert exc.value.reason_code == "session_timeout"
+        assert service._session_binding(db, "sess-deleted-run") is None
 
     def test_audit_events_are_redacted(self, db, admin_actor):
         service.save_policy(db, patch={"ip_allowlist": ["10.0.0.0/8"]}, actor=admin_actor)

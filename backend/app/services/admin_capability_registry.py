@@ -179,6 +179,8 @@ ADMIN_CAPABILITIES: tuple[AdminCapabilitySpec, ...] = (
          "/api/admin/copilot-security/policy/preset", CRITICAL, "super_admin"),
     _cap("copilot_security.kill_switch.set", "/admin/operations", "启用或关闭管理小菱紧急停机", "POST",
          "/api/admin/copilot-security/kill-switch", CRITICAL, "super_admin"),
+    _cap("copilot_security.session_binding.reset", "/admin/operations", "重置指定会话的来源 IP 绑定", "POST",
+         "/api/admin/copilot-security/session-binding/reset", CRITICAL, "super_admin"),
     _cap("copilot_security.posture.get", "/admin/operations", "读取小菱安全态势评分", "GET",
          "/api/admin/copilot-security/posture", permission="security:view"),
     _cap("copilot_security.scan", "/admin/operations", "注入检测演练（只分析不落库）", "POST",

@@ -464,6 +464,21 @@
             </el-popover>
           </template>
         </el-table-column>
+        <el-table-column label="操作" width="118" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              v-if="canWrite && row.kind === 'session_ip_mismatch' && row.target"
+              :loading="resettingSessionBinding"
+              data-testid="reset-session-binding"
+              link
+              type="warning"
+              size="small"
+              @click="onResetSessionBinding(row.target)"
+            >
+              重置绑定
+            </el-button>
+          </template>
+        </el-table-column>
       </el-table>
       <div class="pagination-wrapper">
         <el-pagination
@@ -492,6 +507,7 @@ import {
   getSecOpsDigest,
   getSecOpsPatrol,
   listCopilotSecurityEvents,
+  resetCopilotSecuritySessionBinding,
   scanCopilotSecurityText,
   toggleCopilotSecurityKillSwitch,
   updateCopilotSecurityPolicy,
@@ -535,6 +551,7 @@ const eventsLoading = ref(false)
 const eventPage = ref(1)
 const eventPageSize = ref(20)
 const eventTotal = ref(0)
+const resettingSessionBinding = ref(false)
 const eventFilters = reactive<{ kind: string; status: string; days: number }>({
   kind: '',
   status: '',
@@ -726,6 +743,30 @@ async function loadEvents(): Promise<void> {
 function reloadEvents(): void {
   eventPage.value = 1
   void loadEvents()
+}
+
+async function onResetSessionBinding(sessionId: string): Promise<void> {
+  const normalized = String(sessionId || '').trim()
+  if (!canWrite.value || !normalized || resettingSessionBinding.value) return
+  try {
+    await ElMessageBox.confirm(
+      '重置会话 ' + normalized + ' 的 IP 绑定后，下次请求会按当前白名单重新校验。',
+      '重置会话绑定',
+      { type: 'warning', confirmButtonText: '重置绑定', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  resettingSessionBinding.value = true
+  try {
+    const result = await resetCopilotSecuritySessionBinding({ session_id: normalized })
+    ElMessage.success('已重置绑定，清除 ' + result.removed_bindings + ' 条绑定记录')
+    await Promise.all([loadCenter(), loadEvents()])
+  } catch (error) {
+    reportError(error, '重置会话绑定失败')
+  } finally {
+    resettingSessionBinding.value = false
+  }
 }
 
 function eventKindLabel(kind: string): string {

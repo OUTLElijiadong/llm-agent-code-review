@@ -41,6 +41,7 @@ from app.schemas.copilot_security import (
     CopilotSecurityPresetIn,
     CopilotSecurityScanIn,
     CopilotSecurityScanOut,
+    CopilotSecuritySessionBindingResetIn,
     EventKindOptionOut,
     PresetOptionOut,
 )
@@ -176,6 +177,30 @@ def toggle_kill_switch(
         changed=["kill_switch"],
         posture=CopilotSecurityPostureOut(**service.posture(db, policy=policy)),
     ))
+
+
+# ▎接口：POST /api/admin/copilot-security/session-binding/reset
+# ▎权限：仅超级管理员；不修改白名单，也不绕过会话超时或其他安全闸门。
+@router.post(
+    "/session-binding/reset",
+    response_model=Resp[dict],
+    dependencies=[Depends(require_super_admin)],
+)
+def reset_session_binding(
+    payload: CopilotSecuritySessionBindingResetIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_super_admin),
+):
+    """移除指定会话的 IP 绑定，并留下可追踪的重置事件。"""
+    policy = service.load_policy(db)
+    result = service.reset_session_binding(
+        db,
+        actor=admin,
+        session_id=payload.session_id,
+        client_ip=service.resolve_client_ip(request, policy=policy),
+    )
+    return Resp(data=result)
 
 
 # ▎接口：GET /api/admin/copilot-security/posture

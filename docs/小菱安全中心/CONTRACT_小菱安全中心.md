@@ -1,6 +1,6 @@
 # 小菱安全中心 · 接口契约与分工交接
 
-> 版本：v1（backend 主体已落地，待前端与导出/趋势补齐）
+> 版本：v2（含 IP 绑定自愈、12 小时 TTL 与超级管理员重置接口）
 > 目标：给管理员小菱（Agent 编码 `admin_copilot`）一套**真正生效**的安全口径，
 > 并在管理台里有一个能看、能调、能演练的安全中心。
 
@@ -24,7 +24,7 @@
 
 | 位置 | 作用 |
 | --- | --- |
-| `POST /api/agent-responses/stream` | 进会话前跑 `guard_request`：紧急停机 → IP 白名单 → 会话 IP 绑定 → 空闲/绝对超时 → 消息长度 → 提示注入检测。命中即 403（业务码 `40330`，`detail.reason_code` 区分原因）。 |
+| `POST /api/agent-responses/stream` | 进会话前跑 `guard_request`：紧急停机 → IP 白名单 → 空闲/绝对超时（运行记录与 transcript）→ 会话 IP 绑定 → 消息长度 → 提示注入检测。命中即 403（业务码 `40330`，`detail.reason_code` 区分原因）。 |
 | `tool_gateway.execute` / `authorize` | 每次 Agent 工具调用在既有策略引擎之后追加 `tighten_tool_decision`：停机 / 工具黑白名单 / 禁止 shell / 禁止改生产配置与凭据 / 写操作转审批 / 单轮与每小时预算。**只收紧，永不放宽**。 |
 | `tool_gateway._write_log` | 工具日志落库前按策略脱敏（密钥、连接串、手机号、内网 IP、身份证、邮箱）。 |
 | `audit_log` | 所有拦截与降级写 `copilot_security.<kind>` 事件，详情已脱敏；`alert_on_block` 打开时同时生成治理告警。 |
@@ -58,8 +58,11 @@
 | PUT | `/policy` | 局部字段（只提交要改的） | `{policy, changed[], posture}` |
 | POST | `/policy/preset` | `{preset, confirm}`（`max` 必须 `confirm=true`） | `{policy, changed[], posture}` |
 | POST | `/kill-switch` | `{enabled, reason?}` | `{policy, changed[], posture}` |
+| POST | `/session-binding/reset` | `{session_id}` | `{session_id, removed_bindings}`；仅超级管理员 |
 | GET | `/posture` | — | `CopilotSecurityPostureOut` |
 | POST | `/scan` | `{text}` | `{injection{score,hits[],obfuscation}, redacted, redaction_hits[], original_length}` |
+
+会话绑定规则：有效 IP 绑定保留 12 小时；会话当前 IP 与绑定不一致时，若当前 IP 命中已配置的 `ip_allowlist`，则追加新绑定并记录 `session_ip_rebound`（info）；否则仍记录 `session_ip_mismatch` 并拒绝。空闲/绝对超时先于 IP 绑定执行，绝对起点取运行记录与 transcript 中最早的会话时间，删除运行检查点不会让旧会话 ID 重新开始计时。`POST /session-binding/reset` 只删除指定 session 的 IP 绑定并记录 `session_binding_reset`；它不绕过 IP 白名单、会话超时或其他守卫。
 | GET | `/events` | `page, page_size, kind?, status?, days=7` | `{items[], total, page, page_size, pages}` |
 
 错误口径：

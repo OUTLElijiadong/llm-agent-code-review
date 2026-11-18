@@ -186,6 +186,36 @@ class TestWrite:
         assert posture["score"] >= 90
         assert posture["grade"] in {"A+", "A"}
 
+    def test_session_binding_reset_is_super_admin_only(self, client_factory, actors, db):
+        from app.models.audit_log import AuditLog
+        from app.services import copilot_security_service as service
+
+        service.save_policy(db, patch={"bind_session_to_ip": True}, actor=actors["super_admin"])
+        service.guard_request(
+            db, actor=actors["super_admin"], surface="admin", session_id="sess-api-reset",
+            texts=["绑定"], client_ip="127.0.0.1",
+        )
+
+        rejected = client_factory(actors["ops"]).post(
+            f"{BASE}/session-binding/reset", json={"session_id": "sess-api-reset"},
+        )
+        assert rejected.status_code == 403
+        assert service._session_binding(db, "sess-api-reset") is not None
+
+        accepted = client_factory(actors["super_admin"]).post(
+            f"{BASE}/session-binding/reset", json={"session_id": "sess-api-reset"},
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["data"] == {
+            "session_id": "sess-api-reset",
+            "removed_bindings": 2,
+        }
+        assert service._session_binding(db, "sess-api-reset") is None
+        assert db.query(AuditLog).filter(
+            AuditLog.action == "copilot_security.session_binding_reset",
+            AuditLog.target_id == "sess-api-reset",
+        ).count() == 1
+
     def test_kill_switch(self, client_factory, actors):
         client = client_factory(actors["super_admin"])
         on = client.post(f"{BASE}/kill-switch", json={"enabled": True, "reason": "演练"})

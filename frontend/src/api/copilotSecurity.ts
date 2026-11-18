@@ -21,6 +21,7 @@ import type {
   CopilotSecurityPresetIn,
   CopilotSecurityScanIn,
   CopilotSecurityScanOut,
+  CopilotSecuritySessionBindingResetOut,
 } from '@/types/copilotSecurity'
 
 const BASE = '/admin/copilot-security'
@@ -73,6 +74,13 @@ export function listCopilotSecurityEvents(
   query: CopilotSecurityEventQuery,
 ): Promise<CopilotSecurityEventListOut> {
   return get<CopilotSecurityEventListOut>(`${BASE}/events`, query)
+}
+
+/** 仅超级管理员可重置指定会话的来源 IP 绑定。 */
+export function resetCopilotSecuritySessionBinding(
+  payload: { session_id: string },
+): Promise<CopilotSecuritySessionBindingResetOut> {
+  return post<CopilotSecuritySessionBindingResetOut>(BASE + '/session-binding/reset', payload)
 }
 
 // ── 小菱安全运营（自动化攻防）────────────────────────────────────────────────

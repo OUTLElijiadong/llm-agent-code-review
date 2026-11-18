@@ -245,6 +245,12 @@ export interface CopilotSecurityEventOut {
   detail: Record<string, unknown> | string | null
 }
 
+/** POST /session-binding/reset 的结果。 */
+export interface CopilotSecuritySessionBindingResetOut {
+  session_id: string
+  removed_bindings: number
+}
+
 /** GET /events 的查询参数。 */
 export interface CopilotSecurityEventQuery {
   page?: number

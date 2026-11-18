@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   getCopilotSecurityPosture: vi.fn(),
   scanCopilotSecurityText: vi.fn(),
   listCopilotSecurityEvents: vi.fn(),
+  resetCopilotSecuritySessionBinding: vi.fn(),
 }))
 vi.mock('@/api/copilotSecurity', () => api)
 vi.mock('element-plus', () => ({
@@ -171,7 +172,28 @@ function render(): VueWrapper {
         }),
         'el-select': passthrough(),
         'el-option': passthrough(),
-        'el-table': passthrough(),
+        'el-table': defineComponent({
+          props: { data: { type: Array, default: () => [] } },
+          setup(props, { slots }) {
+            return () => h('div', { class: 'el-table-stub' }, (props.data as unknown[]).map((row, rowIndex) => {
+              const columns = slots.default?.() ?? []
+              return h('div', { class: 'el-table-row-stub', key: rowIndex }, columns.map((column, columnIndex) => {
+                const columnProps = column.props ?? {}
+                const scoped = (column.children as Record<string, ((scope: Record<string, unknown>) => unknown) | undefined> | null)?.default
+                const value = scoped
+                  ? scoped({ row, $index: rowIndex })
+                  : columnProps.prop
+                    ? (row as Record<string, unknown>)[String(columnProps.prop)]
+                    : ''
+                return h('div', {
+                  class: 'el-table-cell-stub',
+                  key: columnIndex,
+                  'data-label': columnProps.label,
+                }, value as never)
+              }))
+            }))
+          },
+        }),
         // el-table-column 的作用域插槽在真实 Element Plus 里由表格注入 row；
         // stub 场景下不会传参，直接渲染插槽会因解构 undefined 抛错，故只保留占位节点。
         'el-table-column': defineComponent({
@@ -196,6 +218,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   api.getCopilotSecurityCenter.mockResolvedValue(center)
   api.listCopilotSecurityEvents.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+  api.resetCopilotSecuritySessionBinding.mockResolvedValue({ session_id: 'e2e-pos-0001', removed_bindings: 2 })
   api.getSecOpsDigest.mockResolvedValue({
     window_hours: 24,
     generated_at: '2026-11-17T12:00:00Z',
@@ -301,6 +324,45 @@ describe('小菱安全中心', () => {
     expect(Object.keys(patch)).toEqual(['ip_allowlist'])
     expect(patch.ip_allowlist).toEqual(['office-a', 'office-b'])
     expect(ElMessage.success).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('超级管理员可从 IP 变化事件重置会话绑定', async () => {
+    const user = useUserStore()
+    user.profile = { id: 1, username: 'admin', role: 'super_admin', status: 1 }
+    api.listCopilotSecurityEvents.mockResolvedValue({
+      items: [{
+        id: 77, kind: 'session_ip_mismatch', status: 'failed', actor_id: 1,
+        actor_name: 'admin', target: 'e2e-pos-0001', ip: '183.6.24.15',
+        detail: { bound_ip: '81.70.251.90' }, create_time: '2026-11-18T04:00:00',
+      }],
+      total: 1, page: 1, page_size: 20, pages: 1,
+    })
+    const wrapper = render()
+    await flushPromises()
+    vi.mocked(ElMessageBox.confirm).mockResolvedValueOnce('confirm' as never)
+    await wrapper.get('[data-testid="reset-session-binding"]').trigger('click')
+    await flushPromises()
+    expect(api.resetCopilotSecuritySessionBinding).toHaveBeenCalledWith({ session_id: 'e2e-pos-0001' })
+    expect(ElMessage.success).toHaveBeenCalledWith('已重置绑定，清除 2 条绑定记录')
+    expect(api.getCopilotSecurityCenter).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('非超级管理员不会看到会话绑定重置操作', async () => {
+    const user = useUserStore()
+    user.profile = { id: 7, username: 'ops', role: 'admin', status: 1 }
+    api.listCopilotSecurityEvents.mockResolvedValue({
+      items: [{
+        id: 78, kind: 'session_ip_mismatch', status: 'failed', actor_id: 1,
+        actor_name: 'admin', target: 'e2e-pos-0001', ip: '183.6.24.15',
+        detail: { bound_ip: '81.70.251.90' }, create_time: '2026-11-18T04:00:00',
+      }],
+      total: 1, page: 1, page_size: 20, pages: 1,
+    })
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="reset-session-binding"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

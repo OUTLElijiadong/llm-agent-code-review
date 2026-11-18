@@ -31,7 +31,11 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import ForbiddenError, ValidationError
 from app.models.agent_governance import PolicyDecisionLog, ToolCallLog
-from app.models.agent_response_run import AgentResponseRun, AgentToolExecution
+from app.models.agent_response_run import (
+    AgentResponseRun,
+    AgentResponseTranscriptMessage,
+    AgentToolExecution,
+)
 from app.models.audit_log import AuditLog
 from app.models.system_config import SystemConfig
 from app.models.user import User
@@ -49,6 +53,7 @@ _LIST_MAX_ITEMS = 100
 _LIST_MAX_CHARS = 200
 # 会话绑定行的审计动作。
 _SESSION_BIND_ACTION = f"{EVENT_PREFIX}session_bind"
+SESSION_BINDING_TTL = timedelta(hours=12)
 
 # 决策优先级：只允许向上收紧。
 _DECISION_PRIORITY = {
@@ -553,10 +558,11 @@ def _session_key(session_id: str) -> str:
     return str(session_id or "")[:_SESSION_KEY_LIMIT]
 
 
-def _session_binding(db: Session, session_id: str) -> Optional[AuditLog]:
+def _session_binding_state(db: Session, session_id: str) -> tuple[Optional[AuditLog], bool]:
+    """读取仍在有效期内的 IP 绑定，并标明是否因 TTL 过期而忽略。"""
     if not _is_orm_session(db):
-        return None
-    return (
+        return None, False
+    row = (
         db.query(AuditLog)
         .filter(
             AuditLog.action == _SESSION_BIND_ACTION,
@@ -565,6 +571,20 @@ def _session_binding(db: Session, session_id: str) -> Optional[AuditLog]:
         .order_by(AuditLog.id.desc())
         .first()
     )
+    created = getattr(row, "create_time", None) if row is not None else None
+    if created is None:
+        return row, False
+    if created.tzinfo is not None:
+        created = created.astimezone(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if now - created >= SESSION_BINDING_TTL:
+        return None, True
+    return row, False
+
+
+def _session_binding(db: Session, session_id: str) -> Optional[AuditLog]:
+    """读取有效期内的最新绑定；过期记录不再锁死会话。"""
+    return _session_binding_state(db, session_id)[0]
 
 
 def _write_session_binding(
@@ -601,14 +621,59 @@ def _write_session_binding(
         logger.exception("写入小菱会话绑定失败")
 
 
+def reset_session_binding(
+    db: Session,
+    *,
+    actor: Optional[User],
+    session_id: str,
+    client_ip: str = "",
+) -> dict[str, Any]:
+    """删除指定会话的 IP 绑定，由管理端显式恢复。"""
+    key = _session_key(session_id)
+    if not key:
+        raise ValidationError("会话标识不能为空")
+    if not _is_orm_session(db):
+        return {"session_id": key, "removed_bindings": 0}
+
+    try:
+        removed = (
+            db.query(AuditLog)
+            .filter(
+                AuditLog.action == _SESSION_BIND_ACTION,
+                AuditLog.target_id == key,
+            )
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    record_event(
+        db,
+        kind="session_binding_reset",
+        actor=actor,
+        client_ip=client_ip,
+        status="info",
+        target=key,
+        detail={"removed_bindings": int(removed or 0)},
+    )
+    return {"session_id": key, "removed_bindings": int(removed or 0)}
+
+
 def _session_timeout_hit(
     db: Session,
     *,
     actor: Optional[User],
     session_id: str,
+    surface: str,
     policy: dict,
 ) -> Optional[str]:
-    """检查会话空闲/绝对超时；命中返回原因，未命中返回 None。"""
+    """检查会话空闲/绝对超时；命中返回原因，未命中返回 None。
+
+    Transcript 是会话身份的持久历史。即使运行检查点被清理，也不能把旧 session ID
+    当成新会话重新绑定，否则旧客户端可以绕过绝对存活时间。
+    """
     idle_limit = int(policy.get("session_idle_timeout_seconds") or 0)
     absolute_limit = int(policy.get("session_absolute_timeout_seconds") or 0)
     if not idle_limit and not absolute_limit:
@@ -618,35 +683,41 @@ def _session_timeout_hit(
     user_id = getattr(actor, "id", None)
     if not isinstance(user_id, int):
         return None
-    row = (
-        db.query(AgentResponseRun)
-        .filter(
-            AgentResponseRun.user_id == user_id,
-            AgentResponseRun.session_key == session_id,
-        )
-        .order_by(AgentResponseRun.id.desc())
-        .first()
+
+    run_filter = (
+        AgentResponseRun.user_id == user_id,
+        AgentResponseRun.surface == surface,
+        AgentResponseRun.session_key == session_id,
     )
-    if row is None:
+    transcript_filter = (
+        AgentResponseTranscriptMessage.user_id == user_id,
+        AgentResponseTranscriptMessage.surface == surface,
+        AgentResponseTranscriptMessage.session_key == session_id,
+    )
+    run_first = db.query(func.min(AgentResponseRun.create_time)).filter(*run_filter).scalar()
+    run_last = db.query(
+        func.max(func.coalesce(AgentResponseRun.update_time, AgentResponseRun.create_time))
+    ).filter(*run_filter).scalar()
+    transcript_first = db.query(
+        func.min(AgentResponseTranscriptMessage.create_time)
+    ).filter(*transcript_filter).scalar()
+    transcript_last = db.query(
+        func.max(AgentResponseTranscriptMessage.create_time)
+    ).filter(*transcript_filter).scalar()
+
+    starts = [value for value in (run_first, transcript_first) if value is not None]
+    activities = [value for value in (run_last, transcript_last) if value is not None]
+    if not starts and not activities:
         return None
-    # 绝对存活时间从"这个会话的第一轮"算起，否则每发一轮就被重置，永远不会触发。
-    first = (
-        db.query(func.min(AgentResponseRun.create_time))
-        .filter(
-            AgentResponseRun.user_id == user_id,
-            AgentResponseRun.session_key == session_id,
-        )
-        .scalar()
-    )
+
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    updated = getattr(row, "update_time", None) or getattr(row, "create_time", None)
-    created = first or getattr(row, "create_time", None) or updated
-    if absolute_limit and created and (now - created).total_seconds() > absolute_limit:
+    created = min(starts) if starts else min(activities)
+    last_activity = max(activities) if activities else created
+    if absolute_limit and (now - created).total_seconds() > absolute_limit:
         return f"会话已超过绝对存活时间（{absolute_limit}s），请新建会话"
-    if idle_limit and updated and (now - updated).total_seconds() > idle_limit:
+    if idle_limit and (now - last_activity).total_seconds() > idle_limit:
         return f"会话已空闲超过 {idle_limit}s，请新建会话"
     return None
-
 
 # ▎一次入站请求的守卫结果：放行或拦截 + 判定证据。
 def guard_request(
@@ -727,43 +798,60 @@ def guard_request(
             detail={"ip": client_ip},
         )
 
-    # 3) 会话绑定 IP：同一 session_id 换 IP 视为会话被劫持。
-    if guarded and active.get("bind_session_to_ip") and session_id and client_ip:
-        binding = _session_binding(db, session_id)
-        if binding is None:
-            _write_session_binding(db, actor=actor, session_id=session_id, client_ip=client_ip)
-            record_event(
-                db, kind="session_bind", actor=actor, client_ip=client_ip,
-                status="info", target=_session_key(session_id),
-                detail={"bound": True, "user_agent_len": len(user_agent or "")},
-            )
-        else:
-            # 绑定 IP 取不脱敏的 AuditLog.ip 列。
-            bound_ip = str(binding.ip or "")
-            if bound_ip and bound_ip != client_ip:
-                record_event(
-                    db, kind="session_ip_mismatch", actor=actor, client_ip=client_ip,
-                    status="failed", target=session_id, detail={"bound_ip": bound_ip},
-                )
-                _alert(
-                    db, policy=active, kind="session_ip_mismatch", severity="critical",
-                    title="管理小菱会话来源 IP 变化，疑似会话被劫持",
-                    detail={"bound_ip": bound_ip, "current_ip": client_ip, "session": session_id},
-                )
-                raise CopilotSecurityError(
-                    "会话来源 IP 与创建时不一致，请重新登录后新建会话",
-                    reason_code="session_ip_mismatch",
-                )
-
-    # 4) 空闲/绝对超时。
+    # 3) 超时先于 IP 绑定：过期会话返回超时，不被旧绑定误报成劫持。
     if guarded:
-        timeout_reason = _session_timeout_hit(db, actor=actor, session_id=session_id, policy=active)
+        timeout_reason = _session_timeout_hit(
+            db, actor=actor, surface=surface, session_id=session_id, policy=active
+        )
         if timeout_reason:
             record_event(
                 db, kind="session_timeout", actor=actor, client_ip=client_ip,
                 status="failed", target=session_id, detail={"reason": timeout_reason},
             )
             raise CopilotSecurityError(timeout_reason, reason_code="session_timeout")
+
+    # 4) 会话绑定 IP：白名单内的可信换网允许重新绑定，其他来源仍严格拦截。
+    if guarded and active.get("bind_session_to_ip") and session_id and client_ip:
+        binding, binding_expired = _session_binding_state(db, session_id)
+        if binding is None:
+            _write_session_binding(db, actor=actor, session_id=session_id, client_ip=client_ip)
+            if binding_expired:
+                record_event(
+                    db, kind="session_ip_rebound", actor=actor, client_ip=client_ip,
+                    status="info", target=_session_key(session_id),
+                    detail={"reason": "binding_ttl_expired"},
+                )
+            else:
+                record_event(
+                    db, kind="session_bind", actor=actor, client_ip=client_ip,
+                    status="info", target=_session_key(session_id),
+                    detail={"bound": True, "user_agent_len": len(user_agent or "")},
+                )
+        else:
+            # 绑定 IP 取不脱敏的 AuditLog.ip 列。
+            bound_ip = str(binding.ip or "")
+            if bound_ip and bound_ip != client_ip:
+                if allowlist and rules.ip_allowed(client_ip, allowlist):
+                    _write_session_binding(db, actor=actor, session_id=session_id, client_ip=client_ip)
+                    record_event(
+                        db, kind="session_ip_rebound", actor=actor, client_ip=client_ip,
+                        status="info", target=_session_key(session_id),
+                        detail={"reason": "trusted_allowlist"},
+                    )
+                else:
+                    record_event(
+                        db, kind="session_ip_mismatch", actor=actor, client_ip=client_ip,
+                        status="failed", target=session_id, detail={"bound_ip": bound_ip},
+                    )
+                    _alert(
+                        db, policy=active, kind="session_ip_mismatch", severity="critical",
+                        title="管理小菱会话来源 IP 变化，疑似会话被劫持",
+                        detail={"bound_ip": bound_ip, "current_ip": client_ip, "session": session_id},
+                    )
+                    raise CopilotSecurityError(
+                        "会话来源 IP 与创建时不一致，请重新登录后新建会话",
+                        reason_code="session_ip_mismatch",
+                    )
 
     # 5) 单条消息长度。
     max_chars = int(active.get("max_message_chars") or 0)
@@ -1421,6 +1509,8 @@ EVENT_KINDS: tuple[dict[str, str], ...] = (
     {"kind": "ip_denied", "label": "来源 IP 被拒"},
     {"kind": "session_bind", "label": "会话绑定 IP"},
     {"kind": "session_ip_mismatch", "label": "会话 IP 变化"},
+    {"kind": "session_ip_rebound", "label": "会话 IP 已重绑定"},
+    {"kind": "session_binding_reset", "label": "会话 IP 绑定已重置"},
     {"kind": "session_timeout", "label": "会话超时"},
     {"kind": "message_too_long", "label": "消息超长"},
     {"kind": "policy_update", "label": "策略更新"},
