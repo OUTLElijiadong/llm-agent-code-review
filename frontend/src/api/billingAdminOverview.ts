@@ -16,6 +16,7 @@ export interface BillingAdminOverview {
     refund_reserved_milli: number
     admin_issued_milli: number
     wallet_charge_milli: number
+    paid_count?: number
   }
   cost: {
     platform_cny_micros: number

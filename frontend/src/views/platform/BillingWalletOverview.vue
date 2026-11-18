@@ -351,7 +351,7 @@ async function issueCredits() {
         <dl aria-label="渠道收支">
           <div><dt>渠道收款</dt><dd>{{ money(snapshot.payments.gross_fen) }}</dd></div>
           <div><dt>渠道退款</dt><dd>{{ money(snapshot.payments.refunds_fen) }}</dd></div>
-          <div><dt>已支付订单</dt><dd>{{ amountFormat.format(snapshot.payments.paid_count) }}</dd></div>
+          <div><dt>渠道支付订单</dt><dd>{{ amountFormat.format(snapshot.payments.paid_count) }}</dd></div>
           <div><dt>待结算托管调用</dt><dd>{{ amountFormat.format(snapshot.cost.platform_pending_count) }}</dd></div>
           <div><dt>成本待计价会员请求</dt><dd>{{ amountFormat.format(snapshot.cost.unpriced_member_requests) }}</dd></div>
         </dl>
@@ -362,6 +362,7 @@ async function issueCredits() {
           <div><dt>退款冻结</dt><dd>{{ credits(snapshot.wallet.refund_reserved_milli) }}</dd></div>
           <div><dt>人工发放</dt><dd>{{ credits(snapshot.wallet.admin_issued_milli) }}</dd></div>
           <div><dt>余额购买扣款</dt><dd>{{ credits(snapshot.wallet.wallet_charge_milli) }}</dd></div>
+          <div><dt>余额支付订单</dt><dd>{{ snapshot.wallet.paid_count == null ? '未知' : amountFormat.format(snapshot.wallet.paid_count) }}</dd></div>
         </dl>
         <dl v-if="snapshot.pricing" aria-label="现行费率">
           <div>

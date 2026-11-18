@@ -36,7 +36,9 @@ def _wallet_totals(db: Session, start: datetime, end: datetime) -> dict:
         batch.kind == "admin_topup", batch.created_at >= start, batch.created_at < end,
     ).scalar()
     debit = BillingWalletSubscriptionDebit
-    charged = db.query(func.sum(debit.amount_milli)).filter(debit.created_at >= start, debit.created_at < end).scalar()
+    charged, paid_count = db.query(func.sum(debit.amount_milli), func.count(debit.id)).filter(
+        debit.created_at >= start, debit.created_at < end,
+    ).one()
     return {
         "personal_available_milli": balance.get("user", 0),
         "enterprise_available_milli": balance.get("enterprise", 0),
@@ -44,6 +46,7 @@ def _wallet_totals(db: Session, start: datetime, end: datetime) -> dict:
         "refund_reserved_milli": sum(int(row[3] or 0) for row in rows),
         "admin_issued_milli": int(issued or 0),
         "wallet_charge_milli": int(charged or 0),
+        "paid_count": int(paid_count),
     }
 
 

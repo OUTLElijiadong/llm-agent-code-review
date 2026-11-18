@@ -35,6 +35,7 @@ const overview = {
   wallet: {
     personal_available_milli: 125_750, enterprise_available_milli: 600_000,
     reserved_milli: 7000, refund_reserved_milli: 8000, admin_issued_milli: 500_000, wallet_charge_milli: 12_345,
+    paid_count: 1,
   },
   cost: {
     platform_cny_micros: 30_001, platform_pending_count: 1,
@@ -81,10 +82,31 @@ describe('计费总览', () => {
     expect(wrapper.get('[data-metric="net"]').text()).toContain('20.00')
     expect(wrapper.get('[data-metric="cost"]').text()).toContain('0.030001')
     expect(wrapper.get('[data-metric="difference"]').text()).toBe('待核算')
-    expect(wrapper.get('[aria-label="积分账本"]').text()).toContain('500 积分')
-    expect(wrapper.get('[aria-label="渠道收支"]').text()).not.toContain('人工发放')
+    const wallet = wrapper.get('[aria-label="积分账本"]')
+    const payments = wrapper.get('[aria-label="渠道收支"]')
+    expect(wallet.text()).toContain('500 积分')
+    expect(wallet.text()).toContain('余额支付订单1')
+    expect(payments.text()).toContain('渠道支付订单2')
+    expect(payments.text()).not.toMatch(/人工发放|余额支付订单/)
+    expect(wallet.text()).not.toContain('渠道支付订单')
     expect(wrapper.text()).toContain('当前费率待核准')
     wrapper.unmount()
+  })
+
+  it('旧接口缺少余额支付订单数量时显示未知，真实零笔则显示 0', async () => {
+    const { paid_count, ...legacyWallet } = overview.wallet
+    mock.overview.mockResolvedValueOnce({ ...overview, wallet: legacyWallet })
+      .mockResolvedValueOnce({ ...overview, wallet: { ...overview.wallet, paid_count: 0 } })
+
+    const legacy = render()
+    await flushPromises()
+    expect(legacy.get('[aria-label="积分账本"]').text()).toContain('余额支付订单未知')
+    legacy.unmount()
+
+    const current = render()
+    await flushPromises()
+    expect(current.get('[aria-label="积分账本"]').text()).toContain('余额支付订单0')
+    current.unmount()
   })
 
   it('后台刷新网络失败保留原快照、焦点和已展开明细', async () => {

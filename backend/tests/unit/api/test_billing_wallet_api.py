@@ -7,6 +7,7 @@ from app.api.v1 import billing
 from app.models.audit_log import AuditLog
 from app.core.exceptions import ForbiddenError
 from app.models.billing_ledger import BillingCreditBatch, BillingOrder, BillingPaymentEvent, BillingRefund
+from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebit
 from app.models.rbac import Role, UserRole
 from app.models.user import User
 from app.services import billing_ledger_service as ledger
@@ -40,6 +41,10 @@ def test_wallet_topup_quote_retry_and_receipt_without_cash_channel(db, monkeypat
     receipt = billing.wallet_subscription_purchase(purchase, db=db, user=customer).data
     assert billing.wallet_subscription_purchase(purchase, db=db, user=customer).data == receipt
     assert db.query(BillingPaymentEvent).count() == 0
+    summary = overview.load_overview(db, days=7)
+    assert summary["payments"]["paid_count"] == 0
+    assert summary["wallet"]["paid_count"] == 1
+    assert summary["wallet"]["wallet_charge_milli"] == receipt["amount_milli"]
 
     order = billing.order_detail(receipt["order_no"], db=db, user=customer).data
     history = billing.orders(db=db, user=customer).data
@@ -229,4 +234,28 @@ def test_overview_reports_only_cash_channels_and_terminal_refunds(db):
     assert result["payments"] == {"gross_fen": 5300, "refunds_fen": 900, "net_fen": 4400, "paid_count": 2}
     assert result["wallet"]["admin_issued_milli"] == 0
     assert result["wallet"]["wallet_charge_milli"] == 0
+    assert result["wallet"]["paid_count"] == 0
     assert result["cost"]["documented_difference_cny_micros"] == 44_000_000
+
+
+def test_wallet_overview_counts_payments_in_the_same_window_as_debits(db):
+    end = datetime(2026, 11, 18, 12)
+    start = end - timedelta(days=7)
+    for ordinal, (created_at, amount_milli) in enumerate((
+        (start - timedelta(microseconds=1), 1_000),
+        (start, 12_250_000),
+        (end - timedelta(microseconds=1), 17_250_000),
+        (end, 1_000),
+    )):
+        db.add(BillingWalletSubscriptionDebit(
+            order_no=f"wallet-overview-window-{ordinal}", wallet_id=1,
+            amount_milli=amount_milli, pricing_version="fixture",
+            product_price_fen=4900, credit_pack_price_fen=400, credit_pack_milli=1_000_000,
+            created_at=created_at,
+        ))
+    db.commit()
+
+    result = overview.load_overview(db, days=7, now=end)
+    assert result["payments"] == {"gross_fen": 0, "refunds_fen": 0, "net_fen": 0, "paid_count": 0}
+    assert result["wallet"]["paid_count"] == 2
+    assert result["wallet"]["wallet_charge_milli"] == 29_500_000
