@@ -7,6 +7,7 @@ import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import AppLayout from './AppLayout.vue'
 import AdminLayout from '@/components/admin/AdminLayout.vue'
+import { isAdminSharedRoute } from '@/utils/adminSharedLayout'
 
 vi.mock('@/services/enterpriseMembership', () => ({ hasEnterpriseMembership: vi.fn(async () => false) }))
 
@@ -22,7 +23,15 @@ async function mountRoute(role: 'admin' | 'super_admin' | 'user' | 'reviewer', p
     routes: [{ path: '/', component: AppLayout, children: [
       { path: 'support', component: Page, meta: { title: '支持中心' } },
       { path: 'billing', component: BillingPage, meta: { title: '充值与订阅' } },
-      { path: 'enterprise', component: WorkspacePage, meta: { title: '企业空间' } },
+      { path: 'dashboard', component: WorkspacePage, meta: { title: '工作台' } },
+      { path: 'usage', component: WorkspacePage, meta: { title: '我的 Token 用量', workspace: 'personal' } },
+      { path: 'enterprise', component: WorkspacePage, meta: { title: '企业空间', workspace: 'enterprise' } },
+      { path: 'my-agents', component: WorkspacePage, meta: { title: '我的 Agent' } },
+      { path: 'agent-assets', component: WorkspacePage, meta: { title: '共享 Agent 与 Skill' } },
+      { path: 'remote-pentests', component: WorkspacePage, meta: { title: '远程网站评估' } },
+      { path: 'remote-pentests/start', component: WorkspacePage, meta: { title: '发起远程网站评估' } },
+      { path: 'forum', component: WorkspacePage, meta: { title: '开发者论坛' } },
+      { path: 'profile/password', component: WorkspacePage, meta: { title: '修改密码' } },
     ] }, { path: '/admin', component: AdminLayout, children: [
       { path: 'platform', component: WorkspacePage, meta: { title: '平台配置', role: 'admin' } },
     ] }],
@@ -43,7 +52,7 @@ async function mountRoute(role: 'admin' | 'super_admin' | 'user' | 'reviewer', p
     } },
   })
   await flushPromises()
-  if ((role === 'admin' || role === 'super_admin') && path.startsWith('/support')) {
+  if ((role === 'admin' || role === 'super_admin') && isAdminSharedRoute(path.split('?')[0])) {
     await vi.waitFor(() => expect(wrapper.find('.admin-layout').exists()).toBe(true))
   }
   return { wrapper, router, user, workspace: useWorkspaceStore(pinia) }
@@ -121,10 +130,32 @@ describe('支持中心按平台管理员选择外壳', () => {
     wrapper.unmount()
   })
 
-  it('管理员其他工作区页面仍使用原外壳', async () => {
-    const { wrapper } = await mountRoute('admin', '/enterprise')
+  it.each([
+    '/usage', '/enterprise', '/my-agents', '/agent-assets', '/remote-pentests',
+    '/remote-pentests/start', '/forum', '/profile/password',
+  ])('管理员从管理导航进入 %s 时保持同一管理外壳', async (path) => {
+    const { wrapper, router } = await mountRoute('admin', path)
+    expect(wrapper.find('.admin-layout').exists()).toBe(true)
+    expect(wrapper.find('.app-layout').exists()).toBe(false)
+    expect(router.currentRoute.value.path).toBe(path)
+    wrapper.unmount()
+  })
+
+  it.each(['/usage', '/enterprise', '/agent-assets', '/remote-pentests', '/forum'])(
+    '普通用户访问 %s 时保持产品外壳', async (path) => {
+      const { wrapper, router } = await mountRoute('user', path)
+      expect(wrapper.find('.app-layout').exists()).toBe(true)
+      expect(wrapper.find('.admin-layout').exists()).toBe(false)
+      expect(router.currentRoute.value.path).toBe(path)
+      wrapper.unmount()
+    },
+  )
+
+  it('管理员未从管理导航进入的产品首页仍使用产品外壳', async () => {
+    const { wrapper, router } = await mountRoute('admin', '/dashboard')
     expect(wrapper.find('.app-layout').exists()).toBe(true)
     expect(wrapper.find('.admin-layout').exists()).toBe(false)
+    expect(router.currentRoute.value.path).toBe('/dashboard')
     wrapper.unmount()
   })
 

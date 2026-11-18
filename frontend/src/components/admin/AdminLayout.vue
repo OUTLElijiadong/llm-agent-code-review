@@ -335,6 +335,10 @@ async function logout(): Promise<void> {
   display: none;
 }
 
+.admin-content :deep(main > header h1) {
+  display: none;
+}
+
 .admin-mark {
   width: 34px;
   height: 34px;
