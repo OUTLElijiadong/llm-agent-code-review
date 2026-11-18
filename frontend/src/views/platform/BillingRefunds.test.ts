@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mock = vi.hoisted(() => ({
@@ -109,15 +109,27 @@ describe('平台计费与退款工作台', () => {
     expect(wrapper.text()).not.toContain(providerSuccess.refund_no)
     wrapper.unmount()
   })
-  it('最高管理员不审核人工退款，仅能委任独立审核人', async () => {
+  it('现金退款显示等待独立审核，最高管理员可委任复核人', async () => {
     const wrapper = mount(BillingRefunds)
     await flushPromises()
     expect(wrapper.text()).toContain('rf_manual_1')
     await wrapper.findAll('button').find(button => button.text() === '处理')!.trigger('click')
     expect(wrapper.text()).toContain('等待独立审核')
+    expect(wrapper.text()).not.toContain('打开审核列表')
     expect(wrapper.text()).not.toContain('批准并冻结待退款权益')
     expect(mock.decide).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('管理复核人')
+    wrapper.unmount()
+  })
+
+  it('钱包退款以积分显示，并链接到审核列表', async () => {
+    mock.list.mockResolvedValue([{ ...manualRefund, channel: 'wallet', amount_fen: 0, amount_milli: 125_500 }])
+    const wrapper = mount(BillingRefunds, { global: { stubs: { RouterLink: RouterLinkStub } } })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '处理')!.trigger('click')
+    expect(wrapper.text()).toContain('125.5 积分')
+    expect(wrapper.getComponent(RouterLinkStub).props('to')).toBe('/admin/billing-refund-reviews')
+    expect(wrapper.text()).not.toContain('提交/重试渠道退款')
     wrapper.unmount()
   })
 

@@ -67,7 +67,10 @@
           </button>
         </div>
       </template>
-      <p v-else-if="selected.status === 'manual_review'" role="status">等待审核 <router-link to="/admin/billing-refund-reviews">打开审核列表</router-link></p>
+      <p v-else-if="selected.status === 'manual_review'" role="status">
+        <template v-if="selected.channel === 'wallet'">等待审核 <RouterLink to="/admin/billing-refund-reviews">打开审核列表</RouterLink></template>
+        <template v-else>等待独立审核</template>
+      </p>
       <div v-else class="actions">
         <button v-if="canExecute" type="button" class="primary" :disabled="busy" @click="execute">{{ busy ? '处理中…' : '提交/重试渠道退款' }}</button>
         <button v-if="canReconcile" type="button" :disabled="busy" @click="reconcile">查询渠道退款结果</button>
@@ -81,6 +84,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
 import BillingC4ReviewerManagement from './BillingC4ReviewerManagement.vue'

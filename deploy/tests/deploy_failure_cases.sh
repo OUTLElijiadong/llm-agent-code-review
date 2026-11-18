@@ -9,9 +9,8 @@ run_deploy_failure_matrix() {
     workspace="$test_root/failure-matrix-$scenario"
     mkdir -p "$workspace/repo/deploy/lib" "$workspace/repo/backend/alembic" "$workspace/bin" "$workspace/releases"
     cp deploy.sh rollback.sh "$workspace/repo/deploy/"
-    if [[ "$scenario" == ops_check ]]; then
-      # 仅在隔离夹具中替换平台判定，实际巡检失败/日志/回滚分支不替换。
-      python3 - "$workspace/repo/deploy/deploy.sh" <<'PY'
+    # Exercise the same binding branch on every host using only staging programs.
+    python3 - "$workspace/repo/deploy/deploy.sh" <<'PYTHON'
 from pathlib import Path
 import sys
 p = Path(sys.argv[1])
@@ -19,16 +18,28 @@ source = p.read_text()
 platform = 'if [[ "$EUID" == 0 && "$(uname -s)" == "Linux" && -d /run/systemd/system ]]; then'
 assert source.count(platform) == 1
 p.write_text(source.replace(platform, 'if true; then'))
-PY
-      mkdir -p "$workspace/repo/deploy/systemd"
-      printf '#!/usr/bin/env bash\nexit 0\n' > "$workspace/repo/deploy/systemd/install.sh"
-      cat > "$workspace/repo/deploy/ops-check.sh" <<'SCRIPT'
+PYTHON
+    mkdir -p "$workspace/repo/deploy/systemd"
+    cat > "$workspace/repo/deploy/systemd/install.sh" <<'SCRIPT'
 #!/usr/bin/env bash
-printf '{"status":"error","blocking_checks":["https"],"checks":{"https":{"ok":false}}}\n'
-exit 1
+set -eu
+expected_deploy_dir="$(cd "${FAKE_RELEASE_WORKSPACE:?}/repo/deploy" && pwd -P)"
+[[ "$#" == 3 && "$1" == --apply && "$2" == --deploy-dir && "$3" == "$expected_deploy_dir" ]]
+printf 'systemd_install %s\n' "$3" >> "${FAKE_DOCKER_LOG:?}"
 SCRIPT
-      chmod +x "$workspace/repo/deploy/systemd/install.sh" "$workspace/repo/deploy/ops-check.sh"
-    fi
+    cat > "$workspace/repo/deploy/ops-check.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -eu
+grep -Fxq "RELEASE_SHA=${APP_RELEASE:?}" "${RELEASE_STATE_DIR:?}/current.env"
+grep -Fxq "APP_RELEASE=$APP_RELEASE" .env
+printf 'post_release_ops_check %s\n' "$APP_RELEASE" >> "${FAKE_DOCKER_LOG:?}"
+if [[ "${FAIL_SCENARIO:?}" == ops_check ]]; then
+  printf '{"status":"error","blocking_checks":["https"],"checks":{"https":{"ok":false}}}\n'
+  exit 1
+fi
+printf '{"status":"ok","checks":{"release":{"ok":true}}}\n'
+SCRIPT
+    chmod +x "$workspace/repo/deploy/systemd/install.sh" "$workspace/repo/deploy/ops-check.sh"
     cp lib/common.sh "$workspace/repo/deploy/lib/"
     cp lib/checkpoint_compatibility.py "$workspace/repo/deploy/lib/"
     cp lib/project_member_compatibility.py "$workspace/repo/deploy/lib/"
@@ -382,6 +393,8 @@ PY
       [[ ! -f "$workspace/releases/pending.env" ]]
       [[ "$(cat "$db_revision_file")" == "$chat_head" ]]
       [[ "$(cat "$chat_schema_file")" == complete ]]
+      assert_contains "$workspace/docker.log" "systemd_install $(cd "$workspace/repo/deploy" && pwd -P)"
+      assert_contains "$workspace/docker.log" "post_release_ops_check $new_sha"
       if [[ "$scenario" == wallet_124_success ]]; then
         [[ "$(cat "$wallet_schema_file")" == complete ]]
         assert_contains "$workspace/docker.log" 'prism_wallet_subscription_data'
@@ -404,7 +417,9 @@ stop = next(i for i, row in enumerate(entries) if "compose stop backend" in row)
 verify = next(i for i, row in enumerate(entries) if "compose ps --status running --quiet backend" in row)
 migrate = next(i for i, row in enumerate(entries) if "upgrade head" in row)
 start = next(i for i, row in enumerate(entries) if "compose up -d --no-deps --no-build --pull never backend" in row)
-assert stop < verify < migrate < start, entries
+install = next(i for i, row in enumerate(entries) if row.startswith("systemd_install "))
+ops_check = next(i for i, row in enumerate(entries) if row.startswith("post_release_ops_check "))
+assert stop < verify < migrate < start < install < ops_check, entries
 PY
       printf 'failure_case=%s exit=%s recovery=published_with_119_gate PASS\n' "$scenario" "$rc"
       continue
@@ -649,6 +664,8 @@ PY
       assert_contains "$workspace/output.log" 'stage=post_release_ops_check'
       assert_contains "$workspace/output.log" '发布后巡检失败回执:'
       assert_contains "$workspace/output.log" '"blocking_checks":["https"]'
+      assert_contains "$workspace/docker.log" "systemd_install $(cd "$workspace/repo/deploy" && pwd -P)"
+      assert_contains "$workspace/docker.log" "post_release_ops_check $new_sha"
       assert_contains "$workspace/repo/deploy/.env" "APP_RELEASE=$old_sha"
     fi
     if [[ "$scenario" == migration ]]; then
