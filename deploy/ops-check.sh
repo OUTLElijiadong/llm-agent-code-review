@@ -282,12 +282,27 @@ alembic_heads="$(compose exec -T backend alembic heads 2>/dev/null | awk '{print
 alembic_head_count="$(printf '%s\n' "$alembic_heads" | sed '/^$/d' | wc -l | tr -d ' ')"
 alembic_head="$(printf '%s\n' "$alembic_heads" | sed '/^$/d' | tail -n 1)"
 alembic_ok=false
+alembic_status=error
+alembic_compatibility=none
 if [[ "$alembic_head_count" == "1" && "$alembic_current" != "unknown" \
   && -n "$alembic_head" && "$alembic_current" == "$alembic_head" ]]; then
   alembic_ok=true
+  alembic_status=ok
+elif [[ "$release_ok" == true && "$alembic_head_count" == 1 \
+  && "$alembic_head" == 123_admin_entitlement_token_grants \
+  && "$alembic_current" == 124_wallet_subscription ]] && (
+    load_release_environment "${RELEASE_STATE_DIR:-.releases}/current.env" || exit 1
+    assert_running_release_environment || exit 1
+    [[ "$(wallet_subscription_image_mode "$BOUND_BACKEND_IMAGE_ID")" == legacy ]] || exit 1
+    [[ "$(billing_evidence_database_state)" == complete ]] || exit 1
+    assert_billing_evidence_image_compatible "$BOUND_BACKEND_IMAGE_ID" || exit 1
+    [[ "$(wallet_subscription_database_state)" == empty ]] || exit 1
+    [[ "$(current_alembic_revision)" == "$alembic_current" ]]
+  ) >/dev/null 2>&1; then
+  alembic_ok=true
+  alembic_status=degraded
+  alembic_compatibility=wallet_124_empty_legacy
 fi
-alembic_status="ok"
-[[ "$alembic_ok" == "true" ]] || alembic_status="error"
 
 https_ok=false
 https_mode="required"
@@ -381,6 +396,8 @@ fi
 if [[ "$alembic_status" == "error" ]]; then
   add_blocking_check alembic
   add_action "alembic_reconcile" "修复数据库迁移" "数据库当前版本与唯一 head 不一致，禁止继续业务迁移或发布。" true
+elif [[ "$alembic_compatibility" == wallet_124_empty_legacy ]]; then
+  add_action "wallet_124_forward_release" "恢复钱包版本" "旧应用已通过空钱包表兼容检查。数据库保留迁移 124，钱包功能随兼容版本恢复。" true
 fi
 if [[ "$https_status" == "error" ]]; then
   add_blocking_check https
@@ -406,14 +423,15 @@ if [[ -n "$blocking_checks_json" ]]; then
   can_continue=false
   exit_code=1
 elif [[ "$disk_status" == "degraded" || "$memory_status" == "degraded" \
-  || "$maintenance_status" == "degraded" || "$restore_verify_status" == "degraded" ]]; then
+  || "$alembic_status" == "degraded" || "$maintenance_status" == "degraded" || "$restore_verify_status" == "degraded" ]]; then
   status="degraded"
 fi
 summary="全部生产关键检查通过"
 [[ "$status" == "degraded" ]] && summary="关键服务可继续，但存在需要人工处理的降级项"
 [[ "$status" == "error" ]] && summary="存在阻断性生产故障，已停止自动继续"
 # 降级的原因里如果只有定时任务，明说，避免读者以为是磁盘或内存问题。
-if [[ "$status" == "degraded" && "$disk_status" != "degraded" && "$memory_status" != "degraded" ]]; then
+if [[ "$status" == "degraded" && "$disk_status" != "degraded" \
+  && "$memory_status" != "degraded" && "$alembic_status" != "degraded" ]]; then
   summary="关键服务可继续，但定时任务存在问题："
   [[ "$maintenance_status" != "degraded" ]] || summary+=" 每日维护最近一次未成功或已过期；"
   [[ "$restore_verify_status" != "degraded" ]] || summary+=" 备份恢复验证最近一次未成功或已过期；"
@@ -436,7 +454,7 @@ cat <<JSON
     "backup": {"ok": $backup_ok, "status": "$backup_status", "file": "$(json_escape "$backup_name")", "age_hours": $backup_age_hours, "max_age_hours": $backup_max_age, "gzip_ok": $backup_gzip_ok, "checksum_ok": $backup_checksum_ok},
     "maintenance": $maintenance_json,
     "restore_verification": $restore_verify_json,
-    "alembic": {"ok": $alembic_ok, "status": "$alembic_status", "current": "$(json_escape "$alembic_current")", "head": "$(json_escape "$alembic_head")"},
+    "alembic": {"ok": $alembic_ok, "status": "$alembic_status", "current": "$(json_escape "$alembic_current")", "head": "$(json_escape "$alembic_head")", "compatibility": "$alembic_compatibility"},
     "https": {"ok": $https_ok, "status": "$https_status", "mode": "$https_mode", "http_redirect_code": "$(json_escape "$http_redirect_code")", "health": "$https_health"}
   }
 }

@@ -114,3 +114,46 @@ assert_wallet_subscription_rollback_compatible "sha256:$(printf '%064d' 0)"
     )
     assert (result.returncode == 0) is accepted, result.stderr
     assert marker.exists() is stop
+
+
+@pytest.mark.parametrize(("overrides", "expected"), [
+    ({}, "true degraded wallet_124_empty_legacy"),
+    ({"CURRENT": "123_admin_entitlement_token_grants"}, "true ok none"),
+    ({"RELEASE_OK": "false"}, "false error none"),
+    ({"RUNNING_BOUND": "false"}, "false error none"),
+    ({"READER": "supported"}, "false error none"),
+    ({"BILLING_SCHEMA": "partial"}, "false error none"),
+    ({"BILLING_READER": "false"}, "false error none"),
+    ({"WALLET_STATE": "used"}, "false error none"),
+    ({"WALLET_STATE": "unknown"}, "false error none"),
+    ({"HEAD_COUNT": "2"}, "false error none"),
+    ({"CURRENT": "125_future"}, "false error none"),
+    ({"CURRENT_RECHECK": "125_future"}, "false error none"),
+])
+def test_ops_124_empty_rollback_requires_live_binding_and_all_readonly_proofs(overrides, expected):
+    ops = (ROOT / "deploy/ops-check.sh").read_text()
+    status_decision = ops.split("\nalembic_ok=false\n", 1)[1].split("\n\nhttps_ok=false\n", 1)[0]
+    script = r'''
+set -euo pipefail
+alembic_head_count="$HEAD_COUNT"
+alembic_current="$CURRENT"
+alembic_head=123_admin_entitlement_token_grants
+release_ok="$RELEASE_OK"
+load_release_environment() { BOUND_BACKEND_IMAGE_ID=reviewed-id; }
+assert_running_release_environment() { [[ "$RUNNING_BOUND" == true ]]; }
+wallet_subscription_image_mode() { [[ "$1" == reviewed-id ]]; printf '%s\n' "$READER"; }
+billing_evidence_database_state() { printf '%s\n' "$BILLING_SCHEMA"; }
+assert_billing_evidence_image_compatible() { [[ "$1" == reviewed-id && "$BILLING_READER" == true ]]; }
+wallet_subscription_database_state() { [[ "$WALLET_STATE" != unknown ]] || return 1; printf '%s\n' "$WALLET_STATE"; }
+current_alembic_revision() { printf '%s\n' "$CURRENT_RECHECK"; }
+'''
+    result = subprocess.run(
+        ["bash", "-c", script + "\nalembic_ok=false\n" + status_decision
+         + '\nprintf "%s %s %s\\n" "$alembic_ok" "$alembic_status" "$alembic_compatibility"'],
+        env={**os.environ, "HEAD_COUNT": "1", "CURRENT": "124_wallet_subscription",
+             "CURRENT_RECHECK": "124_wallet_subscription", "RELEASE_OK": "true",
+             "RUNNING_BOUND": "true", "READER": "legacy", "BILLING_SCHEMA": "complete",
+             "BILLING_READER": "true", "WALLET_STATE": "empty", **overrides},
+        text=True, capture_output=True, check=True,
+    )
+    assert result.stdout.strip() == expected
