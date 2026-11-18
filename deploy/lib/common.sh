@@ -471,6 +471,47 @@ wallet_subscription_database_state() {
   fi
 }
 
+# Refund reversals and company purchases funded by a personal wallet are
+# readable only by the new wallet reader, even though schema 124 is unchanged.
+wallet_refund_database_state() {
+  local evidence
+  evidence="$(checkpoint_database_query "$(cat <<'SQL'
+    SELECT /*+ MAX_EXECUTION_TIME(10000) */ /* prism_wallet_refund_data */ CONCAT(
+      EXISTS(SELECT 1 FROM billing_order WHERE channel = 'wallet' AND product = 'enterprise_create'),
+      EXISTS(SELECT 1 FROM billing_refund AS refund
+        JOIN billing_order AS paid_order ON paid_order.order_no = refund.order_no
+        WHERE paid_order.channel = 'wallet'),
+      EXISTS(SELECT 1 FROM billing_credit_batch WHERE kind = 'wallet_refund')
+    )
+SQL
+  )")" || return 1
+  [[ "$evidence" =~ ^[01]{3}$ ]] || return 1
+  if [[ "$evidence" == 000 ]]; then
+    printf 'unused\n'
+  else
+    printf 'used\n'
+  fi
+}
+
+assert_wallet_refund_database_unused() {
+  local state
+  state="$(wallet_refund_database_state)" \
+    || fatal "无法核验新版钱包首购及退款证据；拒绝启动旧镜像"
+  [[ "$state" == unused ]] \
+    || fatal "数据库已有新版钱包首购或退款证据；旧镜像无法读取，需要前向修复"
+}
+
+assert_old_wallet_reader_compatible() {
+  assert_wallet_refund_database_unused
+  # Stop and verify the Compose writer before the last check. The first
+  # successful query cannot fence a purchase or refund already in flight.
+  stop_chat_authority_writers
+  assert_wallet_subscription_database_compatible
+  [[ "$WALLET_SUBSCRIPTION_DATABASE_STATE" == empty || "$WALLET_SUBSCRIPTION_DATABASE_STATE" == used ]] \
+    || fatal "停止写入后钱包订阅结构已变化；拒绝启动旧镜像"
+  assert_wallet_refund_database_unused
+}
+
 wallet_subscription_revision_relation() {
   local revision="$1" lib_dir
   lib_dir="$(dirname "${BASH_SOURCE[0]}")"
@@ -501,7 +542,7 @@ wallet_subscription_image_mode() {
     --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --entrypoint python "$image_id" - --wallet-reader < "$probe_file")" || return 1
   case "$capability" in
-    supported|legacy|incompatible) printf '%s\n' "$capability" ;;
+    supported|supported_refunds|legacy|incompatible) printf '%s\n' "$capability" ;;
     *) return 1 ;;
   esac
 }
@@ -511,7 +552,9 @@ assert_wallet_subscription_migration_target() {
   mode="$(wallet_subscription_image_mode "$image_id")" \
     || fatal "无法核验目标镜像的钱包订阅读取能力"
   case "$target_relation/$mode/$WALLET_SUBSCRIPTION_DATABASE_STATE" in
-    compatible/supported/absent|compatible/supported/empty|compatible/supported/used|descendant/legacy/absent) ;;
+    compatible/supported_refunds/absent|compatible/supported_refunds/empty|compatible/supported_refunds/used|\
+    compatible/supported/absent|descendant/legacy/absent) ;;
+    compatible/supported/empty|compatible/supported/used) assert_old_wallet_reader_compatible ;;
     *) fatal "目标镜像、迁移链和数据库的钱包订阅能力不兼容，拒绝发布" ;;
   esac
 }
@@ -522,8 +565,10 @@ assert_wallet_subscription_rollback_compatible() {
   mode="$(wallet_subscription_image_mode "$image_id")" \
     || fatal "无法核验回退镜像的钱包订阅读取能力"
   case "$mode/$WALLET_SUBSCRIPTION_DATABASE_STATE" in
-    legacy/absent|supported/empty|supported/used) ;;
+    legacy/absent|supported_refunds/empty|supported_refunds/used) ;;
+    supported/empty|supported/used) assert_old_wallet_reader_compatible ;;
     legacy/empty)
+      assert_wallet_refund_database_unused
       # A newer Backend could insert its first debit after an empty check.
       # Stop and verify the only Compose wallet writer, then check again
       # before starting any legacy image under the same maintenance lock.
@@ -531,6 +576,7 @@ assert_wallet_subscription_rollback_compatible() {
       assert_wallet_subscription_database_compatible
       [[ "$WALLET_SUBSCRIPTION_DATABASE_STATE" == empty ]] \
         || fatal "停止写入后发现钱包业务记录或结构变化，拒绝启动旧镜像"
+      assert_wallet_refund_database_unused
       ;;
     legacy/used)
       fatal "数据库已有钱包扣款、授权或充值记录，回退需要支持钱包订阅的镜像"

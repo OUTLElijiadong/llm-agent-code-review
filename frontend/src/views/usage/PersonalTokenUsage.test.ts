@@ -1,8 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), billingFetch: vi.fn(), token: 'session-a', setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn() }))
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), billingFetch: vi.fn(), token: 'session-a', init: vi.fn(), setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn() }))
 const account = vi.hoisted(() => ({ profile: { id: 1 } as { id: number } | null, token: 'session-a' }))
 vi.mock('@/api/personalUsage', () => ({ getPersonalTokenUsage: mocks.fetch, getPersonalBillingUsage: mocks.billingFetch }))
 vi.mock('@/utils/token', () => ({ getToken: () => mocks.token }))
@@ -13,21 +13,62 @@ vi.mock('@/stores/user', async () => {
 })
 vi.mock('echarts/core', () => ({
   use: vi.fn(),
-  init: vi.fn(() => ({ setOption: mocks.setOption, resize: mocks.resize, dispose: mocks.dispose })),
+  init: mocks.init,
 }))
 import PersonalTokenUsage from './PersonalTokenUsage.vue'
 import { useUserStore } from '@/stores/user'
+
+const emptyPlatformCost = {
+  timezone: 'UTC',
+  days: 30,
+  start_date: '2026-10-01',
+  end_date: '2026-10-31',
+  total_tokens: 0,
+  input_tokens: 0,
+  output_tokens: 0,
+  calls: 0,
+  settled_calls: 0,
+  unknown_calls: 0,
+  pending_calls: 0,
+  actual_cost_cny_micros: 0,
+  daily: [],
+}
+
+let billingWidth: number
+let notifyResize: ResizeObserverCallback | undefined
+const originalResizeObserver = window.ResizeObserver
 
 beforeEach(() => {
   mocks.token = 'session-a'
   account.token = 'session-a'; account.profile = { id: 1 }
   mocks.fetch.mockReset(); mocks.billingFetch.mockReset(); mocks.setOption.mockReset()
+  mocks.init.mockReset().mockReturnValue({ setOption: mocks.setOption, resize: mocks.resize, dispose: mocks.dispose })
+  mocks.resize.mockReset()
+  mocks.dispose.mockReset()
   mocks.billingFetch.mockResolvedValue({ timezone: 'UTC', items: [], scope_note: '仅统计计费记录。' })
+  billingWidth = 600
+  notifyResize = undefined
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+    const billing = this.closest<HTMLElement>('#usage-billing-view')
+    return billing ? (billing.style.display === 'none' ? 0 : billingWidth) : 600
+  })
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(280)
+  window.ResizeObserver = class {
+    constructor(notify: ResizeObserverCallback) { notifyResize = notify }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  window.ResizeObserver = originalResizeObserver
 })
 
 describe('个人 Token 用量', () => {
   it('以可切换视图保留调用日志和计费图，费用明细默认折叠', async () => {
-    mocks.fetch.mockResolvedValue({ timezone: 'UTC', days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
+    mocks.fetch.mockResolvedValue({ timezone: 'UTC', platform_cost: emptyPlatformCost, days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
       total_tokens: 12, input_tokens: 10, output_tokens: 2, component_unknown_calls: 0,
       known_calls: 1, unknown_calls: 0, daily: [{ date: '2026-10-31', tokens: 12, calls: 1, known_calls: 1, unknown_calls: 0 }] })
     mocks.billingFetch.mockResolvedValue({ timezone: 'UTC', scope_note: '仅统计计费记录。', items: [] })
@@ -43,16 +84,43 @@ describe('个人 Token 用量', () => {
     expect(billingButton.attributes('aria-pressed')).toBe('true')
     expect(wrapper.get('#usage-log-view').isVisible()).toBe(false)
     expect(wrapper.get('#usage-billing-view').isVisible()).toBe(true)
-    expect(mocks.resize).toHaveBeenCalled()
     const details = wrapper.get('details.billing-details')
     expect(details.attributes('open')).toBeUndefined()
     expect(details.text()).toContain('独立 Search 扣费')
     expect(details.find('table').exists()).toBe(true)
     wrapper.unmount()
   })
+  it('计费图表首次可见且尺寸有效时才建立，切页不会重复建立', async () => {
+    mocks.fetch.mockResolvedValue({ timezone: 'UTC', platform_cost: emptyPlatformCost, days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
+      total_tokens: 0, input_tokens: 0, output_tokens: 0, component_unknown_calls: 0,
+      known_calls: 0, unknown_calls: 0, daily: [] })
+    billingWidth = 0
+    const wrapper = mount(PersonalTokenUsage, { attachTo: document.body })
+    await flushPromises()
+    expect(mocks.init).toHaveBeenCalledTimes(1)
+    expect(mocks.init).toHaveBeenLastCalledWith(wrapper.get('#usage-log-view .chart').element)
+
+    await wrapper.get('[data-view="billing"]').trigger('click')
+    await nextTick()
+    expect(mocks.init).toHaveBeenCalledTimes(1)
+    billingWidth = 600
+    expect(notifyResize).toBeTypeOf('function')
+    notifyResize?.([], {} as ResizeObserver)
+    expect(mocks.init).toHaveBeenCalledTimes(2)
+    expect(mocks.init).toHaveBeenLastCalledWith(wrapper.get('#usage-billing-view .chart').element)
+
+    await wrapper.get('[data-view="logs"]').trigger('click')
+    await wrapper.get('[data-view="billing"]').trigger('click')
+    await nextTick()
+    expect(mocks.init).toHaveBeenCalledTimes(2)
+    expect(mocks.resize).toHaveBeenCalled()
+    wrapper.unmount()
+    expect(mocks.dispose).toHaveBeenCalledTimes(2)
+  })
+
   it('展示账号用量，缺失用量显示未知', async () => {
     mocks.fetch.mockResolvedValue({
-      timezone: 'UTC', days: 30, start_date: '2026-10-30', end_date: '2026-10-31',
+      timezone: 'UTC', platform_cost: emptyPlatformCost, days: 30, start_date: '2026-10-30', end_date: '2026-10-31',
       total_tokens: 1234, input_tokens: 1000, output_tokens: 234, component_unknown_calls: 1,
       known_calls: 1, unknown_calls: 1,
       daily: [
@@ -72,7 +140,7 @@ describe('个人 Token 用量', () => {
 
   it('请求失败时允许重试', async () => {
     mocks.fetch.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
-      timezone: 'UTC', days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
+      timezone: 'UTC', platform_cost: emptyPlatformCost, days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
       total_tokens: 0, input_tokens: 0, output_tokens: 0, component_unknown_calls: 0,
       known_calls: 0, unknown_calls: 0,
       daily: [{ date: '2026-10-31', tokens: 0, calls: 0, known_calls: 0, unknown_calls: 0 }],
@@ -87,7 +155,7 @@ describe('个人 Token 用量', () => {
   })
 
   it('显示当前账号发起的企业与个人计费调用', async () => {
-    mocks.fetch.mockResolvedValue({ timezone: 'UTC', days: 7, start_date: '2026-10-25', end_date: '2026-10-31',
+    mocks.fetch.mockResolvedValue({ timezone: 'UTC', platform_cost: emptyPlatformCost, days: 7, start_date: '2026-10-25', end_date: '2026-10-31',
       total_tokens: 0, input_tokens: 0, output_tokens: 0, component_unknown_calls: 0,
       known_calls: 0, unknown_calls: 0, daily: [] })
     mocks.billingFetch.mockResolvedValue({ timezone: 'UTC', scope_note: '按账号归集。', items: [
@@ -121,7 +189,7 @@ describe('个人 Token 用量', () => {
   })
 
   it('待结算用量在计费趋势中显示断点，不伪装为零', async () => {
-    mocks.fetch.mockResolvedValue({ timezone: 'UTC', days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
+    mocks.fetch.mockResolvedValue({ timezone: 'UTC', platform_cost: emptyPlatformCost, days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
       total_tokens: 0, input_tokens: 0, output_tokens: 0, component_unknown_calls: 0,
       known_calls: 0, unknown_calls: 0, daily: [] })
     mocks.billingFetch.mockResolvedValue({ timezone: 'UTC', scope_note: '按账号归集。', items: [
@@ -137,6 +205,8 @@ describe('个人 Token 用量', () => {
 
     const wrapper = mount(PersonalTokenUsage)
     await flushPromises()
+    await wrapper.get('[data-view="billing"]').trigger('click')
+    await nextTick()
     expect(mocks.setOption.mock.calls[1][0].series[0].data).toEqual([null])
     expect(wrapper.text()).toContain('待结算调用')
     wrapper.unmount()
@@ -144,7 +214,7 @@ describe('个人 Token 用量', () => {
 
   it('认证会话失效时清除已显示的旧账号用量', async () => {
     mocks.fetch.mockResolvedValue({
-      timezone: 'UTC', days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
+      timezone: 'UTC', platform_cost: emptyPlatformCost, days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
       total_tokens: 1234, input_tokens: 1000, output_tokens: 234, component_unknown_calls: 0,
       known_calls: 1, unknown_calls: 0,
       daily: [{ date: '2026-10-31', tokens: 1234, calls: 1, known_calls: 1, unknown_calls: 0 }],
@@ -160,7 +230,7 @@ describe('个人 Token 用量', () => {
 
   it('同标签静默切换账号时立即清除旧数据并加载新账号用量', async () => {
     const response = (total: number) => ({
-      timezone: 'UTC', days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
+      timezone: 'UTC', platform_cost: emptyPlatformCost, days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
       total_tokens: total, input_tokens: total, output_tokens: 0, component_unknown_calls: 0,
       known_calls: 1, unknown_calls: 0,
       daily: [{ date: '2026-10-31', tokens: total, calls: 1, known_calls: 1, unknown_calls: 0 }],
@@ -190,7 +260,7 @@ describe('个人 Token 用量', () => {
 
   it('丢弃账号切换前迟到的用量响应', async () => {
     const response = (total: number) => ({
-      timezone: 'UTC', days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
+      timezone: 'UTC', platform_cost: emptyPlatformCost, days: 30, start_date: '2026-10-31', end_date: '2026-10-31',
       total_tokens: total, input_tokens: total, output_tokens: 0, component_unknown_calls: 0,
       known_calls: 1, unknown_calls: 0,
       daily: [{ date: '2026-10-31', tokens: total, calls: 1, known_calls: 1, unknown_calls: 0 }],

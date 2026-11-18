@@ -327,6 +327,7 @@ case "${1:-}" in
               partial) printf '{"tables":[{}],"base":[],"columns":[],"indexes":[],"checks":[]}\n' ;;
               *) exit 79 ;;
             esac ;;
+          *'prism_wallet_refund_data'*) printf '000\n' ;;
           *'prism_wallet_subscription_data'*)
             if [[ -n "${FAKE_WALLET_DATA_FILE:-}" ]]; then
               cat "$FAKE_WALLET_DATA_FILE"

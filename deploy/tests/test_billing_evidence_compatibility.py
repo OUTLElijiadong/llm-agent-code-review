@@ -143,21 +143,24 @@ def test_admin_entitlement_release_profile_pins_billing_readers_and_writers():
 
 
 def test_reader_requires_matching_gift_reconciliation_modules(tmp_path, monkeypatch):
-    _copy_reviewed_reader(tmp_path)
+    _copy_reviewed_reader(tmp_path, historical=True)
     original_digest = reader_gate.module_digest
+    rollback_digests = _rollback_reviewed_digests()
     profile = reader_gate.REVIEWED_GIFT_RECONCILIATION_PROFILE
     entitlement = reader_gate.GIFT_ENTITLEMENT_MODULE
     reconciliation = 'services/billing_reservation_reconciliation_service.py'
     assert set(profile) == {entitlement, reconciliation}
-    assert {path: original_digest(tmp_path / path) for path in profile} == profile
-
+    assert {path: rollback_digests[path] for path in profile} == profile
+    current_gift_content = original_digest(tmp_path / entitlement)
     old_versions = set()
 
     def digest_with_rollback_versions(path):
         relative = path.relative_to(tmp_path).as_posix()
+        if relative == entitlement and original_digest(path) != current_gift_content:
+            return original_digest(path)
         if relative in old_versions:
             return FINGERPRINTS[relative]
-        return original_digest(path)
+        return rollback_digests[relative] if relative in rollback_digests else original_digest(path)
 
     monkeypatch.setattr(reader_gate, 'module_digest', digest_with_rollback_versions)
     for old_paths, supported in (
@@ -177,8 +180,9 @@ def test_reader_requires_matching_gift_reconciliation_modules(tmp_path, monkeypa
 
 
 def test_pre_gift_rollback_can_omit_entitlement_module_only_with_legacy_dependencies(tmp_path, monkeypatch):
-    _copy_reviewed_reader(tmp_path)
+    _copy_reviewed_reader(tmp_path, historical=True)
     original_digest = reader_gate.module_digest
+    rollback_digests = _rollback_reviewed_digests()
     pre_gift_modules = set(reader_gate.REVIEWED_SPONSORED_SCOPE_PROFILE) & FINGERPRINTS.keys()
     pre_gift_modules.update(reader_gate.PRE_ENTITLEMENT_MODULES)
     pre_gift_modules.add('services/billing_reservation_reconciliation_service.py')
@@ -193,7 +197,9 @@ def test_pre_gift_rollback_can_omit_entitlement_module_only_with_legacy_dependen
         relative = path.relative_to(tmp_path).as_posix()
         if relative in pre_gift_modules:
             return FINGERPRINTS[relative]
-        return original_digest(path)
+        if relative == 'api/v1/billing.py':
+            return original_digest(path)
+        return rollback_digests[relative] if relative in rollback_digests else original_digest(path)
 
     monkeypatch.setattr(reader_gate, 'module_digest', digest_with_legacy_dependencies)
     assert probe(tmp_path)
@@ -239,15 +245,45 @@ def test_reader_rejects_changed_application_entry(tmp_path, change):
     assert not probe(tmp_path)
 
 
-def _copy_reviewed_reader(tmp_path):
+def _rollback_reviewed_digests():
+    digests = {}
+    for profile in reader_gate.REVIEWED_TRANSITION_PROFILES:
+        digests.update(profile)
+    return digests
+
+
+def _copy_reviewed_reader(tmp_path, *, historical=False):
     app = ROOT / 'backend/app'
     paths = set(FINGERPRINTS).union(*reader_gate.REVIEWED_TRANSITION_PROFILES)
+    if not historical:
+        paths.update(reader_gate.REVIEWED_WALLET_REFUND_PROFILE)
     for relative in paths:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         if (app / relative).is_file():
             shutil.copyfile(app / relative, target)
-    assert probe(tmp_path)
+    if not historical:
+        assert probe(tmp_path)
+
+
+@pytest.mark.parametrize('relative', sorted(reader_gate.WALLET_REFUND_CHANGED_MODULES))
+def test_wallet_refund_reader_rejects_missing_or_mixed_dependencies(tmp_path, relative, monkeypatch):
+    _copy_reviewed_reader(tmp_path)
+    assert reader_gate.wallet_reader(tmp_path) == 'supported_refunds'
+    original_digest = reader_gate.module_digest
+    rollback_digests = _rollback_reviewed_digests()
+    if relative in rollback_digests:
+        path_to_replace = tmp_path / relative
+
+        def mixed(path):
+            return rollback_digests[relative] if path == path_to_replace else original_digest(path)
+
+        monkeypatch.setattr(reader_gate, 'module_digest', mixed)
+        assert reader_gate.wallet_reader(tmp_path) == 'incompatible'
+        assert not probe(tmp_path)
+    (tmp_path / relative).unlink()
+    assert reader_gate.wallet_reader(tmp_path) == 'incompatible'
+    assert not probe(tmp_path)
 
 
 def _legacy_4153_entry_and_handlers(root):

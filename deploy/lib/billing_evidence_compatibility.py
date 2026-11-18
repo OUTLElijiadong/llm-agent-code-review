@@ -162,6 +162,34 @@ REVIEWED_TRANSITION_PROFILES = (
 )
 
 
+# Wallet purchases and refunds, legacy gifting, and enterprise projection
+# share billing and dispatch dependencies. Accept these changes as one ABI.
+WALLET_REFUND_ONLY_MODULES = (
+    'services/billing_wallet_refund_service.py',
+    'services/enterprise_agent_team_dependency_projection.py',
+)
+WALLET_REFUND_CHANGED_MODULES = {
+    'api/v1/billing.py': '362c65cec56c089142207194a099038c22013af99e9366b4f172e85f60424258',
+    'services/agent_mesh_dispatcher.py': '01cd021a76247aae3c096c24a5d5c6793859e44e40008a572465395acff793df',
+    'services/billing_admin_entitlement_service.py': '8b19fe009a991e809815ea5390d4fe2fde280dd3c27b83aec3d6815e1b6e69f4',
+    'services/billing_checkout_service.py': '8c3d70c4adf16dcbd3a42b52a2318d3c1890bfe2b038c925952a63a8ccaab049',
+    'services/billing_ledger_service.py': '51985c913f3270d6dd138dca23d75fc01a392a03d0ba336c4c51ad1b8a0d77f9',
+    'services/billing_refund_reviewer_service.py': 'c74910465d5be7900e3d5e315ba99cefd9ffc2a6efff61cd2e83d675acd72255',
+    'services/billing_wallet_refund_service.py': '44b6e87a88a02bf6d299251cdbfde36ec1db9ab1af046e970df3bccc486ff805',
+    'services/billing_wallet_subscription_service.py': '5bb68901ef477cdf2ceed3a573804c267cd8f0bec381c0410611e431b2117ddb',
+    'services/enterprise_agent_team_dependency_projection.py': '00408bfb8267f2dd37807faba5e17a790433b15cdfc1069bdad32c3c5866dfad',
+    'services/enterprise_agent_team_dispatcher.py': '84f09ccf75256c920f2e85828fa6daddadf4e05765b5cbcc7483c982ee31e2c9',
+    'services/enterprise_agent_team_runtime_service.py': '0d58491d49cda077aadd873a1e946722f857cff66153d72018953448666c02b4',
+}
+REVIEWED_WALLET_REFUND_PROFILE = {
+    **REVIEWED_SPONSORED_SCOPE_PROFILE,
+    **REVIEWED_BOUNDED_ENTERPRISE_PROFILE,
+    **REVIEWED_GIFT_RECONCILIATION_PROFILE,
+    **REVIEWED_WALLET_SUBSCRIPTION_PROFILE,
+    **WALLET_REFUND_CHANGED_MODULES,
+}
+
+
 def module_digest(path: pathlib.Path) -> str:
     module = ast.parse(path.read_text(encoding='utf-8'))
     return hashlib.sha256(ast.dump(module, include_attributes=False).encode()).hexdigest()
@@ -171,10 +199,24 @@ def module_is_reviewed(path: str, digest: str) -> bool:
     return digest in REVIEWED_MODULE_PROFILES.get(path, {EXPECTED_MODULES[path]})
 
 
+def _wallet_refund_generation(root: pathlib.Path, digests: dict[str, str]) -> bool:
+    return (
+        any(os.path.lexists(root / path) for path in WALLET_REFUND_ONLY_MODULES)
+        or any(digests.get(path) == digest for path, digest in WALLET_REFUND_CHANGED_MODULES.items())
+    )
+
+
 def wallet_reader(root: pathlib.Path, digests: dict[str, str] | None = None) -> str:
-    profile = REVIEWED_WALLET_SUBSCRIPTION_PROFILE
     if digests is None:
-        digests = {path: module_digest(root / path) for path in profile if (root / path).is_file()}
+        paths = REVIEWED_WALLET_REFUND_PROFILE.keys()
+        digests = {path: module_digest(root / path) for path in paths if (root / path).is_file()}
+    if _wallet_refund_generation(root, digests):
+        return (
+            "supported_refunds"
+            if all(digests.get(path) == digest for path, digest in REVIEWED_WALLET_REFUND_PROFILE.items())
+            else "incompatible"
+        )
+    profile = REVIEWED_WALLET_SUBSCRIPTION_PROFILE
     matching = {path for path, digest in profile.items() if digests.get(path) == digest}
     if matching == set(profile):
         return "supported"
@@ -185,21 +227,24 @@ def wallet_reader(root: pathlib.Path, digests: dict[str, str] | None = None) -> 
 
 def probe(root: pathlib.Path) -> bool:
     # Parse one module at a time to fit the isolated image probe memory cap.
-    transition_paths = set().union(*REVIEWED_TRANSITION_PROFILES)
-    digests = {path: module_digest(root / path) for path in transition_paths if (root / path).is_file()}
+    paths = REVIEWED_WALLET_REFUND_PROFILE.keys()
+    digests = {path: module_digest(root / path) for path in paths if (root / path).is_file()}
     wallet_mode = wallet_reader(root, digests)
     if wallet_mode == "incompatible":
         return False
-    approved = set()
-    for profile in REVIEWED_TRANSITION_PROFILES:
-        if profile is REVIEWED_SPONSORED_SCOPE_PROFILE and wallet_mode == "supported":
-            # The wallet version changes grant validation in the already
-            # reviewed sponsored ledger. The other three modules stay pinned.
-            profile = {**profile, WALLET_LEDGER_MODULE: REVIEWED_WALLET_SUBSCRIPTION_PROFILE[WALLET_LEDGER_MODULE]}
-        matching = {path for path, digest in profile.items() if digests.get(path) == digest}
-        if matching and len(matching) != len(profile):
-            return False
-        approved.update(matching)
+    if _wallet_refund_generation(root, digests):
+        approved = set(REVIEWED_WALLET_REFUND_PROFILE)
+    else:
+        approved = set()
+        for profile in REVIEWED_TRANSITION_PROFILES:
+            if profile is REVIEWED_SPONSORED_SCOPE_PROFILE and wallet_mode == "supported":
+                # The wallet version changes grant validation in the already
+                # reviewed sponsored ledger. The other three modules stay pinned.
+                profile = {**profile, WALLET_LEDGER_MODULE: REVIEWED_WALLET_SUBSCRIPTION_PROFILE[WALLET_LEDGER_MODULE]}
+            matching = {path for path, digest in profile.items() if digests.get(path) == digest}
+            if matching and len(matching) != len(profile):
+                return False
+            approved.update(matching)
     if not os.path.lexists(root / GIFT_ENTITLEMENT_MODULE):
         for path in PRE_ENTITLEMENT_MODULES:
             digests[path] = digests.get(path) or module_digest(root / path)

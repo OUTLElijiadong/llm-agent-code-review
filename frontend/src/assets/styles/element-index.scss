@@ -40,12 +40,14 @@
 @use 'element-plus/theme-chalk/src/radio-button.scss';
 @use 'element-plus/theme-chalk/src/radio-group.scss';
 @use 'element-plus/theme-chalk/src/switch.scss';
+@use 'element-plus/theme-chalk/src/slider.scss';
 // date-picker.scss 在 EP 2.x 是空壳,真实样式由 date-picker-panel.scss @forward 全部子样式
 @use 'element-plus/theme-chalk/src/date-picker-panel.scss';
 
 // 按钮与操作
 @use 'element-plus/theme-chalk/src/button.scss';
 @use 'element-plus/theme-chalk/src/button-group.scss';
+@use 'element-plus/theme-chalk/src/segmented.scss';
 @use 'element-plus/theme-chalk/src/popconfirm.scss';
 @use 'element-plus/theme-chalk/src/popover.scss';
 @use 'element-plus/theme-chalk/src/tooltip.scss';
@@ -60,12 +62,15 @@
 @use 'element-plus/theme-chalk/src/empty.scss';
 @use 'element-plus/theme-chalk/src/skeleton.scss';
 @use 'element-plus/theme-chalk/src/statistic.scss';
+@use 'element-plus/theme-chalk/src/progress.scss';
 @use 'element-plus/theme-chalk/src/descriptions.scss';
 @use 'element-plus/theme-chalk/src/descriptions-item.scss';
 @use 'element-plus/theme-chalk/src/tree.scss';
 @use 'element-plus/theme-chalk/src/alert.scss';
 
 // 布局与导航
+@use 'element-plus/theme-chalk/src/row.scss';
+@use 'element-plus/theme-chalk/src/col.scss';
 @use 'element-plus/theme-chalk/src/dialog.scss';
 @use 'element-plus/theme-chalk/src/drawer.scss';
 @use 'element-plus/theme-chalk/src/dropdown.scss';

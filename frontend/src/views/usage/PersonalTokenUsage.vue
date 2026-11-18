@@ -146,12 +146,10 @@ const view = ref<'logs' | 'billing' | 'platform'>('logs')
 async function selectView(next: 'logs' | 'billing' | 'platform') {
   view.value = next
   await nextTick()
-  if (next === 'logs') chart?.resize()
-  else if (next === 'billing') billingChart?.resize()
+  if (view.value === next) drawVisibleChart()
 }
 let chart: echarts.EChartsType | null = null
 let billingChart: echarts.EChartsType | null = null
-let observer: ResizeObserver | null = null
 let generation = 0
 let identityChangeGeneration = 0
 const number = (value: number) => value.toLocaleString('zh-CN')
@@ -215,8 +213,22 @@ async function loadUsage() {
     chart?.dispose(); chart = null; billingChart?.dispose(); billingChart = null
     return
   }
-  if (usage.value && chartElement.value) {
-    chart ??= echarts.init(chartElement.value)
+  drawVisibleChart()
+  loading.value = false
+}
+
+function visibleChartElement(): HTMLElement | null {
+  if (userStore.token !== getToken() || view.value === 'platform') return null
+  const element = view.value === 'logs' ? chartElement.value : billingChartElement.value
+  return element && element.clientWidth > 0 && element.clientHeight > 0 ? element : null
+}
+
+function drawVisibleChart(): void {
+  const element = visibleChartElement()
+  if (!element) return
+  if (view.value === 'logs' && usage.value) {
+    if (chart) chart.resize()
+    else chart = echarts.init(element)
     chart.setOption({
       grid: { left: 58, right: 20, top: 28, bottom: 42 },
       tooltip: { trigger: 'axis' },
@@ -226,8 +238,9 @@ async function loadUsage() {
         lineStyle: { color: '#5a63db', width: 3 }, itemStyle: { color: '#5a63db' }, areaStyle: { color: 'rgba(90,99,219,.12)' } }],
     })
   }
-  if (billingUsage.value && billingChartElement.value) {
-    billingChart ??= echarts.init(billingChartElement.value)
+  if (view.value === 'billing' && billingUsage.value) {
+    if (billingChart) billingChart.resize()
+    else billingChart = echarts.init(element)
     billingChart.setOption({
       grid: { left: 58, right: 20, top: 28, bottom: 42 },
       tooltip: { trigger: 'axis' },
@@ -239,17 +252,24 @@ async function loadUsage() {
         lineStyle: { color: '#239b79', width: 3 }, itemStyle: { color: '#239b79' }, areaStyle: { color: 'rgba(35,155,121,.12)' } }],
     })
   }
-  if (!observer && typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(() => { chart?.resize(); billingChart?.resize() })
-    if (chartElement.value) observer.observe(chartElement.value)
-    if (billingChartElement.value) observer.observe(billingChartElement.value)
-  }
-  loading.value = false
 }
+
+watch([chartElement, billingChartElement], ([logsElement, ledgerElement], _previous, onCleanup) => {
+  if (typeof ResizeObserver === 'undefined' || (!logsElement && !ledgerElement)) return
+  const observer = new ResizeObserver(() => {
+    if (!visibleChartElement()) return
+    const current = view.value === 'logs' ? chart : billingChart
+    if (current) current.resize()
+    else drawVisibleChart()
+  })
+  if (logsElement) observer.observe(logsElement)
+  if (ledgerElement) observer.observe(ledgerElement)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
+
 function clearForExpiredSession() {
   generation++
   usage.value = null; billingUsage.value = null; loading.value = false; error.value = false; billingError.value = false
-  observer?.disconnect(); observer = null
   chart?.dispose(); chart = null; billingChart?.dispose(); billingChart = null
 }
 watch(() => [userStore.token, userStore.profile?.id] as const, async ([token, userId], previous) => {
@@ -269,7 +289,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   generation++
   window.removeEventListener('prism:auth-expired', clearForExpiredSession)
-  observer?.disconnect(); chart?.dispose(); billingChart?.dispose()
+  chart?.dispose(); billingChart?.dispose()
 })
 </script>
 

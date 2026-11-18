@@ -59,19 +59,20 @@ def test_wallet_schema_accepts_mysql_normalization_with_exact_checks():
 
 def test_wallet_reader_rejects_unreviewed_or_mixed_modules(tmp_path):
     app = ROOT / "backend/app"
-    assert reader.wallet_reader(app) == "supported"
+    assert reader.wallet_reader(app) == "supported_refunds"
     assert reader.probe(app)
-    for relative in reader.REVIEWED_WALLET_SUBSCRIPTION_PROFILE:
+    profile = reader.REVIEWED_WALLET_REFUND_PROFILE
+    for relative in profile:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(app / relative, target)
-    assert reader.wallet_reader(tmp_path) == "supported"
+    assert reader.wallet_reader(tmp_path) == "supported_refunds"
     db_evidence = tmp_path / "services/billing_checkout_service.py"
     db_evidence.write_text(db_evidence.read_text() + "\nunsafe_fallback = True\n")
     assert reader.wallet_reader(tmp_path) == "incompatible"
     db_evidence.unlink()
     assert reader.wallet_reader(tmp_path) == "incompatible"
-    for relative in reader.REVIEWED_WALLET_SUBSCRIPTION_PROFILE:
+    for relative in profile:
         (tmp_path / relative).unlink(missing_ok=True)
     assert reader.wallet_reader(tmp_path) == "legacy"
 
@@ -82,7 +83,9 @@ def test_wallet_reader_rejects_unreviewed_or_mixed_modules(tmp_path):
     ("legacy", "empty", "used", "124_wallet_subscription", False, True),
     ("legacy", "empty", "unknown", "124_wallet_subscription", False, True),
     ("legacy", "used", "used", "124_wallet_subscription", False, False),
-    ("supported", "used", "used", "124_wallet_subscription", True, False),
+    ("supported", "used", "used", "124_wallet_subscription", True, True),
+    ("supported_refunds", "used", "used", "124_wallet_subscription", True, False),
+    ("supported_refunds", "empty", "empty", "124_wallet_subscription", True, False),
     ("supported", "absent", "absent", "123_admin_entitlement_token_grants", False, False),
     ("supported", "partial", "partial", "123_admin_entitlement_token_grants", False, False),
     ("supported", "empty", "empty", "123_admin_entitlement_token_grants", False, False),
@@ -102,6 +105,7 @@ wallet_subscription_database_state() {
 }
 current_alembic_revision() { printf '%s\n' "$REVISION"; }
 wallet_subscription_image_mode() { printf '%s\n' "$MODE"; }
+wallet_refund_database_state() { printf 'unused\n'; }
 stop_chat_authority_writers() { : > "$MARKER"; }
 assert_wallet_subscription_rollback_compatible "sha256:$(printf '%064d' 0)"
 '''
@@ -110,6 +114,56 @@ assert_wallet_subscription_rollback_compatible "sha256:$(printf '%064d' 0)"
         ["bash", "-c", script, "_", str(LIB / "common.sh")],
         env={**os.environ, "MODE": mode, "FIRST": first, "AFTER_STOP": after_stop,
              "REVISION": revision, "MARKER": str(marker)},
+        text=True, capture_output=True, check=False,
+    )
+    assert (result.returncode == 0) is accepted, result.stderr
+    assert marker.exists() is stop
+
+
+@pytest.mark.parametrize("phase", ["deploy", "rollback"])
+@pytest.mark.parametrize(("mode", "first_evidence", "after_stop", "accepted", "stop"), [
+    ("supported", "000", "000", True, True),
+    ("supported", "100", "100", False, False),
+    ("supported", "010", "010", False, False),
+    ("supported", "001", "001", False, False),
+    ("supported", "000", "100", False, True),
+    ("supported", "000", "010", False, True),
+    ("supported", "000", "001", False, True),
+    ("supported", "000", "unknown", False, True),
+    ("supported", "unknown", "unknown", False, False),
+    ("supported_refunds", "111", "111", True, False),
+])
+def test_old_wallet_reader_rechecks_new_evidence_after_writer_stop(
+    tmp_path, phase, mode, first_evidence, after_stop, accepted, stop,
+):
+    script = r'''
+set -euo pipefail
+source "$1"
+wallet_subscription_database_state() { printf 'used\n'; }
+current_alembic_revision() { printf '124_wallet_subscription\n'; }
+wallet_subscription_image_mode() { printf '%s\n' "$MODE"; }
+stop_chat_authority_writers() { : > "$MARKER"; }
+checkpoint_database_query() {
+  [[ "$1" == *"prism_wallet_refund_data"* && "$1" == *"product = 'enterprise_create'"* \
+    && "$1" == *"FROM billing_refund AS refund"* && "$1" == *"kind = 'wallet_refund'"* ]] || return 9
+  if [[ -e "$MARKER" ]]; then
+    printf '%s\n' "$AFTER_STOP"
+  else
+    printf '%s\n' "$FIRST_EVIDENCE"
+  fi
+}
+if [[ "$PHASE" == deploy ]]; then
+  assert_wallet_subscription_database_compatible
+  assert_wallet_subscription_migration_target compatible "sha256:$(printf '%064d' 0)"
+else
+  assert_wallet_subscription_rollback_compatible "sha256:$(printf '%064d' 0)"
+fi
+'''
+    marker = tmp_path / "writer-stopped"
+    result = subprocess.run(
+        ["bash", "-c", script, "_", str(LIB / "common.sh")],
+        env={**os.environ, "PHASE": phase, "MODE": mode, "FIRST_EVIDENCE": first_evidence,
+             "AFTER_STOP": after_stop, "MARKER": str(marker)},
         text=True, capture_output=True, check=False,
     )
     assert (result.returncode == 0) is accepted, result.stderr

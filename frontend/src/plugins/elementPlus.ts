@@ -11,6 +11,7 @@ import { ElBadge } from 'element-plus/es/components/badge/index'
 import { ElButton, ElButtonGroup } from 'element-plus/es/components/button/index'
 import { ElCard } from 'element-plus/es/components/card/index'
 import { ElCheckbox, ElCheckboxGroup } from 'element-plus/es/components/checkbox/index'
+import { ElCol } from 'element-plus/es/components/col/index'
 import { ElCollapse, ElCollapseItem } from 'element-plus/es/components/collapse/index'
 import { ElDatePicker } from 'element-plus/es/components/date-picker/index'
 import { ElDescriptions, ElDescriptionsItem } from 'element-plus/es/components/descriptions/index'
@@ -29,8 +30,12 @@ import { ElPageHeader } from 'element-plus/es/components/page-header/index'
 import { ElPagination } from 'element-plus/es/components/pagination/index'
 import { ElPopconfirm } from 'element-plus/es/components/popconfirm/index'
 import { ElPopover } from 'element-plus/es/components/popover/index'
+import { ElProgress } from 'element-plus/es/components/progress/index'
 import { ElRadio, ElRadioButton, ElRadioGroup } from 'element-plus/es/components/radio/index'
+import { ElRow } from 'element-plus/es/components/row/index'
+import { ElSegmented } from 'element-plus/es/components/segmented/index'
 import { ElSkeleton } from 'element-plus/es/components/skeleton/index'
+import { ElSlider } from 'element-plus/es/components/slider/index'
 import { ElStatistic } from 'element-plus/es/components/statistic/index'
 import { ElSwitch } from 'element-plus/es/components/switch/index'
 import { ElTabPane, ElTabs } from 'element-plus/es/components/tabs/index'
@@ -91,6 +96,7 @@ const components = [
   ElCard,
   ElCheckbox,
   ElCheckboxGroup,
+  ElCol,
   ElCollapse,
   ElCollapseItem,
   ElDatePicker,
@@ -113,11 +119,15 @@ const components = [
   ElPagination,
   ElPopconfirm,
   ElPopover,
+  ElProgress,
   ElRadio,
   ElRadioButton,
   ElRadioGroup,
+  ElRow,
+  ElSegmented,
   ElSelect,
   ElSkeleton,
+  ElSlider,
   ElStatistic,
   ElSwitch,
   ElTabPane,
