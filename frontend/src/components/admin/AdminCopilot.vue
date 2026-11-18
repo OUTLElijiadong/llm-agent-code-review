@@ -1113,6 +1113,7 @@ async function runBackgroundMeshMessage(
     surface: 'admin',
     session_id: targetSessionId,
     messages: [],
+    use_server_history: true,
     mesh_message_id: message.message_id,
   }, {
     async onEvent(event) {

@@ -1208,6 +1208,7 @@ describe('AdminCopilot Responses stream', () => {
     await flushPromises()
     expect(streams.records).toHaveLength(1)
     expect(streams.records[0].body.session_id).toBe('admin-history')
+    expect(streams.records[0].body.use_server_history).toBe(true)
     expect(wrapper.find('.session-current').text()).toContain('新对话')
 
     emit(0, { type: 'response.completed', response: { id: 'run-admin-background' } })
