@@ -32,7 +32,7 @@ from app.services.billing_ledger_service import BillingError, get_or_create_wall
 from app.services.billing_runtime_gate import metered_response_request
 
 
-def _billable_personal_team_task(db, user):
+def _billable_personal_team_task(db, user, *, funded=True):
     team = AgentTeam(
         user_id=int(user.id), surface="user", session_key="billable-session", title="账单团队任务",
         objective="验证个人团队计量", status="running", max_active_children=1, max_attempts=3,
@@ -54,7 +54,8 @@ def _billable_personal_team_task(db, user):
     )
     db.add(task)
     wallet = get_or_create_wallet(db, "user", int(user.id))
-    grant(db, wallet_id=int(wallet.id), grant_key=f"team-test:{team.id}", kind="purchase", amount_milli=1000)
+    if funded:
+        grant(db, wallet_id=int(wallet.id), grant_key=f"team-test:{team.id}", kind="purchase", amount_milli=1000)
     db.commit()
     claimed = {
         "team_id": int(team.id), "task_id": int(task.id), "member_id": int(member.id),
@@ -90,6 +91,47 @@ def test_personal_team_model_attempt_settles_to_owner_wallet(db, monkeypatch):
     assert reservation.user_id == user.id and reservation.personal_wallet_id == wallet.id
     assert reservation.enterprise_id is None and reservation.group_id is None
     assert reservation.request_key == f"agent-team:{team.id}:task:{task.id}:attempt-1:1"
+
+
+def test_ordinary_team_gift_uses_owner_quota_without_commercial_sales(db, monkeypatch):
+    from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant, BillingGiftTokenAttempt
+    from app.services import billing_ledger_service as ledger
+
+    user = User(username="ordinary-team-gift", password="x", email="ordinary-gift@example.test",
+                role="reviewer", status=1)
+    db.add(user)
+    db.commit()
+    team, task, member, wallet, claimed = _billable_personal_team_task(db, user, funded=False)
+    now = ledger._now()
+    db.add(BillingAdminEntitlementGrant(
+        grant_key="ordinary-member-sponsored", target_user_id=int(user.id),
+        scope_type="user", scope_id=int(user.id), product="reviewer",
+        monthly_token_cap=1000, starts_at=now-timedelta(days=1),
+        ends_at=now+timedelta(days=1), status="active", granted_by=int(user.id), reason="fixture",
+    ))
+    db.commit()
+    monkeypatch.setattr(agent_team_dispatcher.settings, "billing_commercial_metering_ready", False)
+    monkeypatch.setattr(agent_team_dispatcher.settings, "billing_allow_unmetered_external_calls", False)
+    monkeypatch.setattr(agent_team_service, "_ordinary_model_task", lambda *_: True)
+    monkeypatch.setattr(agent_team_dispatcher, "_owner_access_error", lambda *_args, **_kwargs: "")
+    payload = {"model": "deepseek-flash", "messages": [{"role": "user", "content": "analyze"}],
+               "max_tokens": 32}
+    with agent_team_dispatcher._task_billing_scope(db, team, task, member, claimed):
+        metered_response_request(
+            model_name="deepseek-flash", payload=payload,
+            provider_name="deepseek", base_url="https://api.deepseek.com/v1", credential_source="system",
+            send=lambda: (httpx.Response(200, json={
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            }), 1),
+        )
+
+    charged = db.query(BillingReservation).one()
+    sponsored = db.query(BillingGiftTokenAttempt).one()
+    assert charged.actual_milli == ledger.available_milli(db, int(wallet.id)) == 0
+    assert sponsored.actual_cost_cny_micros > 0
+    assert (sponsored.subsidized_input_tokens, sponsored.subsidized_output_tokens) == (10, 5)
+    assert sponsored.target_user_id == user.id
+    assert charged.request_key.startswith(f"agent-team:{team.id}:task:{task.id}:attempt-1:")
 
 
 def test_personal_team_unknown_attempt_blocks_later_retries(db, monkeypatch):

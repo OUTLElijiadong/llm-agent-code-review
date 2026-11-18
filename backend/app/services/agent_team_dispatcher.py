@@ -179,12 +179,19 @@ def _task_billing_scope(db: Session, team: AgentTeam, task: AgentTeamTask,
 
     if team.surface != "user":
         raise BillingError("当前 Agent 团队入口没有已配置的可信付款归属")
-    if not settings.billing_commercial_metering_ready:
+    from app.services.billing_admin_entitlement_service import effective_token_cap
+
+    sponsored_only = not settings.billing_commercial_metering_ready
+    can_use_gift = agent_team_service._ordinary_model_task(task, member)
+    if sponsored_only and not can_use_gift:
         return nullcontext()
 
     with factory.begin() as billing_db:
+        has_gift = can_use_gift and effective_token_cap(billing_db, "user", owner_id) > 0
+        if sponsored_only and not has_gift:
+            return nullcontext()
         wallet = billing_db.query(BillingWallet).filter_by(owner_type="user", owner_id=owner_id).first()
-        if wallet is None or ledger.available_milli(billing_db, int(wallet.id)) <= 0:
+        if wallet is None or (not has_gift and ledger.available_milli(billing_db, int(wallet.id)) <= 0):
             raise BillingError("個人积分不足或个人账本不存在，Agent 团队未执行")
         unresolved = billing_db.query(BillingReservation.id).filter(
             BillingReservation.request_key.like(unresolved_prefix),
@@ -220,6 +227,7 @@ def _task_billing_scope(db: Session, team: AgentTeam, task: AgentTeamTask,
         usage_kind="member",
         request_key_prefix=request_prefix,
         attempt_guard=attempt_guard,
+        sponsored_only=sponsored_only,
     )
 
 
