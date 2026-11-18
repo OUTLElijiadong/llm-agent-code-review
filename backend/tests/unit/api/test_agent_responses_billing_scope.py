@@ -170,3 +170,58 @@ def test_ready_metering_rejects_fake_session_without_unmetered_fallback(monkeypa
     with pytest.raises(BillingError, match="账号或数据库会话"):
         with _trusted_response_billing_scope(None, SimpleNamespace(id=27), "user"):
             pytest.fail("缺少真实数据库时不得进入模型调用")
+
+
+def test_gifted_reviewer_can_use_platform_tokens_with_sales_closed(platform_sessions, monkeypatch):
+    from datetime import timedelta
+
+    from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant, BillingGiftTokenAttempt
+    from app.models.billing_ledger import BillingRateCatalog, BillingReservation
+    from app.services import billing_ledger_service as ledger, billing_rate_catalog_service
+
+    monkeypatch.setattr(settings, "billing_commercial_metering_ready", False)
+    monkeypatch.setattr(settings, "billing_allow_unmetered_external_calls", False)
+    monkeypatch.setattr(settings, "deepseek_context_window_tokens", 8192)
+    monkeypatch.setattr(settings, "deepseek_max_output_tokens", 2048)
+    factory, actor_id = platform_sessions
+    now = ledger._now()
+    with factory.begin() as db:
+        actor = db.get(User, actor_id)
+        actor.role = "reviewer"
+        billing_rate_catalog_service.seed_test_baseline(db)
+        catalog = db.query(BillingRateCatalog).one()
+        catalog.model_cny_source_checked_at = None
+        catalog.model_cny_source_url = None
+        ledger.get_or_create_wallet(db, "user", actor_id)
+        db.add(BillingAdminEntitlementGrant(
+            grant_key="synthetic-gift", target_user_id=actor_id, product="reviewer", scope_type="user",
+            scope_id=actor_id, monthly_token_cap=1000, starts_at=now - timedelta(days=1),
+            ends_at=now + timedelta(days=1), status="active", granted_by=actor_id, reason="fixture",
+        ))
+    with factory() as db:
+        with pytest.raises(BillingError):
+            ledger.quote_catalog_milli(db, "deepseek-flash", 5, 3)
+        actor = db.get(User, actor_id)
+
+    request = {
+        "model_name": "deepseek-flash", "provider_name": "deepseek",
+        "base_url": "https://api.deepseek.com/v1", "credential_source": "system",
+    }
+    with _trusted_response_billing_scope(factory, actor, "user"):
+        assert billing_runtime_gate._scope.get()["sponsored_only"] is True
+        payload = {"input": "test", "max_output_tokens": 2048}
+        ticket = billing_runtime_gate.begin_attempt(payload=payload, **request)
+        assert payload["max_output_tokens"] == ticket["output_limit"] > 0
+        assert ticket["input_limit"] + ticket["output_limit"] == 1000
+        billing_runtime_gate.before_stream_send(ticket)
+        billing_runtime_gate.finish_attempt(ticket, {"input_tokens": 5, "output_tokens": 3})
+        too_long = {"input": "a" * 2000, "max_output_tokens": 64}
+        with pytest.raises(ledger.InsufficientCredits, match="赠予 Token"):
+            billing_runtime_gate.begin_attempt(payload=too_long, **request)
+        assert too_long["max_output_tokens"] == 64
+    with factory() as db:
+        gift = db.query(BillingGiftTokenAttempt).one()
+        reservation = db.query(BillingReservation).one()
+        assert (gift.status, gift.subsidized_input_tokens, gift.subsidized_output_tokens) == ("settled", 5, 3)
+        assert (reservation.requested_milli, reservation.actual_milli) == (0, 0)
+        assert gift.actual_cost_cny_micros > 0

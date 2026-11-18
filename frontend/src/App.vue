@@ -8,6 +8,7 @@ import { useUserStore } from '@/stores/user'
 import { setupSecurityAlerts, type SecurityAlertsHandle } from '@/composables/useSecurityAlerts'
 import { adminAssistantUnreadKey } from '@/utils/assistantSurface'
 import { isAdminSharedRoute } from '@/utils/adminSharedLayout'
+import { createFloatingChatGeometry, xiaolingFloatingGeometryKey } from '@/composables/useFloatingChatPosition'
 
 const AgentChatDrawer = defineAsyncComponent(() => import('@/components/ai/AgentChatDrawer.vue'))
 const AdminCopilot = defineAsyncComponent(() => import('@/components/admin/AdminCopilot.vue'))
@@ -15,6 +16,15 @@ const GlobalDiscussionHost = defineAsyncComponent(() => import('@/components/age
 
 const router = useRouter()
 const userStore = useUserStore()
+const xiaolingGeometry = createFloatingChatGeometry(() => {
+  const id = userStore.profile?.id
+  return id ? `xiaoling:${id}` : ''
+})
+provide(xiaolingFloatingGeometryKey, xiaolingGeometry)
+watch(() => userStore.profile?.id, () => {
+  xiaolingGeometry.state.value = null
+  xiaolingGeometry.preferred.value = null
+}, { flush: 'sync' })
 const routeLoading = ref(false)
 const agentVisible = ref(false)
 const agentPrefill = ref('')

@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, watch, type CSSProperties } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, watch, type CSSProperties, type InjectionKey } from 'vue'
 
 interface Point { left: number; top: number }
 interface Size { width: number; height: number }
@@ -39,12 +39,21 @@ function clampPosition(point: Point, size: Size): Point {
   }
 }
 
-export function useFloatingChatPosition(storageKey: string, responsiveWidth = 520) {
+export function createFloatingChatGeometry(storageKey: () => string) {
+  return { storageKey, state: ref<PanelState | null>(null), preferred: ref<PanelState | null>(null) }
+}
+
+export const xiaolingFloatingGeometryKey: InjectionKey<ReturnType<typeof createFloatingChatGeometry>> = Symbol('xiaoling-floating-geometry')
+
+export function useFloatingChatPosition(
+  storageKey: string,
+  responsiveWidth = 520,
+  shared?: ReturnType<typeof createFloatingChatGeometry>,
+) {
   const panelRef = ref<HTMLElement | null>(null)
-  const state = ref<PanelState | null>(null)
+  const { state, preferred, storageKey: currentStorageKey } = shared ?? createFloatingChatGeometry(() => storageKey)
   const dragging = ref(false)
   const resizing = ref(false)
-  let preferred: PanelState | null = null
   let start: Point | null = null
   let origin: PanelState | null = null
   let direction: FloatingChatResizeDirection = 'se'
@@ -76,7 +85,7 @@ export function useFloatingChatPosition(storageKey: string, responsiveWidth = 52
       return
     }
     // Teleport 首次布局尚未完成，不能用 0×0 计算右下角坐标。
-    if (panel.offsetWidth <= 0 || panel.offsetHeight <= 0) {
+    if (!preferred.value && (panel.offsetWidth <= 0 || panel.offsetHeight <= 0)) {
       if (restoreFrame === null) restoreFrame = window.requestAnimationFrame(() => {
         restoreFrame = null
         restoreOrAnchor()
@@ -84,11 +93,16 @@ export function useFloatingChatPosition(storageKey: string, responsiveWidth = 52
       return
     }
     cancelRestore()
-    let saved: Partial<PanelState> | null = null
-    try {
-      const parsed = JSON.parse(window.localStorage.getItem(storageName(storageKey)) || 'null')
-      if (parsed && Number.isFinite(parsed.left) && Number.isFinite(parsed.top)) saved = parsed
-    } catch { /* 本地偏好损坏不影响打开聊天 */ }
+    let saved: Partial<PanelState> | null = preferred.value
+    if (!saved) {
+      const storedKey = currentStorageKey()
+      try {
+        const raw = (storedKey && window.localStorage.getItem(storageName(storedKey)))
+          || window.localStorage.getItem(storageName(storageKey))
+        const parsed = JSON.parse(raw || 'null')
+        if (parsed && Number.isFinite(parsed.left) && Number.isFinite(parsed.top)) saved = parsed
+      } catch { /* 本地偏好损坏不影响打开聊天 */ }
+    }
     const size = clampSize({
       width: typeof saved?.width === 'number' && Number.isFinite(saved.width)
         ? saved.width
@@ -102,13 +116,14 @@ export function useFloatingChatPosition(storageKey: string, responsiveWidth = 52
       top: window.innerHeight - size.height - 24,
     }, size)
     state.value = { ...point, ...size }
-    preferred = { ...state.value }
+    preferred.value = { ...state.value }
   }
 
   function persist(): void {
     if (!state.value) return
-    preferred = { ...state.value }
-    try { window.localStorage.setItem(storageName(storageKey), JSON.stringify(state.value)) } catch { /* 存储不可用仍可操作 */ }
+    preferred.value = { ...state.value }
+    const key = currentStorageKey()
+    try { if (key) window.localStorage.setItem(storageName(key), JSON.stringify(state.value)) } catch { /* 存储不可用仍可操作 */ }
   }
 
   function startPointer(event: PointerEvent): boolean {
@@ -213,7 +228,7 @@ export function useFloatingChatPosition(storageKey: string, responsiveWidth = 52
       return
     }
     if (!state.value) restoreOrAnchor()
-    const base = preferred ?? state.value
+    const base = preferred.value ?? state.value
     if (!base) return
     const size = clampSize(base)
     state.value = { ...clampPosition(base, size), ...size }
@@ -237,4 +252,9 @@ export function useFloatingChatPosition(storageKey: string, responsiveWidth = 52
     panelRef, style, dragging, resizing, restoreOrAnchor, beginDrag, beginResize,
     resizeByKeyboard, moveByKeyboard, moveDrag, endDrag,
   }
+}
+
+/** The main Xiaoling surfaces share geometry, but keep their own panel elements. */
+export function useXiaolingFloatingChatPosition(surface: 'admin' | 'user') {
+  return useFloatingChatPosition(surface, 520, inject(xiaolingFloatingGeometryKey, undefined))
 }

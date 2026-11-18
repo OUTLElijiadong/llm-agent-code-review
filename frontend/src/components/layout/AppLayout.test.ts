@@ -12,6 +12,15 @@ vi.mock('vue-router', async (importOriginal) => ({
 
 const styles = source.split('<style scoped lang="scss">')[1].split('</style>')[0]
 
+describe('全站工作台背景', () => {
+  it('用户工作台使用共享主题背景，报告打印继续使用白底', () => {
+    const shell = styles.match(/\.app-layout\s*\{([^}]+)\}/)?.[1] ?? ''
+    const print = styles.split('@media print')[1] ?? ''
+    expect(shell).toContain('background: var(--workspace-backdrop)')
+    expect(print).toContain('background: #fff')
+  })
+})
+
 describe('用户布局底部操作区避让小菱入口', () => {
   it('主滚动区为60px入口、24px底距和16px间隔保留空间，并包含设备安全区', () => {
     const main = styles.match(/\.app-layout-main\s*\{([^}]+)\}/)?.[1] ?? ''

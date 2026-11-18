@@ -14,6 +14,13 @@ import source from './AdminLayout.vue?raw'
 
 const styles = source.split('<style scoped lang="scss">')[1].split('</style>')[0]
 
+describe('全站工作台背景', () => {
+  it('管理工作台复用与用户工作台相同的主题背景令牌', () => {
+    const shell = styles.match(/\.admin-layout\s*\{([^}]+)\}/)?.[1] ?? ''
+    expect(shell).toContain('background: var(--workspace-backdrop)')
+  })
+})
+
 describe('AdminLayout scrolling contract', () => {
   it('keeps sidebar and content in a fixed independent scroll shell', () => {
     expect(source).toContain('height: 100dvh')

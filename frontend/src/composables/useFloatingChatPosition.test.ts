@@ -1,8 +1,13 @@
-import { defineComponent, nextTick } from 'vue'
+import { defineComponent, h, nextTick, provide } from 'vue'
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { useFloatingChatPosition } from './useFloatingChatPosition'
+import {
+  createFloatingChatGeometry,
+  useFloatingChatPosition,
+  useXiaolingFloatingChatPosition,
+  xiaolingFloatingGeometryKey,
+} from './useFloatingChatPosition'
 
 function setViewport(width: number, height: number): void {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
@@ -365,5 +370,102 @@ describe('浮窗边角与响应式约束', () => {
     expect(request).toHaveBeenCalledTimes(1)
     wrapper.unmount()
     expect(cancel).toHaveBeenCalledWith(23)
+  })
+})
+
+describe('小菱双 surface 几何共享', () => {
+  function mountSurfaces(accountId: number) {
+    const geometry = createFloatingChatGeometry(() => 'xiaoling:' + accountId)
+    const AdminSurface = defineComponent({
+      name: 'AdminSurfacePositionFixture',
+      setup: () => useXiaolingFloatingChatPosition('admin'),
+      template: '<div ref="panelRef" data-surface="admin" :style="style" />',
+    })
+    const UserSurface = defineComponent({
+      name: 'UserSurfacePositionFixture',
+      setup: () => useXiaolingFloatingChatPosition('user'),
+      template: '<div ref="panelRef" data-surface="user" :style="style" />',
+    })
+    const Host = defineComponent({
+      setup() {
+        provide(xiaolingFloatingGeometryKey, geometry)
+        return () => h('div', [h(AdminSurface), h(UserSurface)])
+      },
+    })
+    const wrapper = mount(Host)
+    return {
+      wrapper,
+      admin: wrapper.findComponent(AdminSurface),
+      user: wrapper.findComponent(UserSurface),
+    }
+  }
+
+  function mockSize(element: Element, width: number, height: number) {
+    Object.defineProperty(element, 'offsetWidth', { configurable: true, value: width })
+    Object.defineProperty(element, 'offsetHeight', { configurable: true, value: height })
+  }
+
+  function pointer(x: number, y: number, id = 17) {
+    return {
+      button: 0, clientX: x, clientY: y, pointerId: id,
+      currentTarget: document.createElement('button'), preventDefault: vi.fn(),
+    } as unknown as PointerEvent
+  }
+
+  beforeEach(() => setViewport(1280, 900))
+
+  it('跨 surface 共用拖拽尺寸，按账号持久化并在重新挂载后恢复', async () => {
+    localStorage.setItem('prism-floating-chat-position:xiaoling:41', JSON.stringify({
+      left: 150, top: 90, width: 480, height: 620,
+    }))
+    localStorage.setItem('prism-floating-chat-position:xiaoling:42', JSON.stringify({
+      left: 300, top: 120, width: 400, height: 600,
+    }))
+    const first = mountSurfaces(41)
+    const second = mountSurfaces(42)
+    try {
+      mockSize(first.admin.element, 480, 620)
+      mockSize(first.user.element, 480, 620)
+      mockSize(second.admin.element, 400, 600)
+      mockSize(second.user.element, 400, 600)
+
+      first.admin.vm.restoreOrAnchor()
+      first.user.vm.restoreOrAnchor()
+      second.admin.vm.restoreOrAnchor()
+      await nextTick()
+
+      expect(first.admin.attributes('style')).toContain('left: 150px')
+      expect(first.user.attributes('style')).toContain('left: 150px')
+      expect(second.admin.attributes('style')).toContain('left: 300px')
+
+      first.admin.vm.beginResize(pointer(630, 710), 'se')
+      first.admin.vm.moveDrag(pointer(670, 760))
+      first.admin.vm.endDrag()
+      await nextTick()
+
+      expect(first.admin.attributes('style')).toContain('width: 520px')
+      expect(first.user.attributes('style')).toContain('width: 520px')
+      expect(first.user.attributes('style')).toContain('height: 670px')
+      expect(second.admin.attributes('style')).toContain('width: 400px')
+      expect(JSON.parse(localStorage.getItem('prism-floating-chat-position:xiaoling:41') || 'null'))
+        .toMatchObject({ left: 150, top: 90, width: 520, height: 670 })
+      expect(JSON.parse(localStorage.getItem('prism-floating-chat-position:xiaoling:42') || 'null'))
+        .toMatchObject({ left: 300, top: 120, width: 400, height: 600 })
+    } finally {
+      first.wrapper.unmount()
+      second.wrapper.unmount()
+    }
+
+    const restored = mountSurfaces(41)
+    try {
+      mockSize(restored.user.element, 520, 670)
+      restored.user.vm.restoreOrAnchor()
+      await nextTick()
+      expect(restored.user.attributes('style')).toContain('left: 150px')
+      expect(restored.user.attributes('style')).toContain('width: 520px')
+      expect(restored.user.attributes('style')).toContain('height: 670px')
+    } finally {
+      restored.wrapper.unmount()
+    }
   })
 })

@@ -215,19 +215,24 @@ def public_rate_catalog(db: Session | None = None) -> dict[str, dict[str, int | 
     }
 
 
-def _rate_snapshot(db: Session, model_name: str, *, now=None, clock=None) -> tuple[str, Fraction, Fraction]:
+def _rate_snapshot(db: Session, model_name: str, *, now=None, clock=None,
+                   sponsored_only: bool = False) -> tuple[str, Fraction, Fraction]:
     from app.services import billing_rate_catalog_service
 
     try:
-        return billing_rate_catalog_service.rate_snapshot(db, model_name, now=now, lock_for_use=True, clock=clock)
+        return billing_rate_catalog_service.rate_snapshot(
+            db, model_name, now=now, lock_for_use=True, clock=clock, sponsored_only=sponsored_only,
+        )
     except billing_rate_catalog_service.RateCatalogError as exc:
         raise BillingError(str(exc)) from exc
 
 
 def quote_catalog_milli(db: Session, model_name: str, input_tokens: int, output_tokens: int,
-                        *, now=None, clock=None) -> int:
+                        *, now=None, clock=None, sponsored_only: bool = False) -> int:
     """Quote the active DB-backed catalog inside the caller's reservation transaction."""
-    _, input_rate, output_rate = _rate_snapshot(db, model_name, now=now, clock=clock)
+    _, input_rate, output_rate = _rate_snapshot(
+        db, model_name, now=now, clock=clock, sponsored_only=sponsored_only,
+    )
     return _quote_with_rates((input_rate, output_rate), input_tokens, output_tokens)
 
 
@@ -441,7 +446,8 @@ def reserve(db: Session, *, request_key: str, model_name: str, user_id: int | No
             enterprise_wallet_id=None, personal_wallet_id=None, enterprise_id=None,
             group_id=None, allow_personal=False, usage_kind="member", require_new=False,
             provider_identity: BillingProviderIdentity | None = None, now=None, clock=None,
-            max_input_tokens: int | None = None, max_output_tokens: int | None = None) -> BillingReservation:
+            max_input_tokens: int | None = None, max_output_tokens: int | None = None,
+            sponsored_only: bool = False) -> BillingReservation:
     """Reserve before sending; enterprise limits apply only to enterprise-funded units.
 
     For enterprise chat pass allow_personal=False. Caller validates membership,
@@ -451,7 +457,12 @@ def reserve(db: Session, *, request_key: str, model_name: str, user_id: int | No
     if model_name not in _BILLABLE_MODELS or not request_key or len(request_key) > 160:
         raise BillingError("请求或计费模型无效")
     provider_identity = validate_billing_provider_identity(provider_identity)
-    pricing_version, input_rate, output_rate = _rate_snapshot(db, model_name, now=now, clock=clock)
+    if sponsored_only and (enterprise_id is not None or max_input_tokens is None or max_milli <= 0
+                           or not require_new or personal_wallet_id is None or usage_kind != "member"):
+        raise BillingError("当前请求不适用个人赠予 Token")
+    pricing_version, input_rate, output_rate = _rate_snapshot(
+        db, model_name, now=now, clock=clock, sponsored_only=sponsored_only,
+    )
     if usage_kind not in {"member", "enterprise_auto"}:
         raise BillingError("用量归属无效")
     if usage_kind == "member" and (type(user_id) is not int or user_id <= 0):
@@ -520,6 +531,8 @@ def reserve(db: Session, *, request_key: str, model_name: str, user_id: int | No
             rates=(input_rate, output_rate), gross_max_milli=gross_max_milli, now=now,
         )
         max_milli = int(token_quota["billable_max_milli"])
+    if sponsored_only and max_milli != 0:
+        raise InsufficientCredits("剩余赠予 Token 不足以覆盖这次请求，请缩短对话或联系管理员")
     if max_milli == 0 and max_input_tokens is None:
         raise BillingError("零额度预占只允许由赠予 Token 额度覆盖")
     limits = _limits(db, enterprise_id, group_id, user_id, now, usage_kind, enterprise_wallet_id,

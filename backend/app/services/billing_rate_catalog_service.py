@@ -391,13 +391,17 @@ def active_catalog(db: Session, *, now: datetime | None = None, lock_for_use: bo
     return catalog
 
 
-def rate_snapshot(db: Session, model_name: str, *, now: datetime | None = None, lock_for_use: bool = False, clock=None):
+def rate_snapshot(db: Session, model_name: str, *, now: datetime | None = None,
+                  lock_for_use: bool = False, clock=None, sponsored_only: bool = False):
     if model_name not in ledger._BILLABLE_MODELS:
         raise RateCatalogError("该模型尚未获准平台计费")
     catalog = active_catalog(db, now=now, lock_for_use=lock_for_use, clock=clock)
-    _require_current_model_facts(db, catalog, at=_now(now))
-    if lock_for_use:
-        _require_current_model_facts(db, catalog, at=_now(clock() if clock is not None else None))
+    # A fully sponsored reservation records the approved retail reference for
+    # settlement, but has no retail charge. Supplier cost uses the gift snapshot.
+    if not sponsored_only:
+        _require_current_model_facts(db, catalog, at=_now(now))
+        if lock_for_use:
+            _require_current_model_facts(db, catalog, at=_now(clock() if clock is not None else None))
     item = db.query(BillingRateCatalogItem).filter_by(
         catalog_id=catalog.id, model_name=model_name,
     ).one_or_none()

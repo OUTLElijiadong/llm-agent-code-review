@@ -102,6 +102,15 @@ REVIEWED_ENTRY_PROFILES = {
 }
 ENTRY_MODULES = ('main.py', 'core/error_handlers.py', 'core/uvicorn_log_filter.py')
 
+# The personal gift scope changes the four caller, pricing, and settlement modules
+# as one unit. Accept the previous profiles and reject any partial upgrade.
+REVIEWED_SPONSORED_SCOPE_PROFILE = {
+    'services/agent_response_billing_service.py': '263c6f69c8b8bd8db0250aae4b125478b2410dd2b82075f3f9966af4e66cc87b',
+    'services/billing_ledger_service.py': '7cc2fc0fd018b464aad74542e5b39d820912a8a608104ffafa0fbcfc95118e8a',
+    'services/billing_rate_catalog_service.py': 'eab3e76f93db952794378830477f6af1866da93de69aa1d2d334ac493ba9a2e1',
+    'services/billing_runtime_gate.py': '8a232c650b6ab06dc8d5aa7cac66469189807202b588308e6f5d1c2e14568e18',
+}
+
 
 def module_digest(path: pathlib.Path) -> str:
     module = ast.parse(path.read_text(encoding='utf-8'))
@@ -114,10 +123,20 @@ def module_is_reviewed(path: str, digest: str) -> bool:
 
 def probe(root: pathlib.Path) -> bool:
     # Parse one module at a time to fit the isolated image probe memory cap.
+    new_scope_digests = {}
+    for path in REVIEWED_SPONSORED_SCOPE_PROFILE:
+        candidate = root / path
+        if candidate.is_file():
+            new_scope_digests[path] = module_digest(candidate)
+    sponsored_scope = new_scope_digests == REVIEWED_SPONSORED_SCOPE_PROFILE
+    if not sponsored_scope and any(
+        value == REVIEWED_SPONSORED_SCOPE_PROFILE[path] for path, value in new_scope_digests.items()
+    ):
+        return False
     for path in EXPECTED_MODULES:
-        if path in ENTRY_MODULES:
+        if path in ENTRY_MODULES or (sponsored_scope and path in new_scope_digests):
             continue
-        if not module_is_reviewed(path, module_digest(root / path)):
+        if not module_is_reviewed(path, new_scope_digests.get(path) or module_digest(root / path)):
             return False
     main, handlers, hook = (root / path for path in ENTRY_MODULES)
     hook_digest = module_digest(hook) if os.path.lexists(hook) else None

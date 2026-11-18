@@ -74,7 +74,7 @@ def billing_scope(*, session_factory, user_id, max_input_tokens, max_output_toke
                   enterprise_wallet_id=None, personal_wallet_id=None, enterprise_id=None,
                   group_id=None, allow_personal=False, usage_kind="member", request_key_prefix=None,
                   attempt_guard=None, send_guard=None, on_reserved=None, on_unknown=None, on_settled=None,
-                  allow_streaming=True, before_stream_send=None):
+                  allow_streaming=True, before_stream_send=None, sponsored_only=False):
     if (not callable(session_factory) or type(max_input_tokens) is not int or max_input_tokens <= 0
             or type(max_output_tokens) is not int or max_output_tokens <= 0
             or any(callback is not None and not callable(callback) for callback in
@@ -85,7 +85,7 @@ def billing_scope(*, session_factory, user_id, max_input_tokens, max_output_toke
             "personal_wallet_id": personal_wallet_id, "enterprise_id": enterprise_id, "group_id": group_id,
             "allow_personal": allow_personal, "usage_kind": usage_kind,
             "request_key_prefix": request_key_prefix, "request_counter": 0,
-            "request_lock": Lock(), "attempt_guard": attempt_guard}
+            "request_lock": Lock(), "attempt_guard": attempt_guard, "sponsored_only": sponsored_only}
     data.update(send_guard=send_guard, on_reserved=on_reserved, on_unknown=on_unknown,
                 on_settled=on_settled, allow_streaming=bool(allow_streaming), before_stream_send=before_stream_send)
     token = _scope.set(data)
@@ -445,7 +445,7 @@ def metered_response_request(*, model_name, payload, send, provider_name=None, b
             return send()
         finally:
             unknown_attempt(ticket)
-    if scope is None:
+    if scope is None or (scope.get("sponsored_only") and credential_source == "user"):
         _require_unmetered_provider_opt_in(credential_source)
         return send()
     if payload.get("model") not in (None, model_name):
@@ -470,7 +470,7 @@ def metered_response_request(*, model_name, payload, send, provider_name=None, b
         usage = body.get("usage") if isinstance(body, dict) else None
         return (response, duration), usage
 
-    if scope.get("platform_cost"):
+    if scope.get("platform_cost") or scope.get("sponsored_only"):
         ticket = begin_attempt(
             model_name=model_name, payload=payload, output_key="max_tokens", provider_name=provider_name,
             base_url=base_url, credential_source=credential_source,
@@ -487,7 +487,8 @@ def metered_response_request(*, model_name, payload, send, provider_name=None, b
             except ImportError:  # pragma: no cover - httpx is a runtime dependency
                 httpx = None
             if httpx is not None and isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
-                raise ledger.BillingError("模型调用结果未知，平台成本待核对，禁止自动重试") from exc
+                detail = "平台成本" if scope.get("platform_cost") else "赠予 Token 预占"
+                raise ledger.BillingError(f"模型调用结果未知，{detail}待核对，禁止自动重试") from exc
             raise
         finally:
             unknown_attempt(ticket)
@@ -520,7 +521,7 @@ def begin_attempt(*, model_name, payload, output_key="max_output_tokens", provid
             "platform_authorization_only": True,
             "done": False,
         }
-    if scope is None:
+    if scope is None or (scope.get("sponsored_only") and credential_source == "user"):
         _require_unmetered_provider_opt_in(credential_source)
         return None
     if not scope.get("allow_streaming", True):
@@ -568,8 +569,17 @@ def begin_attempt(*, model_name, payload, output_key="max_output_tokens", provid
     key = _next_request_key(scope)
     with scope["session_factory"].begin() as db:
         pricing_now = ledger._now()
-        maximum = ledger.quote_catalog_milli(db, model_name, input_limit, output_limit,
-                                            now=pricing_now)
+        sponsored_only = scope.get("sponsored_only", False)
+        if sponsored_only:
+            from app.services.billing_admin_entitlement_service import token_usage
+
+            quota = token_usage(db, scope_type="user", scope_id=scope["user_id"], now=pricing_now)
+            output_limit = min(output_limit, quota["remaining_tokens"] - input_limit)
+            if output_limit <= 0:
+                raise ledger.InsufficientCredits("剩余赠予 Token 不足以覆盖这次请求，请缩短对话或联系管理员")
+        maximum = ledger.quote_catalog_milli(
+            db, model_name, input_limit, output_limit, now=pricing_now, sponsored_only=sponsored_only,
+        )
         guard = scope.get("attempt_guard")
         if guard is not None:
             guard(db, key)
@@ -579,10 +589,14 @@ def begin_attempt(*, model_name, payload, output_key="max_output_tokens", provid
                        group_id=scope["group_id"], allow_personal=scope["allow_personal"],
                        usage_kind=scope["usage_kind"], require_new=True,
                        provider_identity=provider_identity, now=pricing_now,
-                       max_input_tokens=input_limit, max_output_tokens=output_limit)
+                       max_input_tokens=input_limit, max_output_tokens=output_limit,
+                       sponsored_only=sponsored_only)
         callback = scope.get("on_reserved")
         if callback is not None:
             callback(db, key)
+    if sponsored_only:
+        # Send the capped payload only after reserve() locks and verifies full coverage.
+        payload[output_key] = output_limit
     return {"key": key, "model_name": model_name, "scope": scope,
             "input_limit": input_limit, "output_limit": output_limit}
 

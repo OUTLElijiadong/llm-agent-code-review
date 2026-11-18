@@ -923,7 +923,7 @@ describe('安全中心小菱页头入口', () => {
     }
   })
 
-  it('桌面在管理页间切换保持页头入口，保留运行状态和未读回复', async () => {
+  it('桌面在管理页间切换保持页头入口，普通回复不点红且内容保留', async () => {
     const fixture = await mountSecurityCenter(1280)
     try {
       await openCopilot(fixture.copilot)
@@ -938,17 +938,17 @@ describe('安全中心小菱页头入口', () => {
       await flushPromises()
 
       const slot = fixture.layout.get('#admin-copilot-trigger-slot')
-      expect(slot.find('.copilot-trigger.is-busy .unread-dot').exists()).toBe(true)
-      expect(fixture.copilot.emitted('unread-change')?.some(args => Number(args[0]) > 0)).toBe(true)
+      expect(slot.find('.copilot-trigger.is-busy .unread-dot').exists()).toBe(false)
+      expect(fixture.copilot.emitted('unread-change')?.some(args => Number(args[0]) > 0)).toBe(false)
       await fixture.router.push('/admin/operations')
       await flushPromises()
-      expect(slot.find('.copilot-trigger.is-busy .unread-dot').exists()).toBe(true)
+      expect(slot.find('.copilot-trigger.is-busy .unread-dot').exists()).toBe(false)
       expect(document.body.querySelector(':scope > .copilot-trigger')).toBeNull()
       expect(streams.records[0].aborted).toBe(false)
 
       await fixture.router.push('/admin/security-center')
       await flushPromises()
-      expect(slot.find('.copilot-trigger.is-busy .unread-dot').exists()).toBe(true)
+      expect(slot.find('.copilot-trigger.is-busy .unread-dot').exists()).toBe(false)
       expect(document.body.querySelector(':scope > .copilot-trigger')).toBeNull()
       await openCopilot(fixture.copilot)
       expect(fixture.copilot.text()).toContain('后台运行回复仍保留')
@@ -2007,6 +2007,27 @@ describe('AdminCopilot 历史bug回归(本PR补齐项)', () => {
     expect(card.find('.copilot-error-btn.is-retry').exists()).toBe(true)
     expect(card.find('.copilot-error-btn:not(.is-retry)').text()).toContain('新建对话')
     wrapper.unmount()
+  })
+
+  it('同一后台异常只产生一次未读红点，多个异常卡片仍完整保留', async () => {
+    const wrapper = mountCopilot()
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as any
+      vm.sessionId = 'admin-alert-session'
+      vm.appendErrorCard('模型超时', { requestId: 'request-alert-1' })
+      vm.appendErrorCard('模型超时', { requestId: 'request-alert-1' })
+      vm.appendErrorCard('工具调用失败', { requestId: 'request-alert-2' })
+      vm.appendErrorCard('已停止本次回答', { notifyUnread: false })
+      await nextTick()
+
+      expect(wrapper.emitted('unread-change')?.at(-1)).toEqual([2])
+      expect(document.querySelector('.copilot-trigger')?.getAttribute('aria-label')).toContain('有2项未读异常')
+
+      expect(vm.messages.filter((entry: any) => entry.payload?.type === 'error')).toHaveLength(4)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('【修复】助手消息必须有一键复制(旧版只能手动拖选悬浮窗文本)', async () => {

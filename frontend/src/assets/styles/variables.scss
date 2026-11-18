@@ -145,6 +145,9 @@ $dim-security: #B85AC4;
   /* ---- 高级工作台表面 ---- */
   --app-bg: #F5F7FB;
   --app-bg-soft: #FBFCFF;
+  --workspace-backdrop:
+    radial-gradient(ellipse at 84% 5%, color-mix(in srgb, var(--brand-100) 40%, transparent), transparent 46%),
+    linear-gradient(180deg, var(--app-bg-soft), var(--app-bg) 65%);
   --surface-1: rgba(255, 255, 255, 0.92);
   --surface-2: rgba(255, 255, 255, 0.76);
   --surface-3: rgba(247, 248, 250, 0.84);

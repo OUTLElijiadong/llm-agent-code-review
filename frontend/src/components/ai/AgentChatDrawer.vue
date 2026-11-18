@@ -71,7 +71,7 @@ import {
 } from '@/utils/agentMeshTimeline'
 import { useAgentChatScope } from '@/composables/useAgentChatScope'
 import { useSiteBrowserBridge } from '@/composables/useSiteBrowserBridge'
-import { useFloatingChatPosition } from '@/composables/useFloatingChatPosition'
+import { useXiaolingFloatingChatPosition } from '@/composables/useFloatingChatPosition'
 import { actionableError } from '@/composables/withFeedback'
 import { CHAT_IMAGE_MIME, useChatImages } from '@/composables/useChatImages'
 import { buildAutoValidationPrompt } from '@/utils/autoValidation'
@@ -212,7 +212,7 @@ const chatInputRef = ref<HTMLTextAreaElement>()
 const {
   panelRef, style: panelStyle, dragging, resizing, restoreOrAnchor,
   beginDrag, beginResize, resizeByKeyboard, moveDrag, endDrag,
-} = useFloatingChatPosition('user')
+} = useXiaolingFloatingChatPosition('user')
 const LEGACY_SESSION_KEY = 'prism-user-agent-session'
 const legacySessionKey = computed(() => `${LEGACY_SESSION_KEY}:${userStore.profile?.id ?? 'anonymous'}`)
 const sessionId = ref('')

@@ -289,7 +289,7 @@ async function logout(): Promise<void> {
   min-height: 100dvh;
   width: 100%;
   overflow: hidden;
-  background: #F5F7FB;
+  background: var(--workspace-backdrop);
   color: var(--gray-900);
 }
 

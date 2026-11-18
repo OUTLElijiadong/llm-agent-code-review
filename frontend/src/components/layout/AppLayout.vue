@@ -70,8 +70,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeSidebarOnEscape
   height: 100%;
   min-height: 100dvh;
   overflow: hidden;
-  background:
-    linear-gradient(180deg, var(--app-bg-soft) 0%, var(--app-bg) 42%, #F1F4F9 100%);
+  background: var(--workspace-backdrop);
 }
 
 .app-layout-right {

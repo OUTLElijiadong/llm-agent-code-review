@@ -9,7 +9,7 @@ from uuid import uuid4
 from app.core.config import settings
 from app.models.billing_ledger import BillingWallet
 from app.models.user import User
-from app.services import billing_ledger_service as ledger
+from app.services import billing_admin_entitlement_service, billing_ledger_service as ledger
 from app.services import rbac_service
 from app.services.billing_runtime_gate import billing_scope, platform_cost_scope
 
@@ -24,7 +24,7 @@ def authorize_platform_admin(db, user_id: int) -> None:
 
 @contextmanager
 def trusted_response_billing_scope(session_factory, user: User, surface: str, *, run_id: str | None = None):
-    """Bind admin calls to platform cost; keep user calls on the existing wallet path."""
+    """Bind Responses to the admin, wallet, or fully sponsored personal payer."""
     user_id = getattr(user, "id", None)
     if surface == "admin":
         if (not callable(session_factory) or type(user_id) is not int or user_id <= 0
@@ -50,15 +50,25 @@ def trusted_response_billing_scope(session_factory, user: User, surface: str, *,
 
     if surface != "user":
         raise ledger.BillingError("当前 Agent 入口没有已配置的可信付款归属")
-    if not settings.billing_commercial_metering_ready:
-        yield
-        return
-    if (not callable(session_factory) or type(user_id) is not int or user_id <= 0):
+    sponsored_only = not settings.billing_commercial_metering_ready
+    if not callable(session_factory) or type(user_id) is not int or user_id <= 0:
+        if sponsored_only:
+            yield
+            return
         raise ledger.BillingError("当前 Agent 请求缺少可验证的账号或数据库会话")
 
     with session_factory() as billing_db:
-        wallet = billing_db.query(BillingWallet).filter_by(owner_type="user", owner_id=user_id).first()
-        wallet_id = int(wallet.id) if wallet is not None else None
+        has_gift = sponsored_only and billing_admin_entitlement_service.effective_token_cap(
+            billing_db, "user", user_id,
+        ) > 0
+        if sponsored_only and not has_gift:
+            wallet_id = None
+        else:
+            wallet = billing_db.query(BillingWallet).filter_by(owner_type="user", owner_id=user_id).first()
+            wallet_id = int(wallet.id) if wallet is not None else None
+    if sponsored_only and not has_gift:
+        yield
+        return
     if wallet_id is None:
         raise ledger.BillingError("个人积分账户尚未开通，请先购买积分或会员")
 
@@ -70,5 +80,6 @@ def trusted_response_billing_scope(session_factory, user: User, surface: str, *,
         max_output_tokens=int(settings.deepseek_max_output_tokens),
         allow_personal=False,
         usage_kind="member",
+        sponsored_only=sponsored_only,
     ):
         yield

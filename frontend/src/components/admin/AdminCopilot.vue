@@ -96,7 +96,7 @@ import {
 } from '@/utils/agentMeshTimeline'
 import { useAgentChatScope } from '@/composables/useAgentChatScope'
 import { useSiteBrowserBridge } from '@/composables/useSiteBrowserBridge'
-import { useFloatingChatPosition } from '@/composables/useFloatingChatPosition'
+import { useXiaolingFloatingChatPosition } from '@/composables/useFloatingChatPosition'
 import { actionableError } from '@/composables/withFeedback'
 import { CHAT_IMAGE_MIME, useChatImages } from '@/composables/useChatImages'
 import {
@@ -205,6 +205,19 @@ const uploadPercent = computed(() => {
 const dragActive = ref(false)
 const imageInput = ref<HTMLInputElement>()
 const unreadAlerts = ref(0)
+const reportedAlertKeys = new Set<string>()
+
+function markUnreadAlert(key?: string): void {
+  if (key) {
+    if (reportedAlertKeys.has(key)) return
+    if (reportedAlertKeys.size >= 200) {
+      const oldest = reportedAlertKeys.values().next().value
+      if (oldest !== undefined) reportedAlertKeys.delete(oldest)
+    }
+    reportedAlertKeys.add(key)
+  }
+  if (!visible.value) unreadAlerts.value += 1
+}
 const props = withDefaults(defineProps<{ showLauncher?: boolean }>(), { showLauncher: true })
 const emit = defineEmits<{ 'unread-change': [count: number]; 'switch-surface': [surface: 'user' | 'admin'] }>()
 watch(unreadAlerts, count => emit('unread-change', count), { immediate: true })
@@ -212,7 +225,7 @@ const messageArea = ref<HTMLElement | null>(null)
 const {
   panelRef, style: panelStyle, dragging, resizing, restoreOrAnchor,
   beginDrag, beginResize, resizeByKeyboard, moveDrag, endDrag,
-} = useFloatingChatPosition('admin')
+} = useXiaolingFloatingChatPosition('admin')
 const expandedTables = ref<Set<string>>(new Set())
 
 function compactDesktopAnchor(panel: HTMLElement): { left: number; top: number } | null {
@@ -440,7 +453,14 @@ const meshBridge = createAgentMeshBridge({
         '运维巡检简报已记入告警;成本保护已阻止自动模型调用,请管理员明确发起核验。',
       )
       if (!scopeCurrent()) return false
-      unreadAlerts.value += 1
+      const evidence = message.payload?.evidence
+      if (Array.isArray(evidence)) {
+        for (const item of evidence) {
+          if (item?.id != null && ['high', 'critical'].includes(item.severity)) {
+            markUnreadAlert(`patrol:${item.id}`)
+          }
+        }
+      }
       return true
     } catch {
       return false
@@ -585,7 +605,7 @@ function assistantEntry(payload: AdminCopilotMessage): ChatEntry {
 /** 错误留在消息流:失败/停止时追加带操作入口的错误卡片,Toast 之外留痕。 */
 function appendErrorCard(
   content: string,
-  metadata: { retryable?: boolean; nextAction?: string; requestId?: string } = {},
+  metadata: { retryable?: boolean; nextAction?: string; requestId?: string; notifyUnread?: boolean } = {},
 ): void {
   messages.value.push(assistantEntry({
     type: 'error',
@@ -595,7 +615,14 @@ function appendErrorCard(
     next_action: metadata.nextAction,
     request_id: metadata.requestId,
   }))
-  if (!visible.value) unreadAlerts.value += 1
+  const sessionKey = sessionId.value || 'unknown-session'
+  const normalizedContent = content.trim().replace(/\s+/g, ' ')
+  const incidentKey = metadata.requestId
+    ? 'request:' + metadata.requestId
+    : sessionRun.value?.run_id
+      ? 'run:' + sessionRun.value.run_id + ':' + normalizedContent
+      : 'message:' + normalizedContent
+  if (metadata.notifyUnread !== false) markUnreadAlert('error:' + sessionKey + ':' + incidentKey)
   void scrollToBottom()
 }
 
@@ -1567,7 +1594,6 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
       messages.value.push(timelineTarget)
       // 后续事件修改响应式条目，阶段更新不依赖其他状态偶然触发重绘。
       timelineTarget = messages.value[messages.value.length - 1]
-      if (!visible.value) unreadAlerts.value += 1
     } else {
       timelineTarget.toolCalls = [...runToolCalls]
     }
@@ -1583,7 +1609,6 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
     if (!textTarget) {
       messages.value.push(assistantEntry({ type: 'text', content, status: 'completed' }))
       textTarget = messages.value[messages.value.length - 1]
-      if (!visible.value) unreadAlerts.value += 1
     } else {
       textTarget.payload.content = content
     }
@@ -1743,7 +1768,6 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
           ...assistantEntry({ type: 'text', content: '', status: 'completed' }),
           sensitiveResult: event,
         })
-        if (!visible.value) unreadAlerts.value += 1
       } else if (
         event.type === 'response.completed'
         || event.type === 'response.incomplete'
@@ -1804,7 +1828,7 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
       })
       if (isAgentResponseSessionActive(sessionRun.value?.status)) scheduleSessionPoll()
     } else if (sessionRun.value?.status !== 'completed' && sessionRun.value?.status !== 'failed' && sessionRun.value?.status !== 'incomplete') {
-      appendErrorCard('已停止本次回答,可点「重试运行」继续,或新建对话')
+      appendErrorCard('已停止本次回答,可点「重试运行」继续,或新建对话', { notifyUnread: false })
     }
     return false
   } finally {
@@ -2159,6 +2183,7 @@ watch([() => userStore.profile?.id, () => userStore.token], () => {
   restoreGeneration += 1
   clearUnconfirmedStart()
   unreadAlerts.value = 0
+  reportedAlertKeys.clear()
   expandedTables.value = new Set()
   selectedTeamId.value = null
   runningSinceMs.value = null
@@ -2251,12 +2276,12 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
         class="copilot-trigger"
         :class="{ 'is-busy': mascotStatus !== 'idle', 'is-header-trigger': useAdminHeaderTrigger, 'is-floating-trigger': !useAdminHeaderTrigger }"
         type="button"
-        :aria-label="`打开${ASSISTANT_NAME}`"
+        :aria-label="unreadAlerts ? '打开' + ASSISTANT_NAME + '，有' + unreadAlerts + '项未读异常' : '打开' + ASSISTANT_NAME"
         :title="ASSISTANT_NAME"
         @click="openPanel"
       >
         <PrismMascot :size="useAdminHeaderTrigger ? 32 : 44" :status="mascotStatus" />
-        <span v-if="unreadAlerts" class="unread-dot" aria-label="有未读异常"></span>
+        <span v-if="unreadAlerts" class="unread-dot" aria-hidden="true"></span>
       </button>
     </Teleport>
 
