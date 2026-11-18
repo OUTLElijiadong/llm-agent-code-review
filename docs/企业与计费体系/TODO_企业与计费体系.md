@@ -7,6 +7,10 @@
 - [ ] 真实管理员浏览器验收待做。Safari 仍显示 OrcaTerm；生产用户表未找到 lijd1107。
 - [ ] 全量后端失败仍未分类完成：既有结果 11,414 passed、842 skipped、362 failed、32 errors；32 个 setup error 已定向 32 passed，其余 362 项未归因，本次未重跑全量。
 - [ ] 其余企业与支付待办继续按下方记录推进；本次发布不代表整个企业计费项目完成。
+- [x] 生产网站只读浏览器验收：`www.lijiadong.cn` 登录页和注册页可见可交互；未登录打开 `/admin` 被导向登录页并保留 `/admin/operations?section=overview` 返回路径。未提交注册或登录表单。
+- [x] 4.1.65 提交 `3c7b74e8dbd3eea3b3eb74ad423f67c0226a98e9` 仍是 4.1.69 发布提交的祖先，未被改写；当前分支没有使用其他代理。
+- [ ] GitHub 同步未完成：生产分支代码为 4.1.69，远端 `origin/main` 仍为 4.1.57（`136359b0080ecb8fea2f468f3da3f1e09f31085f`），生产提交比 main 多 31 个提交。推送 `codex/admin-xiaoling-scope-20261118` 因服务器没有 HTTPS GitHub 凭据失败；生产已运行的 SHA 仍为 `7674f8d77c9c39462e165b85a7768b5bd9dadf56`。
+- [ ] 登录后的管理员、企业 owner、组长、成员 UI 流程仍未完成；生产用户表中没有 `lijd1107`，当前 Safari 原生窗口仍显示 OrcaTerm。公开网页验收不能替代真实账号验收。
 
 
 ## 2026-11-18 最新待办：生产 4.1.68
