@@ -195,6 +195,128 @@ describe('计费中心', () => {
     wrapper.unmount()
   })
 
+  it('商品价格失败时仍展示余额与订单，并可刷新恢复购买', async () => {
+    mock.pricing.mockRejectedValueOnce(new Error('商品目录超时')).mockResolvedValue(pricing(true))
+    mock.orders.mockResolvedValue([{ order_no: 'wallet-history', product: 'reviewer_month', channel: 'wallet',
+      amount_milli: 500_000, status: 'paid', created_at: '2026-11-18T00:00:00Z' }])
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    expect(wrapper.get('.summary-card strong').text()).toBe('1,234')
+    expect(wrapper.text()).toContain('wallet-history')
+    expect(wrapper.get('.error-note').text()).toContain('商品价格加载失败')
+    expect(wrapper.find('.purchase').exists()).toBe(false)
+    expect(mock.wallet).toHaveBeenCalledOnce()
+
+    const refresh = () => wrapper.findAll('button').find(button => button.text() === '刷新')!
+    const buy = () => wrapper.findAll('button').find(button => button.text() === '选择支付方式')!
+    await refresh().trigger('click')
+    await flushPromises()
+    expect(buy().attributes('disabled')).toBeUndefined()
+    expect(mock.wallet).toHaveBeenCalledTimes(2)
+
+    mock.pricing.mockRejectedValueOnce(new Error('商品目录超时'))
+    await refresh().trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.summary-card strong').text()).toBe('1,234')
+    expect(buy().attributes('disabled')).toBeDefined()
+    expect(mock.wallet).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+  })
+
+  it('权益失败时余额保持可见，已加载的价格可继续用于购买', async () => {
+    mock.entitlement.mockRejectedValueOnce(new Error('权益接口超时'))
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    expect(wrapper.get('.summary-card strong').text()).toBe('1,234')
+    expect(wrapper.findAll('.summary-card strong')[1]!.text()).toBe('—')
+    expect(wrapper.text()).toContain('会员状态加载失败')
+    await wrapper.get('.purchase select').setValue('reviewer_month')
+    expect(wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.attributes('disabled')).toBeUndefined()
+    expect(mock.wallet).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('余额无需等待价格加载，换号时立即清除旧账号余额', async () => {
+    let finishOldPricing!: (value: ReturnType<typeof pricing>) => void
+    mock.pricing.mockReturnValueOnce(new Promise(resolve => { finishOldPricing = resolve }))
+    let finishNewWallet!: (value: { available_milli: number }) => void
+    mock.wallet.mockResolvedValueOnce({ available_milli: 1_234_000 })
+      .mockReturnValueOnce(new Promise(resolve => { finishNewWallet = resolve }))
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    expect(wrapper.get('.summary-card strong').text()).toBe('1,234')
+    useUserStore().profile!.id = 2
+    await flushPromises()
+    expect(wrapper.get('.summary-card strong').text()).toBe('—')
+    finishOldPricing(pricing(true))
+    finishNewWallet({ available_milli: 9_000_000 })
+    await flushPromises()
+    expect(wrapper.get('.summary-card strong').text()).toBe('9,000')
+    expect(mock.wallet).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('订单接口失败时保留个人余额和购买能力，可独立重试订单', async () => {
+    mock.orders.mockRejectedValueOnce(new Error('订单接口超时')).mockResolvedValueOnce([
+      { order_no: 'retried-order', product: 'reviewer_month', channel: 'wallet',
+        amount_milli: 500_000, status: 'paid', created_at: '2026-11-18T00:00:00Z' },
+    ])
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    expect(wrapper.get('.summary-card strong').text()).toBe('1,234')
+    expect(wrapper.text()).toContain('订单列表加载失败')
+    expect(wrapper.text()).not.toContain('暂无由当前账号创建的订单')
+    await wrapper.get('.purchase select').setValue('reviewer_month')
+    expect(wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.attributes('disabled')).toBeUndefined()
+    await wrapper.findAll('button').find(button => button.text() === '刷新订单')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('retried-order')
+    expect(wrapper.text()).not.toContain('订单列表加载失败')
+    expect(mock.wallet).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('企业列表失败时可继续选择个人会员，可独立重试企业列表且不误导新建', async () => {
+    mock.listEnterprises.mockRejectedValueOnce(new Error('企业接口超时'))
+      .mockResolvedValueOnce([{ id: 7, name: '企业甲', role: 'owner' }])
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    expect(wrapper.get('.summary-card strong').text()).toBe('1,234')
+    await wrapper.get('.purchase select').setValue('reviewer_month')
+    expect(wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.attributes('disabled')).toBeUndefined()
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '企业账户')!.trigger('click')
+    expect(wrapper.text()).toContain('企业列表加载失败')
+    expect(wrapper.text()).not.toContain('当前账号没有可管理的企业')
+    expect(wrapper.find('input[autocomplete="organization"]').exists()).toBe(false)
+    await wrapper.findAll('button').find(button => button.text() === '刷新企业列表')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('企业甲')
+    expect(wrapper.text()).not.toContain('企业列表加载失败')
+    expect(mock.wallet).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it.each([
+    '该会员周期积分已使用，不能全额退还钱包积分',
+    '存在未结算预占，暂不能审批退款',
+  ])('退款冲突在订单浮层显示原因「%s」，同时保留输入', async (detail) => {
+    const order = { order_no: 'wallet-paid', product: 'reviewer_month', channel: 'wallet',
+      amount_milli: 500_000, status: 'paid', created_at: '2026-11-18T00:00:00Z' }
+    mock.orders.mockResolvedValue([order]); mock.getOrder.mockResolvedValue(order)
+    mock.requestRefund.mockRejectedValue({ detail })
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '查看')!.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('.payment-dialog-stub')
+    await dialog.get('textarea').setValue('用户的退款理由')
+    await dialog.get('.refund-form').trigger('submit')
+    await flushPromises()
+    expect(dialog.get('[role="alert"]').text()).toBe(detail)
+    expect(dialog.get('textarea').element.value).toBe('用户的退款理由')
+    wrapper.unmount()
+  })
+
   it('用户核价时关闭弹窗，迟到的报价不会创建订单或影响重新打开的确认', async () => {
     let finishOld!: (value: ReturnType<typeof pricing>) => void
     let finishNew!: (value: ReturnType<typeof pricing>) => void
@@ -216,6 +338,68 @@ describe('计费中心', () => {
     expect(wrapper.text()).toContain('正在核对价格')
     finishNew(pricing(true)); await flushPromises()
     expect(mock.createOrder).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('核对现金报价时切换账号，不使用新账号创建旧订单', async () => {
+    localStorage.setItem('review_token', 'first-account')
+    let finishQuote!: (value: ReturnType<typeof pricing>) => void
+    mock.pricing.mockResolvedValueOnce(pricing(true))
+      .mockReturnValueOnce(new Promise(resolve => { finishQuote = resolve }))
+      .mockResolvedValue(pricing(true))
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!
+    await button('选择支付方式').trigger('click')
+    await button('确认并创建订单').trigger('click')
+    expect(wrapper.text()).toContain('正在核对价格')
+
+    localStorage.setItem('review_token', 'second-account')
+    useUserStore().profile!.id = 2
+    useUserStore().token = 'second-account'
+    finishQuote(pricing(true))
+    await flushPromises()
+    expect(mock.createOrder).not.toHaveBeenCalled()
+    expect(wrapper.find('.payment-dialog-stub').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('现金回执未知时跨刷新和报价变化保留旧请求，确认后只删除该购买记录', async () => {
+    const storageKey = 'prism:billing-order-request:1'
+    const intent = { product: 'personal_credits', quantity: 1, channel: 'alipay' }
+    const legacy = { ...intent, expected_pricing_version: 'catalog-v0', expected_amount_fen: 300 }
+    const otherKey = storageKey + ':' + JSON.stringify({ ...intent, quantity: 2 })
+    sessionStorage.setItem(storageKey, JSON.stringify({ id: 'previous-cash-request', fingerprint: JSON.stringify(legacy) }))
+    sessionStorage.setItem(otherKey, 'unrelated-request')
+    localStorage.setItem('review_token', 'cash-account')
+    mock.pricing.mockResolvedValue(pricing(true))
+    mock.createOrder.mockRejectedValueOnce(new Error('现金回执未知'))
+      .mockResolvedValueOnce({ order_no: 'original-cash-order', ...intent, amount_fen: 300,
+        status: 'created', payment_status: 'ready', created_at: '2026-11-18T00:00:00Z' })
+    async function confirm(wrapper: ReturnType<typeof mountBillingCenter>) {
+      await flushPromises()
+      await wrapper.findAll('button').find(item => item.text() === '选择支付方式')!.trigger('click')
+      await wrapper.findAll('button').find(item => item.text() === '确认并创建订单')!.trigger('click')
+      await flushPromises()
+    }
+
+    let wrapper = mountBillingCenter()
+    await confirm(wrapper)
+    expect(wrapper.text()).toContain('订单结果暂未确认')
+    wrapper.unmount()
+    mock.pricing.mockResolvedValue(pricing(true, 'catalog-v2', 550))
+    wrapper = mountBillingCenter()
+    await confirm(wrapper)
+
+    expect(mock.createOrder.mock.calls).toEqual([
+      [{ ...intent, client_request_id: 'previous-cash-request', expected_pricing_version: 'catalog-v1', expected_amount_fen: 400 }, 'cash-account'],
+      [{ ...intent, client_request_id: 'previous-cash-request', expected_pricing_version: 'catalog-v2', expected_amount_fen: 550 }, 'cash-account'],
+    ])
+    expect(wrapper.get('.payment-dialog-stub').text()).toContain('original-cash-order')
+    expect(wrapper.get('.payment-dialog-stub').text()).toContain('¥3.00')
+    expect(sessionStorage.getItem(storageKey)).toBeNull()
+    expect(sessionStorage.getItem(storageKey + ':' + JSON.stringify(intent))).toBeNull()
+    expect(sessionStorage.getItem(otherKey)).toBe('unrelated-request')
     wrapper.unmount()
   })
 
@@ -261,7 +445,7 @@ describe('计费中心', () => {
     expect(mock.createOrder).toHaveBeenCalledWith(expect.objectContaining({
       product: 'personal_credits', quantity: 1, channel: 'alipay', client_request_id: expect.any(String),
       expected_pricing_version: 'catalog-v1', expected_amount_fen: 400,
-    }))
+    }), null)
     const dialog = () => wrapper.get('.payment-dialog-stub')
     expect(dialog().get('img').attributes('src')).toBe('data:image/png;base64,qr')
     expect(dialog().text()).toContain('等待支付')
@@ -284,7 +468,7 @@ describe('计费中心', () => {
     expect(dialog().text()).toContain(order.order_no)
     await dialog().findAll('button').find(item => item.text() === '查询支付状态')!.trigger('click')
     await flushPromises()
-    expect(mock.refreshOrder).toHaveBeenCalledWith(order.order_no)
+    expect(mock.refreshOrder).toHaveBeenCalledWith(order.order_no, null)
     expect(dialog().text()).toContain('已支付')
     expect(dialog().find('img').exists()).toBe(false)
     expect(mock.wallet).toHaveBeenCalledTimes(2)
@@ -309,7 +493,7 @@ describe('计费中心', () => {
     await flushPromises()
     expect(mock.createOrder).toHaveBeenCalledWith(expect.objectContaining({
       product: 'enterprise_create', quantity: 3, channel: 'wechat', enterprise_name: '棱镜研发公司',
-    }))
+    }), null)
     expect(wrapper.text()).toContain('¥207.00')
     wrapper.unmount()
   })
@@ -464,15 +648,173 @@ describe('积分余额支付与续费授权', () => {
     expect(dialog.text()).toContain('订阅周期')
     expect(dialog.text()).not.toMatch(/查询支付状态|¥49/)
     expect(mock.getRefund).toHaveBeenCalledWith('wallet-1')
+    localStorage.setItem('review_token', 'refund-account-token')
     mock.requestRefund.mockResolvedValue({ refund_no: 'refund-1', status: 'manual_review', amount_milli: 500_000 })
     await dialog.get('textarea').setValue('误购，申请退回积分')
     await dialog.get('.refund-form').trigger('submit')
     await flushPromises()
-    expect(mock.requestRefund).toHaveBeenCalledWith('wallet-1', '误购，申请退回积分')
+    expect(mock.requestRefund).toHaveBeenCalledWith('wallet-1', '误购，申请退回积分', 'refund-account-token')
     expect(dialog.text()).toContain('人工审核中')
     expect(dialog.find('.refund-form').exists()).toBe(false)
     expect(mock.createOrder).not.toHaveBeenCalled()
     expect(mock.qr).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('不同钱包订单交错未知时跨刷新复用原请求编号，并兼容旧版会话记录', async () => {
+    const storageKey = 'prism:billing-order-request:1'
+    const legacyFingerprint = JSON.stringify({
+      product: 'enterprise_renew', quantity: 1, enterprise_id: 10, channel: 'wallet',
+    })
+    sessionStorage.setItem(storageKey, JSON.stringify({ id: 'existing-request-id', fingerprint: legacyFingerprint }))
+    mock.listEnterprises.mockResolvedValue([
+      { id: 10, name: '甲公司', role: 'owner' }, { id: 20, name: '乙公司', role: 'owner' },
+    ])
+    mock.walletPurchase.mockRejectedValue(new Error('回执暂未确认'))
+    async function buy(wrapper: ReturnType<typeof mountBillingCenter>, enterpriseId: number) {
+      await wrapper.get('.purchase select').setValue(String(enterpriseId))
+      await wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('.checkout-actions .primary').trigger('click')
+      await flushPromises()
+    }
+    let wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '企业账户')!.trigger('click')
+    await buy(wrapper, 10)
+    await buy(wrapper, 20)
+    wrapper.unmount()
+
+    wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '企业账户')!.trigger('click')
+    mock.walletPurchase.mockResolvedValueOnce({ order_no: 'confirmed-a', product: 'enterprise_renew',
+      enterprise_id: 10, channel: 'wallet', amount_milli: 500_000, status: 'paid', created_at: '2026-11-18T00:00:00Z' })
+    await buy(wrapper, 10)
+    wrapper.unmount()
+
+    wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '企业账户')!.trigger('click')
+    await buy(wrapper, 20)
+    const [a, b, confirmedA, retriedB] = mock.walletPurchase.mock.calls.map(([input]) => input.client_request_id)
+    expect(a).toBe('existing-request-id')
+    expect(b).not.toBe(a)
+    expect(confirmedA).toBe(a)
+    expect(retriedB).toBe(b)
+    wrapper.unmount()
+  })
+
+  async function openPersonalWallet() {
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.get('.purchase select').setValue('reviewer_month')
+    await wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+
+  it('钱包扣款回执丢失后跨刷新按原报价恢复，余额低于新报价也可查明结果', async () => {
+    mock.walletPurchase.mockRejectedValueOnce(new Error('响应丢失'))
+    let wrapper = await openPersonalWallet()
+    await wrapper.get('.checkout-actions .primary').trigger('click')
+    await flushPromises()
+    wrapper.unmount()
+
+    mock.walletQuote.mockResolvedValueOnce({ product: 'reviewer_month', quantity: 1, enterprise_id: null,
+      pricing_version: 'catalog-v2', amount_milli: 700_000, available_milli: 200_000 })
+    mock.walletPurchase.mockResolvedValueOnce({ order_no: 'paid-at-first-attempt', channel: 'wallet',
+      product: 'reviewer_month', amount_milli: 500_000, status: 'paid', created_at: '2026-11-18T00:00:00Z' })
+    wrapper = await openPersonalWallet()
+    expect(mock.walletPurchase).toHaveBeenCalledOnce()
+    const dialog = wrapper.get('.payment-dialog-stub')
+    expect(dialog.get('.checkout-total').text()).toContain('500 积分')
+    expect(dialog.get('.checkout-actions .primary').attributes('disabled')).toBeUndefined()
+    await dialog.get('.checkout-actions .primary').trigger('click')
+    await flushPromises()
+    expect(mock.walletPurchase).toHaveBeenCalledTimes(2)
+    expect(mock.walletPurchase.mock.calls[1]).toEqual(mock.walletPurchase.mock.calls[0])
+    expect(dialog.text()).toContain('paid-at-first-attempt')
+    wrapper.unmount()
+  })
+
+  it('会话存储不可写时，页内恢复使用原编号与报价且无需等待新报价', async () => {
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage unavailable')
+    })
+    try {
+      mock.walletPurchase.mockRejectedValueOnce(new Error('响应丢失'))
+        .mockResolvedValueOnce({ order_no: 'same-page-recovery', channel: 'wallet',
+          product: 'reviewer_month', amount_milli: 500_000, status: 'paid', created_at: '2026-11-18T00:00:00Z' })
+      const wrapper = await openPersonalWallet()
+      await wrapper.get('.checkout-actions .primary').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('请保留当前页面')
+      await wrapper.findAll('button').find(button => button.text() === '返回')!.trigger('click')
+      mock.walletQuote.mockReturnValueOnce(new Promise(() => undefined))
+      await wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.trigger('click')
+      await flushPromises()
+      const confirm = wrapper.get('.checkout-actions .primary')
+      expect(confirm.text()).toBe('恢复上次支付')
+      expect(confirm.attributes('disabled')).toBeUndefined()
+      await confirm.trigger('click')
+      await flushPromises()
+      expect(mock.walletPurchase.mock.calls[1]).toEqual(mock.walletPurchase.mock.calls[0])
+      expect(wrapper.get('.payment-dialog-stub').text()).toContain('same-page-recovery')
+      wrapper.unmount()
+    } finally {
+      storage.mockRestore()
+    }
+  })
+
+  it('明确余额不足后重新打开支付时重新确认，沿用原请求编号', async () => {
+    mock.walletPurchase.mockRejectedValueOnce({ code: 40900, detail: { code: 'INSUFFICIENT_BALANCE' } })
+    let wrapper = await openPersonalWallet()
+    mock.walletQuote.mockResolvedValueOnce({ product: 'reviewer_month', quantity: 1, enterprise_id: null,
+      pricing_version: 'catalog-v1', amount_milli: 500_000, available_milli: 200_000 })
+    await wrapper.get('.checkout-actions .primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.checkout-actions .primary').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+
+    wrapper = await openPersonalWallet()
+    const confirm = wrapper.get('.checkout-actions .primary')
+    expect(confirm.text()).toBe('确认扣除积分')
+    expect(mock.walletPurchase).toHaveBeenCalledOnce()
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(mock.walletPurchase.mock.calls[1]).toEqual(mock.walletPurchase.mock.calls[0])
+    wrapper.unmount()
+  })
+
+  it('跨刷新恢复返回明确未扣款时展示新报价并等待再次确认', async () => {
+    mock.walletPurchase.mockRejectedValueOnce(new Error('响应丢失'))
+      .mockRejectedValueOnce({ code: 40900, detail: { code: 'PRICING_CHANGED' } })
+    let wrapper = await openPersonalWallet()
+    await wrapper.get('.checkout-actions .primary').trigger('click')
+    await flushPromises()
+    wrapper.unmount()
+
+    mock.walletQuote.mockResolvedValue({ product: 'reviewer_month', quantity: 1, enterprise_id: null,
+      pricing_version: 'catalog-v2', amount_milli: 700_000, available_milli: 1_000_000 })
+    wrapper = await openPersonalWallet()
+    const dialog = wrapper.get('.payment-dialog-stub')
+    await dialog.get('.checkout-actions .primary').trigger('click')
+    await flushPromises()
+    expect(mock.walletPurchase).toHaveBeenCalledTimes(2)
+    expect(mock.walletPurchase.mock.calls[1]).toEqual(mock.walletPurchase.mock.calls[0])
+    expect(dialog.get('.checkout-total').text()).toContain('700 积分')
+    expect(dialog.text()).toContain('请核对后再次确认')
+    mock.walletPurchase.mockResolvedValueOnce({ order_no: 'paid-after-new-confirmation', channel: 'wallet',
+      product: 'reviewer_month', amount_milli: 700_000, status: 'paid', created_at: '2026-11-18T00:00:00Z' })
+    await dialog.get('.checkout-actions .primary').trigger('click')
+    await flushPromises()
+    expect(mock.walletPurchase).toHaveBeenCalledTimes(3)
+    expect(mock.walletPurchase.mock.calls[2]![0]).toMatchObject({
+      client_request_id: mock.walletPurchase.mock.calls[0]![0].client_request_id,
+      expected_pricing_version: 'catalog-v2', expected_amount_milli: 700_000,
+    })
+    expect(dialog.text()).toContain('paid-after-new-confirmation')
     wrapper.unmount()
   })
 

@@ -142,14 +142,14 @@ describe('平台费率目录工作台', () => {
   })
 
   it('不能让草稿创建人自批，批准动作会携带当前会话 token', async () => {
-    api.list.mockResolvedValue({ items: [{ ...baseCatalog, id: 2, status: 'draft', created_by: 1 }] })
+    api.list.mockResolvedValue({ items: [{ ...baseCatalog, id: 2, status: 'draft', created_by: 1, effective_at: '2099-01-01T00:00:00Z' }] })
     const wrapper = mount(BillingRateCatalog)
     await flushPromises()
     expect(wrapper.text()).toContain('你是草稿创建人，不能审批本人版本')
     expect(wrapper.text()).not.toContain('批准计划费率')
     wrapper.unmount()
 
-    api.list.mockResolvedValue({ items: [{ ...baseCatalog, id: 2, status: 'draft', created_by: 9 }] })
+    api.list.mockResolvedValue({ items: [{ ...baseCatalog, id: 2, status: 'draft', created_by: 9, effective_at: '2099-01-01T00:00:00Z' }] })
     const reviewer = mount(BillingRateCatalog)
     await flushPromises()
     const approve = reviewer.findAll('button').find(button => button.text() === '批准计划费率')!
@@ -158,6 +158,30 @@ describe('平台费率目录工作台', () => {
     expect(api.approve).toHaveBeenCalledWith(2, 'catalog-session')
     expect(reviewer.text()).toContain('费率版本已批准')
     reviewer.unmount()
+  })
+
+
+  it('审批按钮在精确截止时刻可用，并在提交时拦截已截止的草稿', async () => {
+    const deadline = Date.parse('2026-11-18T16:43:00.322Z')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(deadline)
+    const draft = { ...baseCatalog, id: 2, status: 'draft' as const, created_by: 9,
+      effective_at: '2026-11-18T12:43:00.322-05:00' }
+    api.list.mockResolvedValue({ items: [draft] })
+    const wrapper = mount(BillingRateCatalog)
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('2026-11-19 00:43:00')
+      const approve = wrapper.findAll('button').find(button => button.text() === '批准计划费率')!
+      expect((approve.element as HTMLButtonElement).disabled).toBe(false)
+      clock.mockReturnValue(deadline + 1)
+      await approve.trigger('click')
+      expect(api.approve).not.toHaveBeenCalled()
+      expect((approve.element as HTMLButtonElement).disabled).toBe(true)
+      expect(wrapper.text()).toContain('审批已截止')
+    } finally {
+      wrapper.unmount()
+      clock.mockRestore()
+    }
   })
 
   it('创建草稿时将本地时间转换为 UTC，并不接受用户输入价格事实摘要', async () => {

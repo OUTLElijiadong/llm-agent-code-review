@@ -1,4 +1,4 @@
-import { get, post, put } from './http'
+import http, { get, post, put, type Resp } from './http'
 
 export interface BillingPricing {
   currency: 'CNY'
@@ -421,6 +421,15 @@ export function getBillingOrder(orderNo: string) {
   return get<BillingOrder>(`/billing/orders/${encodeURIComponent(orderNo)}`)
 }
 
+async function postCashBillingOrder(url: string, authTokenSnapshot: string | null, input?: object) {
+  const response = await http.post<Resp<BillingOrder>>(url, input, {
+    authTokenSnapshot,
+    silentStatuses: [400, 403, 404, 409, 422, 500, 502, 503, 504],
+    silentTransportError: true,
+  })
+  return response.data.data as BillingOrder
+}
+
 export function createBillingOrder(input: {
   product: BillingOrder['product']
   quantity: number
@@ -430,20 +439,24 @@ export function createBillingOrder(input: {
   enterprise_name?: string
   expected_pricing_version?: string
   expected_amount_fen?: number
-}) {
-  return post<BillingOrder>('/billing/orders', input)
+}, token: string | null) {
+  return postCashBillingOrder('/billing/orders', token, input)
 }
 
-export function refreshBillingOrder(orderNo: string) {
-  return post<BillingOrder>(`/billing/orders/${encodeURIComponent(orderNo)}/refresh`)
+export function refreshBillingOrder(orderNo: string, token: string | null) {
+  return postCashBillingOrder('/billing/orders/' + encodeURIComponent(orderNo) + '/refresh', token)
 }
 
-export function cancelBillingOrder(orderNo: string) {
-  return post<BillingOrder>(`/billing/orders/${encodeURIComponent(orderNo)}/cancel`)
+export function cancelBillingOrder(orderNo: string, token: string | null) {
+  return postCashBillingOrder('/billing/orders/' + encodeURIComponent(orderNo) + '/cancel', token)
 }
 
-export function requestBillingRefund(orderNo: string, reason: string) {
-  return post<BillingRefund>(`/billing/orders/${encodeURIComponent(orderNo)}/refunds`, { reason })
+export async function requestBillingRefund(orderNo: string, reason: string, authTokenSnapshot: string | null) {
+  const response = await http.post<Resp<BillingRefund>>(
+    `/billing/orders/${encodeURIComponent(orderNo)}/refunds`, { reason },
+    { authTokenSnapshot, silentStatuses: [409], silentCodes: [40900] },
+  )
+  return response.data.data as BillingRefund
 }
 
 export function getBillingRefund(orderNo: string) {

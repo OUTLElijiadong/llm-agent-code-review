@@ -2,11 +2,17 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
+import { formatServerTime } from '@/utils/serverTime'
+import { billingRateApprovalDeadline, useBillingRateApprovalWindow } from '@/composables/useBillingRateApprovalWindow'
 import { decideBillingRateReview, getBillingRateReview, listBillingRateReviews, listBillingRateCancellations, decideBillingRateCancellation, type BillingRateCatalog, type BillingRateCancellationReview } from '@/api/billing'
 const user = useUserStore()
 const userId = computed(() => Number(user.profile?.id || 0))
 const rows = ref<BillingRateCatalog[]>([])
 const selected = ref<BillingRateCatalog | null>(null)
+const { canApprove, recheckApproval } = useBillingRateApprovalWindow(
+  () => [...rows.value.map(row => row.effective_at), ...(selected.value ? [selected.value.effective_at] : [])],
+)
+const selectedDeadline = computed(() => billingRateApprovalDeadline(selected.value?.effective_at))
 const cancellations = ref<BillingRateCancellationReview[]>([])
 const selectedCancel = ref<BillingRateCancellationReview | null>(null)
 const note = ref(''), error = ref(''), message = ref('')
@@ -41,6 +47,7 @@ async function open(id: number) {
 async function decide(decision: 'approve' | 'reject') {
   const row = selected.value, id = userId.value, token = getToken(), reason = note.value.trim(), seq = generation
   if (!row || !id || !token || busy.value || row.created_by === id || (decision === 'reject' && !reason)) return
+  if (decision === 'approve' && !recheckApproval(row.effective_at)) return
   busy.value = true; error.value = ''; message.value = ''
   try {
     await decideBillingRateReview(row.id, decision, reason, token)
@@ -67,7 +74,7 @@ async function decideCancellation(decision: 'approve' | 'reject') {
   } catch (cause) { if (current(seq, id, token)) fail(cause, '操作未完成，请刷新核对状态。') }
   finally { if (id === userId.value && token === getToken()) busy.value = false }
 }
-function date(value: string | null) { return value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '未核验' }
+function date(value: string | number | null) { return formatServerTime(value, 'datetime', { fallback: '未核验' }) }
 function margin(value: number | null | undefined) { return value == null ? '未核验' : `${(value / 100).toFixed(2)}%` }
 onMounted(() => { void load() })
 watch([userId, () => user.token], () => { ++generation; rows.value = []; selected.value = null; cancellations.value = []; selectedCancel.value = null; note.value = ''; error.value = ''; message.value = ''; loading.value = false; busy.value = false; denied.value = false; if (userId.value) void load() }, { flush: 'sync' })
@@ -79,11 +86,12 @@ onBeforeUnmount(() => { ++generation })
     <p v-if="error" role="alert" class="error">{{ error }}</p><p v-if="message" role="status">{{ message }}</p>
     <p v-if="loading && !rows.length" role="status">正在加载…</p><p v-else-if="!rows.length && !cancellations.length && !denied">暂无待审草稿。</p>
     <div v-if="!denied && (rows.length || cancellations.length)" class="layout">
-      <section aria-label="待审费率"><button v-for="row in rows" :key="row.id" type="button" class="review-row" :data-review="row.id" :aria-pressed="selected?.id === row.id" :disabled="loading || busy" @click="open(row.id)">#{{ row.id }} · {{ row.version_key.slice(0, 12) }}</button><h3 v-if="cancellations.length">取消申请</h3><button v-for="item in cancellations" :key="item.id" type="button" class="review-row" :data-cancellation="item.id" :aria-pressed="selectedCancel?.id === item.id" :disabled="loading || busy" @click="openCancellation(item)">申请 #{{ item.id }} · 费率 #{{ item.catalog_id }}</button></section>
+      <section aria-label="待审费率"><button v-for="row in rows" :key="row.id" type="button" class="review-row" :data-review="row.id" :aria-pressed="selected?.id === row.id" :disabled="loading || busy" @click="open(row.id)">#{{ row.id }} · {{ row.version_key.slice(0, 12) }}<template v-if="!canApprove(row.effective_at) && billingRateApprovalDeadline(row.effective_at) !== null"> · 审批已截止</template></button><h3 v-if="cancellations.length">取消申请</h3><button v-for="item in cancellations" :key="item.id" type="button" class="review-row" :data-cancellation="item.id" :aria-pressed="selectedCancel?.id === item.id" :disabled="loading || busy" @click="openCancellation(item)">申请 #{{ item.id }} · 费率 #{{ item.catalog_id }}</button></section>
       <section v-if="selected" aria-label="费率详情">
         <h2>费率 #{{ selected.id }}</h2>
         <dl>
           <dt>变更说明</dt><dd>{{ selected.change_note }}</dd><dt>计划生效</dt><dd>{{ date(selected.effective_at) }}（北京时间）</dd>
+          <template v-if="selectedDeadline !== null"><dt>审批截止</dt><dd>{{ date(selectedDeadline) }}（北京时间）</dd></template>
           <dt>创建人</dt><dd>#{{ selected.created_by }}</dd><dt>版本摘要</dt><dd>{{ selected.version_key }}</dd>
           <dt>价格事实摘要</dt><dd>{{ selected.source_sha256 }}</dd><dt>积分收入基准</dt><dd>¥{{ (selected.credit_pack_price_fen / 100).toFixed(2) }} / {{ selected.credit_pack_credits }} 积分</dd>
           <dt>汇率</dt><dd>¥{{ selected.fx_cny_per_usd }} / USD</dd>
@@ -104,9 +112,11 @@ onBeforeUnmount(() => { ++generation })
         <h3>工具价格</h3><p>Search：成本 {{ selected.tool_search_cost_cny_micros_per_success }} 人民币微元 / 次；用户价 {{ selected.tool_search_price_milli_per_success }} 毫积分 / 次；毛利 {{ margin(selected.tool_margin_bps.search) }}</p>
         <p>Fetch：成本 {{ selected.tool_fetch_cost_cny_micros_per_success }} 人民币微元 / 次；用户价 {{ selected.tool_fetch_price_milli_per_success }} 毫积分 / 次；毛利 {{ margin(selected.tool_margin_bps.fetch) }}</p>
         <p>供应商模型成本上涨 {{ selected.supplier_price_diff.increases.length }} 项，下降 {{ selected.supplier_price_diff.decreases.length }} 项；工具成本上涨 {{ selected.tool_supplier_price_diff.increases.length }} 项，下降 {{ selected.tool_supplier_price_diff.decreases.length }} 项。</p>
+        <p v-if="selectedDeadline === null" role="status">生效时间无效，无法批准。</p>
+        <p v-else-if="!canApprove(selected.effective_at)" role="status">审批已截止。</p>
         <p v-if="selected.created_by === userId" role="status">不能复核自己的草稿。</p>
         <template v-else><label for="rate-review-note">拒绝原因</label><textarea id="rate-review-note" v-model="note" maxlength="500" rows="3" :disabled="busy" />
-          <div class="actions"><button type="button" :disabled="busy || !note.trim()" @click="decide('reject')">拒绝</button><button type="button" data-action="approve" :disabled="busy" @click="decide('approve')">批准</button></div>
+          <div class="actions"><button type="button" :disabled="busy || !note.trim()" @click="decide('reject')">拒绝</button><button type="button" data-action="approve" :disabled="busy || !canApprove(selected.effective_at)" @click="decide('approve')">批准</button></div>
         </template>
       </section>
       <section v-if="selectedCancel" aria-label="取消申请详情">

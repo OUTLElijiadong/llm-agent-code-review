@@ -2,9 +2,8 @@
   <main class="rate-catalog-page" :aria-busy="loading || busy">
     <header class="page-head">
       <div>
-        <p class="eyebrow">平台财务工作台</p>
         <h1>计费费率目录</h1>
-        <p>安排模型 Token 与企业小菱 Search/Fetch 的积分扣费和供应商成本；每个版本需由另一位获授权的费率复核人审批。</p>
+        <p>费率草稿需由另一名获授权的管理员复核。</p>
       </div>
       <button type="button" :disabled="loading || busy" @click="load">刷新目录</button>
     </header>
@@ -13,8 +12,8 @@
 
     <section class="boundary-note" aria-label="费率治理边界">
       <strong>{{ currentPricing ? (currentPricing.sales_enabled ? '开售已启用' : '开售锁仍关闭') : '开售状态读取中' }}</strong>
-      <span>这里管理模型 Token 与企业小菱 Search/Fetch 的积分费率。变化只影响生效后新建的预占，已有预占继续按原快照结算。</span>
-      <span>30% 是模型和按次工具的直采最低毛利线。它不包含支付费率、税费、退款、服务器或滥用成本，不能当作整体盈利证明。供应商与汇率价格由管理员按官方来源核验并录入；本页不会自动抓取价格。</span>
+      <span>新费率在生效后用于报价和新预占。已有预占按原费率结算。</span>
+      <span>30% 是模型和按次工具的直采最低毛利线。支付费率、税费、退款、服务器与滥用成本需另行核算。供应商价格和汇率由管理员核验官方来源后录入。</span>
     </section>
 
     <p v-if="error" class="message error" role="alert">{{ error }}</p>
@@ -22,7 +21,7 @@
 
     <section class="panel current-panel" aria-labelledby="current-title">
       <div class="section-head">
-        <div><h2 id="current-title">当前对外费率</h2><p>普通用户报价与新预占使用同一份已生效目录。</p></div>
+        <h2 id="current-title">当前对外费率</h2>
         <span class="version-chip">{{ currentPricing?.pricing_version?.slice(0, 12) || '读取中' }}</span>
       </div>
       <div v-if="loading && !currentPricing" class="empty" role="status">正在读取生效目录…</div>
@@ -136,10 +135,12 @@
         <p v-else-if="catalog.supplier_price_diff.decreases.length" class="alert">相对前一批准版本，检测到 {{ catalog.supplier_price_diff.decreases.length }} 项供应商价格下降。</p>
         <p v-else class="muted">该版本没有高于或低于前一批准版本的供应商成本。</p>
         <div v-if="catalog.status === 'draft'" class="decision-box">
-          <p v-if="catalog.created_by === currentUserId" class="hint warning">你是草稿创建人，不能审批本人版本；请另一位获授权的费率复核人审批。</p>
-          <p v-else class="hint">该版本将在 {{ dateTime(catalog.effective_at) }} 生效；审批后会自动按 UTC 切换。</p>
+          <p v-if="billingRateApprovalDeadline(catalog.effective_at) === null" class="hint" role="status">生效时间无效，无法批准。</p>
+          <p v-else-if="!canApprove(catalog.effective_at)" class="hint" role="status">审批已截止。请创建新的费率草稿。</p>
+          <p v-else-if="catalog.created_by === currentUserId" class="hint warning">你是草稿创建人，不能审批本人版本；请另一位获授权的费率复核人审批。</p>
+          <p v-else class="hint">审批截止 {{ dateTime(billingRateApprovalDeadline(catalog.effective_at)) }}（北京时间）</p>
           <label v-if="catalog.created_by !== currentUserId" class="field decision-note"><span>拒绝原因（仅拒绝时使用）</span><input v-model.trim="decisionNotes[catalog.id]" maxlength="500" placeholder="说明价格事实或毛利校验问题" :disabled="busy" /></label>
-          <div class="actions"><button v-if="catalog.created_by !== currentUserId" type="button" class="danger" :disabled="busy || !decisionNotes[catalog.id]?.trim()" @click="decide(catalog, 'reject')">拒绝草稿</button><button v-if="catalog.created_by !== currentUserId" type="button" class="primary" :disabled="busy" @click="decide(catalog, 'approve')">批准计划费率</button></div>
+          <div class="actions"><button v-if="catalog.created_by !== currentUserId" type="button" class="danger" :disabled="busy || !decisionNotes[catalog.id]?.trim()" @click="decide(catalog, 'reject')">拒绝草稿</button><button v-if="catalog.created_by !== currentUserId" type="button" class="primary" :disabled="busy || !canApprove(catalog.effective_at)" @click="decide(catalog, 'approve')">批准计划费率</button></div>
         </div>
         <div v-else-if="catalog.status === 'approved' && isFuture(catalog)" class="decision-box">
           <label class="field decision-note"><span>取消申请原因</span><input v-model.trim="decisionNotes[catalog.id]" :data-cancel-note="catalog.id" maxlength="500" :disabled="busy" /></label>
@@ -156,6 +157,8 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
 import BillingC4ReviewerManagement from './BillingC4ReviewerManagement.vue'
 import { getToken } from '@/utils/token'
+import { formatServerTime, serverTimeMs } from '@/utils/serverTime'
+import { billingRateApprovalDeadline, useBillingRateApprovalWindow } from '@/composables/useBillingRateApprovalWindow'
 import {
   approveBillingRateCatalog, createBillingRateCatalog, proposeBillingRateCancellation,
   getBillingPricing, listBillingRateCatalogs, rejectBillingRateCatalog,
@@ -166,6 +169,9 @@ const user = useUserStore()
 const currentUserId = computed(() => Number(user.profile?.id ?? 0))
 const currentPricing = ref<BillingPricing | null>(null)
 const catalogs = ref<BillingRateCatalog[]>([])
+const { canApprove, recheckApproval } = useBillingRateApprovalWindow(
+  () => catalogs.value.filter(catalog => catalog.status === 'draft').map(catalog => catalog.effective_at),
+)
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
@@ -212,14 +218,18 @@ const toolRatesEnabled = computed(() => toolNames.some(tool => form[tool.costFie
 function sessionCurrent(request: number, token: string, userId: number) {
   return alive && request === generation && token === getToken() && userId === currentUserId.value
 }
-function dateTime(value: string) {
-  return new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+function dateTime(value: string | number | null) {
+  return formatServerTime(value, 'datetime', { fallback: '—' })
 }
 function money(fen: number) { return `¥${(fen / 100).toFixed(2)}` }
 function margin(value?: number | null) { return typeof value === 'number' ? `${(value / 100).toFixed(2)}%` : '—' }
-function isFuture(catalog: BillingRateCatalog) { return new Date(catalog.effective_at).getTime() > Date.now() }
+function isFuture(catalog: BillingRateCatalog) { return serverTimeMs(catalog.effective_at) > Date.now() }
 function statusLabel(catalog: BillingRateCatalog) {
   if (catalog.status === 'approved' && !isFuture(catalog)) return '已生效'
+  if (catalog.status === 'draft') {
+    if (billingRateApprovalDeadline(catalog.effective_at) === null) return '生效时间无效'
+    if (!canApprove(catalog.effective_at)) return '审批已截止'
+  }
   return ({ draft: '待另一人审批', approved: '已批准待生效', rejected: '已拒绝', canceled: '已取消' } as Record<string, string>)[catalog.status] || catalog.status
 }
 function statusClass(catalog: BillingRateCatalog) {
@@ -351,9 +361,10 @@ async function createDraft() {
 
 async function decide(catalog: BillingRateCatalog, action: 'approve' | 'reject') {
   const token = getToken(), userId = currentUserId.value
-  if (!token || !userId) return
+  if (!token || !userId || busy.value || catalog.status !== 'draft' || catalog.created_by === userId) return
   const note = decisionNotes[catalog.id]?.trim() || ''
   if (action === 'reject' && !note) return
+  if (action === 'approve' && !recheckApproval(catalog.effective_at)) return
   busy.value = true; error.value = ''; notice.value = ''
   try {
     const changed = action === 'approve'
@@ -404,8 +415,7 @@ onBeforeUnmount(() => { alive = false; generation++ })
 .page-head, .section-head, .catalog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 .page-head { margin-bottom: 20px; }
 .page-head h1 { margin: 0 0 8px; font-size: 28px; }
-.page-head p:not(.eyebrow), .section-head p, .catalog-head p { margin: 0; color: #707891; line-height: 1.55; }
-.eyebrow { margin: 0 0 5px; color: #6675aa; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.page-head p, .section-head p, .catalog-head p { margin: 0; color: #707891; line-height: 1.55; }
 button { min-height: 38px; padding: 8px 13px; border: 1px solid #d9deea; border-radius: 9px; background: #fff; color: #30384d; font: inherit; font-weight: 650; cursor: pointer; }
 button:hover:not(:disabled) { border-color: #7a8bd1; color: #3347a5; }
 button:disabled { cursor: not-allowed; opacity: .55; }

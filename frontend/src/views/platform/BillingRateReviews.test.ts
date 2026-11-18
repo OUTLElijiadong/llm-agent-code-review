@@ -11,7 +11,7 @@ vi.mock('@/stores/user', async () => {
   return { useUserStore: () => store }
 })
 import BillingRateReviews from './BillingRateReviews.vue'
-const row = { id: 2, created_by: 9, version_key: 'a'.repeat(64), effective_at: '2027-01-01T00:00:00Z',
+const row = { id: 2, created_by: 9, version_key: 'a'.repeat(64), effective_at: '2099-01-01T00:00:00Z',
   change_note: '价格更新', source_url: 'https://api-docs.deepseek.com/quick_start/pricing/', source_checked_at: '2026-11-08T00:00:00Z',
   model_cny_source_url: null, model_cny_source_checked_at: null, fx_source_url: 'https://www.boc.cn/sourcedb/whpj/index.html',
   fx_source_checked_at: '2026-11-08T00:00:00Z', fx_cny_per_usd: 7, source_sha256: 'b'.repeat(64), credit_pack_price_fen: 400,
@@ -30,6 +30,36 @@ describe('费率待复核', () => {
     expect(api.decide).toHaveBeenCalledWith(2, 'approve', '', 'review-session')
     wrapper.unmount()
   })
+
+  it('打开的草稿跨过截止时间会禁用批准，仍然可以拒绝', async () => {
+    const deadline = Date.parse('2026-11-18T16:43:00.322Z')
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    vi.setSystemTime(deadline)
+    const draft = { ...row, effective_at: '2026-11-18T17:43:00.322' }
+    api.list.mockResolvedValue({ items: [draft] })
+    api.get.mockResolvedValue(draft)
+    const wrapper = mount(BillingRateReviews)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-review="2"]').trigger('click')
+      await flushPromises()
+      const approve = wrapper.get('[data-action="approve"]')
+      expect((approve.element as HTMLButtonElement).disabled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect((approve.element as HTMLButtonElement).disabled).toBe(true)
+      expect(wrapper.text()).toContain('审批已截止')
+      expect(api.decide).not.toHaveBeenCalled()
+      await wrapper.get('#rate-review-note').setValue('已过审批窗口')
+      const reject = wrapper.findAll('button').find(button => button.text() === '拒绝')!
+      await reject.trigger('click')
+      await flushPromises()
+      expect(api.decide).toHaveBeenCalledWith(2, 'reject', '已过审批窗口', 'review-session')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('切换账号后不显示旧账号迟到的费率详情', async () => {
     let resolve!: (value: unknown) => void
     api.get.mockReturnValueOnce(new Promise(done => { resolve = done }))

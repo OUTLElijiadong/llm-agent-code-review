@@ -5,35 +5,32 @@
       <button type="button" :disabled="loading || creating" @click="() => load()">刷新</button>
     </header>
 
-    <p v-if="pricing && !pricing.sales_enabled" class="gate-note" role="status">
-      线上收款暂未开放。
-    </p>
-    <p v-else-if="pricing && !onlinePaymentOptions.length" class="gate-note" role="status">线上支付渠道暂不可用。</p>
-    <p v-if="pageError" class="error-note" role="alert">{{ pageError }}</p>
     <p v-if="orderError && !paymentDialogVisible" class="error-note" role="alert">{{ orderError }}</p>
-    <p v-if="loading && !pricing" class="notice" role="status">正在加载账户与商品信息…</p>
-    <p v-else-if="pageError && !pricing" class="notice" role="alert">
-      计费信息加载失败。<button type="button" @click="() => load()">重新加载</button>
-    </p>
 
-    <template v-if="pricing">
+    <template v-if="currentUserId">
       <section class="summary-grid" aria-label="账户余额与权益">
         <article class="summary-card">
           <span>个人积分余额</span>
           <strong>{{ wallet ? number(wallet.available_milli / 1000) : '—' }}</strong>
-          <small>积分</small>
+          <small>{{ walletReadFailed ? '余额加载失败，请刷新' : '积分' }}</small>
         </article>
         <article class="summary-card">
           <span>个人审查员</span>
-          <strong>{{ entitlement?.reviewer ? '已开通' : '未开通' }}</strong>
+          <strong>{{ entitlement ? (entitlement.reviewer ? '已开通' : '未开通') : '—' }}</strong>
+          <small v-if="entitlementReadFailed">会员状态加载失败，请刷新</small>
         </article>
-        <article v-if="purchaseScope === 'enterprise' && selectedEnterprise" class="summary-card">
+        <article v-if="purchaseScope === 'enterprise' && selectedEnterprise && !enterpriseListError" class="summary-card">
           <span>{{ selectedEnterprise.name }} 企业积分</span>
           <strong>{{ enterpriseWallet ? number(enterpriseWallet.available_milli / 1000) : '—' }}</strong>
         </article>
       </section>
 
-      <section class="purchase card">
+      <p v-if="pricingError" class="error-note" role="alert">{{ pricingError }}</p>
+      <p v-else-if="pricing && !pricing.sales_enabled" class="gate-note" role="status">线上收款暂未开放。</p>
+      <p v-else-if="pricing && !onlinePaymentOptions.length" class="gate-note" role="status">线上支付渠道暂不可用。</p>
+      <p v-else-if="loadingPricing && !pricing" class="notice" role="status">正在加载商品价格…</p>
+
+      <section v-if="pricing" class="purchase card">
         <div class="tabs" role="tablist" aria-label="购买范围">
           <button type="button" role="tab" :aria-selected="purchaseScope === 'personal'" @click="purchaseScope = 'personal'">个人账户</button>
           <button type="button" role="tab" :aria-selected="purchaseScope === 'enterprise'" @click="purchaseScope = 'enterprise'">企业账户</button>
@@ -56,6 +53,11 @@
           </button>
         </template>
 
+        <p v-else-if="loadingEnterprises && !enterprises.length" role="status">正在加载企业列表…</p>
+        <div v-else-if="enterpriseListError">
+          <p class="error-note" role="alert">{{ enterpriseListError }}</p>
+          <button type="button" @click="() => loadEnterprises()">刷新企业列表</button>
+        </div>
         <template v-else>
           <label v-if="managedEnterprises.length" class="field"><span>管理企业</span>
             <select v-model.number="selectedEnterpriseId">
@@ -97,14 +99,14 @@
           </template>
         </template>
         <button
-          v-if="purchaseScope === 'personal' || selectedEnterprise"
+          v-if="purchaseScope === 'personal' || (selectedEnterprise && !enterpriseListError)"
           class="renewal-settings"
           type="button"
           @click="openAutoRenewal"
         >自动续费设置</button>
       </section>
 
-      <section v-if="purchaseScope === 'enterprise' && selectedEnterprise" class="card orders-panel" :aria-busy="loadingEnterpriseOrders">
+      <section v-if="purchaseScope === 'enterprise' && selectedEnterprise && !enterpriseListError" class="card orders-panel" :aria-busy="loadingEnterpriseOrders">
         <div class="section-head">
           <h2>{{ selectedEnterprise.name }} 企业订单</h2>
           <button type="button" :disabled="loadingEnterpriseOrders" @click="refreshEnterpriseOrders">
@@ -138,9 +140,10 @@
 
       <section class="card orders-panel" :aria-busy="loadingOrders">
         <div class="section-head"><h2>我的订单</h2><button type="button" :disabled="loadingOrders" @click="() => loadOrders()">刷新订单</button></div>
+        <p v-if="personalOrdersError" class="error-note" role="alert">{{ personalOrdersError }}</p>
         <p v-if="loadingOrders && !orders.length" role="status">正在加载订单…</p>
-        <p v-else-if="orders.length === 0" class="muted">暂无由当前账号创建的订单。</p>
-        <div v-else class="table-wrap">
+        <p v-else-if="!orders.length && !personalOrdersError" class="muted">暂无由当前账号创建的订单。</p>
+        <div v-if="orders.length" class="table-wrap">
           <table>
             <thead><tr><th>订单号</th><th>商品</th><th>金额</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
             <tbody><tr v-for="order in orders" :key="order.order_no">
@@ -172,8 +175,8 @@
           <div v-if="checkoutIntent.product !== 'reviewer_month'"><dt>数量</dt><dd>{{ checkoutIntent.quantity }}</dd></div>
           <div v-if="checkoutEnterpriseName"><dt>企业</dt><dd>{{ checkoutEnterpriseName }}</dd></div>
           <div class="checkout-total">
-            <dt>{{ paymentChannel === 'wallet' ? '应付积分' : '应付金额' }}</dt>
-            <dd>{{ paymentChannel === 'wallet' ? (walletQuote ? points(walletQuote.amount_milli) : '—') : money(checkoutAmountFen) }}</dd>
+            <dt>{{ paymentChannel === 'wallet' ? (walletAttempt ? '原应付积分' : '应付积分') : '应付金额' }}</dt>
+            <dd>{{ paymentChannel === 'wallet' ? (walletAmount === undefined ? '—' : points(walletAmount)) : money(checkoutAmountFen) }}</dd>
           </div>
           <div v-if="paymentChannel === 'wallet' && walletQuote"><dt>可用余额</dt><dd>{{ points(walletQuote.available_milli) }}</dd></div>
         </dl>
@@ -188,11 +191,13 @@
             <span>{{ option.label }}</span>
           </label>
         </div>
-        <p v-if="!checkoutPaymentOptions.length" class="error-note" role="status">当前没有可用的支付渠道。</p>
+        <p v-if="pricingError" class="error-note" role="alert">{{ pricingError }}</p>
+        <p v-else-if="!checkoutPaymentOptions.length" class="error-note" role="status">当前没有可用的支付渠道。</p>
         <div v-if="paymentChannel === 'wallet'" class="wallet-feedback">
           <p v-if="walletQuoting" class="muted" role="status">正在核对积分报价…</p>
           <p v-if="walletError" class="error-note" role="alert">{{ walletError }}</p>
-          <p v-else-if="walletQuote && walletQuote.available_milli < walletQuote.amount_milli" class="error-note" role="status">积分余额不足。</p>
+          <p v-else-if="walletBalanceInsufficient" class="error-note" role="status">积分余额不足。</p>
+          <p v-else-if="walletAttempt && !creating" class="muted" role="status">上次扣款结果待确认，可按原报价恢复。</p>
           <button v-if="walletError && !walletQuote" type="button" :disabled="walletQuoting || creating" @click="loadWalletQuote()">重新报价</button>
         </div>
       </template>
@@ -271,7 +276,7 @@
           <template v-if="checkoutIntent">
             <button type="button" :disabled="creating" @click="closePaymentDialog">返回</button>
             <button class="primary" type="button" :disabled="!canConfirmCheckout" @click="confirmCheckout">
-              {{ paymentChannel === 'wallet' ? (creating ? '正在扣款…' : '确认扣除积分') : (checkingPrice ? '正在核对价格…' : creating ? '正在创建订单…' : '确认并创建订单') }}
+              {{ paymentChannel === 'wallet' ? walletCheckoutLabel : (checkingPrice ? '正在核对价格…' : creating ? '正在创建订单…' : '确认并创建订单') }}
             </button>
           </template>
           <template v-else-if="renewalDialog">
@@ -310,9 +315,13 @@ import {
 } from '@/api/billing'
 import {
   buyWalletSubscription, getWalletAutoRenewal, quoteWalletSubscription, updateWalletAutoRenewal,
-  type WalletAutoRenewal, type WalletAutoRenewalUpdate, type WalletSubscription, type WalletSubscriptionQuote,
+  type WalletAutoRenewal, type WalletAutoRenewalUpdate, type WalletSubscription,
+  type WalletSubscriptionPurchase, type WalletSubscriptionQuote,
 } from '@/api/billingWallet'
 import { getToken } from '@/utils/token'
+
+type WalletPurchaseAttempt = Pick<WalletSubscriptionPurchase,
+  'client_request_id' | 'expected_pricing_version' | 'expected_amount_milli'>
 
 type DisplayOrder = Omit<BillingOrder, 'channel'> & {
   channel: BillingOrder['channel'] | 'wallet'
@@ -339,9 +348,15 @@ const qrDataUrl = ref('')
 const qrError = ref(false)
 const loading = ref(false)
 const loadingOrders = ref(false)
+const personalOrdersError = ref('')
+const loadingEnterprises = ref(false)
+const enterpriseListError = ref('')
 const creating = ref(false)
 const orderLoading = ref(false)
-const pageError = ref('')
+const loadingPricing = ref(false)
+const pricingError = ref('')
+const walletReadFailed = ref(false)
+const entitlementReadFailed = ref(false)
 const orderError = ref('')
 const purchaseScope = ref<'personal' | 'enterprise'>('personal')
 const personalProduct = ref<'personal_credits' | 'reviewer_month'>('personal_credits')
@@ -373,6 +388,7 @@ const checkoutPricingVersion = ref<string | null>(null)
 const checkingPrice = ref(false)
 const refundReason = ref('')
 const walletQuote = ref<WalletSubscriptionQuote | null>(null)
+const walletAttempt = ref<WalletPurchaseAttempt | null>(null)
 const walletQuoting = ref(false)
 const walletError = ref('')
 const renewalDialog = computed(() => paymentDialog.value?.kind === 'renewal' ? paymentDialog.value : null)
@@ -390,10 +406,12 @@ let walletQuoteGeneration = 0
 let orderGeneration = 0
 let ordersGeneration = 0
 let checkoutGeneration = 0
+let enterprisesGeneration = 0
 let enterpriseWalletGeneration = 0
 let enterpriseOrderGeneration = 0
 const pendingOrderKeys = new Map<string, string>()
 let pendingOrderStorageUnavailable = false
+const pendingWalletAttempts = new Map<string, WalletPurchaseAttempt>()
 
 const managedEnterprises = computed(() => enterprises.value.filter(item => item.role === 'owner' || item.role === 'admin'))
 const selectedEnterprise = computed(() => managedEnterprises.value.find(item => item.id === selectedEnterpriseId.value) ?? null)
@@ -420,9 +438,10 @@ const enterpriseTotalFen = computed(() => (selectedEnterprise.value && enterpris
   : pricing.value?.credit_pack.price_fen ?? 0) * (validQuantity.value ? quantity.value : 0))
 const enterpriseCreateTotalFen = computed(() => (pricing.value?.enterprise_seat_month.price_fen ?? 0)
   * (validQuantity.value ? quantity.value : 0))
-const canCreatePersonal = computed(() => Boolean(pricing.value && !creating.value
+const canPurchase = computed(() => Boolean(pricing.value && !loadingPricing.value && !pricingError.value && !creating.value))
+const canCreatePersonal = computed(() => Boolean(canPurchase.value
   && (personalProduct.value === 'reviewer_month' || (onlinePaymentOptions.value.length && validQuantity.value))))
-const canCreateEnterprise = computed(() => Boolean(pricing.value && !creating.value && validQuantity.value
+const canCreateEnterprise = computed(() => Boolean(canPurchase.value && validQuantity.value
   && (selectedEnterprise.value
     ? enterpriseProduct.value === 'enterprise_renew' || onlinePaymentOptions.value.length
     : enterpriseName.value.trim())))
@@ -447,12 +466,19 @@ const checkoutWalletSubscription = computed(() => walletSubscriptionFor(checkout
 const checkoutPaymentOptions = computed(() => checkoutWalletSubscription.value
   ? [...onlinePaymentOptions.value, { value: 'wallet' as const, label: '积分余额' }]
   : onlinePaymentOptions.value)
+const walletAmount = computed(() => walletAttempt.value?.expected_amount_milli ?? walletQuote.value?.amount_milli)
+const walletBalanceInsufficient = computed(() => Boolean(walletQuote.value && walletAmount.value !== undefined
+  && !walletAttempt.value && walletQuote.value.available_milli < walletAmount.value))
+const walletCheckoutLabel = computed(() => {
+  if (creating.value) return '正在核对支付…'
+  return walletAttempt.value ? '恢复上次支付' : '确认扣除积分'
+})
 const canConfirmCheckout = computed(() => {
-  if (!checkoutIntent.value || creating.value || checkingPrice.value) return false
+  if (!checkoutIntent.value || !canPurchase.value || checkingPrice.value) return false
   if (paymentChannel.value === 'wallet') {
-    const quote = walletQuote.value
-    return Boolean(checkoutWalletSubscription.value && !walletQuoting.value
-      && quote && quote.available_milli >= quote.amount_milli)
+    if (!checkoutWalletSubscription.value) return false
+    if (walletAttempt.value) return true
+    return Boolean(!walletQuoting.value && walletQuote.value && !walletBalanceInsufficient.value)
   }
   return Boolean(pricing.value?.pricing_version && onlinePaymentOptions.value.some(option => option.value === paymentChannel.value))
 })
@@ -510,44 +536,79 @@ function freshRequestId() {
   crypto.getRandomValues(bytes)
   return Array.from(bytes, item => item.toString(16).padStart(2, '0')).join('')
 }
-function requestIdFor(input: Record<string, unknown>) {
-  const key = `prism:billing-order-request:${currentUserId.value}`
-  const fingerprint = JSON.stringify(input)
-  const memoryKey = `${currentUserId.value}:${fingerprint}`
-  const remembered = pendingOrderKeys.get(memoryKey)
-  if (remembered) return remembered
+function readLegacyRequestId(key: string, fingerprint: string, allowCashQuote = false) {
+  const raw = sessionStorage.getItem(key)
+  if (!raw) return null
   try {
-    const saved = JSON.parse(sessionStorage.getItem(key) || 'null') as { id?: string; fingerprint?: string } | null
-    if (saved?.id && saved.fingerprint === fingerprint) {
-      pendingOrderKeys.set(memoryKey, saved.id)
-      return saved.id
-    }
-    const id = freshRequestId()
-    pendingOrderKeys.set(memoryKey, id)
-    try { sessionStorage.setItem(key, JSON.stringify({ id, fingerprint })) }
-    catch { pendingOrderStorageUnavailable = true }
-    return id
+    const saved = JSON.parse(raw) as { id?: unknown; fingerprint?: unknown } | null
+    if (!saved || typeof saved.id !== 'string' || !saved.id || typeof saved.fingerprint !== 'string') return null
+    if (saved.fingerprint === fingerprint) return saved.id
+    if (!allowCashQuote) return null
+    const { expected_pricing_version, expected_amount_fen, ...intent } = JSON.parse(saved.fingerprint)
+    return typeof expected_pricing_version === 'string' && Number.isSafeInteger(expected_amount_fen)
+      && JSON.stringify(intent) === fingerprint ? saved.id : null
   } catch {
-    pendingOrderStorageUnavailable = true
-    const id = freshRequestId()
-    pendingOrderKeys.set(memoryKey, id)
-    return id
+    return null
   }
 }
+
+function requestIdFor(input: Record<string, unknown>, legacyCashInput?: Record<string, unknown>) {
+  const fingerprint = JSON.stringify(input)
+  const legacyKey = `prism:billing-order-request:${currentUserId.value}`
+  const key = `${legacyKey}:${fingerprint}`
+  const remembered = pendingOrderKeys.get(key)
+  if (remembered) return remembered
+  let id: string | null = null
+  let legacyCashKey: string | null = null
+  let legacyScopedId: string | null = null
+  let legacyAccountId: string | null = null
+  try {
+    id = sessionStorage.getItem(key) || readLegacyRequestId(legacyKey, fingerprint)
+    if (!id && legacyCashInput) {
+      legacyCashKey = legacyKey + ':' + JSON.stringify(legacyCashInput)
+      legacyScopedId = sessionStorage.getItem(legacyCashKey)
+      legacyAccountId = readLegacyRequestId(legacyKey, fingerprint, true)
+      id = legacyScopedId || legacyAccountId
+    }
+  } catch {
+    pendingOrderStorageUnavailable = true
+  }
+  if (!id || legacyCashKey) {
+    id ??= freshRequestId()
+    try {
+      sessionStorage.setItem(key, id)
+      if (legacyCashKey && legacyScopedId === id) sessionStorage.removeItem(legacyCashKey)
+      if (legacyAccountId === id) sessionStorage.removeItem(legacyKey)
+    } catch { pendingOrderStorageUnavailable = true }
+  }
+  pendingOrderKeys.set(key, id)
+  return id
+}
+
 function clearRequestId(input: Record<string, unknown>) {
-  pendingOrderKeys.delete(`${currentUserId.value}:${JSON.stringify(input)}`)
-  try { sessionStorage.removeItem(`prism:billing-order-request:${currentUserId.value}`) } catch { /* 当前页面仍可继续 */ }
+  const fingerprint = JSON.stringify(input)
+  const legacyKey = `prism:billing-order-request:${currentUserId.value}`
+  const key = `${legacyKey}:${fingerprint}`
+  pendingOrderKeys.delete(key)
+  try {
+    sessionStorage.removeItem(key)
+    if (readLegacyRequestId(legacyKey, fingerprint)) sessionStorage.removeItem(legacyKey)
+  } catch { /* 页面内的请求记录仍可继续。 */ }
 }
 
 async function loadOrders(current = generation) {
-  const request = ++ordersGeneration
+  const request = ++ordersGeneration, account = currentUserId.value, token = getToken()
   const isCurrent = () => request === ordersGeneration && current === generation
-  loadingOrders.value = true
+    && account === currentUserId.value && token === getToken()
+  loadingOrders.value = true; personalOrdersError.value = ''
   try {
     const result = await getBillingOrders()
     if (isCurrent()) orders.value = result
-  } catch {
-    if (isCurrent()) pageError.value = '订单列表加载失败，请稍后重试。'
+  } catch (error) {
+    if (isCurrent()) {
+      if (billingErrorCode(error) === 403) orders.value = []
+      personalOrdersError.value = '订单列表加载失败，请刷新订单重试。'
+    }
   } finally { if (isCurrent()) loadingOrders.value = false }
 }
 async function loadEnterpriseOrders(id: number, current = generation) {
@@ -570,31 +631,65 @@ async function loadEnterpriseOrders(id: number, current = generation) {
 function refreshEnterpriseOrders() {
   if (selectedEnterpriseId.value) void loadEnterpriseOrders(selectedEnterpriseId.value)
 }
-async function load() {
-  const current = generation, request = ++pageGeneration
-  const account = currentUserId.value, token = getToken()
-  if (!account) return
-  const orderListRequest = ++ordersGeneration
-  const isCurrent = () => request === pageGeneration && current === generation
+async function loadEnterprises(current = generation) {
+  const request = ++enterprisesGeneration, account = currentUserId.value, token = getToken()
+  const isCurrent = () => request === enterprisesGeneration && current === generation
     && account === currentUserId.value && token === getToken()
-  loading.value = true; loadingOrders.value = false; pageError.value = ''; orderError.value = ''
+  loadingEnterprises.value = true; enterpriseListError.value = ''
   try {
-    const [priceData, walletData, entitlementData, companyData, orderData] = await Promise.all([
-      getBillingPricing(), getBillingWallet(), getBillingEntitlement(), listMyEnterprises(), getBillingOrders(),
-    ])
+    const result = await listMyEnterprises()
     if (!isCurrent()) return
-    pricing.value = priceData; wallet.value = walletData; entitlement.value = entitlementData
-    enterprises.value = companyData
-    if (orderListRequest === ordersGeneration) orders.value = orderData
+    enterprises.value = result
     const requestedId = Number(route.query.enterprise_id)
     const nextEnterpriseId = managedEnterprises.value.some(item => item.id === selectedEnterpriseId.value)
       ? selectedEnterpriseId.value
       : managedEnterprises.value.some(item => item.id === requestedId)
         ? requestedId : managedEnterprises.value[0]?.id ?? null
     if (selectedEnterpriseId.value !== nextEnterpriseId) selectedEnterpriseId.value = nextEnterpriseId
-  } catch {
-    if (isCurrent()) pageError.value = '计费信息加载失败，请检查网络后重试。'
-  } finally { if (isCurrent()) loading.value = false }
+  } catch (error) {
+    if (isCurrent()) {
+      if (billingErrorCode(error) === 403) {
+        enterprises.value = []
+        selectedEnterpriseId.value = null
+      }
+      enterpriseListError.value = '企业列表加载失败。'
+    }
+  } finally { if (isCurrent()) loadingEnterprises.value = false }
+}
+
+async function load() {
+  const current = generation, request = ++pageGeneration
+  const account = currentUserId.value, token = getToken()
+  if (!account) return
+  const isCurrent = () => request === pageGeneration && current === generation
+    && account === currentUserId.value && token === getToken()
+  loading.value = true
+  loadingPricing.value = true
+  orderError.value = ''
+  const auxiliary = Promise.all([loadOrders(current), loadEnterprises(current)])
+  const prices = getBillingPricing()
+    .then(data => {
+      if (!isCurrent()) return
+      pricing.value = data
+      pricingError.value = ''
+    })
+    .catch(() => {
+      if (isCurrent()) pricingError.value = '商品价格加载失败，请刷新后再购买。'
+    })
+    .finally(() => { if (isCurrent()) loadingPricing.value = false })
+  const balance = getBillingWallet().then(data => {
+    if (!isCurrent()) return
+    wallet.value = data
+    walletReadFailed.value = false
+  }).catch(() => { if (isCurrent()) walletReadFailed.value = true })
+  const membership = getBillingEntitlement().then(data => {
+    if (!isCurrent()) return
+    entitlement.value = data
+    entitlementReadFailed.value = false
+  }).catch(() => { if (isCurrent()) entitlementReadFailed.value = true })
+  await Promise.all([prices, balance, membership])
+  if (isCurrent()) loading.value = false
+  await auxiliary
 }
 function billingErrorCode(error: unknown): unknown {
   type ErrorBody = { code?: unknown; detail?: { code?: unknown } }
@@ -613,8 +708,47 @@ function capturePaymentScope() {
   }
 }
 
+function walletAttemptStorageKey(input: WalletSubscription) {
+  return `prism:billing-wallet-attempt:${currentUserId.value}:${JSON.stringify(input)}`
+}
+
+function readWalletAttempt(input: WalletSubscription) {
+  const key = walletAttemptStorageKey(input)
+  const remembered = pendingWalletAttempts.get(key)
+  if (remembered) return remembered
+  try {
+    const raw = sessionStorage.getItem(key)
+    const saved = raw ? JSON.parse(raw) as Partial<WalletPurchaseAttempt> | null : null
+    if (saved && typeof saved.client_request_id === 'string' && saved.client_request_id.length > 0
+      && saved.client_request_id.length <= 80 && typeof saved.expected_pricing_version === 'string'
+      && saved.expected_pricing_version.length > 0 && saved.expected_pricing_version.length <= 64
+      && typeof saved.expected_amount_milli === 'number' && Number.isSafeInteger(saved.expected_amount_milli)
+      && saved.expected_amount_milli > 0) {
+      const attempt: WalletPurchaseAttempt = {
+        client_request_id: saved.client_request_id,
+        expected_pricing_version: saved.expected_pricing_version,
+        expected_amount_milli: saved.expected_amount_milli,
+      }
+      pendingWalletAttempts.set(key, attempt)
+      return attempt
+    }
+  } catch { /* 损坏或无法读取的存储不影响当前页面。 */ }
+  return null
+}
+
+function saveWalletAttempt(input: WalletSubscription, attempt: WalletPurchaseAttempt | null) {
+  const key = walletAttemptStorageKey(input)
+  if (attempt) pendingWalletAttempts.set(key, attempt)
+  else pendingWalletAttempts.delete(key)
+  try {
+    if (attempt) sessionStorage.setItem(key, JSON.stringify(attempt))
+    else sessionStorage.removeItem(key)
+  } catch { pendingOrderStorageUnavailable = true }
+}
+
 function resetWalletQuote() {
   walletQuoteGeneration++
+  walletAttempt.value = null
   walletQuote.value = null
   walletQuoting.value = false
   walletError.value = ''
@@ -626,6 +760,7 @@ async function loadWalletQuote() {
   const scope = capturePaymentScope()
   const request = ++walletQuoteGeneration
   const isCurrent = () => scope.isCurrent() && request === walletQuoteGeneration && paymentChannel.value === 'wallet'
+  walletAttempt.value = readWalletAttempt(input)
   walletQuote.value = null
   walletError.value = ''
   walletQuoting.value = true
@@ -637,14 +772,18 @@ async function loadWalletQuote() {
       || (quote.enterprise_name ?? null) !== (input.enterprise_name ?? null)
       || !Number.isSafeInteger(quote.amount_milli) || quote.amount_milli <= 0
       || !Number.isSafeInteger(quote.available_milli)) {
-      walletError.value = '积分报价无法确认，请重新报价。'
+      if (!walletAttempt.value) walletError.value = '积分报价无法确认，请重新报价。'
       return
     }
     walletQuote.value = quote
   } catch (error) {
     if (!isCurrent()) return
-    walletError.value = billingErrorCode(error) === 403
-      ? '当前账户无权使用此积分余额。' : '积分报价获取失败，请重新报价。'
+    if (billingErrorCode(error) === 403) {
+      walletAttempt.value = null
+      walletError.value = '当前账户无权使用此积分余额。'
+    } else if (!walletAttempt.value) {
+      walletError.value = '积分报价获取失败，请重新报价。'
+    }
   } finally {
     if (isCurrent()) walletQuoting.value = false
   }
@@ -652,22 +791,29 @@ async function loadWalletQuote() {
 
 async function confirmWalletCheckout() {
   const input = checkoutWalletSubscription.value, quote = walletQuote.value
-  if (!input || !quote || paymentChannel.value !== 'wallet' || !canConfirmCheckout.value) return
+  if (!input || paymentChannel.value !== 'wallet' || !canConfirmCheckout.value) return
+  const fingerprint = { ...input, channel: 'wallet' }
+  let attempt = walletAttempt.value
+  if (!attempt) {
+    if (!quote) return
+    attempt = {
+      client_request_id: requestIdFor(fingerprint),
+      expected_pricing_version: quote.pricing_version,
+      expected_amount_milli: quote.amount_milli,
+    }
+    saveWalletAttempt(input, attempt)
+    walletAttempt.value = attempt
+  }
   const scope = capturePaymentScope()
   const request = ++orderGeneration
   const isCurrent = () => scope.isCurrent() && request === orderGeneration
   const current = generation
-  const fingerprint = { ...input, channel: 'wallet' }
   creating.value = true
   walletError.value = ''
   try {
-    const receipt = await buyWalletSubscription({
-      ...input,
-      client_request_id: requestIdFor(fingerprint),
-      expected_pricing_version: quote.pricing_version,
-      expected_amount_milli: quote.amount_milli,
-    }, scope.token)
+    const receipt = await buyWalletSubscription({ ...input, ...attempt }, scope.token)
     if (!isCurrent()) return
+    saveWalletAttempt(input, null)
     clearRequestId(fingerprint)
     await setActiveOrder(receipt, request)
     if (!isCurrent()) return
@@ -688,22 +834,33 @@ async function confirmWalletCheckout() {
         getBillingWallet().catch(() => null), getBillingEntitlement().catch(() => null),
       ])
       if (!isCurrent()) return
-      if (nextWallet) wallet.value = nextWallet
-      if (nextEntitlement) entitlement.value = nextEntitlement
+      if (nextWallet) {
+        wallet.value = nextWallet
+        walletReadFailed.value = false
+      }
+      if (nextEntitlement) {
+        entitlement.value = nextEntitlement
+        entitlementReadFailed.value = false
+      }
     }
   } catch (error) {
     if (!isCurrent()) return
     const code = billingErrorCode(error)
     if (code === 'PRICING_CHANGED' || code === 'INSUFFICIENT_BALANCE') {
+      // 服务端先查旧订单，明确未扣款后才允许再次确认报价。
+      saveWalletAttempt(input, null)
       await loadWalletQuote()
       if (!isCurrent() || !walletQuote.value) return
       walletError.value = code === 'PRICING_CHANGED'
         ? '积分报价已更新，请核对后再次确认。' : '积分余额不足，请核对可用余额。'
     } else if (code === 403) {
+      walletAttempt.value = null
       walletQuote.value = null
       walletError.value = '当前账户无权使用此积分余额。'
     } else {
-      walletError.value = '扣款结果暂未确认。可刷新订单查看结果，再试会复用同一请求。'
+      walletError.value = pendingOrderStorageUnavailable
+        ? '扣款结果待确认，请保留当前页面并恢复上次支付。'
+        : '扣款结果待确认，可按原报价恢复。'
       void loadOrders(current)
     }
   } finally {
@@ -765,17 +922,17 @@ async function saveAutoRenewal() {
   }
 }
 
-async function createOrder(input: Omit<Parameters<typeof createBillingOrder>[0], 'client_request_id'>) {
+async function createOrder(input: Omit<Parameters<typeof createBillingOrder>[0], 'client_request_id'>, token: string | null) {
   if (!pricing.value?.sales_enabled || !pricing.value.channels[input.channel] || creating.value) return
   const orderRequest = ++orderGeneration
   creating.value = true; orderError.value = ''; activeRefund.value = null
-  const account = currentUserId.value, token = getToken(), current = generation
+  const account = currentUserId.value, current = generation
   const checkout = checkoutGeneration
-  const fingerprint = { ...input }
+  const { expected_pricing_version, expected_amount_fen, ...fingerprint } = input
   const isCurrent = () => current === generation && account === currentUserId.value && token === getToken()
     && orderRequest === orderGeneration && checkout === checkoutGeneration
   try {
-    const order = await createBillingOrder({ ...input, client_request_id: requestIdFor(fingerprint) })
+    const order = await createBillingOrder({ ...input, client_request_id: requestIdFor(fingerprint, input) }, token)
     if (!isCurrent()) return
     clearRequestId(fingerprint)
     await setActiveOrder(order, orderRequest)
@@ -843,13 +1000,15 @@ function closePaymentDialog() {
 }
 
 function openCheckout(intent: CheckoutIntent) {
-  if (!pricing.value || creating.value || (!onlinePaymentOptions.value.length && !walletSubscriptionFor(intent))) return
+  if (!pricing.value || !canPurchase.value || (!onlinePaymentOptions.value.length && !walletSubscriptionFor(intent))) return
   resetCheckout()
   orderGeneration++
   orderLoading.value = false
   refundReason.value = ''
   checkoutPricingVersion.value = pricing.value.pricing_version
-  paymentChannel.value = onlinePaymentOptions.value[0]?.value ?? 'wallet'
+  const walletInput = walletSubscriptionFor(intent)
+  paymentChannel.value = walletInput && readWalletAttempt(walletInput)
+    ? 'wallet' : onlinePaymentOptions.value[0]?.value ?? 'wallet'
   orderError.value = ''
   paymentDialog.value = { kind: 'checkout', intent }
 }
@@ -888,7 +1047,7 @@ async function confirmCheckout() {
       return
     }
     void createOrder({ ...intent, channel,
-      expected_pricing_version: latest.pricing_version, expected_amount_fen: latestAmount })
+      expected_pricing_version: latest.pricing_version, expected_amount_fen: latestAmount }, token)
   } catch {
     if (checkout === checkoutGeneration && paymentDialogVisible.value
       && current === generation && account === currentUserId.value && token === getToken()
@@ -951,8 +1110,8 @@ async function refreshActiveOrder() {
     && account === currentUserId.value && token === getToken()
   orderLoading.value = true; orderError.value = ''
   try {
-    const order = await refreshBillingOrder(old.order_no)
-    if (current !== orderGeneration) return
+    const order = await refreshBillingOrder(old.order_no, token)
+    if (!isCurrent()) return
     await setActiveOrder(order, current)
     if (!isCurrent()) return
     if (order.status === 'paid' && (order.product === 'enterprise_create' || order.product === 'enterprise_renew')) {
@@ -969,10 +1128,16 @@ async function refreshActiveOrder() {
       && order.product !== 'enterprise_create' && order.product !== 'enterprise_renew') {
       const nextWallet = await getBillingWallet().catch(() => null)
       if (!isCurrent()) return
-      if (nextWallet) wallet.value = nextWallet
+      if (nextWallet) {
+        wallet.value = nextWallet
+        walletReadFailed.value = false
+      }
       const nextEntitlement = await getBillingEntitlement().catch(() => null)
       if (!isCurrent()) return
-      if (nextEntitlement) entitlement.value = nextEntitlement
+      if (nextEntitlement) {
+        entitlement.value = nextEntitlement
+        entitlementReadFailed.value = false
+      }
     }
   } catch {
     if (current === orderGeneration) orderError.value = '支付结果暂时无法确认；权益不会提前发放，请稍后再查。'
@@ -986,7 +1151,7 @@ async function cancelActiveOrder() {
   const orderRequest = ++orderGeneration
   orderLoading.value = true; orderError.value = ''
   try {
-    const result = await cancelBillingOrder(order.order_no)
+    const result = await cancelBillingOrder(order.order_no, token)
     if (current !== generation || account !== currentUserId.value || token !== getToken()
       || orderRequest !== orderGeneration) return
     await setActiveOrder(result, orderRequest)
@@ -995,26 +1160,40 @@ async function cancelActiveOrder() {
   } catch { if (current === generation && orderRequest === orderGeneration) orderError.value = '关闭结果尚未确认，请刷新订单状态。' }
   finally { if (current === generation && orderRequest === orderGeneration) orderLoading.value = false }
 }
+const refundConflictMessages = new Set([
+  '该订单已有退款申请',
+  '该钱包商品不支持退款',
+  '只有已核验到账的订单可以申请退款',
+  '只有已核验扣款的钱包会员订单可以退款',
+  '该会员周期积分已使用，不能全额退还钱包积分',
+  '存在未结算预占，暂不能审批退款',
+  '企业仍有未结算或待核对的调用，暂不能退还钱包积分',
+])
+
+function refundErrorMessage(error: unknown) {
+  const fault = error as { detail?: unknown; response?: { data?: { detail?: unknown } } } | null
+  const detail = fault?.response?.data?.detail ?? fault?.detail
+  if (typeof detail === 'string' && refundConflictMessages.has(detail)) return detail
+  if (billingErrorCode(error) === 409) return '该订单当前不符合退款条件，请检查权益是否已使用或被预占。'
+  return '退款申请未确认，请刷新订单状态。'
+}
+
 async function submitRefund() {
   const order = shownOrder.value, reason = refundReason.value.trim()
   if (!order || order.status !== 'paid' || !reason || orderLoading.value) return
   const current = generation, account = currentUserId.value, token = getToken()
   const orderRequest = ++orderGeneration
+  const isCurrent = () => current === generation && account === currentUserId.value && token === getToken()
+    && orderRequest === orderGeneration && activeOrder.value?.order_no === order.order_no
   orderLoading.value = true; orderError.value = ''
   try {
-    const result = await requestBillingRefund(order.order_no, reason)
-    if (current !== generation || account !== currentUserId.value || token !== getToken()
-      || orderRequest !== orderGeneration || activeOrder.value?.order_no !== order.order_no) return
+    const result = await requestBillingRefund(order.order_no, reason, token)
+    if (!isCurrent()) return
     activeRefund.value = result
     refundReason.value = ''
   } catch (error) {
-    if (current === generation && orderRequest === orderGeneration) {
-      orderError.value = billingErrorCode(error) === 409
-        ? '该订单当前不符合退款条件，请检查权益是否已使用或被预占。'
-        : '退款申请未确认，请刷新订单状态。'
-    }
-  }
-  finally { if (current === generation && orderRequest === orderGeneration) orderLoading.value = false }
+    if (isCurrent()) orderError.value = refundErrorMessage(error)
+  } finally { if (isCurrent()) orderLoading.value = false }
 }
 async function copyPaymentCode() {
   const value = shownOrder.value?.payment_code_url
@@ -1067,10 +1246,12 @@ watch(selectedEnterpriseId, async id => {
 }, { flush: 'sync' })
 watch([currentUserId, () => user.token], () => {
   generation++; orderGeneration++; enterpriseWalletGeneration++; enterpriseOrderGeneration++
+  loadingEnterprises.value = false; enterpriseListError.value = ''; personalOrdersError.value = ''
   pricing.value = null; wallet.value = null; entitlement.value = null; enterprises.value = []; enterpriseWallet.value = null
   orders.value = []; enterpriseOrders.value = []; activeOrder.value = null; activeRefund.value = null; qrDataUrl.value = ''
   loadingEnterpriseOrders.value = false; enterpriseOrderError.value = ''
-  pageError.value = ''; orderError.value = ''; loading.value = false; loadingOrders.value = false; creating.value = false
+  pricingError.value = ''; walletReadFailed.value = false; entitlementReadFailed.value = false
+  orderError.value = ''; loading.value = false; loadingPricing.value = false; loadingOrders.value = false; creating.value = false
   orderLoading.value = false
   purchaseScope.value = 'personal'; personalProduct.value = 'personal_credits'; enterpriseProduct.value = 'enterprise_renew'
   closePaymentDialog()
