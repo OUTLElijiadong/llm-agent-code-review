@@ -23,7 +23,10 @@
 
 ## 生产与真实账号验收
 
-- 当前生产为 4.1.68；本候选尚未发布。发布后的版本、完整 SHA、Alembic、容器镜像、健康接口和业务用量 API 需补记。
+- 4.1.69 已发布，完整 SHA 为 7674f8d77c9c39462e165b85a7768b5bd9dadf56；后端与前端镜像同 SHA，诱捕层版本 4.1.69。
+- 发布脚本 exit 0；发布前备份独立恢复验证通过，182 张表、Alembic 123_admin_entitlement_token_grants。
+- 公网 healthz 返回 version 4.1.69 / release 7674f8d77c9c39462e165b85a7768b5bd9dadf56；readyz 返回 ready，同源 HTTPS 冒烟通过，三个应用容器 healthy。
+- 在 4.1.69 后端运行时以只读 Session 执行真实生产成本表聚合：近 7 天 33 次调用、33 次 settled、unknown/reserved 均为 0、815,367 Token。此为聚合函数的生产数据核对，不代替已登录 API 与浏览器验收。
 - Safari 当前仍显示 OrcaTerm 服务器终端，未处于 Prism 管理员页面；真实浏览器 UI 与真实管理员账号尚未验收。
 - 生产 code_review 用户表未找到 lijd1107。未猜测账号映射，也未读取凭据字段。
 
