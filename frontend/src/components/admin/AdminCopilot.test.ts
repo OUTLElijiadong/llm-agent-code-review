@@ -1250,6 +1250,12 @@ describe('AdminCopilot Responses stream', () => {
     await flushPromises()
 
     expect(streams.records).toHaveLength(1)
+    expect(streams.records[0].body).toMatchObject({
+      action: 'start',
+      surface: 'admin',
+      mesh_message_id: receipt.message_id,
+      use_server_history: true,
+    })
     emit(0, { type: 'response.created', response: { id: 'run-team-89' } })
     emit(0, { type: 'response.failed', response: { id: 'run-team-89', error: { message: 'HTTP 402: quota refused' } } })
     await finish(0)

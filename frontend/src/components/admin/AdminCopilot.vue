@@ -995,6 +995,7 @@ async function handleMeshMessage(message: AgentMeshMessage, targetSessionId: str
     surface: 'admin',
     session_id: sessionId.value,
     messages: [],
+    use_server_history: true,
     mesh_message_id: message.message_id,
   }, () => { deferred = true })
   if (!scopeCurrent() || deferred) return false
