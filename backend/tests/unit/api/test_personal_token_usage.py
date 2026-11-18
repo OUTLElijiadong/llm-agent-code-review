@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from app.api.v1.admin_overview import _daily_token_usage
 from app.models.ai_call_log import AiCallLog
+from app.models.platform_model_cost_attempt import PlatformModelCostAttempt
 
 
 def test_personal_usage_filters_each_account_and_preserves_unknown_usage(db):
@@ -37,7 +38,7 @@ def test_endpoint_uses_authenticated_user_not_caller_query():
     from app.models.user import User
 
     engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine, tables=[User.__table__, AiCallLog.__table__])
+    Base.metadata.create_all(engine, tables=[User.__table__, AiCallLog.__table__, PlatformModelCostAttempt.__table__])
     db = sessionmaker(bind=engine, expire_on_commit=False)()
     db.add_all([User(id=1, username='usage1', password='x', role='user', status=1),
                 User(id=2, username='usage2', password='x', role='user', status=1)])
@@ -45,6 +46,26 @@ def test_endpoint_uses_authenticated_user_not_caller_query():
     db.add_all([
         AiCallLog(user_id=1, model_name='test', total_tokens=10, status='success', create_time=now),
         AiCallLog(user_id=2, model_name='test', total_tokens=99, status='success', create_time=now),
+        PlatformModelCostAttempt(
+            request_key='personal-1', actor_user_id=1, model_name='deepseek-chat',
+            pricing_version='test-v1', pricing_source_url='https://example.invalid/pricing',
+            pricing_source_checked_at=now, provider_identity_version='deepseek-platform-cost-v1',
+            provider_name='deepseek', endpoint_host='api.deepseek.com', credential_source='system',
+            input_cost_cny_micros_per_million=100, output_cost_cny_micros_per_million=100,
+            max_input_tokens=10000, max_output_tokens=10000, reserved_cost_cny_micros=100000,
+            actual_input_tokens=7, actual_output_tokens=3, actual_cost_cny_micros=10,
+            status='settled', created_at=now, settled_at=now,
+        ),
+        PlatformModelCostAttempt(
+            request_key='personal-2', actor_user_id=2, model_name='deepseek-chat',
+            pricing_version='test-v1', pricing_source_url='https://example.invalid/pricing',
+            pricing_source_checked_at=now, provider_identity_version='deepseek-platform-cost-v1',
+            provider_name='deepseek', endpoint_host='api.deepseek.com', credential_source='system',
+            input_cost_cny_micros_per_million=100, output_cost_cny_micros_per_million=100,
+            max_input_tokens=10000, max_output_tokens=10000, reserved_cost_cny_micros=100000,
+            actual_input_tokens=70, actual_output_tokens=30, actual_cost_cny_micros=100,
+            status='settled', created_at=now, settled_at=now,
+        ),
     ])
     db.commit()
     app = FastAPI()
@@ -58,7 +79,11 @@ def test_endpoint_uses_authenticated_user_not_caller_query():
         first = client.get('/me/token-usage?days=1&user_id=2', headers={'x-user': '1'})
         second = client.get('/me/token-usage?days=1', headers={'x-user': '2'})
         assert first.status_code == 200 and first.json()['data']['total_tokens'] == 10
+        assert first.json()['data']['platform_cost']['total_tokens'] == 10
+        assert first.json()['data']['platform_cost']['actual_cost_cny_micros'] == 10
         assert second.status_code == 200 and second.json()['data']['total_tokens'] == 99
+        assert second.json()['data']['platform_cost']['total_tokens'] == 100
+        assert second.json()['data']['platform_cost']['actual_cost_cny_micros'] == 100
         assert client.get('/me/token-usage?days=91', headers={'x-user': '1'}).status_code == 422
     db.close()
     engine.dispose()

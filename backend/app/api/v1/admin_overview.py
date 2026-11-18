@@ -15,6 +15,7 @@ from app.core.database import get_db
 from app.core.dependencies import require_admin, require_super_admin
 from app.models.agent_governance import AgentProfile, ToolCallLog
 from app.models.ai_call_log import AiCallLog
+from app.models.platform_model_cost_attempt import PlatformModelCostAttempt
 from app.models.audit_log import AuditLog
 from app.models.user import User
 from app.schemas.common import Resp
@@ -368,6 +369,106 @@ def _daily_token_usage(
     return result
 
 
+def _daily_platform_cost_usage(
+    db: Session, days: int = 30, *, now: Optional[datetime] = None,
+    actor_user_id: Optional[int] = None,
+) -> dict:
+    """按 UTC 日期汇总平台承担的模型成本流水，不读取个人或企业积分账本。"""
+    observed_at = now or datetime.now(timezone.utc)
+    if observed_at.tzinfo is None:
+        observed_at = observed_at.replace(tzinfo=timezone.utc)
+    today = observed_at.astimezone(timezone.utc).date()
+    start_day = today - timedelta(days=days - 1)
+    start_at = datetime.combine(start_day, time.min)
+    end_at = datetime.combine(today + timedelta(days=1), time.min)
+
+    query = (
+        db.query(
+            func.date(PlatformModelCostAttempt.created_at).label("day"),
+            PlatformModelCostAttempt.status.label("status"),
+            func.count(PlatformModelCostAttempt.id).label("calls"),
+            func.coalesce(func.sum(PlatformModelCostAttempt.actual_input_tokens), 0).label("input_tokens"),
+            func.coalesce(func.sum(PlatformModelCostAttempt.actual_output_tokens), 0).label("output_tokens"),
+            func.coalesce(func.sum(PlatformModelCostAttempt.actual_cost_cny_micros), 0).label("actual_cost"),
+        )
+        .filter(
+            PlatformModelCostAttempt.created_at >= start_at,
+            PlatformModelCostAttempt.created_at < end_at,
+            PlatformModelCostAttempt.status.in_(("settled", "unknown", "reserved")),
+        )
+    )
+    if actor_user_id is not None:
+        query = query.filter(PlatformModelCostAttempt.actor_user_id == actor_user_id)
+    rows = query.group_by(
+        func.date(PlatformModelCostAttempt.created_at), PlatformModelCostAttempt.status,
+    ).all()
+
+    def empty_day() -> dict:
+        return {
+            "calls": 0, "settled_calls": 0, "unknown_calls": 0, "pending_calls": 0,
+            "input_tokens": 0, "output_tokens": 0, "actual_cost_cny_micros": 0,
+        }
+
+    by_day: dict[str, dict] = {}
+    for row in rows:
+        key = row.day.isoformat() if hasattr(row.day, "isoformat") else str(row.day)
+        item = by_day.setdefault(key, empty_day())
+        count = int(row.calls or 0)
+        item["calls"] += count
+        if row.status == "settled":
+            item["settled_calls"] += count
+            item["input_tokens"] += int(row.input_tokens or 0)
+            item["output_tokens"] += int(row.output_tokens or 0)
+            item["actual_cost_cny_micros"] += int(row.actual_cost or 0)
+        elif row.status == "unknown":
+            item["unknown_calls"] += count
+        elif row.status == "reserved":
+            item["pending_calls"] += count
+
+    daily = []
+    for offset in range(days):
+        day = start_day + timedelta(days=offset)
+        item = by_day.get(day.isoformat(), empty_day())
+        has_settlement = item["settled_calls"] > 0
+        has_unresolved_call = item["unknown_calls"] > 0 or item["pending_calls"] > 0
+        actual_tokens = item["input_tokens"] + item["output_tokens"]
+        daily.append({
+            "date": day.isoformat(),
+            **item,
+            "tokens": actual_tokens if has_settlement or not has_unresolved_call else None,
+            "input_tokens": item["input_tokens"] if has_settlement or not has_unresolved_call else None,
+            "output_tokens": item["output_tokens"] if has_settlement or not has_unresolved_call else None,
+        })
+
+    settled_calls = sum(item["settled_calls"] for item in daily)
+    unknown_calls = sum(item["unknown_calls"] for item in daily)
+    pending_calls = sum(item["pending_calls"] for item in daily)
+    has_settlement = settled_calls > 0
+    has_unresolved_call = unknown_calls > 0 or pending_calls > 0
+    total_tokens = sum(
+        item["input_tokens"] + item["output_tokens"]
+        for item in daily
+        if item["input_tokens"] is not None and item["output_tokens"] is not None
+    )
+    return {
+        "timezone": "UTC",
+        "days": days,
+        "start_date": start_day.isoformat(),
+        "end_date": today.isoformat(),
+        "total_tokens": total_tokens if has_settlement or not has_unresolved_call else None,
+        "input_tokens": sum(int(item["input_tokens"] or 0) for item in daily)
+            if has_settlement or not has_unresolved_call else None,
+        "output_tokens": sum(int(item["output_tokens"] or 0) for item in daily)
+            if has_settlement or not has_unresolved_call else None,
+        "calls": sum(item["calls"] for item in daily),
+        "settled_calls": settled_calls,
+        "unknown_calls": unknown_calls,
+        "pending_calls": pending_calls,
+        "actual_cost_cny_micros": sum(item["actual_cost_cny_micros"] for item in daily),
+        "daily": daily,
+    }
+
+
 def _login_geo(db: Session, days: int = 30) -> list[dict]:
     """近 N 天成功登录 IP 的地理分布(聚合打点)。
 
@@ -438,5 +539,7 @@ def overview_token_usage(
     db: Session = Depends(get_db),
     _: User = Depends(require_super_admin),
 ):
-    """管理员每日 Token 趋势；只读真实 AiCallLog，缺失用量不伪装成零。"""
-    return Resp(data=_daily_token_usage(db, days=days))
+    """管理员每日 Token 趋势；平台成本作为独立来源返回，不计入个人或企业账本。"""
+    data = _daily_token_usage(db, days=days)
+    data["platform_cost"] = _daily_platform_cost_usage(db, days=days)
+    return Resp(data=data)

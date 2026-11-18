@@ -122,6 +122,24 @@ function tokenTrend(days = 30): TokenUsageTrend {
     total_tokens: 1_250,
     known_calls: 2,
     unknown_calls: 1,
+    platform_cost: {
+      timezone: 'UTC',
+      days,
+      start_date: '2026-10-15',
+      end_date: '2026-10-16',
+      total_tokens: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      calls: 0,
+      settled_calls: 0,
+      unknown_calls: 0,
+      pending_calls: 0,
+      actual_cost_cny_micros: 0,
+      daily: [
+        { date: '2026-10-15', tokens: 0, input_tokens: 0, output_tokens: 0, calls: 0, settled_calls: 0, unknown_calls: 0, pending_calls: 0, actual_cost_cny_micros: 0 },
+        { date: '2026-10-16', tokens: 0, input_tokens: 0, output_tokens: 0, calls: 0, settled_calls: 0, unknown_calls: 0, pending_calls: 0, actual_cost_cny_micros: 0 },
+      ],
+    },
     daily: [
       { date: '2026-10-15', tokens: 1_250, calls: 2, known_calls: 2, unknown_calls: 0 },
       { date: '2026-10-16', tokens: null, calls: 1, known_calls: 0, unknown_calls: 1 },
@@ -185,6 +203,32 @@ describe('AdminOverview 真实状态与分区反馈', () => {
     expect(section.find('tbody').text()).toContain('未知')
     expect(tokenOption()?.series[0].data).toEqual([1_250, null])
     expect(tokenOption()?.series[0].connectNulls).toBe(false)
+  })
+
+  it('独立显示平台承担的 Token 与成本，不混入个人或企业额度', async () => {
+    const trend = tokenTrend()
+    trend.platform_cost = {
+      ...trend.platform_cost,
+      total_tokens: 50,
+      input_tokens: 35,
+      output_tokens: 15,
+      calls: 1,
+      settled_calls: 1,
+      actual_cost_cny_micros: 12_345,
+      daily: [
+        { date: '2026-10-15', tokens: 50, input_tokens: 35, output_tokens: 15, calls: 1, settled_calls: 1, unknown_calls: 0, pending_calls: 0, actual_cost_cny_micros: 12_345 },
+        { date: '2026-10-16', tokens: 0, input_tokens: 0, output_tokens: 0, calls: 0, settled_calls: 0, unknown_calls: 0, pending_calls: 0, actual_cost_cny_micros: 0 },
+      ],
+    }
+    mocks.getTokenUsageTrend.mockResolvedValue(trend)
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const panel = wrapper.find('.platform-cost-panel')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('50')
+    expect(panel.text()).toContain('¥0.012345')
+    expect(panel.text()).toContain('不扣个人或企业额度')
   })
 
   it('把真实零用量与未知用量分开显示，并用柔和波形表达已知数据', async () => {

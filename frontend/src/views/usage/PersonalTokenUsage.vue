@@ -17,8 +17,9 @@
     <nav class="usage-views" aria-label="用量视图">
       <button type="button" data-view="logs" :aria-pressed="view === 'logs'" aria-controls="usage-log-view" @click="selectView('logs')">调用日志</button>
       <button type="button" data-view="billing" :aria-pressed="view === 'billing'" aria-controls="usage-billing-view" @click="selectView('billing')">计费</button>
+      <button v-if="usage?.platform_cost.calls" type="button" data-view="platform" :aria-pressed="view === 'platform'" aria-controls="usage-platform-view" @click="selectView('platform')">平台承担</button>
     </nav>
-    <p v-if="billingError && view !== 'billing'" class="notice error" role="alert">计费账本加载失败，请切换到计费视图重试。</p>
+    <p v-if="billingError && view === 'logs'" class="notice error" role="alert">计费账本加载失败，请切换到计费视图重试。</p>
     <p v-if="error && view !== 'logs'" class="notice error" role="alert">调用日志加载失败，请切换到调用日志视图重试。</p>
     <p v-if="loading && !usage && !billingUsage" class="notice" role="status">正在加载用量…</p>
 
@@ -113,6 +114,9 @@
       计费账本用量加载失败。<button type="button" :disabled="loading" @click="loadUsage">重新加载</button>
     </div>
     </div>
+    <div id="usage-platform-view" v-if="usage?.platform_cost.calls" v-show="view === 'platform'">
+      <PlatformCostUsagePanel :usage="usage.platform_cost" />
+    </div>
   </main>
 </template>
 
@@ -122,6 +126,7 @@ import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import PlatformCostUsagePanel from '@/components/usage/PlatformCostUsagePanel.vue'
 import { getPersonalBillingUsage, getPersonalTokenUsage } from '@/api/personalUsage'
 import type { PersonalBillingUsageTrend, PersonalTokenUsageTrend } from '@/api/personalUsage'
 import { useUserStore } from '@/stores/user'
@@ -137,12 +142,12 @@ const billingError = ref(false)
 const chartElement = ref<HTMLElement | null>(null)
 const billingChartElement = ref<HTMLElement | null>(null)
 const userStore = useUserStore()
-const view = ref<'logs' | 'billing'>('logs')
-async function selectView(next: 'logs' | 'billing') {
+const view = ref<'logs' | 'billing' | 'platform'>('logs')
+async function selectView(next: 'logs' | 'billing' | 'platform') {
   view.value = next
   await nextTick()
   if (next === 'logs') chart?.resize()
-  else billingChart?.resize()
+  else if (next === 'billing') billingChart?.resize()
 }
 let chart: echarts.EChartsType | null = null
 let billingChart: echarts.EChartsType | null = null

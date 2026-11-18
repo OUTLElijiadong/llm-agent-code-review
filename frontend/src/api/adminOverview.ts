@@ -73,6 +73,34 @@ export interface DailyTokenUsage {
   unknown_calls: number
 }
 
+export interface PlatformCostUsageDay {
+  date: string
+  tokens: number | null
+  input_tokens: number | null
+  output_tokens: number | null
+  calls: number
+  settled_calls: number
+  unknown_calls: number
+  pending_calls: number
+  actual_cost_cny_micros: number
+}
+
+export interface PlatformCostUsageTrend {
+  timezone: 'UTC'
+  days: number
+  start_date: string
+  end_date: string
+  total_tokens: number | null
+  input_tokens: number | null
+  output_tokens: number | null
+  calls: number
+  settled_calls: number
+  unknown_calls: number
+  pending_calls: number
+  actual_cost_cny_micros: number
+  daily: PlatformCostUsageDay[]
+}
+
 export interface TokenUsageTrend {
   timezone: 'UTC'
   days: number
@@ -82,6 +110,7 @@ export interface TokenUsageTrend {
   known_calls: number
   unknown_calls: number
   daily: DailyTokenUsage[]
+  platform_cost: PlatformCostUsageTrend
 }
 
 export function getSystemStatus(): Promise<SystemStatus> {

@@ -22,9 +22,11 @@ def personal_token_usage(
     user: User = Depends(get_current_user),
 ):
     """Read the authenticated account's usage; no caller-selected account is accepted."""
-    from app.api.v1.admin_overview import _daily_token_usage
+    from app.api.v1.admin_overview import _daily_platform_cost_usage, _daily_token_usage
 
-    return Resp(data=_daily_token_usage(db, days=days, user_id=user.id))
+    data = _daily_token_usage(db, days=days, user_id=user.id)
+    data["platform_cost"] = _daily_platform_cost_usage(db, days=days, actor_user_id=user.id)
+    return Resp(data=data)
 
 
 @router.get("/profile", response_model=Resp[ProfileOut])

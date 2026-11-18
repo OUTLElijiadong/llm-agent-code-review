@@ -3,9 +3,12 @@ from datetime import datetime, timedelta, timezone
 
 from app.agents.event_bus import AgentEventBus
 from app.agents.events import AgentEvent, AgentEventType
-from app.api.v1.admin_overview import _agent_activity, _daily_token_usage, _login_geo
+from app.api.v1.admin_overview import (
+    _agent_activity, _daily_platform_cost_usage, _daily_token_usage, _login_geo,
+)
 from app.models.agent_governance import AgentProfile, ToolCallLog
 from app.models.ai_call_log import AiCallLog
+from app.models.platform_model_cost_attempt import PlatformModelCostAttempt
 from app.models.audit_log import AuditLog
 
 
@@ -172,3 +175,76 @@ def test_daily_token_usage_marks_only_unknown_days_as_null(db):
         "known_calls": 0,
         "unknown_calls": 1,
     }
+
+
+def _platform_cost_attempt(actor_id, status, created_at, *, input_tokens=None, output_tokens=None, cost=None):
+    values = {
+        "request_key": f"test-{actor_id}-{status}-{created_at.isoformat()}",
+        "actor_user_id": actor_id,
+        "model_name": "deepseek-chat",
+        "pricing_version": "test-v1",
+        "pricing_source_url": "https://example.invalid/pricing",
+        "pricing_source_checked_at": created_at,
+        "provider_identity_version": "deepseek-platform-cost-v1",
+        "provider_name": "deepseek",
+        "endpoint_host": "api.deepseek.com",
+        "credential_source": "system",
+        "input_cost_cny_micros_per_million": 100,
+        "output_cost_cny_micros_per_million": 100,
+        "max_input_tokens": 10000,
+        "max_output_tokens": 10000,
+        "reserved_cost_cny_micros": 100000,
+        "status": status,
+        "created_at": created_at,
+    }
+    if status == "settled":
+        values.update({
+            "actual_input_tokens": input_tokens,
+            "actual_output_tokens": output_tokens,
+            "actual_cost_cny_micros": cost,
+            "settled_at": created_at + timedelta(seconds=1),
+        })
+    return PlatformModelCostAttempt(**values)
+
+
+def test_platform_cost_usage_separates_statuses_and_filters_actor(db):
+    now = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
+    created_at = datetime(2026, 10, 16, 4, 30)
+    db.add_all([
+        _platform_cost_attempt(1, "settled", created_at, input_tokens=40, output_tokens=10, cost=123),
+        _platform_cost_attempt(1, "unknown", created_at + timedelta(minutes=1)),
+        _platform_cost_attempt(1, "reserved", created_at + timedelta(minutes=2)),
+        _platform_cost_attempt(1, "not_sent", created_at + timedelta(minutes=3)),
+        _platform_cost_attempt(2, "settled", created_at + timedelta(minutes=4),
+                               input_tokens=900, output_tokens=100, cost=999),
+    ])
+    db.commit()
+
+    all_usage = _daily_platform_cost_usage(db, days=1, now=now)
+    own_usage = _daily_platform_cost_usage(db, days=1, now=now, actor_user_id=2)
+
+    day = all_usage["daily"][0]
+    assert (day["calls"], day["settled_calls"], day["unknown_calls"], day["pending_calls"]) == (4, 2, 1, 1)
+    assert (day["input_tokens"], day["output_tokens"], day["tokens"]) == (940, 110, 1050)
+    assert day["actual_cost_cny_micros"] == 1122
+    own_day = own_usage["daily"][0]
+    assert (own_day["calls"], own_day["tokens"], own_day["actual_cost_cny_micros"]) == (1, 1000, 999)
+
+
+def test_platform_cost_usage_marks_unsettled_only_day_unknown(db):
+    now = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
+    created_at = datetime(2026, 10, 16, 4, 30)
+    db.add_all([
+        _platform_cost_attempt(1, "unknown", created_at),
+        _platform_cost_attempt(1, "reserved", created_at + timedelta(minutes=1)),
+        _platform_cost_attempt(1, "not_sent", created_at + timedelta(minutes=2)),
+    ])
+    db.commit()
+
+    result = _daily_platform_cost_usage(db, days=1, now=now, actor_user_id=1)
+
+    assert result["total_tokens"] is None
+    assert result["daily"][0]["tokens"] is None
+    assert (result["daily"][0]["calls"], result["daily"][0]["unknown_calls"],
+            result["daily"][0]["pending_calls"]) == (2, 1, 1)
+    assert result["daily"][0]["actual_cost_cny_micros"] == 0

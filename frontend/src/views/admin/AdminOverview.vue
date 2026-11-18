@@ -198,6 +198,7 @@
             </table>
           </div>
         </details>
+        <PlatformCostUsagePanel :usage="tokenUsage.platform_cost" />
       </div>
       <div v-else-if="tokenUsageState.status === 'empty'" class="token-empty-state">{{ tokenUsageState.hasResult ? '当前时间范围没有已记录的模型用量' : '未取得 Token 用量数据' }}</div>
     </section>
@@ -265,6 +266,7 @@
 
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
+import PlatformCostUsagePanel from '@/components/usage/PlatformCostUsagePanel.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Aim, Cpu, MapLocation, Monitor, TrendCharts, WarningFilled } from '@element-plus/icons-vue'
