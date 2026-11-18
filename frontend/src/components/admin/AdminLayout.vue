@@ -264,7 +264,7 @@ async function logout(): Promise<void> {
           <div
             id="admin-copilot-trigger-slot"
             class="admin-copilot-trigger-slot"
-            :class="{ 'is-page-header-trigger': route.path.startsWith('/admin') || isAdminSharedRoute(route.path) }"
+            :class="{ 'is-page-header-trigger': isAdminSharedRoute(route.path) }"
             aria-label="小菱入口"
           ></div>
         </div>

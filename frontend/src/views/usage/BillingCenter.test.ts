@@ -229,11 +229,13 @@ describe('计费中心', () => {
 
   it('按服务端价格创建支付宝订单，展示二维码并只在查单确认后显示已支付', async () => {
     mock.pricing.mockResolvedValue(pricing(true))
-    mock.createOrder.mockResolvedValue({
+    const order = {
       order_no: 'pr_personal_1', product: 'personal_credits', amount_fen: 400, quantity: 1,
       channel: 'alipay', status: 'created', payment_status: 'ready', payment_code_url: 'alipay://pay/order-1',
       payment_expires_at: '2026-11-02T00:00:00', created_at: '2026-11-01T00:00:00',
-    })
+    }
+    mock.createOrder.mockResolvedValue(order)
+    mock.getOrder.mockResolvedValue(order)
     mock.refreshOrder.mockResolvedValue({
       order_no: 'pr_personal_1', product: 'personal_credits', amount_fen: 400, quantity: 1,
       channel: 'alipay', status: 'paid', payment_status: 'paid', created_at: '2026-11-01T00:00:00',
@@ -250,12 +252,31 @@ describe('计费中心', () => {
       product: 'personal_credits', quantity: 1, channel: 'alipay', client_request_id: expect.any(String),
       expected_pricing_version: 'catalog-v1', expected_amount_fen: 400,
     }))
-    expect(wrapper.get('img[alt="支付二维码，请使用对应支付应用扫码"]').attributes('src')).toBe('data:image/png;base64,qr')
-    expect(wrapper.text()).toContain('等待支付')
-    await wrapper.findAll('button').find(item => item.text() === '查询支付状态')!.trigger('click')
+    const dialog = () => wrapper.get('.payment-dialog-stub')
+    expect(dialog().get('img').attributes('src')).toBe('data:image/png;base64,qr')
+    expect(dialog().text()).toContain('等待支付')
+    expect(dialog().find('input[type="radio"]').exists()).toBe(false)
+    await dialog().findAll('button').find(button => button.text() === '关闭')!.trigger('click')
+    expect(wrapper.find('.payment-dialog-stub').exists()).toBe(false)
+    expect(mock.cancelOrder).not.toHaveBeenCalled()
+
+    mock.getOrder.mockRejectedValueOnce({ response: { status: 404 } })
+    await wrapper.findAll('button').find(button => button.text() === '继续支付')!.trigger('click')
+    expect(dialog().find('img').exists()).toBe(false)
     await flushPromises()
-    expect(mock.refreshOrder).toHaveBeenCalledWith('pr_personal_1')
-    expect(wrapper.text()).toContain('已支付')
+    expect(dialog().text()).toContain('订单详情加载失败')
+    expect(dialog().find('[href^="alipay://"]').exists()).toBe(false)
+    await dialog().findAll('button').find(button => button.text() === '关闭')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '继续支付')!.trigger('click')
+    await flushPromises()
+    expect(mock.getOrder).toHaveBeenCalledWith(order.order_no)
+    expect(mock.createOrder).toHaveBeenCalledTimes(1)
+    expect(dialog().text()).toContain(order.order_no)
+    await dialog().findAll('button').find(item => item.text() === '查询支付状态')!.trigger('click')
+    await flushPromises()
+    expect(mock.refreshOrder).toHaveBeenCalledWith(order.order_no)
+    expect(dialog().text()).toContain('已支付')
+    expect(dialog().find('img').exists()).toBe(false)
     expect(mock.wallet).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })
@@ -345,6 +366,35 @@ describe('计费中心', () => {
     await flushPromises()
     expect(mock.getOrder).toHaveBeenCalledWith('pr_company_order_1')
     expect(wrapper.text()).toContain('当前订单')
+    wrapper.unmount()
+  })
+
+  it('切换企业时丢弃前一企业尚未显示的迟到订单', async () => {
+    mock.pricing.mockResolvedValue(pricing(true))
+    mock.listEnterprises.mockResolvedValue([
+      { id: 10, name: '甲公司', role: 'admin', status: 'active' },
+      { id: 20, name: '乙公司', role: 'admin', status: 'active' },
+    ])
+    let finish!: (value: unknown) => void
+    mock.createOrder.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '企业账户')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.trigger('click')
+    await wrapper.get('.payment-dialog-stub').findAll('button')
+      .find(button => button.text() === '确认并创建订单')!.trigger('click')
+    await vi.waitFor(() => expect(mock.createOrder).toHaveBeenCalledTimes(1))
+
+    await wrapper.get('select').setValue('20')
+    finish({
+      order_no: 'old-company-order', enterprise_id: 10, product: 'enterprise_renew', amount_fen: 6900, quantity: 1,
+      channel: 'alipay', status: 'created', payment_status: 'ready', payment_code_url: 'alipay://company-a',
+      created_at: '2026-11-01T00:00:00',
+    })
+    await flushPromises()
+    expect(wrapper.find('.payment-dialog-stub').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('old-company-order')
+    expect(mock.qr).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

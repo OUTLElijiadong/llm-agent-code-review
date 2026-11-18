@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { formatServerTime } from '@/utils/serverTime'
 import { CopyDocument, Delete, Plus, Refresh, Remove } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -28,8 +28,6 @@ const statusMeta: Record<BetaCodeStatus, { label: string; type: 'success' | 'inf
   revoked: { label: '已撤销', type: 'danger' },
   expired: { label: '已过期', type: 'warning' },
 }
-
-const activeCount = computed(() => rows.value.filter((row) => row.status === 'active').length)
 
 async function loadCodes(): Promise<void> {
   loading.value = true
@@ -106,20 +104,9 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
 
 <template>
   <div class="beta-code-page">
-    <header class="page-header">
-      <div>
-        <h2>内测码管理</h2>
-        <p>生成一次性注册码并跟踪使用状态。明文只在生成后显示一次。</p>
-      </div>
-      <el-button :icon="Refresh" :loading="loading" @click="loadCodes">刷新</el-button>
-    </header>
-
-    <section class="generator" aria-label="生成内测码">
-      <div class="generator-title">
-        <el-icon><Plus /></el-icon>
-        <span>生成内测码</span>
-      </div>
-      <el-form :model="generateForm" inline label-position="top">
+    <section class="generator" aria-labelledby="beta-generator-title">
+      <h2 id="beta-generator-title" class="generator-title">生成内测码</h2>
+      <el-form :model="generateForm" class="generate-form" label-position="top">
         <el-form-item label="数量">
           <el-input-number v-model="generateForm.count" :min="1" :max="100" controls-position="right" />
         </el-form-item>
@@ -127,21 +114,19 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
           <el-input-number v-model="generateForm.expiry_days" :min="1" :max="90" controls-position="right" />
         </el-form-item>
         <el-form-item label="备注" class="label-field">
-          <el-input v-model="generateForm.label" maxlength="100" placeholder="例如：第一批内测成员" clearable />
+          <el-input v-model="generateForm.label" maxlength="100" clearable />
         </el-form-item>
-        <el-form-item label=" ">
-          <el-button type="primary" :icon="Plus" :loading="generating" @click="handleGenerate">
-            生成
-          </el-button>
-        </el-form-item>
+        <el-button class="generate-button" type="primary" :icon="Plus" :loading="generating" @click="handleGenerate">
+          生成
+        </el-button>
       </el-form>
     </section>
 
     <section class="code-list" aria-label="内测码列表">
       <div class="list-toolbar">
-        <div class="list-summary">共 {{ total }} 个，当前页可用 {{ activeCount }} 个</div>
         <el-segmented
           v-model="status"
+          aria-label="内测码状态"
           :options="[
             { label: '全部', value: '' },
             { label: '可使用', value: 'active' },
@@ -151,6 +136,7 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
           ]"
           @change="changeFilter"
         />
+        <el-button :icon="Refresh" :loading="loading" @click="loadCodes">刷新</el-button>
       </div>
 
       <div class="code-cards" v-loading="loading" role="list" data-testid="code-cards">
@@ -162,7 +148,6 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
           :data-status="row.status"
           role="listitem"
         >
-          <span class="bc-band" :data-status="row.status" aria-hidden="true"></span>
           <div class="bc-main">
             <div class="bc-line1">
               <code class="bc-code" :title="row.display_prefix">{{ row.display_prefix }}</code>
@@ -171,9 +156,9 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
               </el-tag>
             </div>
             <div class="bc-line2 font-mono">
-              <span class="bc-remark" :title="row.label || ''">备注 {{ row.label || '-' }}</span>
+              <span v-if="row.label" class="bc-remark" :title="row.label">备注 {{ row.label }}</span>
               <span>有效期至 {{ formatTime(row.expires_at) }}</span>
-              <span>{{ row.used_by ? `使用用户 #${row.used_by}` : '使用用户 -' }}</span>
+              <span v-if="row.used_by">使用用户 #{{ row.used_by }}</span>
               <span v-if="row.used_at">使用于 {{ formatTime(row.used_at) }}</span>
               <span>创建于 {{ formatTime(row.create_time) }}</span>
             </div>
@@ -207,7 +192,7 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
       />
     </section>
 
-    <el-dialog v-model="codesDialogVisible" title="内测码已生成" width="min(640px, 92vw)" destroy-on-close>
+    <el-dialog v-model="codesDialogVisible" title="内测码已生成" width="min(640px, 92vw)" :close-on-click-modal="false" destroy-on-close>
       <el-alert
         title="这些明文不会再次显示，请现在复制并通过安全渠道发送。"
         type="warning"
@@ -217,7 +202,7 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
       <div class="generated-list">
         <div v-for="code in generatedCodes" :key="code" class="generated-row">
           <code>{{ code }}</code>
-          <el-button :icon="CopyDocument" circle title="复制内测码" @click="copyText(code)" />
+          <el-button :icon="CopyDocument" circle aria-label="复制内测码" title="复制内测码" @click="copyText(code)" />
         </div>
       </div>
       <template #footer>
@@ -233,61 +218,80 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
 
 <style scoped lang="scss">
 .beta-code-page { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 20px; }
-.page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.page-header h2 { margin: 0; font-size: 24px; color: var(--gray-900); }
-.page-header p { margin: 6px 0 0; color: var(--gray-500); }
-.generator { padding: 20px 22px 4px; border: 1px solid var(--gray-200); border-radius: 8px; background: #fff; }
 .generator,
-.code-list { min-width: 0; }
-.generator-title { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; font-weight: 650; }
-.label-field { flex: 1; min-width: 240px; }
-.label-field :deep(.el-form-item__content) { width: 100%; }
-.code-list { border-top: 1px solid var(--gray-200); background: #fff; }
-.list-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; }
-.list-summary { color: var(--gray-600); font-size: 14px; }
-
-/* ── 内测码卡片列表(替代表格:码+状态为主行,备注/有效期/使用人/时间降级为次行) ── */
-.code-cards { display: grid; gap: 10px; min-height: 120px; }
+.code-list {
+  min-width: 0;
+  border: 1px solid var(--surface-border);
+  border-radius: 12px;
+  background: var(--surface-1);
+}
+.generator { padding: 16px 20px; }
+.generator-title { margin: 0 0 12px; font-size: 16px; font-weight: 650; }
+.generate-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 140px)) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+.generate-form :deep(.el-form-item) { margin: 0; }
+.generate-form :deep(.el-input-number) { width: 100%; }
+.list-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--surface-border);
+}
+.list-toolbar :deep(.el-segmented) { max-width: 100%; overflow-x: auto; }
+.code-cards { min-height: 120px; }
 .code-card {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 14px; align-items: center;
-  padding: 13px 16px 13px 12px; border-radius: 12px;
-  background: #fff; border: 1px solid var(--gray-200);
-  transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
 }
-.code-card:hover {
-  transform: translateY(-1.5px);
-  box-shadow: 0 10px 24px rgba(23, 34, 62, .07);
-  border-color: var(--brand-300, #a8c4fa);
+.code-card + .code-card { border-top: 1px solid var(--surface-border); }
+.code-card:hover { background: var(--surface-hover); }
+@media (prefers-reduced-motion: no-preference) {
+  .code-card { transition: background-color .16s ease; }
 }
-.bc-band { width: 4px; height: 38px; border-radius: 999px; }
-.bc-band[data-status='active'] { background: #40a35f; }
-.bc-band[data-status='used'] { background: var(--gray-300, #cfd4dc); }
-.bc-band[data-status='revoked'] { background: var(--sev-severe, #dc4961); }
-.bc-band[data-status='expired'] { background: #d9a857; }
-.bc-main { display: grid; gap: 5px; min-width: 0; }
-.bc-line1 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.bc-code { font-size: 13.5px; font-weight: 650; letter-spacing: .02em; color: var(--gray-900); }
-.bc-line2 { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: var(--gray-500); }
+.bc-main { display: grid; gap: 6px; min-width: 0; }
+.bc-line1, .bc-line2 { display: flex; gap: 8px 12px; flex-wrap: wrap; }
+.bc-line1 { align-items: center; }
+.bc-code { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.bc-line2 { font-size: 12px; color: var(--el-text-color-secondary); }
 .bc-remark { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bc-actions { display: flex; gap: 2px; flex-shrink: 0; }
-@media (prefers-reduced-motion: reduce) {
-  .code-card { transition: none; }
+.bc-actions { display: flex; gap: 4px; }
+.bc-actions :deep(.el-button) { margin-left: 0; }
+.pagination {
+  justify-content: flex-end;
+  padding: 12px 16px;
+  border-top: 1px solid var(--surface-border);
 }
-.pagination { justify-content: flex-end; padding-top: 18px; }
 .generated-list { display: grid; gap: 8px; max-height: 360px; overflow-y: auto; margin-top: 16px; }
-.generated-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; padding: 6px 8px 6px 14px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-50); }
+.generated-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--surface-border);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
 .generated-row code { font-size: 14px; overflow-wrap: anywhere; }
-.muted { color: var(--gray-400); }
 @media (max-width: 760px) {
-  .page-header, .list-toolbar { align-items: stretch; flex-direction: column; }
-  .generator :deep(.el-form--inline) { display: grid; }
-  .generator :deep(.el-form-item) { margin-right: 0; }
-  .label-field { min-width: 0; }
-  .list-toolbar :deep(.el-segmented) { overflow-x: auto; }
-  .code-card { grid-template-columns: auto minmax(0, 1fr); }
-  .bc-actions { grid-column: 2; justify-self: end; }
+  .generator { padding: 14px; }
+  .generate-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .label-field { grid-column: 1 / -1; }
+  .generate-button { justify-self: start; }
+  .code-card { grid-template-columns: minmax(0, 1fr); }
+  .bc-actions { justify-self: end; }
   .bc-remark { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .pagination { justify-content: flex-start; overflow-x: auto; }
 }
 </style>

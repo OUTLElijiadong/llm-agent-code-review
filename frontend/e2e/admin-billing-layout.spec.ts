@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import type { BillingOrder } from '../src/api/billing'
 
 async function mockApi(page: Page, salesEnabled = false, role: 'admin' | 'user' | 'reviewer' = 'admin') {
   await page.addInitScript(() => localStorage.setItem('review_token', 'admin-billing-layout-fixture'))
@@ -90,13 +91,69 @@ for (const width of [1440, 390]) {
   })
 }
 
-test('测试数据开启渠道时管理员充值弹窗可以选择支付方式', async ({ page }) => {
-  await mockApi(page, true)
-  await page.goto('/billing/')
-  await page.getByRole('button', { name: '选择支付方式' }).click()
-  const dialog = page.getByRole('dialog', { name: '选择支付方式' })
-  await expect(dialog).toBeVisible()
-  await expect(dialog.getByLabel('支付宝')).toBeVisible()
-  await dialog.getByLabel('微信支付').check()
-  await expect(dialog.getByLabel('微信支付')).toBeChecked()
-})
+for (const width of [1440, 390]) {
+  test(`${width}px 付款浮层完成渠道选择、续付和查单`, async ({ page }) => {
+    const height = 800
+    await page.setViewportSize({ width, height })
+    await mockApi(page, true)
+    let order: BillingOrder | undefined
+    const actions: string[] = []
+    const orderNo = 'pr_layout_fixture'
+    await page.route('**/api/billing/orders**', async route => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname
+      if (path === '/api/billing/orders' && request.method() === 'POST') {
+        actions.push('create')
+        expect(request.postDataJSON()).toMatchObject({
+          channel: 'wechat', expected_pricing_version: 'fixture', expected_amount_fen: 400,
+        })
+        order = {
+          order_no: orderNo, product: 'personal_credits', amount_fen: 400, quantity: 1,
+          channel: 'wechat', status: 'created', payment_status: 'ready',
+          payment_code_url: 'weixin://pay/fixture',
+          created_at: '2026-01-01T00:00:00Z',
+        }
+      } else if (path.endsWith('/refresh') && order) {
+        actions.push('refresh')
+        order = { ...order, status: 'paid', payment_status: 'paid', payment_code_url: null }
+      } else if (path.endsWith('/cancel')) {
+        actions.push('cancel')
+      } else if (path.endsWith(orderNo)) {
+        actions.push('resume')
+      }
+      const data = path.endsWith('/refunds') ? null : path === '/api/billing/orders' && request.method() === 'GET'
+        ? (order ? [order] : []) : order
+      await route.fulfill({ json: { code: 0, message: 'ok', data } })
+    })
+
+    await page.goto('/billing/')
+    await page.getByRole('button', { name: '选择支付方式' }).click()
+    const payment = page.getByRole('dialog', { name: '选择支付方式' })
+    await expect(payment).toBeVisible()
+    await expect(payment.getByLabel('支付宝')).toBeVisible()
+    await payment.getByLabel('微信支付').check()
+    await expect(payment.getByLabel('微信支付')).toBeChecked()
+    await expect.poll(async () => {
+      const box = await page.locator('.billing-payment-dialog').boundingBox()
+      if (!box) return Infinity
+      return width < 680
+        ? Math.max(Math.abs(box.x), Math.abs(box.width - width), Math.abs(box.y + box.height - height))
+        : Math.max(Math.abs(box.x + box.width / 2 - width / 2), Math.abs(box.y + box.height / 2 - height / 2))
+    }).toBeLessThan(3)
+
+    await payment.getByRole('button', { name: '确认并创建订单' }).click()
+    const detail = page.getByRole('dialog', { name: '订单详情' })
+    await expect(detail.getByRole('img', { name: /支付二维码/ })).toBeVisible()
+    await expect(detail.getByText(orderNo, { exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(detail).toBeHidden()
+    expect(actions).toEqual(['create'])
+
+    await page.getByRole('button', { name: '继续支付' }).click()
+    await expect(detail.getByRole('button', { name: '查询支付状态' })).toBeEnabled()
+    await detail.getByRole('button', { name: '查询支付状态' }).click()
+    await expect(detail.getByText('已支付', { exact: true })).toBeVisible()
+    await expect(detail.getByRole('img', { name: /支付二维码/ })).toHaveCount(0)
+    expect(actions).toEqual(['create', 'resume', 'refresh'])
+  })
+}

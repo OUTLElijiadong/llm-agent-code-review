@@ -12,8 +12,11 @@ import os
 import pathlib
 import signal
 
+GIFT_ENTITLEMENT_MODULE = 'services/billing_admin_entitlement_service.py'
+
 # Reviewed with dual-approval, evidence provenance and provider-change regression tests.
 EXPECTED_MODULES = {
+    GIFT_ENTITLEMENT_MODULE: 'fca453b1c7b464072388f405cf11e990ae4afa4697b539ed44101665ff10675f',
     'services/billing_reservation_reconciliation_service.py': 'ea7d3a4b24122b6833739278006d18d520390d5784a5e402c86f84b1edb0f226',
     'services/billing_ledger_service.py': 'd4fb310a97cdc5bd394b6a464f7e347776dd7f7dc9e3ff4ab918ecf628d92a7a',
     'services/billing_metered_call.py': 'e188b657c8e9e90bfe3c5baab504cc3e1fa0f3265847f8f20c3f5712c7c243a3',
@@ -118,9 +121,22 @@ REVIEWED_BOUNDED_ENTERPRISE_PROFILE = {
     'services/enterprise_agent_team_worker_slots.py': '430daafa47cf9296e3e26d5afc8bcde84340035669f6bc70456f3b28a1622921',
 }
 
+# The projected gift allocation and its reconciliation caller must ship together.
+REVIEWED_GIFT_RECONCILIATION_PROFILE = {
+    GIFT_ENTITLEMENT_MODULE: '09b4025a2346845b54c6ce6158b67b30cf3b9d7477ede02ac4b0a8019ee0c140',
+    'services/billing_reservation_reconciliation_service.py': '1bbf8051402254b58a7f9c15c199a4e7003b2378eba22a6bf43ce67759649f67',
+}
+# Reviewed rollback images before 4.1.67 did not have the gift module.
+PRE_ENTITLEMENT_MODULES = (
+    'api/v1/billing.py',
+    'services/billing_ledger_service.py',
+    'services/billing_metered_call.py',
+)
+
 REVIEWED_TRANSITION_PROFILES = (
     REVIEWED_SPONSORED_SCOPE_PROFILE,
     REVIEWED_BOUNDED_ENTERPRISE_PROFILE,
+    REVIEWED_GIFT_RECONCILIATION_PROFILE,
 )
 
 
@@ -143,6 +159,12 @@ def probe(root: pathlib.Path) -> bool:
         if matching and len(matching) != len(profile):
             return False
         approved.update(matching)
+    if not os.path.lexists(root / GIFT_ENTITLEMENT_MODULE):
+        for path in PRE_ENTITLEMENT_MODULES:
+            digests[path] = digests.get(path) or module_digest(root / path)
+        if any(digests[path] != EXPECTED_MODULES[path] for path in PRE_ENTITLEMENT_MODULES):
+            return False
+        approved.add(GIFT_ENTITLEMENT_MODULE)
     for path in EXPECTED_MODULES:
         if path in ENTRY_MODULES or path in approved:
             continue

@@ -3353,21 +3353,8 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
 }
 
 .chat-drawer {
-  position: fixed;
-  width: min(420px, calc(100vw - 32px));
-  height: min(640px, calc(100dvh - 24px));
-  max-width: calc(100vw - 24px);
-  max-height: calc(100dvh - 24px);
-  min-width: 0;
-  background: #fff;
   display: flex;
   flex-direction: column;
-  border: 1px solid rgba(91, 88, 232, 0.14);
-  border-radius: 18px;
-  box-shadow:
-    0 18px 48px rgba(51, 48, 140, 0.16),
-    0 4px 14px rgba(15, 18, 34, 0.08);
-  overflow: hidden;
 }
 
 .chat-drawer.drag-over {
@@ -4695,13 +4682,6 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
 @media (max-width: 520px) {
   .chat-overlay { right: 16px; bottom: 16px; }
   .chat-fab { right: 16px; bottom: 16px; }
-  .chat-drawer {
-    inset: auto 16px 16px 16px !important;
-    width: auto;
-    height: min(560px, calc(100dvh - 32px));
-    max-width: none;
-    max-height: none;
-  }
   /* 触控适配:关键按钮加大到 40px,更好点 */
   .panel-drag-handle { display: none; }
   .panel-resize-handle { display: none; }
@@ -4744,13 +4724,6 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
 @media (max-height: 520px) and (min-width: 521px) {
   .chat-overlay,
   .chat-fab { right: 12px; bottom: 12px; }
-  .chat-drawer {
-    inset: auto 12px 12px auto !important;
-    width: min(520px, calc(100vw - 24px));
-    height: calc(100dvh - 24px);
-    max-width: none;
-    max-height: none;
-  }
   .panel-drag-handle { display: none; }
   .panel-resize-handle { display: none; }
   .mascot-hero { display: none; }

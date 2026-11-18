@@ -1,20 +1,10 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
 import ProactivePageGuide from '@/components/ai/ProactivePageGuide.vue'
 import XiaolingGreeter from '@/components/ai/XiaolingGreeter.vue'
-import { useUserStore } from '@/stores/user'
-import { isAdminSharedRoute } from '@/utils/adminSharedLayout'
-
 const sidebarVisible = ref(false)
-const AdminLayout = defineAsyncComponent(() => import('@/components/admin/AdminLayout.vue'))
-const route = useRoute()
-const userStore = useUserStore()
-const useAdminSharedLayout = computed(() => (
-  isAdminSharedRoute(route.path) && userStore.isAdmin()
-))
 
 /**
  * 打开或关闭移动端侧边导航
@@ -42,8 +32,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeSidebarOnEscape
 </script>
 
 <template>
-  <AdminLayout v-if="useAdminSharedLayout" />
-  <div v-else class="app-layout">
+  <div class="app-layout">
     <AppSidebar :mobile-open="sidebarVisible" @close="closeSidebar" />
     <transition name="sidebar-mask-fade">
       <button v-if="sidebarVisible" type="button" class="sidebar-mask" aria-label="关闭导航菜单" @click="closeSidebar"></button>

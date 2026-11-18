@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 import pytest
+import billing_evidence_compatibility as reader_gate
 from billing_evidence_compatibility import EXPECTED_MODULES as FINGERPRINTS
 from billing_evidence_compatibility import module_is_reviewed, probe
 from billing_evidence_schema_compatibility import EXPECTED, classify
@@ -112,13 +113,8 @@ def test_schema_rejects_partial_unsafe_or_unenforced_constraints():
 
 
 def test_reader_requires_reviewed_modules_and_rejects_old_or_altered_code(tmp_path):
-    app = ROOT / 'backend/app'
-    assert probe(app)
-    for relative in FINGERPRINTS:
-        target = tmp_path / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(app / relative, target)
-    assert probe(tmp_path)
+    assert probe(ROOT / 'backend/app')
+    _copy_reviewed_reader(tmp_path)
     path = tmp_path / 'services/billing_reservation_reconciliation_service.py'
     source = path.read_text(encoding='utf-8')
     assert '((None, None), (0, 0))' in source
@@ -146,6 +142,63 @@ def test_admin_entitlement_release_profile_pins_billing_readers_and_writers():
         assert not module_is_reviewed(path, '0' * 64)
 
 
+def test_reader_requires_matching_gift_reconciliation_modules(tmp_path, monkeypatch):
+    _copy_reviewed_reader(tmp_path)
+    original_digest = reader_gate.module_digest
+    profile = reader_gate.REVIEWED_GIFT_RECONCILIATION_PROFILE
+    entitlement = reader_gate.GIFT_ENTITLEMENT_MODULE
+    reconciliation = 'services/billing_reservation_reconciliation_service.py'
+    assert set(profile) == {entitlement, reconciliation}
+    assert {path: original_digest(tmp_path / path) for path in profile} == profile
+
+    old_versions = set()
+
+    def digest_with_rollback_versions(path):
+        relative = path.relative_to(tmp_path).as_posix()
+        if relative in old_versions:
+            return FINGERPRINTS[relative]
+        return original_digest(path)
+
+    monkeypatch.setattr(reader_gate, 'module_digest', digest_with_rollback_versions)
+    for old_paths, supported in (
+        (set(), True), ({entitlement}, False), ({reconciliation}, False),
+        ({entitlement, reconciliation}, True),
+    ):
+        old_versions = old_paths
+        assert probe(tmp_path) is supported
+
+    # Neither a modern image missing the gift module nor arbitrary gift code can pass.
+    old_versions = {reconciliation}
+    gift_path = tmp_path / entitlement
+    gift_path.write_text('unreviewed = True\n', encoding='utf-8')
+    assert not probe(tmp_path)
+    gift_path.unlink()
+    assert not probe(tmp_path)
+
+
+def test_pre_gift_rollback_can_omit_entitlement_module_only_with_legacy_dependencies(tmp_path, monkeypatch):
+    _copy_reviewed_reader(tmp_path)
+    original_digest = reader_gate.module_digest
+    pre_gift_modules = set(reader_gate.REVIEWED_SPONSORED_SCOPE_PROFILE) & FINGERPRINTS.keys()
+    pre_gift_modules.update(reader_gate.PRE_ENTITLEMENT_MODULES)
+    pre_gift_modules.add('services/billing_reservation_reconciliation_service.py')
+    missing_gift = tmp_path / reader_gate.GIFT_ENTITLEMENT_MODULE
+    missing_gift.unlink()
+    (tmp_path / 'services/agent_response_billing_service.py').unlink()
+
+    def digest_with_legacy_dependencies(path):
+        relative = path.relative_to(tmp_path).as_posix()
+        if relative in pre_gift_modules:
+            return FINGERPRINTS[relative]
+        return original_digest(path)
+
+    monkeypatch.setattr(reader_gate, 'module_digest', digest_with_legacy_dependencies)
+    assert probe(tmp_path)
+
+    pre_gift_modules.remove('api/v1/billing.py')
+    assert not probe(tmp_path)
+
+
 def test_platform_cost_gate_accepts_baseline_and_reviewed_hotfix_only():
     path = 'services/billing_runtime_gate.py'
     assert module_is_reviewed(path, FINGERPRINTS[path])
@@ -157,12 +210,7 @@ def test_platform_cost_gate_accepts_baseline_and_reviewed_hotfix_only():
 @pytest.mark.parametrize('change', ['old_entry', 'remove_api_router', 'override_entry'])
 def test_reader_rejects_changed_application_entry(tmp_path, change):
     """The reviewed startup fingerprint stays strict after adding log filtering."""
-    app = ROOT / 'backend/app'
-    for relative in FINGERPRINTS:
-        target = tmp_path / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(app / relative, target)
-    assert probe(tmp_path)
+    _copy_reviewed_reader(tmp_path)
     target = tmp_path / 'main.py'
     tree = ast.parse(target.read_text(encoding='utf-8'))
     if change == 'old_entry':
@@ -188,12 +236,15 @@ def test_reader_rejects_changed_application_entry(tmp_path, change):
     assert not probe(tmp_path)
 
 
-def _reader_fixture_with_log_dependencies(tmp_path):
+def _copy_reviewed_reader(tmp_path):
     app = ROOT / 'backend/app'
-    for relative in set(FINGERPRINTS) | {'core/error_handlers.py', 'core/uvicorn_log_filter.py'}:
+    paths = set(FINGERPRINTS).union(*reader_gate.REVIEWED_TRANSITION_PROFILES)
+    for relative in paths:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(app / relative, target)
+        if (app / relative).is_file():
+            shutil.copyfile(app / relative, target)
+    assert probe(tmp_path)
 
 
 def _legacy_4153_entry_and_handlers(root):
@@ -223,8 +274,7 @@ def _legacy_4153_entry_and_handlers(root):
 @pytest.mark.parametrize('relative', ['core/uvicorn_log_filter.py', 'core/error_handlers.py'])
 @pytest.mark.parametrize('change', ['missing', 'altered'])
 def test_reader_rejects_missing_or_altered_logging_dependency(tmp_path, relative, change):
-    _reader_fixture_with_log_dependencies(tmp_path)
-    assert probe(tmp_path)
+    _copy_reviewed_reader(tmp_path)
     target = tmp_path / relative
     if change == 'missing':
         target.unlink()
@@ -240,7 +290,7 @@ def test_reader_accepts_only_reviewed_entry_dependency_combinations(tmp_path):
     import hashlib
     from itertools import product
 
-    _reader_fixture_with_log_dependencies(tmp_path)
+    _copy_reviewed_reader(tmp_path)
     main_path, handler_path, filter_path = (tmp_path / 'main.py', tmp_path / 'core/error_handlers.py',
                                              tmp_path / 'core/uvicorn_log_filter.py')
     new_main, new_handler, new_filter = (path.read_text(encoding='utf-8') for path in (main_path, handler_path, filter_path))
@@ -266,7 +316,7 @@ def test_reader_accepts_only_reviewed_entry_dependency_combinations(tmp_path):
 def test_image_gate_runs_real_probe_for_old_new_and_mixed_readers(tmp_path):
     import os
 
-    _reader_fixture_with_log_dependencies(tmp_path)
+    _copy_reviewed_reader(tmp_path)
     main_path = tmp_path / 'main.py'
     handler_path = tmp_path / 'core/error_handlers.py'
     hook_path = tmp_path / 'core/uvicorn_log_filter.py'
@@ -332,11 +382,7 @@ assert_billing_evidence_image_compatible "sha256:$(printf '%064d' 0)"
     ('api/v1/billing.py', 'decide_reservation_reconciliation'),
 ])
 def test_reader_rejects_dependency_or_authorization_bypass(tmp_path, relative, function):
-    app = ROOT / 'backend/app'
-    for path in FINGERPRINTS:
-        target = tmp_path / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(app / path, target)
+    _copy_reviewed_reader(tmp_path)
     target = tmp_path / relative
     tree = ast.parse(target.read_text(encoding='utf-8'))
     matches = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -348,11 +394,7 @@ def test_reader_rejects_dependency_or_authorization_bypass(tmp_path, relative, f
 
 
 def test_reader_rejects_extra_monkeypatch_even_with_original_functions(tmp_path):
-    app = ROOT / 'backend/app'
-    for path in FINGERPRINTS:
-        target = tmp_path / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(app / path, target)
+    _copy_reviewed_reader(tmp_path)
     target = tmp_path / 'services/billing_reservation_reconciliation_service.py'
     target.write_text(target.read_text(encoding='utf-8') + '\n_fenced_team_model_attempt = lambda *_: True\n',
                       encoding='utf-8')
@@ -434,11 +476,7 @@ def test_activation_marker_blocks_old_database_and_symlink(tmp_path):
 
 @pytest.mark.parametrize('method', ['_current', '_action_clarification', 'execute'])
 def test_reader_rejects_assistant_tool_authorization_bypass(tmp_path, method):
-    app = ROOT / 'backend/app'
-    for path in FINGERPRINTS:
-        target = tmp_path / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(app / path, target)
+    _copy_reviewed_reader(tmp_path)
     target = tmp_path / 'services/enterprise_assistant_runtime_service.py'
     tree = ast.parse(target.read_text(encoding='utf-8'))
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef)

@@ -476,19 +476,16 @@ def reserve_gift_tokens(db: Session, *, request_key: str, user_id: int | None,
     db.flush()
     return result
 
-def settle_gift_tokens(db: Session, *, request_key: str, input_tokens: int,
-                       output_tokens: int, now: datetime):
-    attempt = (db.query(BillingGiftTokenAttempt).filter_by(request_key=request_key)
-               .populate_existing().with_for_update().one_or_none())
+
+def _project_gift_settlement(
+    attempt: BillingGiftTokenAttempt | None, input_tokens: int, output_tokens: int,
+) -> tuple[int, int, int]:
     if attempt is None:
-        return {"input_tokens": input_tokens, "output_tokens": output_tokens,
-                "subsidized_input_tokens": 0, "subsidized_output_tokens": 0, "subsidized_milli": 0}
+        return 0, 0, 0
     if attempt.status == "settled":
         if (attempt.actual_input_tokens, attempt.actual_output_tokens) != (input_tokens, output_tokens):
             raise ledger.IdempotencyConflict("赠予 Token 结算与已记录用量不一致")
-        return {"input_tokens": input_tokens, "output_tokens": output_tokens,
-                "subsidized_input_tokens": int(attempt.subsidized_input_tokens),
-                "subsidized_output_tokens": int(attempt.subsidized_output_tokens), "subsidized_milli": 0}
+        return int(attempt.subsidized_input_tokens), int(attempt.subsidized_output_tokens), 0
     if attempt.status not in {"reserved", "unknown"}:
         raise ledger.BillingError("赠予 Token 预占状态不允许结算")
     if (type(input_tokens) is not int or type(output_tokens) is not int or input_tokens < 0 or output_tokens < 0
@@ -503,14 +500,32 @@ def settle_gift_tokens(db: Session, *, request_key: str, input_tokens: int,
     )
     if cost > int(attempt.reserved_cost_cny_micros):
         raise ledger.BillingError("赠予 Token 实际平台成本超过成本预占，等待核对")
-    attempt.actual_input_tokens = input_tokens
-    attempt.actual_output_tokens = output_tokens
-    attempt.subsidized_input_tokens = gifted_input
-    attempt.subsidized_output_tokens = gifted_output
-    attempt.actual_cost_cny_micros = cost
-    attempt.status = "settled"
-    attempt.settled_at = now
-    db.flush()
+    return gifted_input, gifted_output, cost
+
+
+def preview_gift_token_split(db: Session, *, request_key: str,
+                             input_tokens: int, output_tokens: int) -> tuple[int, int]:
+    """Compute the same input-first allocation as settlement without consuming the hold."""
+    attempt = (db.query(BillingGiftTokenAttempt).filter_by(request_key=request_key)
+               .populate_existing().with_for_update().one_or_none())
+    gifted_input, gifted_output, _cost = _project_gift_settlement(attempt, input_tokens, output_tokens)
+    return gifted_input, gifted_output
+
+
+def settle_gift_tokens(db: Session, *, request_key: str, input_tokens: int,
+                       output_tokens: int, now: datetime):
+    attempt = (db.query(BillingGiftTokenAttempt).filter_by(request_key=request_key)
+               .populate_existing().with_for_update().one_or_none())
+    gifted_input, gifted_output, cost = _project_gift_settlement(attempt, input_tokens, output_tokens)
+    if attempt is not None and attempt.status != "settled":
+        attempt.actual_input_tokens = input_tokens
+        attempt.actual_output_tokens = output_tokens
+        attempt.subsidized_input_tokens = gifted_input
+        attempt.subsidized_output_tokens = gifted_output
+        attempt.actual_cost_cny_micros = cost
+        attempt.status = "settled"
+        attempt.settled_at = now
+        db.flush()
     return {"input_tokens": input_tokens, "output_tokens": output_tokens,
             "subsidized_input_tokens": gifted_input, "subsidized_output_tokens": gifted_output,
             "subsidized_milli": 0}

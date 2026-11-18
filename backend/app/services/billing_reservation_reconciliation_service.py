@@ -20,6 +20,7 @@ from app.models.billing_ledger import (
 from app.models.enterprise_agent_team import EnterpriseAgentTeam, EnterpriseAgentTeamTask
 from app.models.enterprise_assistant_runtime import EnterpriseAssistantRuntimeState
 from app.models.enterprise_chat import EnterpriseAssistantRun
+from app.services import billing_admin_entitlement_service
 from app.services import billing_ledger_service as ledger
 
 _HEX_SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -429,6 +430,26 @@ def _require_complete_hold(reservation: BillingReservation, parts: list[BillingR
         raise ReconciliationError("预占明细与原始请求金额不一致，不能自动调整账本")
 
 
+def _quote_model_settlement(db: Session, reservation: BillingReservation, *,
+                            input_tokens: int, output_tokens: int) -> tuple[int, int]:
+    gross = ledger.quote_reservation_milli(
+        db, request_key=reservation.request_key, input_tokens=input_tokens, output_tokens=output_tokens,
+    )
+    if reservation.requested_input_tokens is not None and (
+        input_tokens > reservation.requested_input_tokens or output_tokens > reservation.requested_output_tokens
+    ):
+        raise ledger.BillingError("实际 Token 用量超过请求上界")
+    gifted_input, gifted_output = billing_admin_entitlement_service.preview_gift_token_split(
+        db, request_key=reservation.request_key, input_tokens=input_tokens, output_tokens=output_tokens,
+    )
+    if gifted_input == gifted_output == 0:
+        return gross, gross
+    rates = ledger._reservation_rates(reservation)
+    if rates is None:
+        raise ledger.BillingError("预占缺少费率快照，需人工对账")
+    return gross, ledger._quote_with_rates(rates, input_tokens - gifted_input, output_tokens - gifted_output)
+
+
 def propose_reconciliation(db: Session, *, reservation_id: int, actor_id: int,
                            resolution: str, evidence_reference: str,
                            evidence_sha256: str, note: str,
@@ -525,16 +546,15 @@ def propose_reconciliation(db: Session, *, reservation_id: int, actor_id: int,
                               resolution=resolution,
                               reason="存在未计价 Search/Fetch 用量，不能结算，预占继续冻结")
             try:
-                actual_milli = ledger.quote_reservation_milli(
-                    db, request_key=reservation.request_key,
-                    input_tokens=input_tokens, output_tokens=output_tokens,
+                _gross, actual_milli = _quote_model_settlement(
+                    db, reservation, input_tokens=input_tokens, output_tokens=output_tokens,
                 )
             except ledger.BillingError as exc:
                 _block_action(db, reservation_id=reservation_id, actor_id=actor_id,
-                              resolution=resolution, reason=f"缺少有效供应商身份或费率快照：{exc}")
+                              resolution=resolution, reason=f"供应商用量或计费快照无效：{exc}")
             if actual_milli > reservation.requested_milli:
                 _block_action(db, reservation_id=reservation_id, actor_id=actor_id,
-                              resolution=resolution, reason="供应商用量按原费率计算后超过原预占，不能结算")
+                              resolution=resolution, reason="扣除赠予 Token 后的实际积分超过原预占，不能结算")
             input_value, output_value = input_tokens, output_tokens
     elif (provider_request_id is not None or input_tokens is not None or output_tokens is not None
           or tool_successful_calls is not None):
@@ -633,16 +653,18 @@ def decide_reconciliation(db: Session, *, reservation_id: int, actor_id: int,
                                       resolution=proposal.resolution,
                                       reason="供应商 Search/Fetch 用量缺失或与外部证据冲突，不能批准结算",
                                       proposal=proposal)
-                    actual_milli = ledger.quote_reservation_milli(
-                        db, request_key=reservation.request_key,
-                        input_tokens=int(proposal.input_tokens), output_tokens=int(proposal.output_tokens),
+                    gross, net = _quote_model_settlement(
+                        db, reservation, input_tokens=int(proposal.input_tokens),
+                        output_tokens=int(proposal.output_tokens),
                     )
-                    if actual_milli != proposal.actual_milli:
+                    # Earlier proposals stored gross only when it already fit the wallet hold.
+                    legacy_gross = proposal.actual_milli == gross <= reservation.requested_milli
+                    if net > reservation.requested_milli or (proposal.actual_milli != net and not legacy_gross):
                         _block_action(db, reservation_id=reservation_id, actor_id=actor_id,
                                       resolution=proposal.resolution,
-                                      reason="提案金额与原费率快照重算结果不一致", proposal=proposal)
+                                      reason="提案金额与原费率和赠予快照重算结果不一致", proposal=proposal)
                     reservation = ledger.settle(
-                        db, request_key=reservation.request_key, actual_milli=actual_milli,
+                        db, request_key=reservation.request_key, actual_milli=gross,
                         input_tokens=int(proposal.input_tokens), output_tokens=int(proposal.output_tokens),
                         server_tool_search_calls=reservation.server_tool_search_calls,
                         server_tool_fetch_calls=reservation.server_tool_fetch_calls,

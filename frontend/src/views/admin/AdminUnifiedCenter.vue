@@ -82,34 +82,6 @@ const activeName = computed(() => {
     ? alias : visibleTabs.value[0]?.name || ''
 })
 const activeTab = computed(() => visibleTabs.value.find((tab) => tab.name === activeName.value) || visibleTabs.value[0])
-const sectionDescription = computed(() => {
-  const descriptions: Record<string, string> = {
-    agents: '维护 Agent 目录、创建流程和能力版本。',
-    studio: '创建、测试并提交 Agent 版本。',
-    approvals: '按事项类型处理发布、执行和规则提案审批。',
-    evolution: '查看意见采纳、经验记忆、评估集和各 Agent 的进化状态。',
-    knowledge: '维护 Agent 可用的知识来源与记忆。',
-    skills: '查看和管理可复用技能。',
-    overview: '查看平台运行状态、任务积压和服务健康。',
-    policies: '配置风险策略并查看决策记录。',
-    tools: '管理工具权限及执行记录。',
-    jobs: '查看自动任务计划并管理调度状态。',
-    observability: '查看开放告警、工具执行结果及其统计范围。',
-    logs: '在模型调用与账号操作两类记录之间切换；两类数据保留各自来源和筛选口径。',
-    rewards: '查看 Agent 质量反馈与奖惩记录。',
-    rollback: '查看可恢复版本并执行版本回退。',
-    users: '管理账号状态和角色归属。',
-    roles: '管理角色授权和数据范围。',
-    permissions: '查看当前接口返回的权限点目录。',
-    'beta-codes': '管理内测账号和邀请码。',
-    'report-templates': '管理审查报告模板。',
-    llm: '管理模型连接与默认模型配置。',
-    embedding: '管理知识检索的向量模型配置。',
-    'mcp-workers': '管理外部工具和沙箱执行节点。',
-  }
-  return descriptions[activeName.value] || '选择上方分区以查看对应管理内容。'
-})
-
 function selectTab(value: string | number): void {
   void router.replace({ path: route.path, query: sectionQuery(route.query, String(value)) })
 }
@@ -118,7 +90,6 @@ function selectTab(value: string | number): void {
 <template>
   <div class="unified-center" :data-xiaoling-page="route.path" :data-xiaoling-section="activeName">
     <header class="unified-head">
-      <p v-if="domain !== 'platform' && activeName !== 'pentest-evidence'" class="unified-description">{{ sectionDescription }}</p>
       <el-tabs :model-value="activeName" @tab-change="selectTab">
         <el-tab-pane v-for="tab in visibleTabs" :key="tab.name" :label="tab.label" :name="tab.name" />
       </el-tabs>
@@ -130,8 +101,7 @@ function selectTab(value: string | number): void {
 
 <style scoped>
 .unified-center { min-width: 0; }
-.unified-head { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 16px; }
-.unified-head p { margin: 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.5; }
+.unified-head { margin-bottom: 16px; }
 @media (max-width: 860px) {
   .unified-head :deep(.el-tabs__nav-wrap) { overflow-x: auto; }
 }

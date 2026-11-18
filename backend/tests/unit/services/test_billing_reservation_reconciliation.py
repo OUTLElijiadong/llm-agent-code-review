@@ -3,6 +3,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from app.models.billing_admin_entitlement import (
+    BillingAdminEntitlementGrant, BillingGiftTokenAttempt, BillingTokenQuotaUsage,
+)
 from app.models.billing_ledger import (
     BillingCreditBatch,
     BillingReservation,
@@ -52,6 +55,117 @@ def _reservation(db, request_key="reconcile-1", *, unknown=True, tool_counts=Non
             )
     db.commit()
     return wallet, reservation
+
+
+def _gifted_reservation(db, cap: int):
+    wallet = get_or_create_wallet(db, "user", 101)
+    if cap < 2000:
+        grant(db, wallet_id=wallet.id, grant_key="gift-review-paid-balance", kind="purchase", amount_milli=10_000)
+    db.add(BillingAdminEntitlementGrant(
+        grant_key="gift-review-token-grant", target_user_id=101,
+        product="reviewer", scope_type="user", scope_id=101, monthly_token_cap=cap,
+        starts_at=NOW - timedelta(days=1), ends_at=NOW + timedelta(days=1), status="active",
+        granted_by=1, reason="人工对账专项测试", created_at=NOW - timedelta(days=1),
+    ))
+    db.flush()
+    key = "gift-review-reservation"
+    reservation = reserve(
+        db, request_key=key, model_name="deepseek-flash", user_id=101, personal_wallet_id=wallet.id,
+        max_milli=billing_ledger_service.quote_milli("deepseek-flash", 1000, 1000),
+        max_input_tokens=1000, max_output_tokens=1000, provider_identity=PROVIDER, now=NOW,
+    )
+    mark_unknown(db, key, server_tool_search_calls=0, server_tool_fetch_calls=0)
+    db.commit()
+    return wallet, reservation
+
+
+def _propose_gift_settlement(db, reservation, input_tokens, output_tokens):
+    return reconciliation.propose_reconciliation(
+        db, reservation_id=reservation.id, actor_id=11, resolution="settle",
+        provider_request_id="resp-gifted-verified", input_tokens=input_tokens, output_tokens=output_tokens,
+        **EVIDENCE,
+    )
+
+
+@pytest.mark.parametrize(
+    ("cap", "input_tokens", "output_tokens", "expected_net", "expected_gifted"),
+    [
+        (2000, 1000, 1000, 0, (1000, 1000)),
+        (1000, 900, 900, 3200, (900, 100)),
+    ],
+)
+def test_gifted_model_proposal_and_approval_use_net_wallet_amount(
+    db, cap, input_tokens, output_tokens, expected_net, expected_gifted,
+):
+    wallet, reservation = _gifted_reservation(db, cap)
+    parts = db.query(BillingReservationPart).filter_by(reservation_id=reservation.id)
+    assert reservation.requested_milli == (0 if cap == 2000 else 4000)
+    assert parts.count() == (0 if cap == 2000 else 1)
+    gross = billing_ledger_service.quote_reservation_milli(
+        db, request_key=reservation.request_key, input_tokens=input_tokens, output_tokens=output_tokens,
+    )
+    assert gross > reservation.requested_milli
+
+    proposal = _propose_gift_settlement(db, reservation, input_tokens, output_tokens)
+    assert proposal.actual_milli == expected_net
+    donation = db.query(BillingGiftTokenAttempt).one()
+    quota = db.query(BillingTokenQuotaUsage).one()
+    assert donation.status == "unknown" and donation.actual_cost_cny_micros is None
+    assert (quota.used_tokens, quota.reserved_tokens) == (0, 2000)
+    db.commit()
+
+    approved, approval_event = reconciliation.decide_reconciliation(
+        db, reservation_id=reservation.id, actor_id=12, decision="approve", note="复核冻结赠予和钱包净额",
+    )
+    db.commit()
+    db.refresh(quota)
+    db.refresh(donation)
+    assert approved.status == "settled"
+    assert approved.actual_milli == approval_event.actual_milli == expected_net
+    assert (approved.gross_milli, approved.subsidized_milli) == (gross, gross - expected_net)
+    assert (donation.subsidized_input_tokens, donation.subsidized_output_tokens) == expected_gifted
+    assert donation.actual_cost_cny_micros > 0 and donation.status == "settled"
+    assert (quota.used_tokens, quota.reserved_tokens) == (input_tokens + output_tokens, 0)
+    assert billing_ledger_service.available_milli(db, wallet.id, NOW) == (0 if cap == 2000 else 6800)
+
+
+def test_valid_persisted_gift_proposal_with_legacy_gross_amount_can_be_approved(db):
+    _, reservation = _gifted_reservation(db, 1000)
+    proposal = _propose_gift_settlement(db, reservation, 800, 500)
+    gross = billing_ledger_service.quote_reservation_milli(
+        db, request_key=reservation.request_key, input_tokens=800, output_tokens=500,
+    )
+    assert gross == 2800 < reservation.requested_milli
+    proposal.actual_milli = gross
+    db.commit()
+
+    approved, event = reconciliation.decide_reconciliation(
+        db, reservation_id=reservation.id, actor_id=12, decision="approve", note="复核历史有效提案",
+    )
+    assert (approved.gross_milli, approved.actual_milli, event.actual_milli) == (2800, 1200, 1200)
+
+
+def test_gifted_approval_rejects_gross_proposal_amount_the_previous_gate_disallowed(db):
+    wallet, reservation = _gifted_reservation(db, 1000)
+    proposal = _propose_gift_settlement(db, reservation, 900, 900)
+    proposal.actual_milli = 4500  # Old logic would have blocked this amount against the 4000 hold.
+    db.commit()
+
+    with pytest.raises(reconciliation.ReconciliationBlocked, match="重算结果不一致"):
+        reconciliation.decide_reconciliation(
+            db, reservation_id=reservation.id, actor_id=12, decision="approve", note="核对提案金额",
+        )
+    assert reservation.status == db.query(BillingGiftTokenAttempt).one().status == "unknown"
+    assert db.query(BillingTokenQuotaUsage).one().reserved_tokens == 2000
+    assert billing_ledger_service.available_milli(db, wallet.id, NOW) == 6000
+
+
+def test_gifted_proposal_rejects_usage_above_original_token_bound(db):
+    _, reservation = _gifted_reservation(db, 2000)
+    with pytest.raises(reconciliation.ReconciliationBlocked, match="用量.*上界"):
+        _propose_gift_settlement(db, reservation, 1001, 10)
+    assert reservation.status == db.query(BillingGiftTokenAttempt).one().status == "unknown"
+    assert db.query(BillingTokenQuotaUsage).one().reserved_tokens == 2000
 
 
 def test_settlement_requires_two_different_reviewers_and_uses_snapshot_quote(db):

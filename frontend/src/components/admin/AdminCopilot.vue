@@ -172,9 +172,7 @@ const visible = ref(false)
 const adminHeaderTriggerSlot = shallowRef<HTMLElement | null>(null)
 let adminHeaderTriggerObserver: MutationObserver | undefined
 const currentPath = computed(() => router?.currentRoute?.value?.path || window.location.pathname)
-const shouldUseAdminHeaderTrigger = computed(() => (
-  currentPath.value.startsWith('/admin') || isAdminSharedRoute(currentPath.value)
-))
+const shouldUseAdminHeaderTrigger = computed(() => isAdminSharedRoute(currentPath.value))
 const useAdminHeaderTrigger = computed(() => (
   shouldUseAdminHeaderTrigger.value && adminHeaderTriggerSlot.value !== null
 ))
@@ -271,8 +269,7 @@ function handlePanelViewportResize(): void {
 }
 
 /**
- * 管理页统一复用页头槽位;路由 out-in 切换期间槽位会暂时卸载,此时保留 body 浮动入口。
- * 监听槽位替换并绑定实际节点，路由切换时可迁移 Teleport 而不丢失入口。
+ * 管理壳挂载后，将入口绑定到页头的实际 DOM 节点。
  */
 function syncAdminHeaderTriggerSlotPresence(): void {
   const shouldUseHeader = shouldUseAdminHeaderTrigger.value
@@ -2768,12 +2765,6 @@ input { font: inherit; }
 .unread-dot { position: absolute; top: 1px; right: 1px; width: 11px; height: 11px; border: 2px solid #fff; border-radius: 50%; background: var(--agent-danger); }
 
 .copilot-panel {
-  position: fixed;
-  width: min(420px, calc(100vw - 32px));
-  height: min(640px, calc(100dvh - 24px));
-  max-width: calc(100vw - 24px);
-  max-height: calc(100dvh - 24px);
-  min-width: 0;
   display: grid;
   grid-template-areas:
     'header'
@@ -2783,18 +2774,6 @@ input { font: inherit; }
     'input';
   /* 消息区保底高度：星图与进度先让位给对话内容。 */
   grid-template-rows: auto auto auto minmax(min(160px, 35cqh), 1fr) auto;
-  overflow: hidden;
-  border: 1px solid rgba(91, 88, 232, 0.14);
-  border-radius: 18px;
-  background: var(--agent-bg);
-  box-shadow: 0 18px 48px rgba(91, 88, 232, 0.18), 0 4px 14px rgba(15, 18, 34, 0.08);
-  /* 面板展开:上浮+轻放大入场,与用户端 drawer 过渡呼应 */
-  animation: copilot-panel-in 0.3s cubic-bezier(0.16, 0.84, 0.44, 1);
-}
-
-@keyframes copilot-panel-in {
-  from { opacity: 0; transform: translateY(10px) scale(0.98); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .copilot-panel.is-dragging { user-select: none; }
@@ -3431,13 +3410,6 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 @media (max-width: 520px) {
   .admin-copilot { right: 12px; bottom: 12px; left: 12px; }
   .copilot-trigger.is-floating-trigger { right: 12px; bottom: 12px; }
-  .copilot-panel {
-    inset: auto 12px 12px 12px !important;
-    width: auto;
-    height: min(620px, calc(100dvh - 24px));
-    max-width: none;
-    max-height: none;
-  }
   .panel-drag-handle { display: none; }
   .panel-resize-handle { display: none; }
   .icon-button,
@@ -3451,13 +3423,6 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 /* 手机横屏/低高度窗口:按动态视口收敛高度，保持头部、消息区和输入区都可操作。 */
 @media (max-height: 520px) and (min-width: 521px) {
   .admin-copilot { right: 12px; bottom: 12px; }
-  .copilot-panel {
-    inset: auto 12px 12px auto !important;
-    width: min(520px, calc(100vw - 24px));
-    height: calc(100dvh - 24px);
-    max-width: none;
-    max-height: none;
-  }
   .panel-drag-handle { display: none; }
   .panel-resize-handle { display: none; }
   .icon-button,

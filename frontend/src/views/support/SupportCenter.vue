@@ -40,7 +40,7 @@ function changeSection(value: string | number): void {
 </template>
 
 <style scoped>
-.support-center { padding: 4px; }
+.support-center { min-width: 0; }
 .support-title { margin: 0 0 12px; font-size: 28px; }
 .support-tabs :deep(.el-tab-pane) { padding-top: 2px; }
 @media (max-width: 680px) {

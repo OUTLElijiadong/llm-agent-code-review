@@ -2,8 +2,37 @@
 .chat-drawer, .copilot-panel {
   box-sizing: border-box;
   container: floating-chat / size;
+  position: fixed;
+  inset: auto 24px 24px auto;
+  width: min(420px, calc(100vw - 32px));
+  height: min(640px, calc(100dvh - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  border: 1px solid rgba(91, 88, 232, 0.14);
+  border-radius: 18px;
+  background: var(--agent-bg, #fff);
+  box-shadow: 0 18px 48px rgba(51, 48, 140, 0.16), 0 4px 14px rgba(15, 18, 34, 0.08);
+}
+@media (max-width: 520px) {
+  .chat-drawer, .copilot-panel {
+    inset: auto 12px 12px 12px !important;
+    width: auto;
+    height: min(620px, calc(100dvh - 24px));
+    max-width: none;
+    max-height: none;
+  }
+}
+@media (max-height: 520px) and (min-width: 521px) {
+  .chat-drawer, .copilot-panel {
+    inset: auto 12px 12px auto !important;
+    width: min(520px, calc(100vw - 24px));
+    height: calc(100dvh - 24px);
+    max-width: none;
+    max-height: none;
+  }
 }
 .chat-drawer > *, .copilot-panel > * { min-width: 0; }
 .chat-header, .copilot-header {

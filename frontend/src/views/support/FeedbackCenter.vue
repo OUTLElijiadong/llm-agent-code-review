@@ -232,16 +232,14 @@ useAgentPageRefresh({ pages: ['/support'], refresh: () => load(true), canRefresh
         <el-radio-group v-if="isAdmin" v-model="scope" aria-label="反馈范围" :disabled="loading || busy" @change="changeFilters">
           <el-radio-button value="all">全部反馈</el-radio-button><el-radio-button value="mine">我的反馈</el-radio-button>
         </el-radio-group>
-        <label class="filter-field"><span>状态</span>
-          <el-select v-model="statusFilter" aria-label="反馈状态" :disabled="loading || busy" @change="changeFilters">
-            <el-option label="全部状态" value="" /><el-option v-for="(label, value) in STATUS" :key="value" :label="label" :value="value" />
-          </el-select>
-        </label>
-        <label class="filter-field"><span>类型</span>
-          <el-select v-model="typeFilter" aria-label="反馈类型" :disabled="loading || busy" @change="changeFilters">
-            <el-option label="全部类型" value="" /><el-option v-for="(label, value) in TYPE" :key="value" :label="label" :value="value" />
-          </el-select>
-        </label>
+        <el-select v-model="statusFilter" class="filter-field" aria-label="反馈状态" placeholder="全部状态" :disabled="loading || busy" @change="changeFilters">
+          <el-option label="全部状态" value="" />
+          <el-option v-for="(label, value) in STATUS" :key="value" :label="label" :value="value" />
+        </el-select>
+        <el-select v-model="typeFilter" class="filter-field" aria-label="反馈类型" placeholder="全部类型" :disabled="loading || busy" @change="changeFilters">
+          <el-option label="全部类型" value="" />
+          <el-option v-for="(label, value) in TYPE" :key="value" :label="label" :value="value" />
+        </el-select>
       </div>
       <div class="header-actions">
         <el-button :loading="loading" :disabled="busy" @click="refresh">刷新反馈</el-button>
@@ -253,10 +251,10 @@ useAgentPageRefresh({ pages: ['/support'], refresh: () => load(true), canRefresh
     <el-alert v-if="loadError" type="error" :closable="false" :title="loadError"><el-button :loading="loading" :disabled="busy" @click="refresh">重新加载</el-button></el-alert>
     <el-alert v-if="actionError && !submitVisible && !replyVisible" type="error" :closable="false" :title="actionError" />
     <p v-if="staleSnapshot" class="snapshot-note" role="status">当前展示上次读取结果，刷新成功后更新。</p>
-    <el-card shadow="never">
+    <section class="support-list" aria-label="意见反馈列表">
       <div v-loading="loading" class="support-records">
         <article v-for="row in list" :key="row.id" class="support-record">
-          <header><strong>{{ TYPE[row.feedback_type] || row.feedback_type }} · #{{ row.id }}</strong><el-tag :type="STATUS_TAG[row.status]">{{ STATUS[row.status] || '待核对' }}</el-tag></header>
+          <header><strong>{{ TYPE[row.feedback_type] || row.feedback_type }} · #{{ row.id }}</strong><el-tag :type="STATUS_TAG[row.status]" size="small" effect="plain">{{ STATUS[row.status] || '待核对' }}</el-tag></header>
           <p class="record-preview">{{ row.content }}</p>
           <details><summary>展开反馈详情</summary>
             <div class="record-detail"><p>{{ row.content }}</p>
@@ -270,18 +268,22 @@ useAgentPageRefresh({ pages: ['/support'], refresh: () => load(true), canRefresh
               </dl>
             </div>
           </details>
-          <footer><time>{{ displayTime(row.create_time) }}</time>
+          <footer><time class="record-secondary">{{ displayTime(row.create_time) }}</time>
             <div v-if="isAdmin" class="record-actions">
               <el-button v-if="row.status === 'new'" :loading="readingId === row.id" :disabled="loading || busy" @click="markRead(row)">标为已读</el-button>
               <el-button type="primary" plain :disabled="loading || busy" @click="openReply(row)">回复 / 处理</el-button>
             </div>
           </footer>
         </article>
-        <el-empty v-if="!loading && !loadError && !list.length" :description="statusFilter || typeFilter ? '当前筛选下暂无反馈记录' : '暂无反馈记录'" />
+        <el-empty
+          v-if="!loading && !loadError && !list.length"
+          :image-size="72"
+          :description="statusFilter || typeFilter ? '当前筛选下暂无反馈记录' : '暂无反馈记录'"
+        />
       </div>
-      <div class="pager"><el-pagination layout="total, prev, pager, next" :pager-count="5" :total="total" :page-size="pageSize"
+      <div v-if="total || page > 1" class="pager"><el-pagination layout="total, prev, pager, next" :pager-count="5" :total="total" :page-size="pageSize"
         :current-page="page" :disabled="loading || busy" @current-change="changePage" /></div>
-    </el-card>
+    </section>
 
     <el-dialog v-model="submitVisible" title="提交反馈" width="540px" :close-on-click-modal="false" :close-on-press-escape="!submitting" :show-close="!submitting">
       <el-alert v-if="actionError" type="error" :closable="false" :title="actionError" />
@@ -316,41 +318,24 @@ useAgentPageRefresh({ pages: ['/support'], refresh: () => load(true), canRefresh
   </div>
 </template>
 
+<style scoped src="./supportRecords.css"></style>
 <style scoped>
-.feedback-page { padding: 4px; min-width: 0; }
-.support-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.header-actions, .filters, .record-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.header-actions :deep(.el-button), .record-actions :deep(.el-button) { margin-left: 0; }
-.filters { align-items: flex-end; gap: 12px; }
-.filter-field { display: grid; gap: 6px; flex: 0 1 160px; min-width: 120px; font-size: 13px; }
+.feedback-page { min-width: 0; }
 .refresh-note, .snapshot-note { font-size: 12px; line-height: 1.6; color: var(--el-text-color-secondary); }
 .refresh-note { margin: 12px 0 0; }
 .snapshot-note { color: var(--el-color-warning-dark-2); }
 .validation-note { color: var(--el-color-danger); font-size: 14px; }
 .feedback-page > :deep(.el-alert) { margin-bottom: 12px; }
-.support-records { display: grid; gap: 14px; }
-.support-record { padding: 18px; border: 1px solid var(--el-border-color-light); border-radius: 14px; min-width: 0; }
-.support-record header, .support-record footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.support-record header strong { min-width: 0; overflow-wrap: anywhere; }
-.support-record p, .feedback-content { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; font-size: 14px; }
-.support-record summary { cursor: pointer; color: var(--el-color-primary); min-height: 44px; display: list-item; align-content: center; font-size: 14px; }
-.support-record summary:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 3px; border-radius: 4px; }
-.support-record footer { margin-top: 14px; font-size: 12px; color: var(--el-text-color-secondary); }
-.record-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.feedback-content { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; font-size: 14px; }
 .admin-reply { padding: 12px; background: var(--el-fill-color-light); border-radius: 8px; }
 .admin-reply p { margin-bottom: 0; }
 .record-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; font-size: 12px; }
 .record-meta dt { color: var(--el-text-color-secondary); }
 .record-meta dd { margin: 4px 0 0; overflow-wrap: anywhere; }
 .reply-context { margin-bottom: 16px; }
-.pager { display: flex; justify-content: flex-end; margin-top: 12px; max-width: 100%; }
 .feedback-page :deep(.el-button), .feedback-page :deep(.el-select__wrapper) { min-height: 44px; }
 @media (max-width: 520px) {
-  .support-record { padding: 14px; }
   .record-meta { grid-template-columns: 1fr; }
   .record-actions { width: 100%; }
-  .filters > :deep(.el-radio-group) { width: 100%; }
-  .filter-field { flex: 1 1 120px; }
-  .pager { justify-content: flex-start; overflow-x: auto; }
 }
 </style>

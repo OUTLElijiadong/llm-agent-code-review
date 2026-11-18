@@ -1,18 +1,16 @@
 <template>
-  <main class="billing-page" :aria-busy="loading">
+  <div class="billing-page" :aria-busy="loading">
     <header class="page-head">
-      <div>
-        <h1>充值与订阅</h1>
-      </div>
-      <button type="button" :disabled="loading" @click="() => load()">刷新</button>
+      <h1 v-if="!user.isAdmin()">充值与订阅</h1>
+      <button type="button" :disabled="loading || creating" @click="() => load()">刷新</button>
     </header>
 
-    <p v-if="!pricing?.sales_enabled" class="gate-note" role="status">
+    <p v-if="pricing && !pricing.sales_enabled" class="gate-note" role="status">
       线上收款暂未开放。
     </p>
-    <p v-else-if="!availablePaymentChannelCount" class="gate-note" role="status">当前没有可用的支付渠道。</p>
+    <p v-else-if="pricing && !availablePaymentChannelCount" class="gate-note" role="status">当前没有可用的支付渠道。</p>
     <p v-if="pageError" class="error-note" role="alert">{{ pageError }}</p>
-    <p v-if="orderError && !activeOrder && !paymentDialogVisible" class="error-note" role="alert">{{ orderError }}</p>
+    <p v-if="orderError && !paymentDialogVisible" class="error-note" role="alert">{{ orderError }}</p>
     <p v-if="loading && !pricing" class="notice" role="status">正在加载账户与商品信息…</p>
     <p v-else-if="pageError && !pricing" class="notice" role="alert">
       计费信息加载失败。<button type="button" @click="() => load()">重新加载</button>
@@ -42,7 +40,6 @@
         </div>
 
         <template v-if="purchaseScope === 'personal'">
-          <h2>个人商品</h2>
           <label class="field"><span>购买内容</span>
             <select v-model="personalProduct">
               <option value="personal_credits">积分充值包 · {{ number(pricing.credit_pack.credits) }} 积分 / {{ money(pricing.credit_pack.price_fen) }}</option>
@@ -60,7 +57,6 @@
         </template>
 
         <template v-else>
-          <h2>企业席位与积分</h2>
           <label v-if="managedEnterprises.length" class="field"><span>管理企业</span>
             <select v-model.number="selectedEnterpriseId">
               <option v-for="company in managedEnterprises" :key="company.id" :value="company.id">{{ company.name }}</option>
@@ -118,40 +114,20 @@
             <tbody><tr v-for="order in enterpriseOrders" :key="order.order_no">
               <td>{{ order.order_no }}</td><td>{{ productName(order.product) }}</td><td>{{ money(order.amount_fen) }}</td>
               <td>{{ orderStatus(order) }}</td><td>{{ dateTime(order.created_at) }}</td>
-              <td><button type="button" @click="selectOrder(order.order_no)">查看</button></td>
+              <td><button type="button" @click="selectOrder(order)">查看</button></td>
             </tr></tbody>
           </table>
         </div>
       </section>
 
-      <section v-if="activeOrder" class="card order-panel" aria-live="polite">
-        <div class="section-head"><h2>当前订单</h2><button type="button" :disabled="orderLoading" @click="refreshActiveOrder">查询支付状态</button></div>
-        <dl>
-          <div><dt>订单号</dt><dd>{{ activeOrder.order_no }}</dd></div>
-          <div><dt>商品</dt><dd>{{ productName(activeOrder.product) }}</dd></div>
-          <div><dt>应付</dt><dd>{{ money(activeOrder.amount_fen) }}</dd></div>
-          <div><dt>状态</dt><dd>{{ orderStatus(activeOrder) }}</dd></div>
-          <div v-if="activeOrder.payment_expires_at"><dt>付款有效期</dt><dd>{{ dateTime(activeOrder.payment_expires_at) }}</dd></div>
-        </dl>
-        <div v-if="activeOrder.payment_code_url && activeOrder.status !== 'paid' && activeOrder.status !== 'refunded'" class="qr-area">
-          <img v-if="qrDataUrl" :src="qrDataUrl" alt="支付二维码，请使用对应支付应用扫码" />
-          <p v-if="qrError" class="error-note" role="alert">支付二维码生成失败，可在支持二维码扫描的移动设备上打开支付链接。</p>
-          <a :href="activeOrder.payment_code_url">打开支付链接</a>
-          <button type="button" @click="copyPaymentCode">复制支付链接</button>
-          <p>请使用{{ activeOrder.channel === 'alipay' ? '支付宝' : '微信' }}扫码。页面不会因扫码成功而提前发放权益；请点击“查询支付状态”核验渠道结果。</p>
+      <section v-if="activeOrder" class="card order-resume" aria-label="当前订单">
+        <div>
+          <span class="muted">当前订单</span>
+          <p>{{ productName(activeOrder.product) }} · {{ orderStatus(activeOrder) }}</p>
         </div>
-        <button v-if="canCancelActiveOrder" type="button" :disabled="orderLoading" @click="cancelActiveOrder">关闭未支付订单</button>
-        <form v-if="activeOrder.status === 'paid' && !activeRefund" class="refund-form" @submit.prevent="submitRefund">
-          <label class="field"><span>申请退款原因</span><textarea v-model.trim="refundReason" maxlength="500" rows="2" placeholder="说明退款原因" /></label>
-          <p class="muted">退款会由平台审核。已消费、已预占积分或订阅/席位订单不会自动退款。</p>
-          <button type="submit" :disabled="orderLoading || !refundReason.trim()">提交退款申请</button>
-        </form>
-        <div v-if="activeRefund" class="refund-status">
-          <strong>退款状态：{{ refundStatus(activeRefund.status) }}</strong>
-          <p>{{ activeRefund.review_note || activeRefund.reason }}</p>
-          <button v-if="activeRefund.status === 'succeeded' || activeRefund.status === 'rejected'" type="button" @click="activeRefund = null">关闭</button>
-        </div>
-        <p v-if="orderError" class="error-note" role="alert">{{ orderError }}</p>
+        <button type="button" @click="selectOrder(activeOrder)">
+          {{ canCancelOrder(activeOrder) ? '继续支付' : '查看订单' }}
+        </button>
       </section>
 
       <section class="card orders-panel">
@@ -164,42 +140,114 @@
             <tbody><tr v-for="order in orders" :key="order.order_no">
               <td>{{ order.order_no }}</td><td>{{ productName(order.product) }}</td><td>{{ money(order.amount_fen) }}</td>
               <td>{{ orderStatus(order) }}</td><td>{{ dateTime(order.created_at) }}</td>
-              <td><button type="button" @click="selectOrder(order.order_no)">查看</button></td>
+              <td><button type="button" @click="selectOrder(order)">查看</button></td>
             </tr></tbody>
           </table>
         </div>
       </section>
     </template>
 
-    <el-dialog v-model="paymentDialogVisible" title="选择支付方式" width="440px" :close-on-click-modal="!creating"
-      :close-on-press-escape="!creating" :show-close="!creating" append-to-body>
-      <div v-if="checkoutIntent" class="checkout-summary">
-        <div><span>购买内容</span><strong>{{ productName(checkoutIntent.product) }}</strong></div>
-        <div v-if="checkoutIntent.product !== 'reviewer_month'"><span>数量</span><strong>{{ checkoutIntent.quantity }}</strong></div>
-        <div v-if="checkoutEnterpriseName"><span>企业</span><strong>{{ checkoutEnterpriseName }}</strong></div>
-        <div class="checkout-total"><span>金额预览</span><strong>{{ money(checkoutAmountFen) }}</strong></div>
-      </div>
-      <div class="payment-options" role="radiogroup" aria-label="支付方式">
-        <label v-for="option in paymentOptions.filter(item => pricing?.channels[item.value])" :key="option.value"
-          class="payment-choice" :class="{ 'is-selected': paymentChannel === option.value }">
-          <input v-model="paymentChannel" type="radio" name="payment-channel" :value="option.value" />
-          <span class="payment-option-mark" aria-hidden="true">{{ option.value === 'alipay' ? '支' : '微' }}</span>
-          <span>{{ option.label }}</span>
-          <span v-if="paymentChannel === option.value" class="payment-check" aria-hidden="true">✓</span>
-        </label>
-      </div>
-      <p v-if="!availablePaymentChannelCount" class="error-note" role="status">当前没有可用的支付渠道。</p>
+    <el-dialog
+      v-model="paymentDialogVisible"
+      :title="checkoutIntent ? '选择支付方式' : '订单详情'"
+      width="440px"
+      align-center
+      append-to-body
+      class="billing-payment-dialog"
+      :close-on-click-modal="!creating"
+      :close-on-press-escape="!creating"
+      :show-close="!creating"
+    >
+      <template v-if="checkoutIntent">
+        <dl class="checkout-summary">
+          <div><dt>商品</dt><dd>{{ productName(checkoutIntent.product) }}</dd></div>
+          <div v-if="checkoutIntent.product !== 'reviewer_month'"><dt>数量</dt><dd>{{ checkoutIntent.quantity }}</dd></div>
+          <div v-if="checkoutEnterpriseName"><dt>企业</dt><dd>{{ checkoutEnterpriseName }}</dd></div>
+          <div class="checkout-total"><dt>应付金额</dt><dd>{{ money(checkoutAmountFen) }}</dd></div>
+        </dl>
+        <div class="payment-options" role="radiogroup" aria-label="支付方式">
+          <label
+            v-for="option in paymentOptions.filter(item => pricing?.channels[item.value])"
+            :key="option.value"
+            class="payment-choice"
+            :class="{ 'is-selected': paymentChannel === option.value }"
+          >
+            <input v-model="paymentChannel" type="radio" name="payment-channel" :value="option.value" />
+            <span>{{ option.label }}</span>
+          </label>
+        </div>
+        <p v-if="!availablePaymentChannelCount" class="error-note" role="status">当前没有可用的支付渠道。</p>
+      </template>
+
+      <section v-else-if="shownOrder" class="order-panel" aria-label="订单详情">
+        <dl class="order-meta" aria-live="polite">
+          <div><dt>状态</dt><dd>{{ orderStatus(shownOrder) }}</dd></div>
+          <div><dt>商品</dt><dd>{{ productName(shownOrder.product) }}</dd></div>
+          <div><dt>金额</dt><dd>{{ money(shownOrder.amount_fen) }}</dd></div>
+          <div><dt>订单号</dt><dd>{{ shownOrder.order_no }}</dd></div>
+          <div v-if="canCancelOrder(shownOrder) && shownOrder.payment_expires_at">
+            <dt>付款有效期</dt><dd>{{ dateTime(shownOrder.payment_expires_at) }}</dd>
+          </div>
+        </dl>
+        <div v-if="canCancelOrder(shownOrder) && shownOrder.payment_code_url" class="qr-area">
+          <img v-if="qrDataUrl" :src="qrDataUrl" alt="支付二维码，请使用对应支付应用扫码" />
+          <p v-if="qrError" class="error-note" role="alert">二维码生成失败，请打开支付链接。</p>
+          <p v-else class="muted">请使用{{ shownOrder.channel === 'alipay' ? '支付宝' : '微信' }}扫码付款。</p>
+          <div class="order-actions">
+            <a :href="shownOrder.payment_code_url">打开支付链接</a>
+            <button type="button" @click="copyPaymentCode">复制链接</button>
+          </div>
+        </div>
+
+        <div v-if="canCancelOrder(shownOrder)" class="order-actions">
+          <template v-if="confirmingCancellation">
+            <button type="button" :disabled="orderLoading" @click="confirmingCancellation = false">保留订单</button>
+            <button type="button" :disabled="orderLoading" @click="cancelActiveOrder">确认关闭订单</button>
+          </template>
+          <button v-else type="button" :disabled="orderLoading" @click="confirmingCancellation = true">
+            关闭未支付订单
+          </button>
+        </div>
+        <form v-if="shownOrder.status === 'paid' && !activeRefund" class="refund-form" @submit.prevent="submitRefund">
+          <label class="field"><span>申请退款原因</span><textarea v-model.trim="refundReason" maxlength="500" rows="2" /></label>
+          <p class="muted">退款由平台审核。已使用或预占的积分及订阅、席位订单需按退款规则处理。</p>
+          <button type="submit" :disabled="orderLoading || !refundReason.trim()">提交退款申请</button>
+        </form>
+        <div v-if="activeRefund" class="refund-status">
+          <strong>退款状态 {{ refundStatus(activeRefund.status) }}</strong>
+          <p>{{ activeRefund.review_note || activeRefund.reason }}</p>
+          <button
+            v-if="activeRefund.status === 'succeeded' || activeRefund.status === 'rejected'"
+            type="button"
+            @click="activeRefund = null"
+          >收起退款信息</button>
+        </div>
+      </section>
+      <p v-else-if="orderLoading" class="muted" role="status">正在加载订单…</p>
       <p v-if="orderError" class="error-note" role="alert">{{ orderError }}</p>
+
       <template #footer>
         <div class="checkout-actions">
-          <button type="button" :disabled="creating" @click="paymentDialogVisible = false">返回</button>
-          <button class="primary" type="button" :disabled="!canConfirmCheckout" @click="confirmCheckout">
-            {{ checkingPrice ? '正在核对价格…' : creating ? '正在创建订单…' : '确认并创建订单' }}
-          </button>
+          <template v-if="checkoutIntent">
+            <button type="button" :disabled="creating" @click="closePaymentDialog">返回</button>
+            <button class="primary" type="button" :disabled="!canConfirmCheckout" @click="confirmCheckout">
+              {{ checkingPrice ? '正在核对价格…' : creating ? '正在创建订单…' : '确认并创建订单' }}
+            </button>
+          </template>
+          <template v-else>
+            <button type="button" @click="closePaymentDialog">关闭</button>
+            <button
+              v-if="shownOrder"
+              class="primary"
+              type="button"
+              :disabled="orderLoading"
+              @click="refreshActiveOrder"
+            >查询支付状态</button>
+          </template>
         </div>
       </template>
     </el-dialog>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -244,16 +292,31 @@ const enterpriseProduct = ref<'enterprise_renew' | 'enterprise_credits'>('enterp
 const selectedEnterpriseId = ref<number | null>(null)
 const enterpriseName = ref('')
 const quantity = ref(1)
-const paymentDialogVisible = ref(false)
-const paymentChannel = ref<'alipay' | 'wechat'>('alipay')
 type CheckoutIntent = Omit<Parameters<typeof createBillingOrder>[0],
   'client_request_id' | 'channel' | 'expected_pricing_version' | 'expected_amount_fen'>
-const checkoutIntent = ref<CheckoutIntent | null>(null)
+type PaymentDialog =
+  | { kind: 'checkout'; intent: CheckoutIntent }
+  | { kind: 'order'; orderNo: string; enterpriseId: number | null; loaded: boolean }
+
+const paymentDialog = ref<PaymentDialog | null>(null)
+const paymentDialogVisible = computed({
+  get: () => paymentDialog.value !== null,
+  set: (visible: boolean) => { if (!visible) closePaymentDialog() },
+})
+const checkoutIntent = computed(() => paymentDialog.value?.kind === 'checkout' ? paymentDialog.value.intent : null)
+const shownOrder = computed(() => {
+  const dialog = paymentDialog.value
+  const order = activeOrder.value
+  return dialog?.kind === 'order' && dialog.loaded && order?.order_no === dialog.orderNo ? order : null
+})
+const confirmingCancellation = ref(false)
+const paymentChannel = ref<'alipay' | 'wechat'>('alipay')
 const checkoutPricingVersion = ref<string | null>(null)
 const checkingPrice = ref(false)
 const refundReason = ref('')
 let generation = 0
 let orderGeneration = 0
+let ordersGeneration = 0
 let checkoutGeneration = 0
 let enterpriseWalletGeneration = 0
 let enterpriseOrderGeneration = 0
@@ -308,8 +371,9 @@ function amountForPricing(intent: CheckoutIntent, catalog: BillingPricing): numb
 const checkoutAmountFen = computed(() => (
   checkoutIntent.value && pricing.value ? amountForPricing(checkoutIntent.value, pricing.value) : 0
 ))
-const canCancelActiveOrder = computed(() => Boolean(activeOrder.value && activeOrder.value.status !== 'paid'
-  && activeOrder.value.status !== 'refunded' && activeOrder.value.status !== 'cancelled'))
+function canCancelOrder(order: BillingOrder) {
+  return !['paid', 'refunded', 'cancelled'].includes(order.status)
+}
 
 const number = (value: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 }).format(value)
 const money = (fen: number) => `¥${(fen / 100).toFixed(2)}`
@@ -365,13 +429,15 @@ function clearRequestId(input: Record<string, unknown>) {
 }
 
 async function loadOrders(current = generation) {
+  const request = ++ordersGeneration
+  const isCurrent = () => request === ordersGeneration && current === generation
   loadingOrders.value = true
   try {
     const result = await getBillingOrders()
-    if (current === generation) orders.value = result
+    if (isCurrent()) orders.value = result
   } catch {
-    if (current === generation) pageError.value = '订单列表加载失败，请稍后重试。'
-  } finally { if (current === generation) loadingOrders.value = false }
+    if (isCurrent()) pageError.value = '订单列表加载失败，请稍后重试。'
+  } finally { if (isCurrent()) loadingOrders.value = false }
 }
 async function loadEnterpriseOrders(id: number, current = generation) {
   const request = ++enterpriseOrderGeneration, account = currentUserId.value, token = getToken()
@@ -395,7 +461,7 @@ function refreshEnterpriseOrders() {
 async function load() {
   const current = ++generation, account = currentUserId.value, token = getToken()
   if (!account) return
-  loading.value = true; pageError.value = ''; orderError.value = ''
+  loading.value = true; loadingOrders.value = false; pageError.value = ''; orderError.value = ''
   try {
     const [priceData, walletData, entitlementData, companyData, orderData] = await Promise.all([
       getBillingPricing(), getBillingWallet(), getBillingEntitlement(), listMyEnterprises(), getBillingOrders(),
@@ -404,8 +470,10 @@ async function load() {
     pricing.value = priceData; wallet.value = walletData; entitlement.value = entitlementData
     enterprises.value = companyData; orders.value = orderData
     const requestedId = Number(route.query.enterprise_id)
-    const nextEnterpriseId = managedEnterprises.value.some(item => item.id === requestedId)
-      ? requestedId : managedEnterprises.value[0]?.id ?? null
+    const nextEnterpriseId = managedEnterprises.value.some(item => item.id === selectedEnterpriseId.value)
+      ? selectedEnterpriseId.value
+      : managedEnterprises.value.some(item => item.id === requestedId)
+        ? requestedId : managedEnterprises.value[0]?.id ?? null
     if (selectedEnterpriseId.value !== nextEnterpriseId) selectedEnterpriseId.value = nextEnterpriseId
   } catch {
     if (current === generation && account === currentUserId.value && token === getToken()) {
@@ -424,29 +492,31 @@ async function createOrder(input: Omit<Parameters<typeof createBillingOrder>[0],
   const orderRequest = ++orderGeneration
   creating.value = true; orderError.value = ''; activeRefund.value = null
   const account = currentUserId.value, token = getToken(), current = generation
+  const checkout = checkoutGeneration
   const fingerprint = { ...input }
+  const isCurrent = () => current === generation && account === currentUserId.value && token === getToken()
+    && orderRequest === orderGeneration && checkout === checkoutGeneration
   try {
     const order = await createBillingOrder({ ...input, client_request_id: requestIdFor(fingerprint) })
-    if (current !== generation || account !== currentUserId.value || token !== getToken()
-      || orderRequest !== orderGeneration) return
+    if (!isCurrent()) return
     clearRequestId(fingerprint)
     await setActiveOrder(order, orderRequest)
-    if (current === generation && orderRequest === orderGeneration) paymentDialogVisible.value = false
+    if (!isCurrent()) return
+    creating.value = false
+    paymentDialog.value = { kind: 'order', orderNo: order.order_no, enterpriseId: order.enterprise_id ?? null, loaded: true }
     await loadOrders(current)
     if (input.enterprise_id) await loadEnterpriseOrders(input.enterprise_id, current)
   } catch (error) {
-    if (current === generation && account === currentUserId.value && token === getToken()
-      && orderRequest === orderGeneration) {
+    if (isCurrent()) {
       if (isPricingChangedError(error)) {
         try {
           const latest = await getBillingPricing()
-          if (current !== generation || account !== currentUserId.value || token !== getToken()
-            || orderRequest !== orderGeneration || !checkoutIntent.value) return
+          if (!isCurrent() || !checkoutIntent.value) return
           pricing.value = latest
           checkoutPricingVersion.value = latest.pricing_version
           orderError.value = '价格已更新，已刷新金额，请核对后再次确认。'
         } catch {
-          orderError.value = '价格刚刚发生变化，无法刷新当前金额；请刷新计费页面后重试。'
+          if (isCurrent()) orderError.value = '无法刷新当前价格，请刷新计费页后重试。'
         }
         return
       }
@@ -455,7 +525,9 @@ async function createOrder(input: Omit<Parameters<typeof createBillingOrder>[0],
         : '订单结果暂未确认。刷新订单列表并查询原请求，不要为同一购买重复新建订单。'
       await loadOrders(current)
     }
-  } finally { if (current === generation) creating.value = false }
+  } finally {
+    if (current === generation && orderRequest === orderGeneration) creating.value = false
+  }
 }
 function createPersonalOrder() {
   if (personalProduct.value === 'reviewer_month') {
@@ -474,22 +546,29 @@ function createEnterpriseOrder() {
   return void openCheckout({ product: 'enterprise_create', quantity: quantity.value,
     enterprise_name: enterpriseName.value.trim() })
 }
+function resetCheckout() {
+  checkoutGeneration++
+  checkoutPricingVersion.value = null
+  checkingPrice.value = false
+  confirmingCancellation.value = false
+}
+
+function closePaymentDialog() {
+  resetCheckout()
+  paymentDialog.value = null
+}
+
 function openCheckout(intent: CheckoutIntent) {
   if (!pricing.value?.sales_enabled || creating.value) return
-  checkoutIntent.value = intent
+  resetCheckout()
+  orderGeneration++
+  orderLoading.value = false
+  refundReason.value = ''
   checkoutPricingVersion.value = pricing.value.pricing_version
-  if (!pricing.value.channels.alipay && pricing.value.channels.wechat) paymentChannel.value = 'wechat'
-  else paymentChannel.value = 'alipay'
+  paymentChannel.value = pricing.value.channels.alipay ? 'alipay' : 'wechat'
   orderError.value = ''
-  paymentDialogVisible.value = true
+  paymentDialog.value = { kind: 'checkout', intent }
 }
-watch(paymentDialogVisible, (visible) => {
-  if (!visible) {
-    checkoutGeneration++
-    checkoutIntent.value = null
-    checkingPrice.value = false
-  }
-}, { flush: 'sync' })
 
 async function confirmCheckout() {
   const intent = checkoutIntent.value
@@ -534,7 +613,7 @@ async function confirmCheckout() {
 async function setActiveOrder(order: BillingOrder, orderRequest: number) {
   const current = generation, account = currentUserId.value, token = getToken()
   let nextQr = '', nextQrError = false
-  if (order.payment_code_url && order.status !== 'paid' && order.status !== 'refunded') {
+  if (order.payment_code_url && canCancelOrder(order)) {
     try { nextQr = await QRCode.toDataURL(order.payment_code_url, { width: 240, margin: 2, errorCorrectionLevel: 'M' }) }
     catch { nextQrError = true }
   }
@@ -548,17 +627,29 @@ async function setActiveOrder(order: BillingOrder, orderRequest: number) {
       && orderRequest === orderGeneration && activeOrder.value?.order_no === order.order_no) activeRefund.value = refund
   }
 }
-async function selectOrder(orderNo: string) {
+async function selectOrder(receipt: Pick<BillingOrder, 'order_no' | 'enterprise_id'>) {
+  if (creating.value) return
+  resetCheckout()
   const current = ++orderGeneration
-  orderLoading.value = true; orderError.value = ''
+  refundReason.value = ''
+  orderLoading.value = true
+  orderError.value = ''
+  const selection: PaymentDialog = {
+    kind: 'order', orderNo: receipt.order_no, enterpriseId: receipt.enterprise_id ?? null, loaded: false,
+  }
+  paymentDialog.value = selection
+  const isOpen = () => current === orderGeneration && paymentDialog.value?.kind === 'order'
+    && paymentDialog.value.orderNo === selection.orderNo
   try {
-    const order = await getBillingOrder(orderNo)
-    if (current === orderGeneration) await setActiveOrder(order, current)
-  } catch { if (current === orderGeneration) orderError.value = '订单详情加载失败。' }
+    const order = await getBillingOrder(receipt.order_no)
+    if (!isOpen() || order.order_no !== receipt.order_no) return
+    await setActiveOrder(order, current)
+    if (isOpen()) paymentDialog.value = { ...selection, enterpriseId: order.enterprise_id ?? null, loaded: true }
+  } catch { if (isOpen()) orderError.value = '订单详情加载失败。' }
   finally { if (current === orderGeneration) orderLoading.value = false }
 }
 async function refreshActiveOrder() {
-  const old = activeOrder.value
+  const old = shownOrder.value
   if (!old || orderLoading.value) return
   const current = ++orderGeneration
   const account = currentUserId.value, token = getToken(), accountGeneration = generation
@@ -594,8 +685,9 @@ async function refreshActiveOrder() {
   } finally { if (current === orderGeneration) orderLoading.value = false }
 }
 async function cancelActiveOrder() {
-  const order = activeOrder.value
-  if (!order || orderLoading.value) return
+  const order = shownOrder.value
+  if (!order || !canCancelOrder(order) || orderLoading.value || !confirmingCancellation.value) return
+  confirmingCancellation.value = false
   const current = generation, account = currentUserId.value, token = getToken()
   const orderRequest = ++orderGeneration
   orderLoading.value = true; orderError.value = ''
@@ -610,7 +702,7 @@ async function cancelActiveOrder() {
   finally { if (current === generation && orderRequest === orderGeneration) orderLoading.value = false }
 }
 async function submitRefund() {
-  const order = activeOrder.value, reason = refundReason.value.trim()
+  const order = shownOrder.value, reason = refundReason.value.trim()
   if (!order || order.status !== 'paid' || !reason || orderLoading.value) return
   const current = generation, account = currentUserId.value, token = getToken()
   const orderRequest = ++orderGeneration
@@ -625,7 +717,7 @@ async function submitRefund() {
   finally { if (current === generation && orderRequest === orderGeneration) orderLoading.value = false }
 }
 async function copyPaymentCode() {
-  const value = activeOrder.value?.payment_code_url
+  const value = shownOrder.value?.payment_code_url
   if (!value) return
   try { await navigator.clipboard.writeText(value); orderError.value = '支付链接已复制。' }
   catch { orderError.value = '无法访问剪贴板，请使用页面中的支付链接。' }
@@ -636,9 +728,24 @@ watch(selectedEnterpriseId, async id => {
   enterpriseWallet.value = null
   enterpriseOrderGeneration++
   enterpriseOrders.value = []; enterpriseOrderError.value = ''; loadingEnterpriseOrders.value = false
-  if (activeOrder.value?.enterprise_id && activeOrder.value.enterprise_id !== id) {
-    orderGeneration++; orderLoading.value = false
-    activeOrder.value = null; activeRefund.value = null; qrDataUrl.value = ''
+  const dialog = paymentDialog.value
+  const dialogEnterprise = dialog?.kind === 'checkout' ? dialog.intent.enterprise_id : dialog?.enterpriseId
+  const staleDialog = Boolean(dialogEnterprise && dialogEnterprise !== id)
+    || (dialog?.kind === 'order' && !dialog.loaded)
+  const staleOrder = Boolean(activeOrder.value?.enterprise_id && activeOrder.value.enterprise_id !== id)
+  if (staleDialog || (!dialog && staleOrder)) {
+    orderGeneration++
+    orderLoading.value = false
+  }
+  if (staleDialog) {
+    creating.value = false
+    closePaymentDialog()
+  }
+  if (staleOrder) {
+    activeOrder.value = null
+    activeRefund.value = null
+    qrDataUrl.value = ''
+    qrError.value = false
   }
   if (!id) { enterpriseWallet.value = null; return }
   const result = await getEnterpriseBillingWallet(id).catch(() => null)
@@ -646,7 +753,7 @@ watch(selectedEnterpriseId, async id => {
     && account === currentUserId.value && token === getToken()) enterpriseWallet.value = result
   if (request === enterpriseWalletGeneration && current === generation && id === selectedEnterpriseId.value
     && account === currentUserId.value && token === getToken()) await loadEnterpriseOrders(id, current)
-})
+}, { flush: 'sync' })
 watch([currentUserId, () => user.token], () => {
   generation++; orderGeneration++; enterpriseWalletGeneration++; enterpriseOrderGeneration++
   pricing.value = null; wallet.value = null; entitlement.value = null; enterprises.value = []; enterpriseWallet.value = null
@@ -655,8 +762,8 @@ watch([currentUserId, () => user.token], () => {
   pageError.value = ''; orderError.value = ''; loading.value = false; loadingOrders.value = false; creating.value = false
   orderLoading.value = false
   purchaseScope.value = 'personal'; personalProduct.value = 'personal_credits'; enterpriseProduct.value = 'enterprise_renew'
-  selectedEnterpriseId.value = null; enterpriseName.value = ''; quantity.value = 1; paymentDialogVisible.value = false
-  checkoutIntent.value = null; checkoutPricingVersion.value = null; checkingPrice.value = false
+  closePaymentDialog()
+  selectedEnterpriseId.value = null; enterpriseName.value = ''; quantity.value = 1
   paymentChannel.value = 'alipay'; refundReason.value = ''
   if (currentUserId.value) void load()
 }, { flush: 'sync' })
@@ -665,45 +772,130 @@ onBeforeUnmount(() => { generation++; orderGeneration++; enterpriseOrderGenerati
 </script>
 
 <style scoped>
-.billing-page { max-width: 1180px; margin: 0 auto; padding: 26px; color: #20243a; }
-.page-head, .section-head, .tabs, .checkout-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.page-head { margin-bottom: 18px; } h1 { margin: 0; font-size: 24px; } h2 { margin: 0 0 14px; font-size: 17px; }
-.page-head p, .muted, small { color: #69718a; font-size: 13px; line-height: 1.55; }
-.gate-note, .error-note, .notice { padding: 13px 15px; border-radius: 10px; line-height: 1.55; }
-.gate-note { color: #805213; background: #fff6e7; border: 1px solid #f1d5a6; }
-.error-note { color: #9f3333; background: #fff0f0; }.notice { background: white; }
-.summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 18px 0; }
-.summary-card, .card { background: #fff; border: 1px solid #e9eaf3; border-radius: 14px; padding: 18px; }
-.summary-card span, .summary-card small { display: block; }.summary-card span { color: #69718a; font-size: 13px; }
-.summary-card strong { display: block; margin: 8px 0; font-size: 24px; }.summary-card small { font-size: 12px; }
-.purchase { max-width: 760px; }.tabs { justify-content: flex-start; margin-bottom: 18px; border-bottom: 1px solid #eceef5; }
-.tabs button[aria-selected='true'] { color: #424cc5; border-color: #7379ec; }
-.field { display: grid; gap: 7px; margin: 14px 0; font-size: 13px; }.field span { font-weight: 600; }
-input, select, textarea, button { font: inherit; border: 1px solid #d9ddeb; background: white; border-radius: 8px; padding: 9px 11px; color: inherit; }
-input, select, textarea { width: 100%; }.field small { font-weight: 400; }.muted { margin: 10px 0; }
-.price { margin: 18px 0 12px; }.price strong { font-size: 22px; color: #282f84; }
-button { cursor: pointer; } button:disabled { opacity: .55; cursor: not-allowed; }.primary { min-width: 180px; color: white; background: #4f58ce; border-color: #4f58ce; }
-.checkout-summary { display: grid; gap: 12px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid #eceef5; }
-.checkout-summary > div { display: flex; justify-content: space-between; gap: 16px; color: #69718a; }
-.checkout-summary strong { color: #20243a; text-align: right; }
-.checkout-summary .checkout-total { padding-top: 10px; border-top: 1px solid #eceef5; align-items: baseline; }
-.checkout-summary .checkout-total strong { color: #282f84; font-size: 22px; }
-.payment-options { display: grid; gap: 10px; }
-.payment-choice { min-height: 56px; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e2e5ef; border-radius: 8px; cursor: pointer; }
-.payment-choice.is-selected { border-color: #5962d6; background: #f3f3ff; color: #424cc5; }
-.payment-choice input { width: auto; margin: 0; accent-color: #4f58ce; }
-.payment-option-mark { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px; background: #edf0ff; font-size: 13px; font-weight: 700; }
-.payment-unavailable { margin-left: auto; color: #9299aa; font-size: 12px; }
-.payment-check { margin-left: auto; color: #424cc5; font-weight: 700; }
+.billing-page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 26px;
+  color: var(--el-text-color-primary);
+}
+
+.page-head, .section-head, .tabs, .checkout-actions, .order-resume, .order-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.page-head { margin-bottom: 18px; }
+.page-head > button { margin-inline-start: auto; }
+h1 { margin: 0; font-size: 24px; }
+h2 { margin: 0; font-size: 17px; }
+.muted, small { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.55; }
+.gate-note, .error-note, .notice { padding: 12px 14px; border-radius: var(--r-md); line-height: 1.55; }
+.gate-note, .notice { background: var(--surface-3); border: 1px solid var(--surface-border); }
+.error-note { color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
+
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 18px 0; }
+.summary-card, .card { background: var(--surface-1); border: 1px solid var(--surface-border); border-radius: var(--r-lg); padding: 18px; }
+.summary-card span, .summary-card small { display: block; }
+.summary-card span { color: var(--el-text-color-secondary); font-size: 13px; }
+.summary-card strong { display: block; margin: 8px 0; font-size: 24px; }
+.summary-card small { font-size: 12px; }
+
+.purchase { max-width: 760px; }
+.tabs { justify-content: flex-start; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--surface-border); }
+.tabs button[aria-selected='true'] { color: var(--el-color-primary); border-color: var(--el-color-primary); }
+.field { display: grid; gap: 7px; margin: 14px 0; font-size: 13px; }
+.field span { font-weight: 600; }
+.field small { font-weight: 400; }
+
+input, select, textarea, button {
+  font: inherit;
+  border: 1px solid var(--surface-border-strong);
+  background: var(--el-bg-color-overlay);
+  border-radius: var(--r-md);
+  padding: 9px 11px;
+  color: var(--el-text-color-primary);
+}
+
+input, select, textarea { width: 100%; }
+button { cursor: pointer; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+.primary { min-width: 140px; border-color: var(--brand-600); background: var(--brand-600); color: white; }
+.price { margin: 18px 0 12px; }
+.price strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+.muted { margin: 10px 0; }
+
+.checkout-summary, .order-meta { display: grid; gap: 10px; margin: 0; }
+.checkout-summary > div, .order-meta > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
+dt { color: var(--el-text-color-secondary); }
+dd { margin: 0; text-align: end; overflow-wrap: anywhere; color: var(--el-text-color-primary); }
+.checkout-total { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--surface-border); align-items: baseline; }
+.checkout-total dd { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.payment-options { display: grid; gap: 8px; margin-top: 18px; }
+.payment-choice { min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border: 1px solid var(--surface-border); border-radius: var(--r-md); cursor: pointer; }
+.payment-choice.is-selected { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.payment-choice input { width: auto; margin: 0; accent-color: var(--el-color-primary); }
+
 .checkout-actions { justify-content: flex-end; }
-:deep(.el-dialog) { max-width: calc(100vw - 24px); border-radius: 16px; }
-.order-panel, .orders-panel { margin-top: 16px; }.section-head h2 { margin: 0; }
-dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; }.section-head + dl { margin-top: 14px; }
-dt { color: #69718a; }dd { margin: 0; overflow-wrap: anywhere; }
-.qr-area { display: grid; justify-items: start; gap: 8px; margin: 14px 0; }.qr-area img { width: 240px; max-width: 100%; height: auto; image-rendering: pixelated; }
-.qr-area p { max-width: 540px; color: #69718a; font-size: 13px; line-height: 1.5; }.refund-form { margin-top: 18px; padding-top: 14px; border-top: 1px solid #eceef5; }
-.refund-status { margin-top: 15px; padding: 12px; background: #f6f7fb; border-radius: 9px; }.refund-status p { color: #69718a; font-size: 13px; }
-.table-wrap { overflow-x: auto; margin-top: 12px; }table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
-th, td { padding: 10px 12px; border-bottom: 1px solid #eef0f5; white-space: nowrap; }th { color: #69718a; }
-@media (max-width: 680px) { .billing-page { padding: 16px; }.page-head { align-items: flex-start; }.summary-grid { grid-template-columns: 1fr; }.purchase, .order-panel, .orders-panel { padding: 14px; }.tabs { flex-wrap: wrap; }dl { grid-template-columns: 1fr; gap: 3px; }dd { margin-bottom: 8px; }.table-wrap { margin-inline: -5px; }.checkout-actions { flex-wrap: wrap; }.checkout-actions button { flex: 1; } }
+.order-actions { justify-content: flex-start; flex-wrap: wrap; }
+.order-actions a { color: var(--el-color-primary); }
+.order-resume, .orders-panel { margin-top: 16px; }
+.order-resume .muted, .order-resume p { margin: 0; }
+.order-resume p { margin-top: 4px; }
+.qr-area { display: grid; justify-items: center; gap: 8px; margin: 16px 0; }
+.qr-area img { width: 200px; max-width: 100%; height: auto; image-rendering: pixelated; }
+.qr-area .muted { margin: 0; }
+.refund-form { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--surface-border); }
+.refund-status { margin-top: 15px; padding: 12px; background: var(--surface-3); border-radius: var(--r-md); }
+.refund-status p { color: var(--el-text-color-secondary); font-size: 13px; }
+
+.table-wrap { overflow-x: auto; margin-top: 12px; }
+table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
+th, td { padding: 10px 12px; border-bottom: 1px solid var(--surface-border); white-space: nowrap; }
+th { color: var(--el-text-color-secondary); }
+
+:global(.billing-payment-dialog.el-dialog) {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100% - 32px);
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border-radius: var(--r-xl);
+  overflow: hidden;
+}
+
+:global(.billing-payment-dialog .el-dialog__header) { padding: 18px 24px 12px; }
+:global(.billing-payment-dialog .el-dialog__body) { min-height: 0; overflow-y: auto; padding: 8px 24px 16px; }
+:global(.billing-payment-dialog .el-dialog__footer) { padding: 12px 24px 16px; border-top: 1px solid var(--surface-border); }
+
+@media (max-width: 680px) {
+  .billing-page { padding: 16px; }
+  .summary-grid { grid-template-columns: 1fr; }
+  .purchase, .order-resume, .orders-panel { padding: 14px; }
+  .tabs { flex-wrap: wrap; }
+  .checkout-actions button { flex: 1; }
+
+  :global(.billing-payment-dialog.el-dialog) {
+    position: fixed;
+    inset-inline: 0;
+    bottom: 0;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: calc(100vh - 12px);
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
+    margin: 0;
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+  }
+
+  :global(.billing-payment-dialog .el-dialog__header),
+  :global(.billing-payment-dialog .el-dialog__body),
+  :global(.billing-payment-dialog .el-dialog__footer) { padding-inline: 16px; }
+  :global(.billing-payment-dialog .el-dialog__footer) { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+}
 </style>

@@ -5,9 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, it, vi } from 'vitest'
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
-import AppLayout from './AppLayout.vue'
-import AdminLayout from '@/components/admin/AdminLayout.vue'
-import { isAdminSharedRoute } from '@/utils/adminSharedLayout'
+import WorkspaceLayout from './WorkspaceLayout.vue'
 
 vi.mock('@/services/enterpriseMembership', () => ({ hasEnterpriseMembership: vi.fn(async () => false) }))
 
@@ -20,7 +18,7 @@ const WorkspacePage = defineComponent({ template: '<div>工作区内容</div>' }
 async function mountRoute(role: 'admin' | 'super_admin' | 'user' | 'reviewer', path = '/support?section=feedback') {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: AppLayout, children: [
+    routes: [{ path: '/', component: WorkspaceLayout, children: [
       { path: 'support', component: Page, meta: { title: '支持中心' } },
       { path: 'billing', component: BillingPage, meta: { title: '充值与订阅' } },
       { path: 'dashboard', component: WorkspacePage, meta: { title: '工作台' } },
@@ -32,7 +30,7 @@ async function mountRoute(role: 'admin' | 'super_admin' | 'user' | 'reviewer', p
       { path: 'remote-pentests/start', component: WorkspacePage, meta: { title: '发起远程网站评估' } },
       { path: 'forum', component: WorkspacePage, meta: { title: '开发者论坛' } },
       { path: 'profile/password', component: WorkspacePage, meta: { title: '修改密码' } },
-    ] }, { path: '/admin', component: AdminLayout, children: [
+    ] }, { path: '/admin', component: WorkspaceLayout, children: [
       { path: 'platform', component: WorkspacePage, meta: { title: '平台配置', role: 'admin' } },
     ] }],
   })
@@ -51,10 +49,8 @@ async function mountRoute(role: 'admin' | 'super_admin' | 'user' | 'reviewer', p
       'el-icon': { template: '<span><slot /></span>' },
     } },
   })
+  await vi.dynamicImportSettled()
   await flushPromises()
-  if ((role === 'admin' || role === 'super_admin') && isAdminSharedRoute(path.split('?')[0])) {
-    await vi.waitFor(() => expect(wrapper.find('.admin-layout').exists()).toBe(true))
-  }
   return { wrapper, router, user, workspace: useWorkspaceStore(pinia) }
 }
 
@@ -114,18 +110,27 @@ describe('支持中心按平台管理员选择外壳', () => {
     wrapper.unmount()
   })
 
-  it('管理员在平台配置和充值间往返时管理导航与小菱槽位可用', async () => {
+  it('管理员在平台配置和充值间往返时复用工作区、管理外壳和小菱槽位', async () => {
     const { wrapper, router } = await mountRoute('admin', '/admin/platform')
+    const workspaceUid = wrapper.getComponent(WorkspaceLayout).vm.$.uid
+    const adminShell = wrapper.get('.admin-layout').element
+    const copilotSlot = wrapper.get('#admin-copilot-trigger-slot').element
     expect(wrapper.get('[data-route="/admin/platform"]').attributes('aria-current')).toBe('page')
     await wrapper.get('[data-route="/billing"]').trigger('click')
     await flushPromises()
-    await vi.waitFor(() => expect(wrapper.get('[data-route="/billing"]').attributes('aria-current')).toBe('page'))
+    expect(wrapper.get('[data-route="/billing"]').attributes('aria-current')).toBe('page')
     expect(router.currentRoute.value.path).toBe('/billing')
+    expect(wrapper.getComponent(WorkspaceLayout).vm.$.uid).toBe(workspaceUid)
+    expect(wrapper.get('.admin-layout').element).toBe(adminShell)
+    expect(wrapper.get('#admin-copilot-trigger-slot').element).toBe(copilotSlot)
     expect(wrapper.findAll('#admin-copilot-trigger-slot')).toHaveLength(1)
     await wrapper.get('[data-route="/admin/platform"]').trigger('click')
     await flushPromises()
-    await vi.waitFor(() => expect(wrapper.get('[data-route="/admin/platform"]').attributes('aria-current')).toBe('page'))
+    expect(wrapper.get('[data-route="/admin/platform"]').attributes('aria-current')).toBe('page')
     expect(router.currentRoute.value.path).toBe('/admin/platform')
+    expect(wrapper.getComponent(WorkspaceLayout).vm.$.uid).toBe(workspaceUid)
+    expect(wrapper.get('.admin-layout').element).toBe(adminShell)
+    expect(wrapper.get('#admin-copilot-trigger-slot').element).toBe(copilotSlot)
     expect(wrapper.findAll('#admin-copilot-trigger-slot')).toHaveLength(1)
     wrapper.unmount()
   })
@@ -202,6 +207,7 @@ describe('支持中心按平台管理员选择外壳', () => {
     user.profile = { id: 1, username: 'test', role: 'user', status: 1 }
     user.roles = ['user']
     await flushPromises()
+    await vi.dynamicImportSettled()
     expect(wrapper.find('.admin-layout').exists()).toBe(false)
     expect(wrapper.find('.app-layout').exists()).toBe(true)
     expect(wrapper.get('[data-xiaoling-page="/support"]').attributes('data-xiaoling-section')).toBe('feedback')
@@ -215,6 +221,7 @@ describe('支持中心按平台管理员选择外壳', () => {
     user.roles = ['user']
     user.profile = { id: 1, username: 'test', role: 'user', status: 1 }
     await flushPromises()
+    await vi.dynamicImportSettled()
     expect(wrapper.find('.admin-layout').exists()).toBe(false)
     expect(wrapper.find('.app-layout').exists()).toBe(true)
     expect(router.currentRoute.value.fullPath).toBe('/billing?enterprise_id=7')

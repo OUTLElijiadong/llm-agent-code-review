@@ -22,8 +22,8 @@ const PRIORITY: Record<string, string> = { low: '低', medium: '中', high: '高
 const STATUS: Record<string, string> = {
   pending: '待处理', processing: '处理中', resolved: '已解决', closed: '已关闭',
 }
-const STATUS_TAG: Record<string, string> = {
-  pending: 'info', processing: 'warning', resolved: 'success', closed: '',
+const STATUS_TAG: Record<string, 'info' | 'warning' | 'success'> = {
+  pending: 'info', processing: 'warning', resolved: 'success', closed: 'info',
 }
 
 const tickets = ref<Ticket[]>([])
@@ -130,12 +130,12 @@ useAgentPageRefresh({ pages: ['/support'], refresh: load, canRefresh: () => !sub
 <template>
   <div class="maintenance-page">
     <div class="support-toolbar">
-      <div class="filter-row">
+      <div class="filters">
         <el-radio-group v-if="isAdmin" v-model="scope" aria-label="工单范围" @change="() => { page = 1; load() }">
           <el-radio-button value="mine">我的工单</el-radio-button>
           <el-radio-button value="all">全部工单</el-radio-button>
         </el-radio-group>
-        <el-select v-model="statusFilter" aria-label="工单状态" placeholder="全部状态" clearable style="width: 160px"
+        <el-select v-model="statusFilter" aria-label="工单状态" placeholder="全部状态" clearable class="filter-field"
           @change="() => { page = 1; load() }">
           <el-option v-for="(label, val) in STATUS" :key="val" :label="label" :value="val" />
         </el-select>
@@ -145,21 +145,38 @@ useAgentPageRefresh({ pages: ['/support'], refresh: load, canRefresh: () => !sub
 
     <el-alert v-if="loadError" type="error" :closable="false" :title="loadError"><el-button :loading="loading" @click="load">重新加载</el-button></el-alert>
     <el-alert v-if="actionError && !submitVisible" type="error" :closable="false" :title="actionError" />
-    <el-card shadow="never">
+    <section class="support-list" aria-label="支持工单列表">
       <div v-loading="loading" class="support-records">
         <article v-for="row in tickets" :key="row.id" class="support-record">
-          <header><strong>{{ row.title }}</strong><el-tag size="small" :type="STATUS_TAG[row.status] as any">{{ STATUS[row.status] }}</el-tag></header>
-          <p>{{ CATEGORY[row.category] || row.category }} · {{ PRIORITY[row.priority] }}优先级 · #{{ row.id }}</p>
+          <header>
+            <strong>{{ row.title }}</strong>
+            <el-tag size="small" effect="plain" :type="STATUS_TAG[row.status]">{{ STATUS[row.status] }}</el-tag>
+          </header>
+          <p class="record-secondary">{{ CATEGORY[row.category] || row.category }} · {{ PRIORITY[row.priority] }}优先级 · #{{ row.id }}</p>
           <details><summary>查看问题与回复</summary><p>{{ row.description }}</p><p v-if="row.admin_reply">管理员回复：{{ row.admin_reply }}</p></details>
-          <footer><time>{{ formatDate(row.create_time) }}</time><div><el-button v-if="isAdmin" link type="primary" :disabled="loading || actionBusy" @click="openHandle(row)">受理</el-button><el-button v-if="row.status !== 'closed'" link type="info" :disabled="loading || actionBusy" @click="close(row)">关闭工单</el-button></div></footer>
+          <footer>
+            <time class="record-secondary">{{ formatDate(row.create_time) }}</time>
+            <div class="record-actions">
+              <el-button v-if="isAdmin" link type="primary" :disabled="loading || actionBusy" @click="openHandle(row)">
+                受理
+              </el-button>
+              <el-button v-if="row.status !== 'closed'" link type="info" :disabled="loading || actionBusy" @click="close(row)">
+                关闭工单
+              </el-button>
+            </div>
+          </footer>
         </article>
-        <el-empty v-if="!loading && !loadError && !tickets.length" description="暂无工单" />
+        <el-empty
+          v-if="!loading && !loadError && !tickets.length"
+          :image-size="72"
+          description="暂无工单"
+        />
       </div>
-      <div class="pager">
+      <div v-if="total || page > 1" class="pager">
         <el-pagination layout="total, prev, pager, next" :total="total" :page-size="pageSize"
           :current-page="page" @current-change="(p: number) => { page = p; load() }" />
       </div>
-    </el-card>
+    </section>
 
     <!-- 提交工单 -->
     <el-dialog v-model="submitVisible" title="提交支持工单" width="560px">
@@ -218,17 +235,8 @@ useAgentPageRefresh({ pages: ['/support'], refresh: load, canRefresh: () => !sub
   </div>
 </template>
 
+<style scoped src="./supportRecords.css"></style>
 <style scoped>
-.support-records { display: grid; gap: 14px; }
-.support-record { padding: 18px; border: 1px solid var(--el-border-color-light); border-radius: 14px; min-width: 0; }
-.support-record header, .support-record footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.support-record header strong { min-width: 0; overflow-wrap: anywhere; }
-.support-record p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
-.support-record summary { cursor: pointer; color: var(--el-color-primary); }
-.support-record footer { margin-top: 14px; font-size: 12px; color: var(--el-text-color-secondary); }
-.record-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.maintenance-page { padding: 4px; }
-.support-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.filter-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-.pager { display: flex; justify-content: flex-end; margin-top: 12px; }
+.maintenance-page { min-width: 0; }
+.maintenance-page > :deep(.el-alert) { margin-bottom: 12px; }
 </style>

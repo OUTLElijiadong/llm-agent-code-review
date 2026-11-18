@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory, RouteRecordRaw } from 'vue-router'
+import WorkspaceLayout from '@/components/layout/WorkspaceLayout.vue'
 import { setupGuards } from './guards'
 
 const routes: RouteRecordRaw[] = [
@@ -16,7 +17,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/',
-    component: () => import('@/components/layout/AppLayout.vue'),
+    component: WorkspaceLayout,
     children: [
       {
         path: 'dashboard',
@@ -281,7 +282,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/admin',
-    component: () => import('@/components/admin/AdminLayout.vue'),
+    component: WorkspaceLayout,
     meta: { role: 'admin', roles: ['admin'] },
     children: [
       {

@@ -41,7 +41,7 @@ const canUseAgent = computed(() => (
 ))
 const showAdminLauncher = computed(() => {
   const current = router.currentRoute?.value
-  return !current || isAdminSharedRoute(current.path) || !current.matched.some(record => record.path === '/')
+  return !current || isAdminSharedRoute(current.path)
 })
 provide(adminAssistantUnreadKey, adminAssistantUnread)
 
