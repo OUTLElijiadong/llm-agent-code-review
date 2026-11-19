@@ -181,7 +181,9 @@ export interface EnterpriseReply {
   create_time: string
 }
 
-export const listMyEnterprises = () => get<Enterprise[]>('/enterprises/mine')
+export const listMyEnterprises = (token?: string | null) =>
+  token === undefined ? get<Enterprise[]>('/enterprises/mine')
+    : get<Enterprise[]>('/enterprises/mine', undefined, undefined, false, { authTokenSnapshot: token })
 export const acceptEnterpriseInvitation = (token: string) =>
   post<{ enterprise_id: number }>('/enterprises/invitations/accept', { token })
 export const listEnterpriseGroups = (enterpriseId: number, token?: string | null) =>

@@ -1,6 +1,7 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
+import { useRoute } from 'vue-router'
 import { currentPageContext } from '@/utils/pageContext'
 
 const mock = vi.hoisted(() => ({
@@ -29,6 +30,13 @@ const workspaceState = vi.hoisted(() => ({
   setEnterpriseMembership: vi.fn(),
 }))
 const initialViewport = { width: window.innerWidth, height: window.innerHeight }
+vi.mock('vue-router', async importOriginal => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  const { reactive } = await import('vue')
+  const { RouterLinkStub } = await import('@vue/test-utils')
+  const route = reactive({ query: {} })
+  return { ...actual, useRoute: () => route, RouterLink: RouterLinkStub }
+})
 vi.mock('@/api/enterprise', () => mock)
 vi.mock('@/stores/user', async () => {
   const { reactive } = await import('vue')
@@ -42,6 +50,7 @@ import { useUserStore } from '@/stores/user'
 beforeEach(() => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
   sessionStorage.clear()
+  delete useRoute().query.enterprise_id
   workspaceState.activeSpace = 'enterprise'
   workspaceState.activeEnterpriseId = null
   workspaceState.activateEnterprise.mockClear()
@@ -516,6 +525,116 @@ describe('企业沟通', () => {
     expect(mock.listEnterpriseProjects).toHaveBeenCalledWith(10)
     expect(mock.listEnterpriseRemoteApprovals).toHaveBeenCalledWith(10, 20, 0)
     wrapper.unmount()
+  })
+
+  it('没有企业时可直达开通流程，邀请入口仍可使用', async () => {
+    mock.listMyEnterprises.mockResolvedValue([])
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      const open = wrapper.getComponent(RouterLinkStub)
+      expect(open.text()).toBe('开通企业')
+      expect(open.props('to')).toEqual({ name: 'BillingCenter', query: { scope: 'enterprise' } })
+      expect(wrapper.find('#invite-token').exists()).toBe(true)
+      expect(wrapper.find('[data-action="join-enterprise"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('付款回跳只在目录确认后优先选中链接中的有效企业', async () => {
+    useRoute().query.enterprise_id = '11'
+    workspaceState.activeEnterpriseId = 10
+    localStorage.setItem('review_token', 'paid-account-token')
+    let finishDirectory!: (result: unknown) => void
+    mock.listMyEnterprises.mockReturnValueOnce(new Promise(resolve => { finishDirectory = resolve }))
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      expect(mock.listMyEnterprises).toHaveBeenCalledWith('paid-account-token')
+      expect(mock.listEnterpriseGroups).not.toHaveBeenCalled()
+      expect(workspaceState.activateEnterprise).not.toHaveBeenCalled()
+      finishDirectory([
+        { id: 10, name: '上次企业', role: 'owner', status: 'active' },
+        { id: 11, name: '新开通企业', role: 'owner', status: 'active' },
+      ])
+      await flushPromises()
+      expect(wrapper.get<HTMLSelectElement>('#company-select').element.value).toBe('11')
+      expect(mock.listEnterpriseGroups.mock.calls).toEqual([[11]])
+      expect(workspaceState.activateEnterprise).toHaveBeenLastCalledWith(11)
+    } finally { wrapper.unmount() }
+  })
+
+  it('同页换付款链接时，迟到的旧企业目录不覆盖新选择', async () => {
+    useRoute().query.enterprise_id = '11'
+    let finishOldDirectory!: (result: unknown) => void
+    mock.listMyEnterprises.mockReturnValueOnce(new Promise(resolve => { finishOldDirectory = resolve }))
+      .mockResolvedValue([{ id: 12, name: '新链接企业', role: 'member', status: 'active' }])
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      useRoute().query.enterprise_id = '12'
+      await flushPromises()
+      finishOldDirectory([{ id: 11, name: '迟到的企业', role: 'owner', status: 'active' }])
+      await flushPromises()
+      expect(wrapper.get<HTMLSelectElement>('#company-select').element.value).toBe('12')
+      expect(wrapper.text()).not.toContain('迟到的企业')
+      expect(mock.listEnterpriseGroups.mock.calls).toEqual([[12]])
+      expect(workspaceState.activateEnterprise.mock.calls).toEqual([[12]])
+    } finally { wrapper.unmount() }
+  })
+
+  it('付款回跳换号后不使用旧账户目录确认目标企业', async () => {
+    useRoute().query.enterprise_id = '11'
+    localStorage.setItem('review_token', 'old-session')
+    let finishOldDirectory!: (result: unknown) => void
+    mock.listMyEnterprises.mockReturnValueOnce(new Promise(resolve => { finishOldDirectory = resolve }))
+      .mockResolvedValue([{ id: 12, name: '新账号企业', role: 'member', status: 'active' }])
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      localStorage.setItem('review_token', 'new-session')
+      useUserStore().profile!.id = 2
+      await flushPromises()
+      finishOldDirectory([{ id: 11, name: '旧账号企业', role: 'owner', status: 'active' }])
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('旧账号企业')
+      expect(wrapper.get<HTMLSelectElement>('#company-select').element.value).toBe('12')
+      expect(mock.listMyEnterprises.mock.calls).toEqual([['old-session'], ['new-session']])
+      expect(mock.listEnterpriseGroups.mock.calls).toEqual([[12]])
+      expect(workspaceState.activateEnterprise.mock.calls).toEqual([[12]])
+    } finally { wrapper.unmount() }
+  })
+
+  it('伪造或停用的企业深链不派发企业业务请求', async () => {
+    useRoute().query.enterprise_id = '999'
+    mock.listMyEnterprises.mockResolvedValue([
+      { id: 10, name: '有效企业', role: 'member', status: 'active' },
+      { id: 11, name: '已暂停企业', role: 'owner', status: 'suspended' },
+    ])
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      useRoute().query.enterprise_id = '11'
+      await flushPromises()
+      expect(wrapper.get<HTMLSelectElement>('#company-select').element.value).toBe('10')
+      expect(wrapper.get('.notice.error').text()).toBe('当前无法进入指定企业。')
+      expect(mock.listEnterpriseGroups.mock.calls.every(([id]) => id === 10)).toBe(true)
+      expect(workspaceState.activateEnterprise.mock.calls.every(([id]) => id === 10)).toBe(true)
+    } finally { wrapper.unmount() }
+  })
+
+  it('深链指向唯一且已暂停的企业时显示状态，不渲染空聊天', async () => {
+    useRoute().query.enterprise_id = '11'
+    mock.listMyEnterprises.mockResolvedValue([
+      { id: 11, name: '已暂停企业', role: 'owner', status: 'suspended' },
+    ])
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      expect(wrapper.get('.notice.error').text()).toBe('当前无法进入指定企业。')
+      expect(wrapper.find('.chat-shell').exists()).toBe(false)
+      expect(mock.listEnterpriseGroups).not.toHaveBeenCalled()
+      expect(workspaceState.activateEnterprise).not.toHaveBeenCalledWith(11)
+    } finally { wrapper.unmount() }
   })
 
   it('恢复企业选择前先核对服务端成员列表，不再属于该企业时回退到有效企业', async () => {

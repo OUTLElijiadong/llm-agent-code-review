@@ -4,16 +4,21 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Event
 from time import monotonic, sleep
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 import test_fresh_database_chain as chain
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
-from app.models.billing_ledger import BillingCreditBatch, BillingOrder, BillingPaymentEvent
+from app.core.database import get_db
+from app.core.security import create_access_token
+from app.main import app
+from app.models.billing_ledger import BillingCreditBatch, BillingOrder, BillingPaymentEvent, BillingSubscriptionPeriod
 from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebit as Debit
-from app.models.enterprise_org import Enterprise
+from app.models.enterprise_org import Enterprise, EnterpriseMember
 from app.models.user import User
 from app.services import billing_checkout_service as checkout
 from app.services import billing_ledger_service as ledger
@@ -35,6 +40,68 @@ def _prepare(sessions, *, amount_milli=12_250_000):
         return user.id, wallet.id, batch.id
 
 
+def _assert_enterprise_http(sessions, user_id, purchase, company_name, price):
+    with sessions.begin() as db:
+        outsider = User(username=f"wallet-outsider-{uuid4().hex[:12]}", password="x", role="user", status=1)
+        db.add(outsider)
+        db.flush()
+        outsider_id = outsider.id
+
+    def test_db():
+        with sessions() as db:
+            yield db
+
+    owner_headers = {"Authorization": f"Bearer {create_access_token(user_id, 'user')}"}
+    outsider_headers = {"Authorization": f"Bearer {create_access_token(outsider_id, 'user')}"}
+    company_id = purchase["enterprise_id"]
+    members_path = f"/api/enterprises/{company_id}/members"
+    wallet_path = f"/api/billing/enterprises/{company_id}/wallet"
+    mine_path = "/api/enterprises/mine"
+    purchase_path = "/api/billing/wallet/subscriptions/purchase"
+    checkout_payload = {
+        "product": "enterprise_create",
+        "quantity": 1,
+        "enterprise_name": company_name,
+        "client_request_id": "first",
+        "expected_pricing_version": price["pricing_version"],
+        "expected_amount_milli": price["amount_milli"],
+    }
+    client = TestClient(app)
+    try:
+        with patch.dict(app.dependency_overrides, {get_db: test_db}):
+            replay = client.post(purchase_path, headers=owner_headers, json=checkout_payload)
+            assert replay.status_code == 200, replay.text
+            receipt = replay.json()["data"]
+            assert (receipt["order_no"], receipt["enterprise_id"], receipt["amount_milli"]) == (
+                purchase["order_no"], company_id, price["amount_milli"],
+            )
+            conflict = client.post(purchase_path, headers=owner_headers,
+                                   json={**checkout_payload, "enterprise_name": "不同企业名称"})
+            assert conflict.status_code == 409, conflict.text
+
+            mine = client.get(mine_path, headers=owner_headers)
+            assert mine.status_code == 200, mine.text
+            company, = mine.json()["data"]
+            assert (company["id"], company["role"], company["subscription_status"], company["seat_limit"]) == (
+                company_id, "owner", "active", 1,
+            )
+            members = client.get(members_path, headers=owner_headers)
+            assert members.status_code == 200, members.text
+            member, = members.json()["data"]
+            assert (member["user_id"], member["role"], member["status"]) == (user_id, "owner", "active")
+            balance = client.get(wallet_path, headers=owner_headers)
+            assert balance.status_code == 200, balance.text
+            assert balance.json()["data"]["available_milli"] == 5_000_000
+
+            outsider_mine = client.get(mine_path, headers=outsider_headers)
+            assert outsider_mine.status_code == 200, outsider_mine.text
+            assert outsider_mine.json()["data"] == []
+            for path in (members_path, wallet_path):
+                assert client.get(path, headers=outsider_headers).status_code == 403
+    finally:
+        client.close()
+
+
 @pytest.mark.parametrize("product,funding,company_name", [
     ("reviewer_month", 12_250_000, None),
     ("enterprise_create", 17_250_000, "并发购买企业"),
@@ -45,7 +112,7 @@ def test_mysql_wallet_purchase_serializes_stale_buyers(
 ):
     sessions = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
     user_id, wallet_id, batch_id = _prepare(sessions, amount_milli=funding)
-    at = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0) + timedelta(seconds=1)
+    at = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
     with sessions() as db:
         price = wallet_service.quote(
             db, user_id=user_id, product=product, quantity=1, enterprise_name=company_name, now=at,
@@ -104,8 +171,11 @@ def test_mysql_wallet_purchase_serializes_stale_buyers(
         original = first_job.result(timeout=12)
         concurrent = contender_job.result(timeout=12)
     assert concurrent == (original if same_request else None)
+    if company_name is not None and same_request:
+        _assert_enterprise_http(sessions, user_id, original, company_name, price)
     with sessions() as db:
-        assert db.query(Debit).filter_by(wallet_id=wallet_id).count() == 1
+        debit = db.query(Debit).filter_by(wallet_id=wallet_id).one()
+        assert (debit.order_no, debit.amount_milli) == (original["order_no"], funding)
         assert db.query(BillingOrder).filter_by(user_id=user_id, channel="wallet").count() == 1
         assert db.query(BillingPaymentEvent).filter_by(order_no=original["order_no"]).count() == 0
         assert db.get(BillingCreditBatch, batch_id).remaining_milli == 0
@@ -114,6 +184,14 @@ def test_mysql_wallet_purchase_serializes_stale_buyers(
             assert (company.id, company.name, company.paid_order_id) == (
                 original["enterprise_id"], company_name, original["order_no"],
             )
+            assert company.seat_limit == 1
+            owner = db.query(EnterpriseMember).filter_by(enterprise_id=company.id, status="active").one()
+            assert (owner.user_id, owner.role, db.get(User, user_id).role) == (user_id, "owner", "user")
+            period = db.query(BillingSubscriptionPeriod).filter_by(order_no=original["order_no"]).one()
+            assert (period.seats, period.credit_milli, period.granted_at) == (1, 5_000_000, at)
+            company_wallet = wallet_service._find_wallet(db, "enterprise", company.id)
+            assert company_wallet.id != wallet_id
+            assert ledger.available_milli(db, company_wallet.id, now=at) == 5_000_000
 
 
 def test_mysql_wallet_cash_request_conflict_does_not_wait_for_cash_order_lock(fresh_chain, verified_model_catalog):

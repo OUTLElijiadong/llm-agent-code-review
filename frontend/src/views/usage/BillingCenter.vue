@@ -84,7 +84,7 @@
             </button>
           </template>
           <template v-else>
-            <p class="muted">当前账号没有可管理的企业。购买企业席位包后，支付确认时会创建企业并将你设为所有者。</p>
+            <h2>开通企业</h2>
             <label class="field"><span>公司名称</span>
               <input v-model.trim="enterpriseName" maxlength="120" autocomplete="organization" placeholder="输入公司名称" />
             </label>
@@ -289,11 +289,16 @@
             <button type="button" @click="closePaymentDialog">关闭</button>
             <button
               v-if="shownOrder"
-              class="primary"
+              :class="{ primary: !enterpriseEntryId }"
               type="button"
               :disabled="orderLoading"
               @click="refreshActiveOrder"
             >{{ shownOrder.channel === 'wallet' ? '刷新订单状态' : '查询支付状态' }}</button>
+            <RouterLink
+              v-if="enterpriseEntryId && !orderLoading"
+              class="primary checkout-enterprise"
+              :to="{ path: '/enterprise', query: { enterprise_id: String(enterpriseEntryId) } }"
+            >进入企业</RouterLink>
           </template>
         </div>
       </template>
@@ -306,6 +311,7 @@ import QRCode from 'qrcode'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
+import { useWorkspaceStore } from '@/stores/workspace'
 import { listMyEnterprises, type Enterprise } from '@/api/enterprise'
 import {
   cancelBillingOrder, createBillingOrder, getBillingEntitlement, getBillingOrder, getBillingOrders,
@@ -332,6 +338,7 @@ type DisplayOrder = Omit<BillingOrder, 'channel'> & {
 
 const route = useRoute()
 const user = useUserStore()
+const workspace = useWorkspaceStore()
 const currentUserId = computed(() => Number(user.profile?.id ?? 0))
 const pricing = ref<BillingPricing | null>(null)
 const wallet = ref<{ available_milli: number } | null>(null)
@@ -358,7 +365,8 @@ const pricingError = ref('')
 const walletReadFailed = ref(false)
 const entitlementReadFailed = ref(false)
 const orderError = ref('')
-const purchaseScope = ref<'personal' | 'enterprise'>('personal')
+const entryScope = computed(() => route.query.scope === 'enterprise' ? 'enterprise' : 'personal')
+const purchaseScope = ref<'personal' | 'enterprise'>(entryScope.value)
 const personalProduct = ref<'personal_credits' | 'reviewer_month'>('personal_credits')
 const enterpriseProduct = ref<'enterprise_renew' | 'enterprise_credits'>('enterprise_renew')
 const selectedEnterpriseId = ref<number | null>(null)
@@ -381,6 +389,17 @@ const shownOrder = computed(() => {
   const dialog = paymentDialog.value
   const order = activeOrder.value
   return dialog?.kind === 'order' && dialog.loaded && order?.order_no === dialog.orderNo ? order : null
+})
+function paidNewEnterpriseId(order: DisplayOrder | null): number | null {
+  const id = order?.enterprise_id
+  return order?.product === 'enterprise_create' && order.status === 'paid'
+    && typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+const enterpriseEntryId = computed(() => {
+  const id = paidNewEnterpriseId(shownOrder.value)
+  return id && !enterpriseListError.value && !loadingEnterprises.value
+    && enterprises.value.some(company => company.id === id && company.status === 'active') ? id : null
 })
 const confirmingCancellation = ref(false)
 const paymentChannel = ref<DisplayOrder['channel']>('alipay')
@@ -631,20 +650,20 @@ async function loadEnterpriseOrders(id: number, current = generation) {
 function refreshEnterpriseOrders() {
   if (selectedEnterpriseId.value) void loadEnterpriseOrders(selectedEnterpriseId.value)
 }
-async function loadEnterprises(current = generation) {
+async function loadEnterprises(current = generation, paidEnterpriseId: number | null = null) {
   const request = ++enterprisesGeneration, account = currentUserId.value, token = getToken()
   const isCurrent = () => request === enterprisesGeneration && current === generation
     && account === currentUserId.value && token === getToken()
   loadingEnterprises.value = true; enterpriseListError.value = ''
   try {
-    const result = await listMyEnterprises()
+    const result = await listMyEnterprises(token)
     if (!isCurrent()) return
     enterprises.value = result
+    workspace.setEnterpriseMembership(result.length > 0)
     const requestedId = Number(route.query.enterprise_id)
-    const nextEnterpriseId = managedEnterprises.value.some(item => item.id === selectedEnterpriseId.value)
-      ? selectedEnterpriseId.value
-      : managedEnterprises.value.some(item => item.id === requestedId)
-        ? requestedId : managedEnterprises.value[0]?.id ?? null
+    const managed = managedEnterprises.value
+    const nextEnterpriseId = [paidEnterpriseId, selectedEnterpriseId.value, requestedId]
+      .find(id => managed.some(item => item.id === id)) ?? managed[0]?.id ?? null
     if (selectedEnterpriseId.value !== nextEnterpriseId) selectedEnterpriseId.value = nextEnterpriseId
   } catch (error) {
     if (isCurrent()) {
@@ -657,7 +676,7 @@ async function loadEnterprises(current = generation) {
   } finally { if (isCurrent()) loadingEnterprises.value = false }
 }
 
-async function load() {
+async function load(paidEnterpriseId: number | null = null) {
   const current = generation, request = ++pageGeneration
   const account = currentUserId.value, token = getToken()
   if (!account) return
@@ -666,7 +685,7 @@ async function load() {
   loading.value = true
   loadingPricing.value = true
   orderError.value = ''
-  const auxiliary = Promise.all([loadOrders(current), loadEnterprises(current)])
+  const auxiliary = Promise.all([loadOrders(current), loadEnterprises(current, paidEnterpriseId)])
   const prices = getBillingPricing()
     .then(data => {
       if (!isCurrent()) return
@@ -820,7 +839,7 @@ async function confirmWalletCheckout() {
     paymentDialog.value = { kind: 'order', orderNo: receipt.order_no, enterpriseId: receipt.enterprise_id ?? null, loaded: true }
     creating.value = false
     if (input.product === 'enterprise_create') {
-      await load()
+      await load(paidNewEnterpriseId(receipt))
       return
     }
     void loadOrders(current)
@@ -939,6 +958,11 @@ async function createOrder(input: Omit<Parameters<typeof createBillingOrder>[0],
     if (!isCurrent()) return
     creating.value = false
     paymentDialog.value = { kind: 'order', orderNo: order.order_no, enterpriseId: order.enterprise_id ?? null, loaded: true }
+    const companyId = paidNewEnterpriseId(order)
+    if (companyId) {
+      await load(companyId)
+      return
+    }
     await loadOrders(current)
     if (input.enterprise_id) await loadEnterpriseOrders(input.enterprise_id, current)
   } catch (error) {
@@ -1075,7 +1099,7 @@ async function setActiveOrder(order: DisplayOrder, orderRequest: number) {
       && orderRequest === orderGeneration && activeOrder.value?.order_no === order.order_no) activeRefund.value = refund
   }
 }
-async function selectOrder(receipt: Pick<BillingOrder, 'order_no' | 'enterprise_id'>) {
+async function selectOrder(receipt: Pick<BillingOrder, 'order_no' | 'enterprise_id'>, refreshPage = false) {
   if (creating.value) return
   resetCheckout()
   const current = ++orderGeneration
@@ -1086,13 +1110,18 @@ async function selectOrder(receipt: Pick<BillingOrder, 'order_no' | 'enterprise_
     kind: 'order', orderNo: receipt.order_no, enterpriseId: receipt.enterprise_id ?? null, loaded: false,
   }
   paymentDialog.value = selection
-  const isOpen = () => current === orderGeneration && paymentDialog.value?.kind === 'order'
+  const scope = capturePaymentScope()
+  const isOpen = () => scope.isCurrent() && current === orderGeneration && paymentDialog.value?.kind === 'order'
     && paymentDialog.value.orderNo === selection.orderNo
   try {
     const order = await getBillingOrder(receipt.order_no)
     if (!isOpen() || order.order_no !== receipt.order_no) return
     await setActiveOrder(order, current)
-    if (isOpen()) paymentDialog.value = { ...selection, enterpriseId: order.enterprise_id ?? null, loaded: true }
+    if (!isOpen()) return
+    paymentDialog.value = { ...selection, enterpriseId: order.enterprise_id ?? null, loaded: true }
+    const companyId = paidNewEnterpriseId(order)
+    if (refreshPage) await load(companyId)
+    else if (companyId) await loadEnterprises(generation, companyId)
   } catch { if (isOpen()) orderError.value = '订单详情加载失败。' }
   finally { if (current === orderGeneration) orderLoading.value = false }
 }
@@ -1100,8 +1129,7 @@ async function refreshActiveOrder() {
   const old = shownOrder.value
   if (!old || orderLoading.value) return
   if (old.channel === 'wallet') {
-    await selectOrder(old)
-    await load()
+    await selectOrder(old, true)
     return
   }
   const current = ++orderGeneration
@@ -1115,7 +1143,7 @@ async function refreshActiveOrder() {
     await setActiveOrder(order, current)
     if (!isCurrent()) return
     if (order.status === 'paid' && (order.product === 'enterprise_create' || order.product === 'enterprise_renew')) {
-      await load()
+      await load(paidNewEnterpriseId(order))
     } else if (order.status === 'paid' && order.product === 'enterprise_credits' && order.enterprise_id) {
       const nextWallet = await getEnterpriseBillingWallet(order.enterprise_id).catch(() => null)
       if (!isCurrent() || selectedEnterpriseId.value !== order.enterprise_id) return
@@ -1205,6 +1233,7 @@ watch([checkoutWalletSubscription, paymentChannel], ([input, channel]) => {
   resetWalletQuote()
   if (input && channel === 'wallet') void loadWalletQuote()
 })
+watch(entryScope, value => { purchaseScope.value = value })
 watch(purchaseScope, () => {
   if (paymentDialog.value?.kind === 'checkout' || renewalDialog.value) {
     orderGeneration++
@@ -1253,7 +1282,7 @@ watch([currentUserId, () => user.token], () => {
   pricingError.value = ''; walletReadFailed.value = false; entitlementReadFailed.value = false
   orderError.value = ''; loading.value = false; loadingPricing.value = false; loadingOrders.value = false; creating.value = false
   orderLoading.value = false
-  purchaseScope.value = 'personal'; personalProduct.value = 'personal_credits'; enterpriseProduct.value = 'enterprise_renew'
+  purchaseScope.value = entryScope.value; personalProduct.value = 'personal_credits'; enterpriseProduct.value = 'enterprise_renew'
   closePaymentDialog()
   selectedEnterpriseId.value = null; enterpriseName.value = ''; quantity.value = 1
   paymentChannel.value = 'alipay'; refundReason.value = ''
@@ -1362,8 +1391,9 @@ dd { margin: 0; text-align: end; overflow-wrap: anywhere; color: var(--el-text-c
   .payment-choice:not(.is-selected):hover { background: var(--surface-3); }
 }
 
-.checkout-actions { justify-content: flex-end; gap: 8px; }
-.checkout-actions button { min-height: 42px; padding-inline: 15px; border-radius: 12px; }
+.checkout-actions { justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.checkout-actions button, .checkout-enterprise { min-height: 42px; padding-inline: 15px; border-radius: 12px; }
+.checkout-enterprise { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .order-actions { justify-content: flex-start; flex-wrap: wrap; }
 .order-actions a { color: var(--el-color-primary); }
 .order-resume, .orders-panel { margin-top: 16px; }
@@ -1438,7 +1468,7 @@ th { color: var(--el-text-color-secondary); }
   .summary-grid { grid-template-columns: 1fr; }
   .purchase, .order-resume, .orders-panel { padding: 14px; }
   .tabs { flex-wrap: wrap; }
-  .checkout-actions button { flex: 1; }
+  .checkout-actions button, .checkout-enterprise { flex: 1; }
 
   :global(.billing-payment-overlay.el-overlay) { --payment-enter-offset: 14px; }
   :global(.billing-payment-dialog.el-dialog) {

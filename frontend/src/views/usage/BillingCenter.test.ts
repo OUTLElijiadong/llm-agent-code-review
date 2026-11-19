@@ -7,6 +7,7 @@ const mock = vi.hoisted(() => ({
   createOrder: vi.fn(), refreshOrder: vi.fn(), cancelOrder: vi.fn(), getOrder: vi.fn(),
   getRefund: vi.fn(), requestRefund: vi.fn(), listEnterprises: vi.fn(), qr: vi.fn(),
   walletQuote: vi.fn(), walletPurchase: vi.fn(), getRenewal: vi.fn(), saveRenewal: vi.fn(),
+  setEnterpriseMembership: vi.fn(),
 }))
 const account = vi.hoisted(() => ({ profile: { id: 1 }, token: null as string | null, isAdmin: () => false }))
 vi.mock('@/api/billing', () => ({
@@ -22,7 +23,15 @@ vi.mock('@/api/billingWallet', () => ({
   getWalletAutoRenewal: mock.getRenewal, updateWalletAutoRenewal: mock.saveRenewal,
 }))
 vi.mock('@/api/enterprise', () => ({ listMyEnterprises: mock.listEnterprises }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
+const routerState = vi.hoisted(() => ({ query: {} as Record<string, string> }))
+vi.mock('vue-router', async () => {
+  const { reactive } = await import('vue')
+  const route = reactive(routerState)
+  return { useRoute: () => route }
+})
+vi.mock('@/stores/workspace', () => ({
+  useWorkspaceStore: () => ({ setEnterpriseMembership: mock.setEnterpriseMembership }),
+}))
 vi.mock('@/stores/user', async () => {
   const { reactive } = await import('vue')
   const store = reactive(account)
@@ -32,11 +41,16 @@ vi.mock('qrcode', () => ({ default: { toDataURL: mock.qr } }))
 
 import BillingCenter from './BillingCenter.vue'
 import { useUserStore } from '@/stores/user'
+import { useRoute } from 'vue-router'
 
 function mountBillingCenter() {
   return mount(BillingCenter, {
     global: {
       stubs: {
+        RouterLink: {
+          props: ['to'],
+          template: `<a :href="to.path + '?enterprise_id=' + to.query.enterprise_id"><slot /></a>`,
+        },
         'el-dialog': {
           props: ['modelValue'],
           template: '<div v-if="modelValue" class="payment-dialog-stub"><slot /><slot name="footer" /></div>',
@@ -57,6 +71,7 @@ const pricing = (salesEnabled: boolean, version = 'catalog-v1', creditPackPriceF
 })
 
 beforeEach(() => {
+  delete useRoute().query.scope
   useUserStore().profile!.id = 1
   useUserStore().token = ''
   localStorage.removeItem('review_token')
@@ -818,10 +833,11 @@ describe('积分余额支付与续费授权', () => {
     wrapper.unmount()
   })
 
-  it('现金渠道关闭时可用个人积分购买首次企业席位', async () => {
+  it('从企业入口选择企业账户，余额首购后保留回执并指向准确企业', async () => {
+    useRoute().query.scope = 'enterprise'
     const wrapper = mountBillingCenter()
     await flushPromises()
-    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '企业账户')!.trigger('click')
+    expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('企业账户')
     await wrapper.get('input[autocomplete="organization"]').setValue('示例企业')
     await wrapper.get('input[type="number"]').setValue(5)
     await wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.trigger('click')
@@ -832,7 +848,10 @@ describe('积分余额支付与续费授权', () => {
     expect(dialog.text()).toContain('示例企业')
     expect(dialog.findAll('input[type="radio"]').map(option => option.attributes('value'))).toEqual(['wallet'])
 
-    mock.listEnterprises.mockResolvedValue([{ id: 7, name: '示例企业', role: 'owner' }])
+    mock.listEnterprises.mockResolvedValue([
+      { id: 8, name: '另外一家企业', role: 'admin', status: 'active' },
+      { id: 7, name: '示例企业', role: 'owner', status: 'active' },
+    ])
     mock.walletPurchase.mockResolvedValue({
       order_no: 'wallet-new-company', channel: 'wallet', status: 'paid', payment_status: 'paid',
       ...quoteInput, amount_milli: 500_000, enterprise_id: 7, created_at: '2026-11-18T00:00:00Z',
@@ -844,7 +863,30 @@ describe('积分余额支付与续费授权', () => {
     }), null)
     expect(mock.createOrder).not.toHaveBeenCalled()
     expect(dialog.text()).toContain('wallet-new-company')
+    expect(dialog.get('a').text()).toBe('进入企业')
+    expect(dialog.get('a').attributes('href')).toBe('/enterprise?enterprise_id=7')
     expect(wrapper.get('.summary-grid').text()).toContain('示例企业')
+    expect(mock.setEnterpriseMembership).toHaveBeenLastCalledWith(true)
+    wrapper.unmount()
+  })
+
+  it('已支付企业订单仍可查看，非当前企业成员不显示进入入口', async () => {
+    const receipt = {
+      order_no: 'wallet-former-company', channel: 'wallet', product: 'enterprise_create',
+      status: 'paid', payment_status: 'paid', enterprise_id: 7, quantity: 1,
+      amount_milli: 17_250_000, created_at: '2026-11-18T00:00:00Z',
+    }
+    mock.orders.mockResolvedValue([receipt])
+    mock.getOrder.mockResolvedValue(receipt)
+    mock.listEnterprises.mockResolvedValue([{ id: 8, name: '其他企业', role: 'owner', status: 'active' }])
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '查看')!.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('.payment-dialog-stub')
+    expect(dialog.text()).toContain('wallet-former-company')
+    expect(dialog.text()).not.toContain('进入企业')
+    expect(mock.walletPurchase).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

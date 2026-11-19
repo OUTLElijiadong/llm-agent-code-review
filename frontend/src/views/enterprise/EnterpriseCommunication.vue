@@ -4,22 +4,26 @@
     <header class="page-header">
       <h1 ref="enterpriseHeadingRef" tabindex="-1">企业空间</h1>
       <div class="header-actions">
-        <button type="button" data-action="join-enterprise" @click="showInvitation = !showInvitation">加入企业</button>
-        <button type="button" :disabled="loadingCompanies" @click="loadCompanies">刷新企业</button>
+        <button v-if="companies.length || loadingCompanies || pageError" type="button" data-action="join-enterprise" @click="showInvitation = !showInvitation">加入企业</button>
+        <button type="button" :disabled="loadingCompanies" @click="loadCompanies()">刷新企业</button>
       </div>
     </header>
     <p v-if="loadingCompanies && !companies.length" class="notice" role="status">正在加载企业…</p>
     <p v-if="pageError" class="notice error" role="alert">{{ pageError }}</p>
     <section v-if="showInvitation || (!loadingCompanies && !companies.length && !pageError)" class="card empty">
       <h2>{{ companies.length ? '加入其他企业' : '还没有加入企业' }}</h2>
-      <p>如果收到企业管理员的邀请码，可在这里加入。</p>
+      <RouterLink
+        v-if="!loadingCompanies && !companies.length && !pageError"
+        class="open-enterprise-link"
+        :to="{ name: 'BillingCenter', query: { scope: 'enterprise' } }"
+      >开通企业</RouterLink>
       <form class="join" @submit.prevent="joinEnterprise">
         <label for="invite-token">邀请口令</label>
         <input id="invite-token" v-model.trim="invitation" autocomplete="off" placeholder="输入邀请口令" />
         <button type="submit" :disabled="joining || !invitation">{{ joining ? '加入中…' : '加入企业' }}</button>
       </form>
     </section>
-    <template v-if="companies.length">
+    <template v-if="companyId">
       <div class="workspace-top">
         <label for="company-select">当前企业</label>
         <select id="company-select" :value="companyId ?? ''" @change="chooseCompany(Number(($event.target as HTMLSelectElement).value))">
@@ -42,7 +46,7 @@
         <aside class="conversation-list" aria-label="企业会话列表">
           <div class="conversation-list-head">
             <div class="conversation-list-title"><span class="enterprise-avatar">{{ companyInitial }}</span><div><h2>{{ currentCompanyName }}</h2><p class="enterprise-meta">{{ currentCompanyMeta }}</p></div></div>
-            <button class="icon-button" type="button" aria-label="刷新会话" title="刷新会话" @click="loadCompanies">↻</button>
+            <button class="icon-button" type="button" aria-label="刷新会话" title="刷新会话" :disabled="loadingCompanies" @click="loadCompanies()">↻</button>
           </div>
           <button v-if="canManageCompany && currentUserId" type="button" class="proactive-toggle"
             :aria-expanded="proactiveSettingsOpen" @click="proactiveSettingsOpen = !proactiveSettingsOpen">小菱主动讨论设置</button>
@@ -229,6 +233,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
 import {
   acceptEnterpriseInvitation, answerEnterpriseAssistantRun, cancelEnterpriseAssistantRun,
   decideEnterpriseAssistantClarification, getEnterpriseAssistantBillingContext,
@@ -258,6 +263,7 @@ import type { FloatingChatResizeDirection } from '@/composables/useFloatingChatP
 import EnterpriseAgentTeamProgress from './EnterpriseAgentTeamProgress.vue'
 import EnterpriseProactiveSettings from './EnterpriseProactiveSettings.vue'
 
+const route = useRoute()
 const user = useUserStore()
 const workspace = useWorkspaceStore()
 const currentUserId = computed(() => user.profile?.id)
@@ -267,6 +273,12 @@ const proactiveSettingsOpen = ref(false)
 const assetsRef = ref<{ mayLeave: () => boolean } | null>(null)
 const companies = ref<Enterprise[]>([])
 const companyId = ref<number | null>(null)
+const requestedEnterpriseId = computed(() => {
+  const value = route.query.enterprise_id
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null
+  const id = Number(value)
+  return Number.isSafeInteger(id) ? id : null
+})
 const groups = ref<EnterpriseGroup[]>([])
 const directory = ref<EnterpriseDirectoryMember[]>([])
 const rooms = ref<EnterpriseConversation[]>([])
@@ -365,6 +377,7 @@ let clarificationGeneration = 0
 let resourcesStale = false
 let workspaceGeneration = 0
 let companyGeneration = 0
+let companiesGeneration = 0
 let roomGeneration = 0
 let assistantAvailabilitySequence = 0
 let assistantAvailabilityApplied = 0
@@ -802,14 +815,18 @@ function switchSection(section: Section) {
   }
   activeSection.value = section
 }
-async function refreshWorkspaceResources(id: number, current: number, includeConversations = true) {
+async function refreshWorkspaceResources(id: number, current: number, includeConversations = true,
+                                         verifiedCompanies?: Enterprise[]) {
   const workspace = ++workspaceGeneration
+  const accountId = currentUserId.value, auth = authGeneration, token = getToken()
+  const isCurrent = () => current === companyGeneration && workspace === workspaceGeneration && companyId.value === id
+    && accountId === currentUserId.value && auth === authGeneration && token === getToken()
   try {
     const [currentCompanies, groupData, people, conversations] = await Promise.all([
-      listMyEnterprises(), listEnterpriseGroups(id), listEnterpriseDirectory(id),
+      verifiedCompanies ?? listMyEnterprises(token), listEnterpriseGroups(id), listEnterpriseDirectory(id),
       includeConversations ? listEnterpriseConversations(id) : Promise.resolve(null),
     ])
-    if (current !== companyGeneration || workspace !== workspaceGeneration || companyId.value !== id) return
+    if (!isCurrent()) return
     companies.value = currentCompanies
     if (currentUserId.value) pruneFormerEnterprises(currentUserId.value, new Set(currentCompanies.map(company => company.id)))
     if (!currentCompanies.some(company => company.id === id)) {
@@ -844,7 +861,7 @@ async function refreshWorkspaceResources(id: number, current: number, includeCon
       chatError.value = '小组会话权限已变化，已关闭当前内容。'
     }
   } catch (cause) {
-    if (current === companyGeneration && workspace === workspaceGeneration) {
+    if (isCurrent()) {
       const code = typeof cause === 'object' && cause !== null && 'code' in cause ? Number(cause.code) : 0
       if ((code >= 40300 && code < 40500) || code === 403 || code === 404) {
         clearEnterpriseAccess()
@@ -853,34 +870,41 @@ async function refreshWorkspaceResources(id: number, current: number, includeCon
     }
   }
 }
-async function loadCompanies() {
+async function loadCompanies(preferRoute = !companyId.value) {
   const accountId = currentUserId.value
-  const auth = authGeneration
+  if (!accountId) return
+  const auth = authGeneration, token = getToken(), request = ++companiesGeneration
+  const requestedId = preferRoute ? requestedEnterpriseId.value : null
+  ++workspaceGeneration
   const isCurrent = () => auth === authGeneration && accountId === currentUserId.value
+    && token === getToken() && request === companiesGeneration
   loadingCompanies.value = true
   pageError.value = ''
   try {
-    const result = await listMyEnterprises()
+    const result = await listMyEnterprises(token)
     if (!isCurrent()) return
     companies.value = result
     workspace.setEnterpriseMembership(result.length > 0)
-    if (accountId) pruneFormerEnterprises(accountId, new Set(result.map(item => item.id)))
-    if (companyId.value && result.some(item => item.id === companyId.value)) {
-      if (resourcesStale) await chooseCompany(companyId.value)
-      else await refreshWorkspaceResources(companyId.value, companyGeneration)
-      return
-    }
+    pruneFormerEnterprises(accountId, new Set(result.map(item => item.id)))
+    const requested = result.find(item => item.id === requestedId && item.status === 'active')
+    const fallback = result.filter(item => item.id !== requestedId)
     const savedEnterpriseId = workspace.activeSpace === 'enterprise' ? workspace.activeEnterpriseId : null
-    if (savedEnterpriseId && result.some(item => item.id === savedEnterpriseId)) {
-      await chooseCompany(savedEnterpriseId)
-      return
+    const selected = requested ?? fallback.find(item => item.id === companyId.value)
+      ?? fallback.find(item => item.id === savedEnterpriseId) ?? fallback[0]
+    const requestedSuspended = result.some(item => item.id === requestedId && item.status === 'suspended')
+    if (requestedId !== null && !requested && (selected || requestedSuspended)) {
+      pageError.value = '当前无法进入指定企业。'
     }
-    else if (result.length) await chooseCompany(result[0].id)
-    else {
+    if (selected && selected.id === companyId.value && !resourcesStale) {
+      await refreshWorkspaceResources(selected.id, companyGeneration, true, result)
+    } else if (selected) {
+      await chooseCompany(selected.id)
+    } else {
       workspace.activateEnterprise(null)
       ++companyGeneration; ++roomGeneration; ++openGeneration
       companyId.value = null; roomId.value = null; messages.value = []; rooms.value = []
-      groups.value = []; directory.value = []; draft.value = ''
+      groups.value = []; directory.value = []; draft.value = ''; roomVerified.value = false
+      clearRoomAssistant()
     }
   } catch { if (isCurrent()) pageError.value = '企业列表加载失败，请重试。' }
   finally { if (isCurrent()) loadingCompanies.value = false }
@@ -903,12 +927,16 @@ async function joinEnterprise() {
   finally { if (isCurrent()) joining.value = false }
 }
 async function chooseCompany(id: number) {
+  if (!companies.value.some(company => company.id === id)) return
+  const accountId = currentUserId.value, auth = authGeneration, token = getToken()
   rememberRoomDraft()
   if (companyId.value !== id) proactiveSettingsOpen.value = false
   workspace.activateEnterprise(id)
   closeChatWindow(false)
   teamProgressOpen.value = false
   const current = ++companyGeneration
+  const isCurrent = () => current === companyGeneration && accountId === currentUserId.value
+    && auth === authGeneration && token === getToken()
   ++openGeneration
   ++roomGeneration
   if (companyId.value !== id) activeSection.value = 'chat'
@@ -923,13 +951,13 @@ async function chooseCompany(id: number) {
     const [groupData, people, conversations] = await Promise.all([
       listEnterpriseGroups(id), listEnterpriseDirectory(id), listEnterpriseConversations(id),
     ])
-    if (current !== companyGeneration) return
+    if (!isCurrent()) return
     resourcesStale = false
     if (currentUserId.value) pruneGroupDrafts(currentUserId.value, id,
       new Set(groupData.filter(group => Boolean(group.my_role)).map(group => group.id)))
     groups.value = groupData; directory.value = people; directoryHasMore.value = people.length === 100
     rooms.value = conversations.items
-  } catch { if (current === companyGeneration) chatError.value = '企业会话加载失败，请刷新后重试。' }
+  } catch { if (isCurrent()) chatError.value = '企业会话加载失败，请刷新后重试。' }
 }
 async function loadMoreMembers() {
   const id = companyId.value, current = companyGeneration
@@ -1401,6 +1429,7 @@ watch([currentUserId, () => user.token], ([current, token], [previous, previousT
   }
   if (current) void loadCompanies()
 }, { flush: 'sync' })
+watch(() => route.query.enterprise_id, () => { void loadCompanies(true) }, { flush: 'sync' })
 watch(() => [currentUserId.value, user.token, companyId.value, roomId.value, roomVerified.value, selectedRoom.value?.kind] as const,
   resetBillingScope, { flush: 'sync' })
 watch(canManageGroups, allowed => {
@@ -1435,7 +1464,7 @@ onBeforeUnmount(() => {
 .enterprise-page { max-width: 1360px; margin: auto; padding: 26px; color: #20243a; }
 .page-header, .workspace-top, .header-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .page-header h1 { margin: 0; font-size: 24px; }
-.muted, .empty p { color: #69718a; font-size: 13px; line-height: 1.6; }
+.muted { color: #69718a; font-size: 13px; line-height: 1.6; }
 button, select, input, textarea { font: inherit; border: 1px solid #d9ddeb; background: #fff; border-radius: 8px; padding: 8px 10px; color: inherit; }
 button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #7379ec; outline-offset: 2px; }
@@ -1444,6 +1473,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .workspace-tabs [aria-pressed='true'] { background: #eff0ff; color: #424cc5; border-color: #cfd2ff; }
 .card, .notice { background: #fff; border: 1px solid #e9eaf3; border-radius: 14px; padding: 18px; }
 .notice { margin-top: 16px; }.empty { padding: 30px 18px; text-align: center; }
+.open-enterprise-link {
+  display: inline-flex; align-items: center; min-height: 36px; margin-bottom: 16px; padding: 0 14px;
+  border-radius: 8px; background: #555cc1; color: #fff; text-decoration: none;
+}
+.open-enterprise-link:focus-visible { outline: 2px solid #7379ec; outline-offset: 2px; }
 .join { display: flex; gap: 8px; align-items: center; justify-content: center; flex-wrap: wrap; }
 .chat-shell { display: grid; grid-template-columns: 292px minmax(0, 1fr); min-height: min(720px, calc(100vh - 255px)); overflow: hidden; border: 1px solid #e4e7ed; border-radius: 14px; background: #f3f5f7; box-shadow: 0 8px 28px rgb(25 36 52 / 6%); }
 .chat-shell.floating-only { display: none; }
