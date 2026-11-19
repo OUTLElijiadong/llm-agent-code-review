@@ -51,6 +51,7 @@ beforeEach(() => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
   sessionStorage.clear()
   delete useRoute().query.enterprise_id
+  delete useRoute().query.section
   workspaceState.activeSpace = 'enterprise'
   workspaceState.activeEnterpriseId = null
   workspaceState.activateEnterprise.mockClear()
@@ -87,6 +88,25 @@ describe('企业沟通', () => {
       expect(currentPageContext('/enterprise', '')?.section).toBe('chat')
       await wrapper.findAll('button').find(item => item.text() === '企业论坛')!.trigger('click')
       expect(currentPageContext('/enterprise', 'chat')?.section).toBe('forum')
+    } finally { wrapper.unmount() }
+  })
+
+  it('企业深链等待成员及小组验证，按当前企业真实角色打开分区', async () => {
+    useRoute().query.section = 'management'
+    let resolveGroups!: (value: unknown) => void
+    mock.listMyEnterprises.mockResolvedValue([{ id: 10, name: '甲公司', role: 'member', status: 'active' }])
+    mock.listEnterpriseGroups.mockReturnValueOnce(new Promise(resolve => { resolveGroups = resolve }))
+    const wrapper = mount(EnterpriseCommunication, { attachTo: document.body })
+    try {
+      await flushPromises()
+      expect(currentPageContext('/enterprise', '')?.section).not.toBe('management')
+      resolveGroups([{ id: 22, enterprise_id: 10, name: '研发组', status: 'active', my_role: 'leader' }])
+      await flushPromises()
+      expect(currentPageContext('/enterprise', '')?.section).toBe('management')
+      useRoute().query.section = 'assistant-approvals'
+      await flushPromises()
+      expect(currentPageContext('/enterprise', '')?.section).toBe('management')
+      expect(mock.listEnterpriseAssistantApprovals).not.toHaveBeenCalled()
     } finally { wrapper.unmount() }
   })
 
@@ -512,23 +532,30 @@ describe('企业沟通', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('企业切换会直接卸载旧企业资产，不受离开提示阻拦', async () => {
+  it('下拉切换企业与路由守卫一致：取消保留企业资产，确认后才加载目标', async () => {
     mock.listMyEnterprises.mockResolvedValue([
       { id: 10, name: '甲公司', role: 'owner', status: 'active' },
       { id: 20, name: '乙公司', role: 'member', status: 'active' },
     ])
-    const mayLeave = vi.fn(() => false)
+    const mayLeave = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
     const assetStub = defineComponent({ setup(_props, { expose }) {
       expose({ mayLeave }); return () => h('div', { 'data-test': 'asset-editor' }, '旧企业内容')
     } })
     const wrapper = mount(EnterpriseCommunication, { global: { stubs: { EnterpriseAssets: assetStub } } })
-    await flushPromises()
-    await wrapper.findAll('.workspace-tabs button').find(item => item.text() === 'Agent 与 Skill')!.trigger('click')
-    await wrapper.get('#company-select').setValue('20'); await flushPromises()
-    expect(mayLeave).not.toHaveBeenCalled()
-    expect(wrapper.find('[data-test="asset-editor"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('旧企业内容')
-    wrapper.unmount()
+    try {
+      await flushPromises()
+      await wrapper.findAll('.workspace-tabs button').find(item => item.text() === 'Agent 与 Skill')!.trigger('click')
+      await wrapper.get('#company-select').setValue('20'); await flushPromises()
+      expect(mayLeave).toHaveBeenCalledTimes(1)
+      expect((wrapper.get('#company-select').element as HTMLSelectElement).value).toBe('10')
+      expect(wrapper.find('[data-test="asset-editor"]').exists()).toBe(true)
+      expect(mock.listEnterpriseGroups).not.toHaveBeenCalledWith(20)
+      await wrapper.get('#company-select').setValue('20'); await flushPromises()
+      expect(mayLeave).toHaveBeenCalledTimes(2)
+      expect((wrapper.get('#company-select').element as HTMLSelectElement).value).toBe('20')
+      expect(wrapper.find('[data-test="asset-editor"]').exists()).toBe(false)
+      expect(mock.listEnterpriseGroups).toHaveBeenCalledWith(20)
+    } finally { wrapper.unmount() }
   })
   it('普通企业成员可打开企业项目，组件收到当前公司及账号', async () => {
     mock.listMyEnterprises.mockResolvedValue([{ id: 10, name: '甲公司', role: 'member', status: 'active' }])

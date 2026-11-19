@@ -32,6 +32,35 @@ describe('currentPageContext', () => {
     expect(currentPageContext('/admin/access', 'users')?.section).toBe('')
   })
 
+  it('reads wallet scope and enterprise from the rendered page, not the route query', () => {
+    document.body.innerHTML = '<main data-xiaoling-page="/billing" data-xiaoling-section="personal"></main>'
+    expect(currentPageContext('/billing', 'enterprise')).toEqual({ path: '/billing', section: 'personal' })
+    const wallet = document.querySelector('main')!
+    wallet.setAttribute('data-xiaoling-section', 'enterprise')
+    wallet.setAttribute('data-xiaoling-enterprise-id', '10')
+    expect(currentPageContext('/billing/', 'personal')).toEqual({ path: '/billing', section: 'enterprise', enterprise_id: 10 })
+    wallet.setAttribute('data-xiaoling-enterprise-id', '20')
+    expect(currentPageContext('/billing', 'personal')?.enterprise_id).toBe(20)
+    wallet.setAttribute('data-xiaoling-section', 'personal')
+    expect(currentPageContext('/billing', 'enterprise')).toEqual({ path: '/billing', section: 'personal' })
+  })
+
+  it('does not pass noncanonical wallet IDs, unknown scopes or ambiguous mounted views', () => {
+    expect(currentPageContext('/billing', 'enterprise')).toEqual({ path: '/billing', section: '' })
+    document.body.innerHTML = '<main data-xiaoling-page="/billing" data-xiaoling-section="enterprise"></main>'
+    const wallet = document.querySelector('main')!
+    for (const id of ['0', '1e2', '-1', '9007199254740992', '012']) {
+      wallet.setAttribute('data-xiaoling-enterprise-id', id)
+      expect(currentPageContext('/billing', 'personal')).toEqual({ path: '/billing', section: 'enterprise' })
+    }
+    wallet.setAttribute('data-xiaoling-section', 'unknown')
+    expect(currentPageContext('/billing', 'enterprise')?.section).toBe('')
+    wallet.setAttribute('data-xiaoling-section', 'enterprise')
+    wallet.setAttribute('data-xiaoling-enterprise-id', '10')
+    document.body.append(wallet.cloneNode(true))
+    expect(currentPageContext('/billing', 'enterprise')).toEqual({ path: '/billing', section: '' })
+  })
+
   it('discards invalid section hints and omits an invalid path', () => {
     expect(currentPageContext('/reviews', '待处理')).toEqual({ path: '/reviews', section: '' })
     expect(currentPageContext('/reviews', 'a'.repeat(81))?.section).toBe('')

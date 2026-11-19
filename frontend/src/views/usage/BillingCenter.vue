@@ -1,5 +1,7 @@
 <template>
-  <div class="billing-page" :aria-busy="loading">
+  <div class="billing-page" :aria-busy="loading" data-xiaoling-page="/billing"
+    :data-xiaoling-section="currentUserId && pricing ? purchaseScope : ''"
+    :data-xiaoling-enterprise-id="walletPageEnterpriseId">
     <header class="page-head">
       <h1 v-if="!user.isAdmin()">我的钱包</h1>
       <button type="button" :disabled="loading || creating" @click="() => load()">刷新</button>
@@ -615,6 +617,9 @@ const pendingWalletAttempts = new Map<string, WalletPurchaseAttempt>()
 
 const managedEnterprises = computed(() => enterprises.value.filter(item => item.role === 'owner' || item.role === 'admin'))
 const selectedEnterprise = computed(() => managedEnterprises.value.find(item => item.id === selectedEnterpriseId.value) ?? null)
+const walletPageEnterpriseId = computed(() => currentUserId.value && pricing.value && purchaseScope.value === 'enterprise'
+  && !loadingEnterprises.value && !enterpriseListError.value && !enterpriseLinkUnavailable.value
+  ? selectedEnterprise.value?.id : undefined)
 const selectedSubscriptionLabel = computed(() => {
   const status = selectedEnterprise.value?.subscription_status
   return status ? ({ active: '订阅有效', grace: '续费宽限期', expired: '订阅已过期', none: '' } as const)[status] : ''

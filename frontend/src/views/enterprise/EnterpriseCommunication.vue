@@ -1,6 +1,7 @@
 <template>
   <main ref="enterprisePageRef" class="enterprise-page" data-xiaoling-page="/enterprise"
-    :data-xiaoling-section="companyId ? activeSection : ''">
+    :data-xiaoling-enterprise="!loadingCompanies && verifiedNavigationCompanyId === currentActiveCompany?.id ? verifiedNavigationCompanyId : undefined"
+    :data-xiaoling-section="currentActiveCompany ? activeSection : ''">
     <header class="page-header">
       <h1 ref="enterpriseHeadingRef" tabindex="-1">企业空间</h1>
       <div class="header-actions">
@@ -26,7 +27,7 @@
     <template v-if="companyId">
       <div class="workspace-top">
         <label for="company-select">当前企业</label>
-        <select id="company-select" :value="companyId ?? ''" @change="chooseCompany(Number(($event.target as HTMLSelectElement).value))">
+        <select id="company-select" :value="companyId ?? ''" @change="selectCompany">
           <option v-for="company in companies" :key="company.id" :value="company.id">{{ company.name }}</option>
         </select>
         <RouterLink v-if="canManageCompany" class="enterprise-billing-link"
@@ -226,10 +227,10 @@
       <EnterpriseRemoteTests v-if="activeSection === 'remote-tests' && companyId && currentUserId"
         :key="`${companyId}:${currentUserId}:remote-tests`" :enterprise-id="companyId" :current-user-id="currentUserId"
         :role="currentCompanyRole" :groups="groups" @access-lost="clearEnterpriseAccess" />
-      <EnterpriseKnowledge v-if="activeSection === 'knowledge' && companyId && currentUserId" ref="knowledgeRef"
+      <EnterpriseKnowledge v-if="activeSection === 'knowledge' && companyId && currentActiveCompany && currentUserId" ref="knowledgeRef"
         :key="`${companyId}:${currentUserId}`" :enterprise-id="companyId" :current-user-id="currentUserId"
         :can-manage="canManageCompany" @access-lost="clearEnterpriseAccess" />
-      <EnterpriseAssets v-if="activeSection === 'assets' && companyId && currentUserId" ref="assetsRef"
+      <EnterpriseAssets v-if="activeSection === 'assets' && companyId && currentActiveCompany && currentUserId" ref="assetsRef"
         :key="`${companyId}:${currentUserId}`" :enterprise-id="companyId" :current-user-id="currentUserId"
         :role="currentCompanyRole" @access-lost="clearEnterpriseAccess" />
       <EnterpriseCommunity v-if="(activeSection === 'forum' || activeSection === 'announcement') && companyId && currentUserId" :key="`${companyId}:${activeSection}`"
@@ -240,8 +241,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { matchedRouteKey, onBeforeRouteUpdate, RouterLink, routerKey, useRoute, type LocationQueryRaw } from 'vue-router'
 import {
   acceptEnterpriseInvitation, answerEnterpriseAssistantRun, cancelEnterpriseAssistantRun,
   decideEnterpriseAssistantClarification, getEnterpriseAssistantBillingContext,
@@ -257,6 +258,7 @@ import {
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { getToken } from '@/utils/token'
+import { isEnterprisePath, readEnterpriseId, readEnterpriseSection, type EnterpriseSection } from '@/utils/enterpriseNavigation'
 import { forgetMentionReceipt, mentionReceipts, pruneMentionReceipts, rememberMentionReceipt } from '@/utils/enterpriseMentionReceipt'
 import EnterpriseCommunity from './EnterpriseCommunity.vue'
 import EnterpriseManagement from './EnterpriseManagement.vue'
@@ -274,22 +276,19 @@ import EnterpriseAgentTeamProgress from './EnterpriseAgentTeamProgress.vue'
 import EnterpriseProactiveSettings from './EnterpriseProactiveSettings.vue'
 
 const route = useRoute()
+const router = inject(routerKey, null)
 const user = useUserStore()
 const workspace = useWorkspaceStore()
 const currentUserId = computed(() => user.profile?.id)
-type Section = 'chat' | 'forum' | 'announcement' | 'knowledge' | 'assets' | 'management' | 'usage' | 'assistant-approvals' | 'projects' | 'remote-tests'
-const activeSection = ref<Section>('chat')
+const activeSection = ref<EnterpriseSection>('chat')
 const proactiveSettingsOpen = ref(false)
 const assetsRef = ref<{ mayLeave: () => boolean } | null>(null)
 const knowledgeRef = ref<{ mayLeave: () => boolean | Promise<boolean> } | null>(null)
 const companies = ref<Enterprise[]>([])
 const companyId = ref<number | null>(null)
-const requestedEnterpriseId = computed(() => {
-  const value = route.query.enterprise_id
-  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null
-  const id = Number(value)
-  return Number.isSafeInteger(id) ? id : null
-})
+const verifiedNavigationCompanyId = ref<number | null>(null)
+const requestedEnterpriseId = computed(() => readEnterpriseId(route.query.enterprise_id))
+const currentActiveCompany = computed(() => companies.value.find(item => item.id === companyId.value && item.status === 'active'))
 const groups = ref<EnterpriseGroup[]>([])
 const directory = ref<EnterpriseDirectoryMember[]>([])
 const rooms = ref<EnterpriseConversation[]>([])
@@ -507,6 +506,7 @@ function clearAssistantRecovery(accountId: number, enterpriseId: number, convers
   catch { /* 清理失败不影响服务端授权与账本。 */ }
 }
 function clearEnterpriseAccess() {
+  verifiedNavigationCompanyId.value = null
   if (currentUserId.value && companyId.value) {
     const enterpriseId = companyId.value
     clearEnterpriseDrafts(currentUserId.value, enterpriseId)
@@ -872,14 +872,35 @@ function handleComposerKeydown(event: KeyboardEvent) {
     void send()
   }
 }
-async function switchSection(section: Section) {
-  if (activeSection.value === 'assets' && section !== 'assets' && assetsRef.value && !assetsRef.value.mayLeave()) return
-  const knowledge = knowledgeRef.value
-  if (activeSection.value === 'knowledge' && section !== 'knowledge' && knowledge) {
-    const company = companyGeneration, auth = authGeneration, token = getToken()
-    if (!await knowledge.mayLeave() || knowledgeRef.value !== knowledge || activeSection.value !== 'knowledge'
-      || company !== companyGeneration || auth !== authGeneration || token !== getToken()) return
+function canOpenSection(section: EnterpriseSection): boolean {
+  if (!currentActiveCompany.value) return false
+  if (section === 'assistant-approvals') return canManageCompany.value
+  if (section === 'management' || section === 'usage') return canManageGroups.value
+  return true
+}
+
+let confirmingEditorDeparture = false
+async function mayLeaveSection(section: EnterpriseSection, changingCompany = false): Promise<boolean> {
+  if (confirmingEditorDeparture) return false
+  const sourceSection = activeSection.value
+  if (section === sourceSection && !changingCompany) return true
+  const editor = sourceSection === 'assets' ? assetsRef.value : sourceSection === 'knowledge' ? knowledgeRef.value : null
+  if (!editor) return true
+  const company = companyGeneration, auth = authGeneration, token = getToken()
+  const role = currentCompanyRole.value, sourceRoute = route.fullPath
+  confirmingEditorDeparture = true
+  try {
+    return await editor.mayLeave() && sourceSection === activeSection.value
+      && editor === (sourceSection === 'assets' ? assetsRef.value : knowledgeRef.value)
+      && company === companyGeneration && auth === authGeneration && token === getToken()
+      && sourceRoute === route.fullPath && role === currentCompanyRole.value && !!currentActiveCompany.value
+  } finally {
+    confirmingEditorDeparture = false
   }
+}
+
+function applySection(section: EnterpriseSection) {
+  if (section === activeSection.value) return
   if (section !== 'chat' && chatFloating.value && (window.innerWidth <= 760 || window.innerHeight <= 520)) {
     closeChatWindow()
   }
@@ -888,9 +909,51 @@ async function switchSection(section: Section) {
   }
   activeSection.value = section
 }
+
+function applyLinkedSection() {
+  const section = readEnterpriseSection(route.query.section)
+  if (!section || !canOpenSection(section)) return
+  if (route.query.enterprise_id !== undefined && requestedEnterpriseId.value !== companyId.value) return
+  applySection(section)
+}
+
+async function switchSection(section: EnterpriseSection) {
+  if (confirmingEditorDeparture || section === activeSection.value || !canOpenSection(section)) return
+  if (router && isEnterprisePath(route.path) && route.query.section !== section) {
+    const query: LocationQueryRaw = { ...route.query, section }
+    if (requestedEnterpriseId.value !== companyId.value) delete query.enterprise_id
+    await router.replace({ path: '/enterprise', query })
+  } else if (await mayLeaveSection(section)) {
+    if (canOpenSection(section)) applySection(section)
+  }
+}
+
+function activeCompanyRole(id: number) {
+  return companies.value.find(item => item.id === id && item.status === 'active')?.role
+}
+
+if (inject(matchedRouteKey, null)) onBeforeRouteUpdate(async (to, from) => {
+  if (!isEnterprisePath(to.path)) return
+  const section = to.query.section === undefined ? 'chat' : readEnterpriseSection(to.query.section)
+  const targetCompany = readEnterpriseId(to.query.enterprise_id)
+  if (!section || (to.query.enterprise_id !== undefined && targetCompany === null)) return false
+  if (to.query.section === from.query.section && to.query.enterprise_id === from.query.enterprise_id) return
+  if (targetCompany !== null && targetCompany !== companyId.value) {
+    const role = activeCompanyRole(targetCompany)
+    if (!role && currentActiveCompany.value) return false
+    if (role && section === 'assistant-approvals' && role !== 'owner' && role !== 'admin') return false
+    if (!await mayLeaveSection(section, true)) return false
+    return activeCompanyRole(targetCompany) === role
+  }
+  if (currentActiveCompany.value && !loadingCompanies.value && !canOpenSection(section)) return false
+  if (!await mayLeaveSection(section)) return false
+  return !currentActiveCompany.value || loadingCompanies.value || canOpenSection(section)
+})
+
 async function refreshWorkspaceResources(id: number, current: number, includeConversations = true,
                                          verifiedCompanies?: Enterprise[]) {
   const workspace = ++workspaceGeneration
+  verifiedNavigationCompanyId.value = null
   const accountId = currentUserId.value, auth = authGeneration, token = getToken()
   const isCurrent = () => current === companyGeneration && workspace === workspaceGeneration && companyId.value === id
     && accountId === currentUserId.value && auth === authGeneration && token === getToken()
@@ -941,8 +1004,10 @@ async function refreshWorkspaceResources(id: number, current: number, includeCon
       hasMore.value = false; fetchedCursor = 0; oldestCursor = 0; messagesInitialized = false
       chatError.value = '小组会话权限已变化，已关闭当前内容。'
     }
+    verifiedNavigationCompanyId.value = currentActiveCompany.value?.id ?? null
   } catch (cause) {
     if (isCurrent()) {
+      verifiedNavigationCompanyId.value = null
       const code = typeof cause === 'object' && cause !== null && 'code' in cause ? Number(cause.code) : 0
       if ((code >= 40300 && code < 40500) || code === 403 || code === 404) {
         clearEnterpriseAccess()
@@ -960,6 +1025,7 @@ async function loadCompanies(preferRoute = !companyId.value) {
   const isCurrent = () => auth === authGeneration && accountId === currentUserId.value
     && token === getToken() && request === companiesGeneration
   loadingCompanies.value = true
+  verifiedNavigationCompanyId.value = null
   pageError.value = ''
   try {
     const result = await listMyEnterprises(token)
@@ -987,6 +1053,7 @@ async function loadCompanies(preferRoute = !companyId.value) {
       groups.value = []; directory.value = []; draft.value = ''; roomVerified.value = false
       clearRoomAssistant()
     }
+    if (preferRoute && isCurrent()) applyLinkedSection()
   } catch { if (isCurrent()) pageError.value = '企业列表加载失败，请重试。' }
   finally { if (isCurrent()) loadingCompanies.value = false }
 }
@@ -1007,6 +1074,20 @@ async function joinEnterprise() {
   catch { if (isCurrent()) pageError.value = '加入失败，请检查邀请是否有效或联系企业管理员。' }
   finally { if (isCurrent()) joining.value = false }
 }
+async function selectCompany(event: Event) {
+  const input = event.target as HTMLSelectElement
+  const id = readEnterpriseId(input.value)
+  input.value = companyId.value === null ? '' : String(companyId.value)
+  if (confirmingEditorDeparture || id === null || id === companyId.value) return
+  const role = activeCompanyRole(id)
+  if (!role) return
+  if (router && isEnterprisePath(route.path)) {
+    await router.replace({ path: '/enterprise', query: { ...route.query, enterprise_id: String(id), section: 'chat' } })
+  } else if (await mayLeaveSection('chat', true) && activeCompanyRole(id) === role) {
+    await chooseCompany(id)
+  }
+}
+
 async function chooseCompany(id: number) {
   if (!companies.value.some(company => company.id === id)) return
   const accountId = currentUserId.value, auth = authGeneration, token = getToken()
@@ -1015,7 +1096,9 @@ async function chooseCompany(id: number) {
   workspace.activateEnterprise(id)
   closeChatWindow(false)
   teamProgressOpen.value = false
+  verifiedNavigationCompanyId.value = null
   const current = ++companyGeneration
+  const workspaceVersion = workspaceGeneration
   const isCurrent = () => current === companyGeneration && accountId === currentUserId.value
     && auth === authGeneration && token === getToken()
   ++openGeneration
@@ -1038,6 +1121,9 @@ async function chooseCompany(id: number) {
       new Set(groupData.filter(group => Boolean(group.my_role)).map(group => group.id)))
     groups.value = groupData; directory.value = people; directoryHasMore.value = people.length === 100
     rooms.value = conversations.items
+    if (workspaceVersion === workspaceGeneration) {
+      verifiedNavigationCompanyId.value = currentActiveCompany.value?.id ?? null
+    }
   } catch { if (isCurrent()) chatError.value = '企业会话加载失败，请刷新后重试。' }
 }
 async function loadMoreMembers() {
@@ -1545,6 +1631,7 @@ watch([currentUserId, () => user.token], ([current, token], [previous, previousT
   groupAccessRevisions.clear()
   if (previous) pruneMentionReceipts(previous, () => true)
   companies.value = []; companyId.value = null; roomId.value = null
+  verifiedNavigationCompanyId.value = null
   rooms.value = []; groups.value = []; directory.value = []; messages.value = []; draft.value = ''; roomVerified.value = false
   roomDrafts.clear()
   hasMore.value = false; directoryHasMore.value = false; fetchedCursor = 0
@@ -1567,6 +1654,11 @@ watch([currentUserId, () => user.token], ([current, token], [previous, previousT
   if (current) void loadCompanies()
 }, { flush: 'sync' })
 watch(() => route.query.enterprise_id, () => { void loadCompanies(true) }, { flush: 'sync' })
+watch(() => route.query.section, (section, previous) => {
+  if (loadingCompanies.value) return
+  if (section === undefined && previous !== undefined && currentActiveCompany.value) applySection('chat')
+  else applyLinkedSection()
+}, { flush: 'post' })
 watch(() => [currentUserId.value, user.token, companyId.value, roomId.value, roomVerified.value, selectedRoom.value?.kind] as const,
   resetBillingScope, { flush: 'sync' })
 watch(canManageGroups, allowed => {

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { isNavigationFailure, NavigationFailureType } from 'vue-router'
 
 import { useAgentActivityStore } from '@/stores/agentActivity'
+import { isEnterprisePath, isEnterpriseDestinationRendered, readEnterpriseId, readEnterpriseSection } from '@/utils/enterpriseNavigation'
 import {
   XIAOLING_NAVIGATION_EVENT,
   isSafeXiaolingRoute,
@@ -243,7 +245,22 @@ function isPromiseLike(value: unknown): value is Promise<unknown> {
   return Boolean(value && typeof (value as { then?: unknown }).then === 'function')
 }
 
+function enterpriseScopedDestination(route: string): URL | null {
+  const target = new URL(route, window.location.origin)
+  return isEnterprisePath(target.pathname) && (target.searchParams.has('section') || target.searchParams.has('enterprise_id'))
+    ? target : null
+}
+
 function routeReached(route: string, startPath: string): boolean {
+  const target = enterpriseScopedDestination(route)
+  if (target) {
+    const requested = target.searchParams.getAll('section')
+    const section = requested.length === 1 ? readEnterpriseSection(requested[0]) : null
+    const companies = target.searchParams.getAll('enterprise_id')
+    const enterpriseId = companies.length === 1 ? readEnterpriseId(companies[0]) : null
+    return (!requested.length || section !== null) && (!companies.length || enterpriseId !== null)
+      && isExactCurrentRoute(route) && isEnterpriseDestinationRendered(section, enterpriseId)
+  }
   if (isExactCurrentRoute(route)) return true
   // 旧入口会被路由重定向到新页面（如 /admin/agents → /admin/governance?section=agents），
   // 只要地址已离开起点或路径一致，就视为跳转完成。
@@ -276,13 +293,18 @@ async function activateTarget(target: Candidate, sequence: number): Promise<bool
     if (navigation?.canExecute && !navigation.canExecute()) return false
     // 定位后、动画到达前页面可能弹出对话框，点击前再次检查实际命中。
     if (target.el !== document.body && (!isVisibleTarget(target.el) || !isUnobscuredTarget(target.el))) return false
-    if (navigation?.onSettled && !target.activate) {
-      // 真实菜单点击与回调是同一次动作；点击后只结算，不再补一次 router.push。
+    const enterprise = target.route && enterpriseScopedDestination(target.route)
+    if (navigation?.onSettled && (!target.activate || enterprise)) {
+      // 已执行真实点击或企业分区回调，本次只结算一次。
       pendingNavigationFallback = null
     }
     const startPath = currentFullPath()
     const result = target.activate ? target.activate() : target.el.click()
-    if (isPromiseLike(result)) await result
+    if (isPromiseLike(result)) {
+      if (enterprise) window.clearTimeout(navigationWatchdog) // The route's draft guard may await the user.
+      const outcome = await result
+      if (enterprise && isNavigationFailure(outcome) && !isNavigationFailure(outcome, NavigationFailureType.duplicated)) return false
+    }
     if (sequence !== activitySequence) return false
     if (!target.route) return true
     const reached = await waitForRoute(target.route, 2500, startPath)

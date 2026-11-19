@@ -37,6 +37,7 @@ from app.services import (
     agent_mesh_service,
     agent_run_salvage,
     copilot_security_service,
+    enterprise_org_service,
     page_guide_service,
     rbac_service,
 )
@@ -227,6 +228,7 @@ class AgentPageContext(StrictInputModel):
 
     path: str = Field(min_length=1, max_length=300)
     section: str = Field(default="", max_length=80)
+    enterprise_id: Optional[int] = Field(default=None, strict=True, gt=0, le=2**53 - 1)
 
     @field_validator("path")
     @classmethod
@@ -246,6 +248,12 @@ class AgentPageContext(StrictInputModel):
         if value and any(char not in allowed for char in value):
             raise ValueError("页面分区格式无效")
         return value
+
+    @model_validator(mode="after")
+    def validate_enterprise_scope(self) -> AgentPageContext:
+        if self.enterprise_id is not None and (self.path, self.section) != ("/billing", "enterprise"):
+            raise ValueError("企业编号只能用于企业钱包页面")
+        return self
 
 
 class AgentResponsesRequest(StrictInputModel):
@@ -1616,6 +1624,32 @@ def _persist_mesh_run_receipt(
                 )
 
 
+def _verified_wallet_context_enterprise(
+    session_factory, *, user_id: int, enterprise_id: int,
+    token_version: int | None, token_expires_at: int | None,
+) -> int | None:
+    if (type(token_version) is not int or type(token_expires_at) is not int
+            or token_expires_at <= int(datetime.now(timezone.utc).timestamp())):
+        return None
+    # Use the same company-first current-read policy as the wallet. Release
+    # these shared locks before constructing the long-lived Responses runtime.
+    with session_factory() as context_db:
+        try:
+            enterprise_org_service._company(context_db, enterprise_id, lock=True, shared_lock=True)
+            enterprise_org_service.require_enterprise_admin(
+                context_db, enterprise_id, user_id, lock=True, shared_member_lock=True,
+                require_billing_access=False,
+            )
+        except (ForbiddenError, NotFoundError):
+            return None
+        account = (context_db.query(User.token_version).filter_by(id=user_id, status=1)
+                   .with_for_update(read=True).first())
+        if (account is None or int(account.token_version or 0) != token_version
+                or token_expires_at <= int(datetime.now(timezone.utc).timestamp())):
+            return None
+        return enterprise_id
+
+
 @router.post(
     "/stream",
     dependencies=[Depends(require_permission(PermissionCode.AGENT_CHAT))],
@@ -1733,6 +1767,10 @@ async def stream_agent_response(
 
         async def execute() -> Any:
             owns_run_db = hasattr(db, "get_bind")
+            page = payload.page_context
+            page_context = page_guide_service.current_page_context_block(
+                payload.surface, path=page.path if page else "", section=page.section if page else "",
+            )
             if owns_run_db:
                 run_session_factory = sessionmaker(
                     bind=db.get_bind(),
@@ -1740,6 +1778,13 @@ async def stream_agent_response(
                     autoflush=False,
                     expire_on_commit=False,
                 )
+                if page is not None and page.enterprise_id is not None:
+                    verified_enterprise_id = _verified_wallet_context_enterprise(
+                        run_session_factory, user_id=int(user.id), enterprise_id=page.enterprise_id,
+                        token_version=authenticated_version, token_expires_at=authenticated_expiry,
+                    )
+                    if verified_enterprise_id is not None:
+                        page_context += f"\n当前钱包对应已核验企业 ID：{verified_enterprise_id}。"
                 run_db = run_session_factory()
                 run_user = run_db.get(User, int(user.id))
                 if run_user is not None and type(authenticated_version) is int:
@@ -1759,11 +1804,7 @@ async def stream_agent_response(
                     run_user,
                     surface=payload.surface,
                     session_key=payload.session_id,
-                    page_context=page_guide_service.current_page_context_block(
-                        payload.surface,
-                        path=payload.page_context.path if payload.page_context else "",
-                        section=payload.page_context.section if payload.page_context else "",
-                    ),
+                    page_context=page_context,
                 )
                 mesh_message_id = ""
                 source_attribution = {}

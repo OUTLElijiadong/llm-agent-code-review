@@ -117,6 +117,7 @@ _ENTERPRISE_SECTIONS = {
 
 _COMMON_SECTIONS = {
     "/support": {"maintenance": "支持工单", "feedback": "意见反馈"},
+    "/billing": {"personal": "个人钱包", "enterprise": "企业钱包"},
 }
 
 _ADMIN_SECTIONS: dict[str, dict[str, str]] = {
@@ -154,6 +155,17 @@ _ADMIN_SECTIONS: dict[str, dict[str, str]] = {
 }
 
 
+def enterprise_subpage_guide() -> str:
+    routes = "\n".join(f"- /enterprise?section={slug} {label}" for slug, label in _ENTERPRISE_SECTIONS.items())
+    return (
+        "# 企业空间子页\n"
+        "目标页重新校验账号、当前企业和资源权限。仅在企业编号经过核验时附加 &enterprise_id=该编号，"
+        "未知时省略企业编号。小菱审批仅对企业所有者和管理员开放。"
+        "组织管理和企业用量也对当前企业的小组长开放，具体组范围由目标页校验。\n"
+        f"{routes}"
+    )
+
+
 def current_page_context_block(surface: str, *, path: str, section: str = "") -> str:
     """Build a server-mapped current-page hint without trusting client labels or permissions."""
     if surface not in {"user", "admin"} or not path:
@@ -177,6 +189,8 @@ def current_page_context_block(surface: str, *, path: str, section: str = "") ->
         section_label = _ADMIN_SECTIONS.get(path, {}).get(section)
     else:
         section_label = None
+    if path == "/billing":
+        purpose = {"personal": "查看本人钱包", "enterprise": "查看所选企业钱包"}.get(section, "查看当前钱包")
     current = f"{label} / {section_label}" if section_label else label
     return (
         "# 当前页面位置\n"
@@ -185,6 +199,7 @@ def current_page_context_block(surface: str, *, path: str, section: str = "") ->
         "页面清单只说明导航位置；没有匹配的已登记工具时，不要代替用户执行操作。"
         "此路由线索不代表资源授权、页面内容或操作结果；服务端权限检查和风险审批始终优先。"
     )
+
 
 _GUIDE_PROTOCOL = """\
 # 页面引导协议(帮用户"像真人一样使用页面")
@@ -197,7 +212,7 @@ _GUIDE_PROTOCOL = """\
 - 只能使用本提示词列出的页面路由,不得编造;路由必须以 / 开头。
 - 页面路由只代表合法导航目标;页面上下文与菜单可见性都不会授予工具或业务操作权限。
 - 涉及具体对象时引导到详情页路径(如 /reviews/123、/projects/45),
-  前提是该对象 ID 来自本次工具返回的真实数据。
+  前提是该对象 ID 来自本次工具返回的真实数据。企业空间也可使用当前页面所指的已核验企业编号。
 """
 
 
@@ -215,7 +230,8 @@ def user_guide_block() -> str:
     return (
         f"{_GUIDE_PROTOCOL}\n\n"
         f"# 你可引导的普通用户页面(路由 · 名称 · 用途)\n"
-        f"{_format_pages(USER_GUIDE_ROUTES, {**USER_PAGE_LABELS, **USER_NAVIGATION_ONLY_LABELS})}"
+        f"{_format_pages(USER_GUIDE_ROUTES, {**USER_PAGE_LABELS, **USER_NAVIGATION_ONLY_LABELS})}\n\n"
+        f"{enterprise_subpage_guide()}"
     )
 
 
@@ -225,5 +241,6 @@ def admin_guide_block() -> str:
     return (
         f"{_GUIDE_PROTOCOL}\n\n"
         f"# 你可引导的管理页面(路由 · 名称 · 用途)\n"
-        f"{_format_pages(ADMIN_GUIDE_ROUTES, {**USER_PAGE_LABELS, **USER_NAVIGATION_ONLY_LABELS, **ADMIN_PAGE_LABELS})}"
+        f"{_format_pages(ADMIN_GUIDE_ROUTES, {**USER_PAGE_LABELS, **USER_NAVIGATION_ONLY_LABELS, **ADMIN_PAGE_LABELS})}\n\n"
+        f"{enterprise_subpage_guide()}"
     )

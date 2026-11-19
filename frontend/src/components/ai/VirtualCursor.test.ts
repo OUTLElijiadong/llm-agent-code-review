@@ -125,6 +125,51 @@ describe('VirtualCursor real navigation click', () => {
     } finally { release(); history.destroy() }
   })
 
+  it.each([
+    ['/enterprise?section=announcement', true],
+    ['/enterprise?section=announcement', false],
+    ['/enterprise?enterprise_id=10', true],
+    ['/enterprise?enterprise_id=10', false],
+  ] as const)('企业导航草稿确认可超过动画期限（%s，继续=%s），只结算一次', async (destination, accept) => {
+    const history = createWebHistory()
+    const router = createRouter({ history, routes: [
+      { path: '/', component: {} }, { path: '/enterprise', component: {} },
+    ] })
+    await router.push('/')
+    let finishGuard!: (result: boolean) => void
+    router.beforeEach(to => to.path === '/enterprise' ? new Promise<boolean>(resolve => { finishGuard = resolve }) : true)
+    const settled = vi.fn()
+    const push = vi.spyOn(router, 'push')
+    const page = document.createElement('main')
+    page.dataset.xiaolingPage = '/enterprise'
+    page.dataset.xiaolingEnterprises = ''
+    document.body.append(page)
+    wrapper = mount(VirtualCursor, { global: { stubs: { Transition: false } } })
+    try {
+      requestXiaolingNavigation(destination, '企业公告', () => router.push(destination), null, { onSettled: settled })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(5500)
+      expect(push).toHaveBeenCalledExactlyOnceWith(destination)
+      expect(settled).not.toHaveBeenCalled()
+      expect(router.currentRoute.value.path).toBe('/')
+
+      finishGuard(accept)
+      await flushPromises()
+      if (accept) {
+        expect(settled).not.toHaveBeenCalled()
+        page.dataset.xiaolingEnterprise = '10'
+        page.dataset.xiaolingSection = 'announcement'
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      expect(settled).toHaveBeenCalledExactlyOnceWith(accept)
+      expect(push).toHaveBeenCalledTimes(1)
+    } finally {
+      finishGuard?.(false)
+      page.remove()
+      history.destroy()
+    }
+  })
+
   it('moves to a visible route button and triggers its real click', async () => {
     const navigate = vi.fn()
     target = document.createElement('button')

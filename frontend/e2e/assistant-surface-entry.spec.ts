@@ -306,3 +306,118 @@ test('同一助手切换会话可启动新任务且不取消或重发旧任务',
   }
 })
 
+
+for (const role of ["user", "reviewer", "admin"] as const) {
+  test(`钱包页面上下文跟随账户切换并发送到小菱 ${role}`, async ({ page }) => {
+    await mockApi(page, role)
+    const starts: Array<{ surface: string; page_context: unknown }> = []
+    await page.route("**/api/enterprises/mine", route => route.fulfill({ json: { code: 0, message: "ok", data: [
+      { id: 12, name: "甲公司", role: "owner", status: "active", subscription_status: "active", seat_limit: 8 },
+      { id: 59, name: "乙公司", role: "admin", status: "active", subscription_status: "active", seat_limit: 3 },
+    ] } }))
+    await page.route("**/api/billing/pricing", route => route.fulfill({ json: { code: 0, message: "ok", data: {
+      currency: "CNY", pricing_version: "fixture", credit_pack: { credits: 1000, price_fen: 400 },
+      reviewer_month: { credits: 5000, price_fen: 4900 }, enterprise_seat_month: { credits: 5000, price_fen: 6900 },
+      channels: { alipay: false, wechat: false }, sales_enabled: false,
+    } } }))
+    await page.route("**/api/agent-responses/stream", async route => {
+      const body = route.request().postDataJSON()
+      if (body.action === "start") starts.push({ surface: body.surface, page_context: body.page_context })
+      await route.fulfill({ status: 200, contentType: "text/event-stream", body:
+        "event: response.completed\ndata: {\"type\":\"response.completed\",\"output_text\":\"已完成\"}\n\n" })
+    })
+    await page.goto("/billing")
+    const enterpriseTab = page.getByRole("tab", { name: "企业账户", exact: true })
+    const select = page.getByLabel("管理企业")
+    if (role === "admin") await page.getByRole("button", { name: "打开小菱 · 管理助手", exact: true }).click()
+    else await page.getByRole("button", { name: "打开小菱助手", exact: true }).click()
+    const send = async (surface: "user" | "admin", expected: unknown) => {
+      const input = surface === "admin" ? page.getByRole("textbox", { name: "输入管理指令" }) : page.locator(".chat-drawer textarea")
+      const button = surface === "admin" ? page.getByRole("dialog", { name: "管理副驾驶对话" }).getByRole("button", { name: "发送", exact: true }) : page.locator(".chat-drawer .send-btn")
+      await input.fill("请查看当前钱包")
+      await expect(button).toBeEnabled()
+      const count = starts.length
+      await button.click()
+      await expect.poll(() => starts.length).toBe(count + 1)
+      expect(starts[count]).toEqual({ surface, page_context: expected })
+    }
+    const surface = role === "admin" ? "admin" : "user"
+    await send(surface, { path: "/billing", section: "personal" })
+    await enterpriseTab.click()
+    await select.selectOption("12")
+    await send(surface, { path: "/billing", section: "enterprise", enterprise_id: 12 })
+    await select.selectOption("59")
+    await send(surface, { path: "/billing", section: "enterprise", enterprise_id: 59 })
+    if (role === "admin") {
+      await page.getByRole("button", { name: "代码会话" }).click()
+      await send("user", { path: "/billing", section: "enterprise", enterprise_id: 59 })
+    }
+  })
+}
+
+test('窄屏小菱企业子页导航打开实际分区并保留悬浮会话', async ({ page }) => {
+  test.setTimeout(38_000)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockApi(page, 'user')
+  await page.route('**/api/billing/pricing', route => route.fulfill({ json: { code: 0, message: 'ok', data: {
+    currency: 'CNY', pricing_version: 'fixture', credit_pack: { credits: 1000, price_fen: 400 },
+    reviewer_month: { credits: 5000, price_fen: 4900 }, enterprise_seat_month: { credits: 5000, price_fen: 6900 },
+    channels: { alipay: false, wechat: false }, sales_enabled: false,
+  } } }))
+  const starts: unknown[] = []
+  const choices = [
+    { section: 'knowledge', label: '前往企业知识库' },
+    { section: 'announcement', label: '前往企业公告' },
+    { section: 'assistant-approvals', label: '前往企业小菱审批' },
+  ]
+  await page.route('**/api/enterprises/mine', route => route.fulfill({ json: { code: 0, message: 'ok', data: [
+    { id: 10, name: '研发企业', role: 'member', status: 'active', seat_limit: 8 },
+  ] } }))
+  await page.route('**/api/enterprises/10/**', route => {
+    const { pathname } = new URL(route.request().url())
+    const data = pathname.endsWith('/groups') || pathname.endsWith('/directory') ? [] : { items: [] }
+    return route.fulfill({ json: { code: 0, message: 'ok', data } })
+  })
+  const deniedReads: string[] = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/assistant-approvals')) deniedReads.push(request.method())
+  })
+  await page.route('**/api/agent-responses/stream', route => {
+    const body = route.request().postDataJSON()
+    const choice = choices[starts.length]!
+    starts.push(body.page_context)
+    const directive = { action: 'navigate', route: '/enterprise?section=' + choice.section, label: choice.label }
+    const delta = { type: 'response.output_text.delta', delta: '请使用跳转入口。\n<!--PRISM_NAVIGATE ' + JSON.stringify(directive) + '-->' }
+    const done = { type: 'response.completed' }
+    return route.fulfill({ contentType: 'text/event-stream', body: [delta, done]
+      .map(item => 'event: ' + item.type + '\ndata: ' + JSON.stringify(item) + '\n\n').join('') })
+  })
+
+  await page.goto('/billing')
+  await page.getByRole('button', { name: '打开小菱助手', exact: true }).click()
+  const drawer = page.locator('.chat-drawer')
+  await expect(drawer).toBeVisible()
+  await drawer.evaluate(element => element.setAttribute('data-fixture-persisted', 'yes'))
+  const view = page.locator('[data-xiaoling-page="/enterprise"]')
+  for (const [index, choice] of choices.entries()) {
+    await drawer.locator('textarea').fill('请打开' + choice.label.slice(2))
+    const send = drawer.locator('.send-btn')
+    await expect(send).toBeEnabled()
+    await send.click()
+    await drawer.getByRole('button', { name: choice.label, exact: true }).click()
+    if (index < 2) {
+      await expect(page).toHaveURL(new RegExp('/enterprise\\?section=' + choice.section + '$'))
+      await expect(view).toHaveAttribute('data-xiaoling-section', choice.section)
+      await expect(view).toHaveAttribute('data-xiaoling-enterprise', '10')
+      await expect(page.locator('.virtual-cursor-click-label')).toHaveText('已打开')
+    } else {
+      await expect(page.locator('.virtual-cursor-click-label')).toHaveText('跳转失败')
+      await expect(view).toHaveAttribute('data-xiaoling-section', 'announcement')
+    }
+    await expect(drawer).toHaveAttribute('data-fixture-persisted', 'yes')
+    expect(starts).toHaveLength(index + 1)
+  }
+  expect(deniedReads).toEqual([])
+  expect(starts[1]).toMatchObject({ path: '/enterprise', section: 'knowledge' })
+  expect(starts[2]).toMatchObject({ path: '/enterprise', section: 'announcement' })
+})

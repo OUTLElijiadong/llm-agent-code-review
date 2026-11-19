@@ -13,6 +13,7 @@ import { normalizeAgentText, transformOutsideCodeFences } from '@/utils/agentTex
 import { renderMarkdown } from '@/utils/markdown'
 import { getActiveEnterpriseMembership, getActiveWorkspaceMode } from '@/stores/workspace'
 import { isKnownAdminSection, type AdminCenterDomain } from '@/utils/adminUnifiedNavigation'
+import { ENTERPRISE_SECTION_LABELS, isEnterprisePath, isEnterpriseDestinationRendered, readEnterpriseId, readEnterpriseSection } from './enterpriseNavigation'
 
 const NAVIGATE_DIRECTIVE_RE = /<!--\s*PRISM_NAVIGATE\s*([\s\S]*?)\s*-->/g
 const MAX_DIRECTIVE_JSON_LENGTH = 2048
@@ -83,6 +84,11 @@ function localNavigationTargets(router: Pick<Router, 'options'>): Array<{ route:
     targets.push({ route, label, matchLabel: label })
     for (const alias of LOCAL_NAVIGATION_ALIASES[route] ?? []) {
       targets.push({ route, label, matchLabel: alias })
+    }
+  }
+  if (table.has('/enterprise')) {
+    for (const [section, label] of Object.entries(ENTERPRISE_SECTION_LABELS)) {
+      targets.push({ route: '/enterprise?section=' + section, label, matchLabel: label })
     }
   }
   return targets.sort((left, right) => right.matchLabel.length - left.matchLabel.length)
@@ -305,6 +311,21 @@ function hasKnownRequestedAdminSection(resolved: ReturnType<Router['resolve']>):
   return isKnownAdminSection(domain as AdminCenterDomain, String(section))
 }
 
+function hasKnownRequestedEnterpriseSection(resolved: ReturnType<Router['resolve']>): boolean {
+  if (!isEnterprisePath(resolved.path || '')) return true
+  const { section, enterprise_id: enterpriseId } = resolved.query ?? {}
+  return (section === undefined || readEnterpriseSection(section) !== null)
+    && (enterpriseId === undefined || readEnterpriseId(enterpriseId) !== null)
+}
+
+function hasReachedEnterpriseDestination(resolved: ReturnType<Router['resolve']>): boolean {
+  if (!hasKnownRequestedEnterpriseSection(resolved)) return false
+  if (!isEnterprisePath(resolved.path)) return true
+  const section = readEnterpriseSection(resolved.query?.section)
+  const enterpriseId = readEnterpriseId(resolved.query?.enterprise_id)
+  return (section === null && enterpriseId === null) || isEnterpriseDestinationRendered(section, enterpriseId)
+}
+
 function requiresSuperAdminSection(resolved: ReturnType<Router['resolve']>): boolean {
   const domain = resolved.meta?.unifiedDomain
   const section = String(resolved.query?.section || '')
@@ -326,6 +347,7 @@ export function hasReachedNavigationTarget(
       seen.add(target.fullPath)
       const redirect = resolveRedirectTarget(router, target)
       if (!redirect) return hasKnownRequestedAdminSection(target)
+        && hasReachedEnterpriseDestination(target)
         && (!requiresSuperAdminSection(target) || !!guardSource?.isSuperAdmin())
         && router.currentRoute.value.fullPath === target.fullPath
       target = redirect
@@ -356,7 +378,7 @@ export function isNavigationPathAllowed(
     }
     const resolved = router.resolve({ path: pathname, query })
     if (!resolved.matched.length) return false
-    if (!hasKnownRequestedAdminSection(resolved)) return false
+    if (!hasKnownRequestedAdminSection(resolved) || !hasKnownRequestedEnterpriseSection(resolved)) return false
     if (resolved.matched.some((record) => String(record.path ?? '').includes(':pathMatch'))) return false
     // 论坛详情与编辑页只接受业务 ID 的规范正整数形式；Vue Router 的 :id
     // 参数本身会匹配任意字符串，不能因此把 /forum/未知路径渲染成可点击入口。
@@ -370,7 +392,8 @@ export function isNavigationPathAllowed(
     // 旧入口是重定向占位：真实守卫只检查重定向后的页面，可见性必须同口径判定，
     // 否则会因占位 meta 更严而隐藏实际可打开的入口。
     const redirectTarget = resolveRedirectTarget(router, resolved)
-    if (redirectTarget && !hasKnownRequestedAdminSection(redirectTarget)) return false
+    if (redirectTarget && (!hasKnownRequestedAdminSection(redirectTarget)
+      || !hasKnownRequestedEnterpriseSection(redirectTarget))) return false
     // 统一平台中心的敏感分区会隐藏并回退普通页；不能把这个回退误报成成功打开目标。
     // 旧入口的 superAdmin 约束也不能在重定向后被普通 admin 的通用放行覆盖。
     if (!guardSource.isSuperAdmin()) {

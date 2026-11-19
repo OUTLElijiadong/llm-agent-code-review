@@ -60,6 +60,7 @@ from app.services import (
     agent_supervisor_service,
     code_file_service,
     ops_service,
+    page_guide_service,
     policy_engine,
     published_agent_tools,
     rbac_service,
@@ -5198,8 +5199,10 @@ def _instructions(surface: str, user: Optional[User] = None, is_super_admin: boo
         "没有服务器 detail_route 的帖子只展示标题，不生成单帖入口。"
         "回复中的其他站内 markdown 链接必须使用真实路由；需要向用户提供自行前往的按钮时，可在回复末尾追加一行"
         ' <!--PRISM_NAVIGATE {"action":"navigate","route":"/真实路由","label":"页面名称"}-->，'
-        "路由必须来自 recall_knowledge 检索到的页面指南，或当前账号已成功业务工具返回的服务器 detail_route；"
+        "路由必须来自 recall_knowledge 检索到的页面指南、下方服务端提供的企业子页，"
+        "或当前账号已成功业务工具返回的服务器 detail_route；"
         "不得凭对象 ID 拼接未提供的路径，也不得编造路由。"
+        f"\n\n{page_guide_service.enterprise_subpage_guide()}\n\n"
         "涉及名称近义表达或自定义 Agent 能力时先调用 search_published_agents；候选不唯一时用 ask_user "
         "展示动态候选，确认后才能调用 invoke_published_agent。"
         "涉及用户批量操作时必须先查询真实用户。用户说序号、第几条或范围而未明确是用户 ID 时，"

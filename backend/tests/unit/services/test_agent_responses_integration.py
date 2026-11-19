@@ -267,6 +267,20 @@ def test_agent_response_page_context_is_a_validated_start_only_hint() -> None:
         )
 
 
+def test_wallet_page_context_admits_only_a_strict_safe_company_identifier():
+    context = api_module.AgentPageContext(path="/billing", section="enterprise", enterprise_id=2**53 - 1)
+    assert context.enterprise_id == 2**53 - 1
+    for invalid in (0, -1, 2**53, "5", 5.0, True):
+        with pytest.raises(PydanticValidationError):
+            api_module.AgentPageContext(path="/billing", section="enterprise", enterprise_id=invalid)
+    for path, section in (("/billing", "personal"), ("/billing", ""), ("/billing/personal", "enterprise"),
+                          ("/enterprise", "enterprise"), ("/admin/billing-refunds", "enterprise")):
+        with pytest.raises(PydanticValidationError):
+            api_module.AgentPageContext(path=path, section=section, enterprise_id=5)
+    assert api_module.AgentPageContext(path="/billing", section="enterprise").enterprise_id is None
+    assert api_module.AgentPageContext(path="/admin/platform", section="beta-codes").enterprise_id is None
+
+
 @pytest.fixture()
 def db():
     engine = create_engine("sqlite:///:memory:")

@@ -98,6 +98,47 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('计费中心', () => {
+  it('小菱钱包标记跟随实际购买范围和已选择企业，不沿用旧账号', async () => {
+    mock.listEnterprises.mockResolvedValue([
+      { id: 10, name: '甲公司', role: 'owner', status: 'active' },
+      { id: 20, name: '乙公司', role: 'admin', status: 'active' },
+      { id: 30, name: '普通成员公司', role: 'member', status: 'active' },
+    ])
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      const surface = wrapper.get('.billing-page')
+      expect(surface.attributes('data-xiaoling-page')).toBe('/billing')
+      expect(surface.attributes('data-xiaoling-section')).toBe('personal')
+      expect(surface.attributes('data-xiaoling-enterprise-id')).toBeUndefined()
+      await wrapper.get('#purchase-scope-tab-enterprise').trigger('click')
+      expect(surface.attributes('data-xiaoling-section')).toBe('enterprise')
+      expect(surface.attributes('data-xiaoling-enterprise-id')).toBe('10')
+      await wrapper.get('select').setValue('20')
+      expect(surface.attributes('data-xiaoling-enterprise-id')).toBe('20')
+      mock.listEnterprises.mockResolvedValue([])
+      useUserStore().profile!.id = 2
+      await flushPromises()
+      expect(surface.attributes('data-xiaoling-enterprise-id')).toBeUndefined()
+    } finally { wrapper.unmount() }
+  })
+
+  it('小菱不使用无法管理的企业链接，用户明确选择后才带上企业编号', async () => {
+    useRoute().query.scope = 'enterprise'
+    useRoute().query.enterprise_id = '999'
+    mock.listEnterprises.mockResolvedValue([{ id: 10, name: '甲公司', role: 'owner', status: 'active' }])
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      const surface = wrapper.get('.billing-page')
+      expect(wrapper.text()).toContain('无法管理链接中的企业')
+      expect(surface.attributes('data-xiaoling-section')).toBe('enterprise')
+      expect(surface.attributes('data-xiaoling-enterprise-id')).toBeUndefined()
+      await wrapper.get('select').setValue('10')
+      expect(surface.attributes('data-xiaoling-enterprise-id')).toBe('10')
+    } finally { wrapper.unmount() }
+  })
+
   it('赠送积分记录精确显示原始金额并在翻页失败后保留上页', async () => {
     const first = { id: '9007199254741001', amount_milli: '9007199254740993', created_at: '2026-11-19T00:00:00Z' }
     const earlier = { id: '9007199254741000', amount_milli: '4250', created_at: '2026-11-18T00:30:00Z' }

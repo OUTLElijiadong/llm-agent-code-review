@@ -62,6 +62,72 @@ describe('shared navigation visibility', () => {
     expect(isNavigationPathAllowed(router, '/forum/0?sort=latest#reply', guard(true))).toBe(false)
   })
 
+  it('识别企业分区的精确导航目标，附带业务要求时继续原对话路径', () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/enterprise', component: {}, meta: { title: '企业空间', workspace: 'enterprise' } },
+      { path: '/knowledge', component: {}, meta: { title: '个人知识库', workspace: 'personal' } },
+    ] })
+    expect(resolveLocalNavigationRequest('请打开企业知识库', router, guard(true))).toMatchObject({
+      kind: 'navigate', directive: { route: '/enterprise?section=knowledge', label: '企业知识库' },
+    })
+    expect(resolveLocalNavigationRequest('打开企业公告，帮我发布新公告', router, guard(true))).toBeNull()
+  })
+
+  it('企业分区导航仅在权威工作台实际渲染正确企业和分区后确认', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/enterprise', component: {}, meta: { title: '企业空间', workspace: 'enterprise' } },
+    ] })
+    const actor = guard(true)
+    expect(isNavigationPathAllowed(router, '/enterprise?section=knowledge&section=chat', actor)).toBe(false)
+    expect(isNavigationPathAllowed(router, '/enterprise?section=unknown', actor)).toBe(false)
+    expect(isNavigationPathAllowed(router, '/enterprise?section=knowledge&enterprise_id=0', actor)).toBe(false)
+    const target = '/enterprise?section=knowledge&enterprise_id=10'
+    await router.push(target)
+    const page = document.createElement('main')
+    page.dataset.xiaolingPage = '/enterprise'
+    page.dataset.xiaolingSection = 'chat'
+    page.dataset.xiaolingEnterprise = '10'
+    document.body.append(page)
+    try {
+      expect(hasReachedNavigationTarget(router, target, actor)).toBe(false)
+      page.dataset.xiaolingSection = 'knowledge'
+      page.dataset.xiaolingEnterprise = '11'
+      expect(hasReachedNavigationTarget(router, target, actor)).toBe(false)
+      page.dataset.xiaolingEnterprise = '10'
+      expect(hasReachedNavigationTarget(router, target, actor)).toBe(true)
+      const duplicate = page.cloneNode(true) as HTMLElement
+      document.body.append(duplicate)
+      expect(hasReachedNavigationTarget(router, target, actor)).toBe(false)
+      duplicate.remove()
+    } finally { page.remove() }
+  })
+
+  it('指定企业不带分区仍须等待目标组织，普通企业入口可用于无企业账号', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/enterprise', component: {}, meta: { title: '企业空间', workspace: 'enterprise' } },
+    ] })
+    const actor = guard(true)
+    for (const invalid of ['0', '-1', '01', '9007199254740992', '10&enterprise_id=11', '']) {
+      expect(isNavigationPathAllowed(router, '/enterprise?enterprise_id=' + invalid, actor)).toBe(false)
+    }
+    await router.push('/enterprise')
+    expect(hasReachedNavigationTarget(router, '/enterprise', actor)).toBe(true)
+    const target = '/enterprise?enterprise_id=10'
+    await router.push(target)
+    expect(hasReachedNavigationTarget(router, target, actor)).toBe(false)
+    const page = document.createElement('main')
+    page.dataset.xiaolingPage = '/enterprise'
+    page.dataset.xiaolingEnterprise = '11'
+    page.dataset.xiaolingSection = 'chat'
+    document.body.append(page)
+    try {
+      expect(hasReachedNavigationTarget(router, target, actor)).toBe(false)
+      page.dataset.xiaolingEnterprise = '10'
+      page.dataset.xiaolingSection = 'announcement'
+      expect(hasReachedNavigationTarget(router, target, actor)).toBe(true)
+    } finally { page.remove() }
+  })
+
   it('does not report reaching an unregistered admin section which falls back to the first tab', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [
       { path: '/admin/operations', component: {}, meta: { role: 'admin', unifiedDomain: 'operations' } },

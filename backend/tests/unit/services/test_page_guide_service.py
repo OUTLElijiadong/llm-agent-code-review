@@ -40,7 +40,7 @@ def test_guide_blocks_cover_all_registered_pages() -> None:
 
 
 def test_instructions_include_guide_protocol_and_recall() -> None:
-    """主指令保留导航协议，页面清单改为 recall_knowledge 检索，不再固定注入。"""
+    """主指令保留导航协议，全站页面清单由 recall_knowledge 检索。"""
     user = _instructions("user")
     admin = _instructions("admin")
 
@@ -197,3 +197,39 @@ def test_every_guided_page_has_server_mapped_context_without_capability_grants(s
     assert "用途：" in block
     assert "不代表资源授权" in block
     assert "没有匹配的已登记工具时，不要代替用户执行操作" in block
+
+
+
+@pytest.mark.parametrize("surface", ["user", "admin"])
+def test_wallet_current_page_context_identifies_scope(surface):
+    personal = current_page_context_block(surface, path="/billing", section="personal")
+    company = current_page_context_block(surface, path="/billing", section="enterprise")
+    legacy = current_page_context_block(surface, path="/billing")
+    assert "个人钱包" in personal and "本人" in personal
+    assert "企业钱包" in company and "企业 ID" not in company
+    assert "个人钱包" not in legacy and "企业钱包" not in legacy
+    for block in (personal, company, legacy):
+        assert "不代表资源授权" in block
+
+
+
+@pytest.mark.parametrize("surface,guide", [("user", user_guide_block), ("admin", admin_guide_block)])
+def test_enterprise_subpage_guide_lists_only_canonical_targets(surface, guide):
+    expected = {
+        "chat", "forum", "announcement", "knowledge", "assets", "projects", "remote-tests",
+        "assistant-approvals", "management", "usage",
+    }
+    instructions = _instructions(surface)
+    for text in (guide(), instructions):
+        targets = [line.split()[1].split("=", 1)[1] for line in text.splitlines()
+                   if line.startswith("- /enterprise?section=")]
+        assert len(targets) == len(expected) and set(targets) == expected
+        assert "企业编号经过核验" in text
+        assert "目标页重新校验" in text
+        assert "小菱审批仅对企业所有者和管理员开放" in text
+        assert "组织管理和企业用量也对当前企业的小组长开放" in text
+    for path, section in (("/dashboard", ""), ("/enterprise", "knowledge"), ("/billing", "enterprise")):
+        context = current_page_context_block(surface, path=path, section=section)
+        assert "/enterprise?section=" not in context
+        assert len(context) < 1200
+        assert (instructions + context).count("/enterprise?section=knowledge") == 1
