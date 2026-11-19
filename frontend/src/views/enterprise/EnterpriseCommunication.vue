@@ -233,7 +233,7 @@
       <EnterpriseAssets v-if="activeSection === 'assets' && companyId && currentActiveCompany && currentUserId" ref="assetsRef"
         :key="`${companyId}:${currentUserId}`" :enterprise-id="companyId" :current-user-id="currentUserId"
         :role="currentCompanyRole" @access-lost="clearEnterpriseAccess" />
-      <EnterpriseCommunity v-if="(activeSection === 'forum' || activeSection === 'announcement') && companyId && currentUserId" :key="`${companyId}:${activeSection}`"
+      <EnterpriseCommunity v-if="(activeSection === 'forum' || activeSection === 'announcement') && companyId && currentUserId" ref="communityRef" :key="`${companyId}:${activeSection}`"
         :enterprise-id="companyId" :kind="activeSection" :can-manage="canManageCompany"
         :current-user-id="currentUserId" :directory="directory" @access-lost="clearEnterpriseAccess" />
     </template>
@@ -284,6 +284,7 @@ const activeSection = ref<EnterpriseSection>('chat')
 const proactiveSettingsOpen = ref(false)
 const assetsRef = ref<{ mayLeave: () => boolean } | null>(null)
 const knowledgeRef = ref<{ mayLeave: () => boolean | Promise<boolean> } | null>(null)
+const communityRef = ref<{ mayLeave?: () => boolean | Promise<boolean> } | null>(null)
 const companies = ref<Enterprise[]>([])
 const companyId = ref<number | null>(null)
 const verifiedNavigationCompanyId = ref<number | null>(null)
@@ -879,19 +880,26 @@ function canOpenSection(section: EnterpriseSection): boolean {
   return true
 }
 
+function activeEditorRef(section: EnterpriseSection) {
+  if (section === 'assets') return assetsRef.value
+  if (section === 'knowledge') return knowledgeRef.value
+  if (section === 'announcement') return communityRef.value
+  return null
+}
+
 let confirmingEditorDeparture = false
 async function mayLeaveSection(section: EnterpriseSection, changingCompany = false): Promise<boolean> {
   if (confirmingEditorDeparture) return false
   const sourceSection = activeSection.value
   if (section === sourceSection && !changingCompany) return true
-  const editor = sourceSection === 'assets' ? assetsRef.value : sourceSection === 'knowledge' ? knowledgeRef.value : null
-  if (!editor) return true
+  const editor = activeEditorRef(sourceSection)
+  if (!editor?.mayLeave) return true
   const company = companyGeneration, auth = authGeneration, token = getToken()
   const role = currentCompanyRole.value, sourceRoute = route.fullPath
   confirmingEditorDeparture = true
   try {
     return await editor.mayLeave() && sourceSection === activeSection.value
-      && editor === (sourceSection === 'assets' ? assetsRef.value : knowledgeRef.value)
+      && editor === activeEditorRef(sourceSection)
       && company === companyGeneration && auth === authGeneration && token === getToken()
       && sourceRoute === route.fullPath && role === currentCompanyRole.value && !!currentActiveCompany.value
   } finally {

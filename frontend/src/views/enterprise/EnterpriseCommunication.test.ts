@@ -557,6 +557,50 @@ describe('企业沟通', () => {
       expect(mock.listEnterpriseGroups).toHaveBeenCalledWith(20)
     } finally { wrapper.unmount() }
   })
+
+  it('企业公告有未保存草稿时，切页与切公司取消均保留公告且零切换写入', async () => {
+    mock.listMyEnterprises.mockResolvedValue([
+      { id: 10, name: '甲公司', role: 'owner', status: 'active' },
+      { id: 20, name: '乙公司', role: 'member', status: 'active' },
+    ])
+    let resolveLeave!: (accepted: boolean) => void
+    const mayLeave = vi.fn(() => new Promise<boolean>(resolve => { resolveLeave = resolve }))
+    const communityStub = defineComponent({
+      props: { kind: String },
+      setup(props, { expose }) {
+        expose({ mayLeave })
+        return () => h('div', { 'data-test': `community-${props.kind}` }, props.kind === 'announcement' ? '公告草稿' : '论坛内容')
+      },
+    })
+    const wrapper = mount(EnterpriseCommunication, { global: { stubs: { EnterpriseCommunity: communityStub } } })
+    const section = (label: string) => wrapper.findAll('.workspace-tabs button').find(button => button.text() === label)!
+    try {
+      await flushPromises()
+      await section('企业公告').trigger('click')
+      expect(wrapper.find('[data-test="community-announcement"]').exists()).toBe(true)
+
+      // 切到企业论坛并取消：保留在企业公告
+      await section('企业论坛').trigger('click')
+      expect(mayLeave).toHaveBeenCalledTimes(1)
+      resolveLeave(false); await flushPromises()
+      expect(section('企业公告').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.find('[data-test="community-announcement"]').exists()).toBe(true)
+
+      // 切换企业并取消：保留甲公司且不加载乙公司
+      await wrapper.get('#company-select').setValue('20')
+      expect(mayLeave).toHaveBeenCalledTimes(2)
+      resolveLeave(false); await flushPromises()
+      expect((wrapper.get('#company-select').element as HTMLSelectElement).value).toBe('10')
+      expect(mock.listEnterpriseGroups).not.toHaveBeenCalledWith(20)
+
+      // 再次切换企业并确认放弃：切换到乙公司
+      await wrapper.get('#company-select').setValue('20')
+      expect(mayLeave).toHaveBeenCalledTimes(3)
+      resolveLeave(true); await flushPromises()
+      expect((wrapper.get('#company-select').element as HTMLSelectElement).value).toBe('20')
+      expect(mock.listEnterpriseGroups).toHaveBeenCalledWith(20)
+    } finally { wrapper.unmount() }
+  })
   it('普通企业成员可打开企业项目，组件收到当前公司及账号', async () => {
     mock.listMyEnterprises.mockResolvedValue([{ id: 10, name: '甲公司', role: 'member', status: 'active' }])
     const projectStub = defineComponent({

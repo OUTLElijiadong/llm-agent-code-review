@@ -233,3 +233,9 @@ def test_enterprise_subpage_guide_lists_only_canonical_targets(surface, guide):
         assert "/enterprise?section=" not in context
         assert len(context) < 1200
         assert (instructions + context).count("/enterprise?section=knowledge") == 1
+
+@pytest.mark.parametrize("surface", ["user", "admin"])
+def test_agent_workspace_current_page_uses_registered_sections(surface):
+    assert "Agent 工作台 / Agent 目录" in current_page_context_block(surface, path="/agents", section="directory")
+    assert "Agent 工作台 / 创建与测试" in current_page_context_block(surface, path="/agents", section="studio")
+    assert "攻击标记" not in current_page_context_block(surface, path="/agents", section="攻击标记")

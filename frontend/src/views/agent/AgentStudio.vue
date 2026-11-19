@@ -122,7 +122,12 @@ function skillDefinition(): Record<string, unknown> {
     return { tool_code: skillForm.tool_code, arguments: args }
   }
   if (skillForm.skill_type === 'agent_delegate') return { agent_code: skillForm.agent_code, max_depth: 2 }
-  const ids = skillForm.workflow_ids.split(',').map((item) => Number(item.trim())).filter(Boolean)
+  const parts = skillForm.workflow_ids.split(',').map((item) => item.trim())
+  const ids = parts.map(Number)
+  if (parts.length < 1 || parts.length > 8 || parts.some((part) => !/^\d+$/.test(part))
+    || ids.some((id) => !Number.isSafeInteger(id) || id <= 0) || new Set(ids).size !== ids.length) {
+    throw new Error('工作流须填写 1 至 8 个不重复的正整数 Skill 版本 ID。')
+  }
   return { steps: ids.map((skill_version_id) => ({ skill_version_id })) }
 }
 
@@ -131,6 +136,16 @@ async function persistAndTest(): Promise<void> {
   if (currentVersion.value && !['draft', 'testing'].includes(currentVersion.value.status)) {
     actionError.value = '当前版本已锁定，请先创建修订版。'
     return
+  }
+  let workflowDefinition: Record<string, unknown> | undefined
+  if (skillForm.enabled && !createdSkillVersionId.value && skillForm.skill_type === 'sequence_workflow') {
+    try {
+      workflowDefinition = skillDefinition()
+    } catch (error) {
+      actionError.value = error instanceof Error ? error.message : '工作流输入无效。'
+      ElMessage.error(actionError.value)
+      return
+    }
   }
   loading.value = true
   actionError.value = ''
@@ -166,9 +181,9 @@ async function persistAndTest(): Promise<void> {
         code: skillForm.code,
         name: skillForm.name,
         description: skillForm.description,
-        skill_type: skillForm.skill_type,
-        definition: skillDefinition(),
-        requested_capabilities: skillForm.skill_type === 'readonly_tool' ? ['readonly_tool'] : [],
+        skill_type: workflowDefinition ? 'sequence_workflow' : skillForm.skill_type,
+        definition: workflowDefinition ?? skillDefinition(),
+        requested_capabilities: !workflowDefinition && skillForm.skill_type === 'readonly_tool' ? ['readonly_tool'] : [],
       })
       createdSkillVersionId.value = skill.version.id
     }

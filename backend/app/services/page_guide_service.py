@@ -116,6 +116,7 @@ _ENTERPRISE_SECTIONS = {
 }
 
 _COMMON_SECTIONS = {
+    "/agents": {"directory": "Agent 目录", "studio": "创建与测试"},
     "/support": {"maintenance": "支持工单", "feedback": "意见反馈"},
     "/billing": {"personal": "个人钱包", "enterprise": "企业钱包"},
 }

@@ -13,7 +13,13 @@ const userStore = useUserStore()
 type Section = 'directory' | 'studio'
 
 const canDirectory = computed(() => userStore.hasPermission('agent:view') || userStore.isAdmin())
-const canStudio = computed(() => userStore.hasPermission('agent_asset:create') || userStore.isAdmin())
+const canStudio = computed(() => {
+  const role = userStore.profile?.role
+  const rolesMatch = userStore.roles.length === 0 || (userStore.roles.length === 1 && userStore.hasRole(role || ''))
+  if (!rolesMatch) return false
+  if (userStore.isAdmin()) return true
+  return role === 'reviewer' && userStore.hasPermission('agent_asset:create')
+})
 const section = computed<Section>(() => {
   if (route.query.section === 'studio' && canStudio.value) return 'studio'
   if (canDirectory.value) return 'directory'
@@ -27,11 +33,10 @@ function selectSection(value: string | number): void {
 </script>
 
 <template>
-  <div class="workspace-page">
+  <div class="workspace-page" data-xiaoling-page="/agents" :data-xiaoling-section="section === 'directory' && canDirectory ? 'directory' : canStudio ? 'studio' : ''">
     <header class="workspace-head">
       <div>
         <h2>Agent 工作台</h2>
-        <p>统一查看可用 Agent、创建自定义 Agent，并沿用现有权限边界。</p>
       </div>
       <el-tabs :model-value="section" @tab-change="selectSection">
         <el-tab-pane v-if="canDirectory" label="Agent 目录" name="directory" />
@@ -49,7 +54,6 @@ function selectSection(value: string | number): void {
 .workspace-page { min-width: 0; }
 .workspace-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 16px; }
 .workspace-head h2 { margin: 0; }
-.workspace-head p { margin: 5px 0 0; color: var(--el-text-color-secondary); font-size: 13px; }
 @media (max-width: 760px) {
   .workspace-head { align-items: stretch; flex-direction: column; gap: 8px; }
 }

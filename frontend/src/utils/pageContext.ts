@@ -5,13 +5,13 @@ interface PageContextHint {
 }
 
 const RENDERED_PAGE_PATHS = new Set([
-  '/billing', '/enterprise', '/support', '/admin/governance', '/admin/operations', '/admin/access', '/admin/platform',
+  '/agents', '/billing', '/enterprise', '/support', '/admin/governance', '/admin/operations', '/admin/access', '/admin/platform',
 ])
 
 /** Page location is an untrusted hint; the server maps it to registered pages. */
 export function currentPageContext(path: string, routeSection: string): PageContextHint | undefined {
   if (path.length > 300 || !/^\/(?!\/)[a-zA-Z0-9/_-]*$/.test(path) || path.includes('..')) return undefined
-  if (path === '/billing/') path = '/billing'
+  if (path === '/billing/' || path === '/agents/') path = path.slice(0, -1)
   let section = routeSection
   let rendered: HTMLElement | undefined
   if (RENDERED_PAGE_PATHS.has(path)) {
@@ -23,6 +23,7 @@ export function currentPageContext(path: string, routeSection: string): PageCont
     section = rendered?.dataset.xiaolingSection || ''
   }
   if (section.length > 80 || !/^[a-zA-Z0-9_-]*$/.test(section)) section = ''
+  if (path === '/agents') return { path, section: ['directory', 'studio'].includes(section) ? section : '' }
   if (path !== '/billing') return { path, section }
   if (section !== 'enterprise') return { path, section: section === 'personal' ? section : '' }
   const id = rendered?.dataset.xiaolingEnterpriseId || ''

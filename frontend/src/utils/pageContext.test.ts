@@ -67,3 +67,10 @@ describe('currentPageContext', () => {
     expect(currentPageContext('/reviews/含空格', '')).toBeUndefined()
   })
 })
+it('Agent 实际子页缺失或重复标记时不猜测，未知标记不传递', () => {
+  expect(currentPageContext('/agents', 'studio')?.section).toBe('')
+  document.body.innerHTML = '<main data-xiaoling-page="/agents" data-xiaoling-section="unknown"></main>'
+  expect(currentPageContext('/agents', 'studio')?.section).toBe('')
+  document.body.innerHTML = '<main data-xiaoling-page="/agents" data-xiaoling-section="studio"></main><main data-xiaoling-page="/agents" data-xiaoling-section="directory"></main>'
+  expect(currentPageContext('/agents', 'studio')?.section).toBe('')
+})
