@@ -37,16 +37,31 @@ PROJECT_EXECUTION_ROLES = frozenset({
 })
 
 
-def _enterprise_binding(db: Session, project_id: int, *, lock: bool = False,
-                        nowait: bool = False) -> Optional[EnterpriseProject]:
-    # 包含停用绑定：不能因绑定停用而退回个人 owner/admin 的旧权限。
-    query = db.query(EnterpriseProject).filter_by(project_id=project_id)
-    return (query.populate_existing().with_for_update(nowait=nowait) if lock else query).first()
+def _enterprise_binding(
+    db: Session, project_id: int, *, locked_project: Optional[Project] = None, nowait: bool = False,
+) -> Optional[EnterpriseProject]:
+    # 包含停用绑定，避免停用后沿用个人权限。
+    query = db.query(EnterpriseProject)
+    if locked_project is None:
+        return query.filter_by(project_id=project_id).first()
+    if db.get_bind().dialect.name != "mysql":
+        return query.filter_by(project_id=project_id).populate_existing().with_for_update(nowait=nowait).first()
+
+    # The trigger maintains this reference under the same Project row lock.
+    # Using it avoids a next-key lock when a personal project has no binding.
+    binding_id = locked_project.enterprise_binding_id
+    if binding_id is None:
+        return None
+    binding = query.filter_by(id=binding_id).populate_existing().with_for_update(nowait=nowait).one_or_none()
+    if binding is None or binding.project_id != project_id:
+        raise NotFoundError("企业项目不存在")
+    return binding
 
 
-def _reject_legacy_enterprise_member_ops(db: Session, project_id: int, *, lock: bool = False,
-                                         nowait: bool = False) -> None:
-    if _enterprise_binding(db, project_id, lock=lock, nowait=nowait):
+def _reject_legacy_enterprise_member_ops(
+    db: Session, project_id: int, *, locked_project: Optional[Project] = None, nowait: bool = False,
+) -> None:
+    if _enterprise_binding(db, project_id, locked_project=locked_project, nowait=nowait):
         raise ServiceUnavailableError("企业项目授权须使用企业权限接口；该入口暂未开放")
 
 
@@ -85,8 +100,8 @@ def _lock_member_write_scope(db: Session, project_id: int, operator: Optional[Us
     # Binding acquires the project row before creating EnterpriseProject. The
     # current binding read below therefore cannot fall back to stale personal
     # ownership while a bind is committing. NOWAIT prevents lock-order cycles.
-    _require_visible_project(db, project_id, lock=True, nowait=True)
-    _reject_legacy_enterprise_member_ops(db, project_id, lock=True, nowait=True)
+    project = _require_visible_project(db, project_id, lock=True, nowait=True)
+    _reject_legacy_enterprise_member_ops(db, project_id, locked_project=project, nowait=True)
     if operator is not None:
         require_project_access(db, project_id, operator, need_write=True, lock=True, nowait=True)
 
@@ -186,7 +201,7 @@ def is_project_member(
     project = (query.with_for_update(nowait=nowait) if lock else query).one_or_none()
     if not project or project.status in HIDDEN_PROJECT_STATUSES:
         return False, ""
-    binding = _enterprise_binding(db, project_id, lock=lock, nowait=nowait)
+    binding = _enterprise_binding(db, project_id, locked_project=project if lock else None, nowait=nowait)
     if binding:
         from app.services.enterprise_project_policy import require_enterprise_project_access
 

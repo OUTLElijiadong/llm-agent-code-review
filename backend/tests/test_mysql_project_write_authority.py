@@ -5,11 +5,15 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from time import monotonic
+from datetime import datetime
+from importlib.util import module_from_spec, spec_from_file_location
 from uuid import uuid4
 
 import pytest
 import test_fresh_database_chain as chain
-from sqlalchemy import text
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
@@ -17,16 +21,14 @@ from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, Va
 from app.models.enterprise_org import Enterprise, EnterpriseGroup, EnterpriseGroupMember, EnterpriseMember
 from app.models.enterprise_project import EnterpriseProject, EnterpriseProjectGrant
 from app.models.project import Project
+from app.models.project_member import ProjectMember
 from app.models.project_source_archive import ProjectSourceArchive
 from app.models.user import User
 from app.services.code_file_service import _check_project_access
+from app.services.enterprise_project_service import bind_owned_project
 
 fresh_chain = chain.fresh_chain
 fresh_chain_url = chain.fresh_chain_url
-
-
-class UnrelatedBindingGapWait(Exception):
-    """An unrelated project binding waited on the missing-key lock."""
 
 
 def _make(db, *, enterprise=False, member_role="member", group_role="member", grant_role=None):
@@ -174,17 +176,19 @@ def test_new_enterprise_binding_cannot_fall_back_to_personal_owner(fresh_chain):
             group = EnterpriseGroup(enterprise_id=company.id, name="new team", status="active")
             update.add(group)
             update.flush()
-            update.add(
-                EnterpriseProject(
-                    enterprise_id=company.id, project_id=data["project"], group_id=group.id, status="active"
-                )
+            binding = EnterpriseProject(
+                enterprise_id=company.id, project_id=data["project"], group_id=group.id, status="active"
             )
+            # An old writer can still insert the binding without changing Project itself.
+            update.add(binding)
+            update.flush()
+            assert update.query(Project.enterprise_binding_id).filter_by(id=data["project"]).scalar() == binding.id
         with pytest.raises(NotFoundError):
             _check_project_access(stale, actor, data["project"])
 
 
 def test_real_binding_then_grant_revocation_does_not_restore_personal_owner(fresh_chain):
-    from app.services.enterprise_project_service import bind_owned_project, revoke_project_grant
+    from app.services.enterprise_project_service import revoke_project_grant
 
     factory = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
     with factory.begin() as db:
@@ -343,51 +347,136 @@ def test_distinct_members_can_write_different_projects_in_the_same_group(fresh_c
             first.rollback()
 
 
-@pytest.mark.xfail(
-    strict=True, raises=UnrelatedBindingGapWait, reason="RR 中个人项目缺少绑定的当前读可能阻塞无关项目的绑定"
-)
+def _company_for_bind(db, owner_id):
+    suffix = uuid4().hex[:15]
+    company = Enterprise(
+        name=f"bind_{suffix}", owner_id=owner_id, seat_limit=2, status="active", paid_order_id=f"pay_{suffix}",
+    )
+    db.add(company)
+    db.flush()
+    group = EnterpriseGroup(enterprise_id=company.id, name="bind-group", status="active")
+    db.add(group)
+    db.add(EnterpriseMember(enterprise_id=company.id, user_id=owner_id, role="owner", status="active"))
+    db.flush()
+    return company.id, group.id
+
+
 def test_unrelated_project_binding_is_not_blocked_by_missing_binding_read(fresh_chain):
     factory = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
     with factory.begin() as db:
         data = _make(db)
         other = Project(user_id=data["owner"], project_name=f"other_{uuid4().hex}", status="active")
         db.add(other)
-        db.flush()
+        company_id, group_id = _company_for_bind(db, data["owner"])
         other_id = other.id
-
-    inserting = Event()
 
     def bind_other():
         with factory() as db:
-            db.execute(text("SET innodb_lock_wait_timeout = 3"))
-            db.add(EnterpriseProject(enterprise_id=999999, project_id=other_id, group_id=999999, status="active"))
-            inserting.set()
-            try:
-                db.flush()
-            except OperationalError as exc:
-                if getattr(exc.orig, "args", (None,))[0] == 1205:
-                    raise UnrelatedBindingGapWait("无关项目绑定在唯一索引间隙等待") from exc
-                raise
-            finally:
-                db.rollback()
+            return bind_owned_project(db, company_id, other_id, group_id=group_id, actor_id=data["owner"])
 
     with factory() as writer, ThreadPoolExecutor(max_workers=1) as pool:
         _check_project_access(writer, writer.get(User, data["actor"]), data["project"])
         future = pool.submit(bind_other)
         try:
-            assert inserting.wait(2)
-            # Confirm the specific index, not a slow fixture or unrelated lock.
-            observed = ""
-            deadline = monotonic() + 2
-            while monotonic() < deadline:
-                if future.done():
-                    future.result()
-                    return
-                with fresh_chain.connect() as connection:
-                    observed = connection.execute(text("SHOW ENGINE INNODB STATUS")).one()[2]
-                if "uk_enterprise_project_project" in observed and "insert intention waiting" in observed:
-                    break
-            assert "uk_enterprise_project_project" in observed and "insert intention waiting" in observed
-            future.result(timeout=5)
+            bound = future.result(timeout=6)
+            assert bound["project_id"] == other_id
+            assert bound["enterprise_id"] == company_id
+            assert bound["binding_status"] == "active"
         finally:
             writer.rollback()
+    with factory() as check:
+        binding = check.query(EnterpriseProject).filter_by(project_id=other_id).one()
+        assert check.get(Project, other_id).enterprise_binding_id == binding.id
+        assert check.get(Project, data["project"]).enterprise_binding_id is None
+
+
+def test_project_binding_waits_for_same_projects_authorized_writer(fresh_chain):
+    factory = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
+    with factory.begin() as db:
+        data = _make(db)
+        # A project collaborator can hold write authority independently of its creator.
+        db.get(Project, data["project"]).user_id = data["owner"]
+        db.add(ProjectMember(project_id=data["project"], user_id=data["actor"], role_in_project="owner"))
+        company_id, group_id = _company_for_bind(db, data["owner"])
+
+    def bind_project():
+        with fresh_chain.connect() as connection:
+            original_timeout = connection.exec_driver_sql("SELECT @@SESSION.innodb_lock_wait_timeout").scalar_one()
+            connection.exec_driver_sql("SET SESSION innodb_lock_wait_timeout = 1")
+            connection.commit()
+            try:
+                with factory(bind=connection) as db:
+                    return bind_owned_project(
+                        db, company_id, data["project"], group_id=group_id, actor_id=data["owner"],
+                    )
+            finally:
+                connection.exec_driver_sql(
+                    "SET SESSION innodb_lock_wait_timeout = %s", (original_timeout,),
+                )
+                connection.commit()
+
+    with factory() as writer, ThreadPoolExecutor(max_workers=1) as pool:
+        _check_project_access(writer, writer.get(User, data["actor"]), data["project"])
+        future = pool.submit(bind_project)
+        try:
+            with pytest.raises(OperationalError) as blocked:
+                future.result(timeout=5)
+            assert blocked.value.orig.args[0] == 1205
+        finally:
+            writer.rollback()
+
+    assert bind_project()["binding_status"] == "active"
+    with factory() as check:
+        with pytest.raises(NotFoundError):
+            _check_project_access(check, check.get(User, data["actor"]), data["project"])
+
+
+def test_project_binding_migration_backfills_all_statuses_without_touching_activity(fresh_chain_url):
+    schema = f"prism_project_binding_{uuid4().hex}"
+    revision = chain.BACKEND / "alembic" / "versions" / "126_project_enterprise_binding.py"
+    spec = spec_from_file_location("project_enterprise_binding_migration_for_test", revision)
+    migration = module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    admin = chain._connect(fresh_chain_url)
+    engine = create_engine(fresh_chain_url.set(drivername="mysql+pymysql", database=schema))
+    original_timestamp = datetime(2020, 1, 1)
+    try:
+        with admin.cursor() as cursor:
+            cursor.execute(f"CREATE DATABASE `{schema}`")
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE TABLE project (id BIGINT PRIMARY KEY, "
+                "update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)"
+            )
+            connection.exec_driver_sql(
+                "CREATE TABLE enterprise_project (id BIGINT PRIMARY KEY, project_id BIGINT NOT NULL UNIQUE, "
+                "status VARCHAR(20) NOT NULL)"
+            )
+            connection.execute(
+                text("INSERT INTO project (id, update_time) VALUES (1,:time),(2,:time),(3,:time)"),
+                {"time": original_timestamp},
+            )
+            connection.exec_driver_sql("INSERT INTO enterprise_project VALUES (11,1,'active'),(12,2,'inactive')")
+
+        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            assert connection.exec_driver_sql(
+                "SELECT id, enterprise_binding_id, update_time FROM project ORDER BY id"
+            ).all() == [(1, 11, original_timestamp), (2, 12, original_timestamp), (3, None, original_timestamp)]
+
+        with engine.connect() as connection:
+            connection.exec_driver_sql("INSERT INTO enterprise_project VALUES (13,3,'active')")
+            assert connection.exec_driver_sql(
+                "SELECT enterprise_binding_id, update_time FROM project WHERE id=3"
+            ).one() == (13, original_timestamp)
+            connection.rollback()
+            assert connection.exec_driver_sql(
+                "SELECT enterprise_binding_id, update_time FROM project WHERE id=3"
+            ).one() == (None, original_timestamp)
+    finally:
+        engine.dispose()
+        try:
+            with admin.cursor() as cursor:
+                cursor.execute(f"DROP DATABASE IF EXISTS `{schema}`")
+        finally:
+            admin.close()

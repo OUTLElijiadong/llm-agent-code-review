@@ -54,3 +54,15 @@ flowchart LR
 安装名称、应用范围、首页和 192／512 像素 PNG 来自 `frontend/public/manifest.webmanifest`。Apple 系统使用页面指定的 180 像素 PNG。Nginx 和 Caddy 使用标准清单 MIME 类型，独立静态地址缺失时返回 404。
 
 Tauri 原型加载现有 HTTPS 站点。按本地客户端职责限制导航及 native IPC。浏览器沿用现有认证、路由、流式会话与账单。该设计只需一个用户和数据来源，也无需相互同步 Web 与客户端版本的资源。
+
+## MySQL 项目绑定当前读
+
+```mermaid
+flowchart LR
+  A[企业绑定写入] --> B[同事务记录绑定主键到 Project]
+  C[源码或成员写入] --> D[锁住 Project 并读取当前绑定主键]
+  D -->|空| E[个人项目权限]
+  D -->|有值| F[按主键读取绑定与校验企业权限]
+```
+
+由数据库触发器随既有绑定写入事务更新 Project 的引用。迁移先安装触发器，再回填已有绑定，保留项目更新时间。源码及成员写入在现有 Project 行锁内读引用。失效引用停止写入。SQLite 继续使用现有绑定查询。

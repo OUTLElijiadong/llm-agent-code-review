@@ -20,3 +20,4 @@ class Project(Base, IdMixin, TimestampMixin):
     description = Column(String(500))
     language = Column(String(50), comment="主语言")
     status = Column(String(20), nullable=False, default="active", comment="active/archived/deleted")
+    enterprise_binding_id = Column(BigInteger, nullable=True, comment="企业绑定引用，由数据库在绑定时维护")
