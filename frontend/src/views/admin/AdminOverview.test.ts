@@ -270,7 +270,8 @@ describe('AdminOverview 真实状态与分区反馈', () => {
 
   it('没有任何可确认的每日 Token 值时不把日均和峰值伪装成零', async () => {
     const trend = tokenTrend()
-    trend.total_tokens = null
+    trend.total_tokens = 0
+    trend.known_calls = 0
     trend.daily = trend.daily.map((item) => ({ ...item, tokens: null, known_calls: 0, unknown_calls: 1 }))
     trend.unknown_calls = trend.daily.length
     mocks.getTokenUsageTrend.mockResolvedValue(trend)
@@ -903,6 +904,8 @@ describe('平台 Token 用量响应结构异常', () => {
     ['非数组 daily', { ...tokenTrend(), daily: {} }],
     ['空日期项', { ...tokenTrend(), daily: [null] }],
     ['日期格式类型错误', { ...tokenTrend(), daily: [{ ...tokenTrend().daily[0], date: 42 }] }],
+    ['日期格式非 ISO', { ...tokenTrend(), daily: [{ ...tokenTrend().daily[0], date: '11/19/2026' }] }],
+    ['Token 总数为负', { ...tokenTrend(), total_tokens: -1 }],
     ['缺少平台成本', { ...tokenTrend(), platform_cost: null }],
     ['平台成本明细非数组', { ...tokenTrend(), platform_cost: { ...tokenTrend().platform_cost, daily: null } }],
     ['平台成本明细坏记录', { ...tokenTrend(), platform_cost: { ...tokenTrend().platform_cost, calls: 1, daily: [null] } }],
