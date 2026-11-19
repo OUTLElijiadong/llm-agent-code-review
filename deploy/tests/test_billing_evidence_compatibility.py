@@ -390,13 +390,14 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
     reader_gate.REVIEWED_ENTERPRISE_HISTORY_REFRESH_PROFILE,
     reader_gate.REVIEWED_FEE_CANCELLATION_LIST_PROFILE,
     reader_gate.REVIEWED_ENTERPRISE_MENTION_RECEIPT_PROFILE,
+    reader_gate.REVIEWED_WALLET_RENEWAL_ATTEMPT_PROFILE,
 ], ids=["renewal", "enterprise-history", "personal-receipt", "refund-receipt", "history-refresh", "fee-cancellation",
-        "mention-receipt"])
+        "mention-receipt", "renewal-attempt"])
 def test_current_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, prior_profile):
     _copy_reviewed_reader(tmp_path)
     assert probe(tmp_path)
     original = reader_gate.module_digest
-    current = reader_gate.REVIEWED_WALLET_RENEWAL_ATTEMPT_PROFILE
+    current = reader_gate.REVIEWED_WALLET_GRANTS_PROFILE
     changed = {path for path in current if current[path] != prior_profile[path]}
     assert changed
     checkout = tmp_path / "services/billing_checkout_service.py"
@@ -411,8 +412,11 @@ def test_current_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, pri
     assert probe(tmp_path)
     for relative in changed if len(changed) > 1 else ():
         old_modules = {relative}
-        assert reader_gate.wallet_reader(tmp_path) == "incompatible"
-        assert not probe(tmp_path)
+        # Some earlier profiles share the last published billing module. When
+        # it is the only module reverted, the whole preceding profile matches.
+        complete_prior = {**current, relative: prior_profile[relative]} == reader_gate.REVIEWED_WALLET_RENEWAL_ATTEMPT_PROFILE
+        assert reader_gate.wallet_reader(tmp_path) == ("supported_refunds" if complete_prior else "incompatible")
+        assert probe(tmp_path) is complete_prior
 
     def mixed_checkout(path):
         return _enterprise_436_digests()["services/billing_checkout_service.py"] if path == checkout else original(path)

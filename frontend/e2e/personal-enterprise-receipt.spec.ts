@@ -69,3 +69,139 @@ for (const status of ['paid', 'refunded'] as const) {
     expect(unexpected).toEqual([])
   })
 }
+
+test('赠送积分记录在窄屏保留金额和分页精度，关闭后隔离企业钱包', async ({ page }) => {
+  test.setTimeout(45_000)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const grantsPath = '/api/billing/wallet/grants'
+  const token = 'wallet-grant-ledger-fixture'
+  const created_at = '2026-11-19T00:00:08Z'
+  const personal = { id: '9007199254740995', amount_milli: '9007199254740993', created_at }
+  const firstCompany = { id: '9007199254740997', amount_milli: '120125', created_at }
+  const olderFirstCompany = { id: '9007199254740996', amount_milli: '990375', created_at }
+  const secondCompany = { id: '83', amount_milli: '590625', created_at }
+  const reads: Array<{ enterprise: string | null; before: string | null }> = []
+  const writes: string[] = []
+  let releaseOldPage!: () => void
+  let finishOldPage!: () => void
+  const delayedPage = new Promise<void>(resolve => { releaseOldPage = resolve })
+  const oldPageHandled = new Promise<void>(resolve => { finishOldPage = resolve })
+
+  await page.addInitScript(value => localStorage.setItem('review_token', value), token)
+  await page.route('**/api/**', async route => {
+    const request = route.request()
+    const { pathname, searchParams } = new URL(request.url())
+    if (!pathname.startsWith('/api/')) return route.fallback()
+    if (request.method() !== 'GET') {
+      writes.push(request.method() + ' ' + pathname)
+      return route.fulfill({ status: 405, json: { code: 40500, message: '模拟接口只读', data: null } })
+    }
+
+    let data: unknown = []
+    let isDelayedPage = false
+    if (pathname === '/api/auth/me') data = { id: 7, username: '钱包验收账号', role: 'user', status: 1 }
+    else if (pathname.endsWith('/roles')) data = [{ id: 2, code: 'user' }]
+    else if (pathname.endsWith('/data-scope')) data = { scope: 'all' }
+    else if (pathname === '/api/enterprises/mine') {
+      data = [
+        { id: 12, name: '甲公司', role: 'owner', status: 'active', subscription_status: 'active', seat_limit: 8 },
+        { id: 59, name: '乙公司', role: 'admin', status: 'active', subscription_status: 'active', seat_limit: 3 },
+      ]
+    } else if (pathname === '/api/billing/pricing') {
+      data = {
+        currency: 'CNY', pricing_version: 'fixture', credit_pack: { credits: 1000, price_fen: 400 },
+        reviewer_month: { credits: 5000, price_fen: 4900 }, enterprise_seat_month: { credits: 5000, price_fen: 6900 },
+        channels: { alipay: false, wechat: false }, sales_enabled: false,
+      }
+    } else if (pathname.endsWith('/wallet')) data = { available_milli: 100_000 }
+    else if (pathname === '/api/billing/entitlement') data = { reviewer: false, enforcement_enabled: true }
+    else if (pathname === grantsPath) {
+      expect(request.headers().authorization).toBe('Bearer ' + token)
+      const enterprise = searchParams.get('enterprise_id')
+      const before = searchParams.get('before_id')
+      reads.push({ enterprise, before })
+      const limit = searchParams.get('limit')
+      if (limit !== null) expect(Number(limit)).toBeGreaterThan(0)
+      if (enterprise === null) data = { items: [personal], next_before_id: null }
+      else if (enterprise === '59') data = { items: [secondCompany], next_before_id: null }
+      else if (enterprise === '12' && before === null) {
+        data = { items: [firstCompany], next_before_id: firstCompany.id }
+      } else {
+        expect({ enterprise, before }).toEqual({ enterprise: '12', before: firstCompany.id })
+        isDelayedPage = true
+        await delayedPage
+        data = { items: [olderFirstCompany], next_before_id: olderFirstCompany.id }
+      }
+    }
+    try {
+      if (!request.failure()) await route.fulfill({ json: { code: 0, message: 'ok', data } })
+    } finally {
+      if (isDelayedPage) finishOldPage()
+    }
+  })
+
+  const personalButton = page.getByRole('button', { name: '个人到账记录', exact: true })
+  const enterpriseButton = page.getByRole('button', { name: '企业到账记录', exact: true })
+  const enterpriseTab = page.getByRole('tab', { name: '企业账户', exact: true })
+  const personalTab = page.getByRole('tab', { name: '个人账户', exact: true })
+  const select = page.getByLabel('管理企业')
+  const dialog = page.getByRole('dialog', { name: '赠送积分记录', exact: true })
+  const olderButton = dialog.getByRole('button', { name: '加载更早记录', exact: true })
+  try {
+    await page.goto('/billing')
+    await expect(personalButton).toHaveText('到账记录')
+    await personalButton.focus()
+    await page.keyboard.press('Enter')
+    await expect(dialog.getByText(/9,007,199,254,740\.993/)).toBeVisible()
+    const box = await dialog.boundingBox()
+    expect(box).not.toBeNull()
+    expect(box!.x).toBeGreaterThanOrEqual(0)
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(personalButton).toBeFocused()
+
+    await enterpriseTab.click()
+    await select.selectOption('12')
+    await expect(enterpriseButton).toHaveText('到账记录')
+    await enterpriseButton.click()
+    await expect(dialog.getByText(/120\.125/)).toBeVisible()
+    const olderRequest = page.waitForRequest(request => {
+      const { pathname, searchParams } = new URL(request.url())
+      return pathname === grantsPath && searchParams.get('before_id') === firstCompany.id
+    })
+    await olderButton.click()
+    await olderRequest
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(enterpriseButton).toBeFocused()
+    await select.selectOption('59')
+    await enterpriseButton.click()
+    await expect(dialog.getByText(/590\.625/)).toBeVisible()
+
+    releaseOldPage()
+    await oldPageHandled
+    await expect(dialog.getByText(/590\.625/)).toBeVisible()
+    await expect(dialog.getByText(/120\.125|990\.375|9,007,199,254,740\.993/)).toHaveCount(0)
+    await expect(olderButton).toHaveCount(0)
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await personalTab.click()
+    await personalButton.click()
+    await expect(dialog.getByText(/9,007,199,254,740\.993/)).toBeVisible()
+    await expect(dialog.getByText(/120\.125|590\.625|990\.375/)).toHaveCount(0)
+    await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
+    await expect(dialog).toBeHidden()
+    expect(reads).toEqual([
+      { enterprise: null, before: null },
+      { enterprise: '12', before: null },
+      { enterprise: '12', before: firstCompany.id },
+      { enterprise: '59', before: null },
+      { enterprise: null, before: null },
+    ])
+    expect(writes).toEqual([])
+  } finally {
+    releaseOldPage()
+  }
+})

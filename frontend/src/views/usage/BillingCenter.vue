@@ -10,7 +10,10 @@
     <template v-if="currentUserId">
       <section class="summary-grid" aria-label="账户余额与权益">
         <article class="summary-card">
-          <span>个人积分余额</span>
+          <div class="wallet-summary-heading">
+            <span>个人积分余额</span>
+            <button class="wallet-history-link" type="button" aria-label="个人到账记录" @click="openGrantHistory()">到账记录</button>
+          </div>
           <strong>{{ wallet ? number(wallet.available_milli / 1000) : '—' }}</strong>
           <small>{{ walletReadFailed ? '余额加载失败，请刷新' : '积分' }}</small>
         </article>
@@ -20,7 +23,10 @@
           <small v-if="entitlementReadFailed">会员状态加载失败，请刷新</small>
         </article>
         <article v-if="purchaseScope === 'enterprise' && selectedEnterprise && !enterpriseListError" class="summary-card">
-          <span>{{ selectedEnterprise.name }} 企业积分</span>
+          <div class="wallet-summary-heading">
+            <span>{{ selectedEnterprise.name }} 企业积分</span>
+            <button class="wallet-history-link" type="button" aria-label="企业到账记录" @click="openGrantHistory(selectedEnterprise)">到账记录</button>
+          </div>
           <strong>{{ enterpriseWallet ? number(enterpriseWallet.available_milli / 1000) : '—' }}</strong>
           <dl class="enterprise-subscription">
             <div v-if="selectedEnterprise.seat_limit != null">
@@ -229,7 +235,9 @@
       :show-close="!creating && !savingRenewal && !renewalOrderSource"
       :before-close="beforePaymentDialogClose"
     >
-      <template v-if="checkoutIntent">
+      <WalletGrantHistory v-if="grantHistoryDialog" :enterprise-id="grantHistoryDialog.enterpriseId"
+        :account-name="grantHistoryDialog.accountName" :scope="grantHistoryDialog.scope" />
+      <template v-else-if="checkoutIntent">
         <dl class="checkout-summary">
           <div><dt>商品</dt><dd>{{ productName(checkoutIntent.product) }}</dd></div>
           <div v-if="checkoutIntent.product !== 'reviewer_month'">
@@ -411,6 +419,8 @@ import {
   type WalletSubscriptionPurchase, type WalletSubscriptionQuote,
 } from '@/api/billingWallet'
 import { getToken } from '@/utils/token'
+import { billingErrorCode } from '@/utils/billingErrorCode'
+import WalletGrantHistory from './WalletGrantHistory.vue'
 
 type WalletPurchaseAttempt = Pick<WalletSubscriptionPurchase,
   'client_request_id' | 'expected_pricing_version' | 'expected_amount_milli'>
@@ -497,6 +507,7 @@ type PaymentDialog =
   | { kind: 'checkout'; intent: CheckoutIntent }
   | { kind: 'order'; orderNo: string; enterpriseId: number | null; loaded: boolean; receiptHint?: boolean; renewalSource?: RenewalSource }
   | { kind: 'renewal'; enterpriseId: number | null; draft?: RenewalDraft }
+  | { kind: 'grant-history'; enterpriseId: number | null; accountName: string; scope: ReturnType<typeof capturePaymentScope> }
 
 const paymentDialog = ref<PaymentDialog | null>(null)
 const paymentDialogVisible = computed({
@@ -557,11 +568,13 @@ const walletQuote = ref<WalletSubscriptionQuote | null>(null)
 const walletAttempt = ref<WalletPurchaseAttempt | null>(null)
 const walletQuoting = ref(false)
 const walletError = ref('')
+const grantHistoryDialog = computed(() => paymentDialog.value?.kind === 'grant-history' ? paymentDialog.value : null)
 const renewalDialog = computed(() => paymentDialog.value?.kind === 'renewal' ? paymentDialog.value : null)
 const renewalOrderSource = computed(() => paymentDialog.value?.kind === 'order' ? paymentDialog.value.renewalSource : undefined)
 const renewalPanel = ref<HTMLElement | null>(null)
 const renewalReturnButton = ref<HTMLButtonElement | null>(null)
 const paymentDialogTitle = computed(() => {
+  if (grantHistoryDialog.value) return '赠送积分记录'
   if (checkoutIntent.value) return '选择支付方式'
   if (renewalDialog.value) return '自动续费'
   const dialog = paymentDialog.value
@@ -908,13 +921,6 @@ async function load(paidEnterpriseId: number | null = null) {
   if (isCurrent()) loading.value = false
   await auxiliary
 }
-function billingErrorCode(error: unknown): unknown {
-  type ErrorBody = { code?: unknown; detail?: { code?: unknown } }
-  const failure = error as (ErrorBody & { response?: { data?: ErrorBody; status?: number } }) | null
-  const body = failure?.response?.data ?? failure
-  const code = body?.detail?.code ?? body?.code ?? failure?.response?.status
-  return typeof code === 'number' && code >= 10_000 ? Math.floor(code / 100) : code
-}
 
 function capturePaymentScope() {
   const current = generation, dialog = checkoutGeneration, account = currentUserId.value, token = getToken()
@@ -1085,6 +1091,19 @@ async function confirmWalletCheckout() {
     }
   } finally {
     if (isCurrent()) creating.value = false
+  }
+}
+
+function openGrantHistory(enterprise?: Enterprise) {
+  if (!currentUserId.value || creating.value || savingRenewal.value) return
+  if (enterprise && (enterpriseListError.value || selectedEnterprise.value?.id !== enterprise.id)) return
+  resetCheckout()
+  orderGeneration++
+  orderLoading.value = false
+  orderError.value = ''
+  paymentDialog.value = {
+    kind: 'grant-history', enterpriseId: enterprise?.id ?? null,
+    accountName: enterprise?.name ?? '个人钱包', scope: capturePaymentScope(),
   }
 }
 
@@ -1537,7 +1556,8 @@ watch([entryScope, linkedEnterpriseId], ([, id]) => {
   pendingEnterpriseLink = id
   if (!currentUserId.value || id === null) return
   const renewalEnterprise = renewalDialog.value?.enterpriseId ?? renewalOrderSource.value?.enterpriseId
-  if (id !== selectedEnterpriseId.value && (checkoutIntent.value?.enterprise_id || renewalEnterprise)) {
+  if (id !== selectedEnterpriseId.value && (checkoutIntent.value?.enterprise_id || renewalEnterprise
+    || grantHistoryDialog.value?.enterpriseId)) {
     orderGeneration++
     creating.value = false
     closePaymentDialog()
@@ -1548,7 +1568,7 @@ watch([purchaseScope, selectedEnterpriseId, enterpriseProduct], () => {
   editedRenewalSeats.value = null
 }, { flush: 'sync' })
 watch(purchaseScope, () => {
-  if (paymentDialog.value?.kind === 'checkout' || renewalDialog.value || renewalOrderSource.value) {
+  if (paymentDialog.value?.kind === 'checkout' || renewalDialog.value || renewalOrderSource.value || grantHistoryDialog.value) {
     orderGeneration++
     creating.value = false
     closePaymentDialog()
@@ -1641,6 +1661,10 @@ h2 { margin: 0; font-size: 17px; }
 .summary-card span { color: var(--el-text-color-secondary); font-size: 13px; }
 .summary-card strong { display: block; margin: 8px 0; font-size: 24px; font-variant-numeric: tabular-nums; }
 .summary-card small { font-size: 12px; }
+.wallet-summary-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; }
+.wallet-summary-heading .wallet-history-link {
+  border-color: transparent; background: transparent; color: var(--el-color-primary); padding: 4px 0;
+}
 .enterprise-subscription { margin: 8px 0; padding-top: 7px; border-top: 1px solid var(--surface-border); }
 .enterprise-subscription:empty { display: none; }
 .enterprise-subscription > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 10px; padding: 4px 0; font-size: 13px; }

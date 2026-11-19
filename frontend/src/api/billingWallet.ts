@@ -58,6 +58,17 @@ export type WalletAutoRenewalUpdate = { enterprise_id?: number } & (
   | { enabled: false }
 )
 
+export interface WalletGrantRecord {
+  id: string
+  amount_milli: string
+  created_at: string
+}
+
+export interface WalletGrantHistory {
+  items: WalletGrantRecord[]
+  next_before_id: string | null
+}
+
 const basePath = '/billing/wallet/subscriptions'
 const requestConfig = (authTokenSnapshot: string | null) => ({
   authTokenSnapshot,
@@ -86,4 +97,16 @@ export async function getWalletAutoRenewal(enterpriseId: number | null, token: s
 export async function updateWalletAutoRenewal(input: WalletAutoRenewalUpdate, token: string | null): Promise<WalletAutoRenewal> {
   const response = await http.put<Resp<WalletAutoRenewal>>(`${basePath}/auto-renewal`, input, requestConfig(token))
   return response.data.data as WalletAutoRenewal
+}
+
+export async function getWalletGrantHistory(
+  enterpriseId: number | null, beforeId: string | null, token: string | null, signal: AbortSignal,
+): Promise<WalletGrantHistory> {
+  const response = await http.get<Resp<WalletGrantHistory>>('/billing/wallet/grants', {
+    ...requestConfig(token), signal, timeout: 15_000,
+    params: { enterprise_id: enterpriseId ?? undefined, before_id: beforeId ?? undefined },
+  })
+  const history = response.data.data
+  if (!history || !Array.isArray(history.items)) throw new Error('未收到到账记录')
+  return history
 }

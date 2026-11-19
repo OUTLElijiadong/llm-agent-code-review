@@ -16,8 +16,9 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_super_admin
-from app.core.exceptions import ForbiddenError
+from app.core.exceptions import AuthError, ForbiddenError
 from app.models.billing_ledger import (
+    BillingCreditBatch,
     BillingOrder,
     BillingRateCancelRequest,
     BillingRateCatalog,
@@ -511,6 +512,59 @@ def _wallet_balance(db, kind, owner_id):
 @router.get("/wallet")
 def personal_wallet(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return Resp(data=_wallet_balance(db, "user", user.id))
+
+
+@router.get("/wallet/grants")
+def wallet_grants(enterprise_id: int | None = Query(default=None, gt=0, le=2**63 - 1),
+                  before_id: int | None = Query(default=None, gt=0, le=2**63 - 1),
+                  limit: int = Query(default=20, ge=1, le=100),
+                  db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """List the original amounts of administrative credits to the current wallet."""
+    user_id = int(user.id)
+    token_version = getattr(user, "_authenticated_token_version", None)
+    token_expires_at = getattr(user, "_authenticated_token_expires_at", None)
+    if type(token_version) is not int or type(token_expires_at) is not int:
+        raise AuthError("登录状态无法核验，请重新登录", code=40101)
+
+    if enterprise_id is not None:
+        billing_wallet_subscription_service._check_actor(db, user_id, enterprise_id, lock=True, shared_lock=True)
+        owner_type, owner_id = "enterprise", enterprise_id
+    else:
+        owner_type, owner_id = "user", user_id
+    # A shared current read avoids the authentication snapshot and holds the
+    # account through the page read. For companies, keep company/member first.
+    account = (
+        db.query(User.token_version).filter_by(id=user_id, status=1)
+        .with_for_update(read=True).first()
+    )
+    if account is None:
+        raise ForbiddenError("账号不存在或已禁用", code=40301)
+    if int(account.token_version or 0) != token_version:
+        raise AuthError("登录状态已变化，请重新登录", code=40102)
+    if token_expires_at <= int(datetime.now(timezone.utc).timestamp()):
+        raise AuthError("登录状态已过期，请重新登录", code=40101)
+
+    with enterprise_org_service._billing_authorization_session(db) as current:
+        query = (
+            current.query(BillingCreditBatch.id, BillingCreditBatch.issued_milli, BillingCreditBatch.created_at)
+            .select_from(BillingWallet)
+            .join(BillingCreditBatch, BillingCreditBatch.wallet_id == BillingWallet.id)
+            .filter(BillingWallet.owner_type == owner_type, BillingWallet.owner_id == owner_id,
+                    BillingCreditBatch.kind == "admin_topup")
+        )
+        if before_id is not None:
+            query = query.filter(BillingCreditBatch.id < before_id)
+        rows = query.order_by(BillingCreditBatch.id.desc()).limit(limit + 1).all()
+    if token_expires_at <= int(datetime.now(timezone.utc).timestamp()):
+        raise AuthError("登录状态已过期，请重新登录", code=40101)
+    page = rows[:limit]
+    return Resp(data={
+        "items": [
+            {"id": str(row.id), "amount_milli": str(row.issued_milli), "created_at": row.created_at}
+            for row in page
+        ],
+        "next_before_id": str(page[-1].id) if len(rows) > limit else None,
+    })
 
 
 @router.get("/entitlement")

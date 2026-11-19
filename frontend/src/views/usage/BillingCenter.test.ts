@@ -7,7 +7,7 @@ const mock = vi.hoisted(() => ({
   createOrder: vi.fn(), refreshOrder: vi.fn(), cancelOrder: vi.fn(), getOrder: vi.fn(),
   getRefund: vi.fn(), requestRefund: vi.fn(), listEnterprises: vi.fn(), qr: vi.fn(),
   walletQuote: vi.fn(), walletPurchase: vi.fn(), getRenewal: vi.fn(), saveRenewal: vi.fn(),
-  setEnterpriseMembership: vi.fn(),
+  getGrants: vi.fn(), setEnterpriseMembership: vi.fn(),
 }))
 const account = vi.hoisted(() => ({ profile: { id: 1 }, token: null as string | null, isAdmin: () => false }))
 vi.mock('@/api/billing', () => ({
@@ -21,6 +21,7 @@ vi.mock('@/api/billing', () => ({
 vi.mock('@/api/billingWallet', () => ({
   quoteWalletSubscription: mock.walletQuote, buyWalletSubscription: mock.walletPurchase,
   getWalletAutoRenewal: mock.getRenewal, updateWalletAutoRenewal: mock.saveRenewal,
+  getWalletGrantHistory: mock.getGrants,
 }))
 vi.mock('@/api/enterprise', () => ({ listMyEnterprises: mock.listEnterprises }))
 const routerState = vi.hoisted(() => ({ query: {} as Record<string, string> }))
@@ -92,10 +93,66 @@ beforeEach(() => {
     amount_milli: 500_000, available_milli: 1_000_000,
   }))
   mock.getRenewal.mockResolvedValue({ enabled: false, quantity: null, max_amount_milli: null })
+  mock.getGrants.mockResolvedValue({ items: [], next_before_id: null })
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('计费中心', () => {
+  it('赠送积分记录精确显示原始金额并在翻页失败后保留上页', async () => {
+    const first = { id: '9007199254741001', amount_milli: '9007199254740993', created_at: '2026-11-19T00:00:00Z' }
+    const earlier = { id: '9007199254741000', amount_milli: '4250', created_at: '2026-11-18T00:30:00Z' }
+    mock.getGrants.mockResolvedValueOnce({ items: [first], next_before_id: first.id })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [earlier], next_before_id: null })
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      await wrapper.get('[aria-label="个人到账记录"]').trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('.payment-dialog-stub')
+      expect(dialog.attributes('data-title')).toBe('赠送积分记录')
+      expect(dialog.text()).toContain('9,007,199,254,740.993')
+      expect(dialog.get('time').attributes('datetime')).toBe(first.created_at)
+      const button = (label: string) => dialog.findAll('button').find(item => item.text() === label)!
+      await button('加载更早记录').trigger('click')
+      await flushPromises()
+      expect(dialog.get('[role="alert"]').text()).toContain('到账记录加载失败')
+      expect(dialog.text()).toContain('9,007,199,254,740.993')
+      await button('重试').trigger('click')
+      await flushPromises()
+      expect(dialog.findAll('tbody tr')).toHaveLength(2)
+      expect(dialog.text()).toContain('4.25')
+      expect(mock.getGrants.mock.calls.map(args => args.slice(0, 3)))
+        .toEqual([[null, null, null], [null, first.id, null], [null, first.id, null]])
+    } finally { wrapper.unmount() }
+  })
+
+  it('赠送积分记录会清除已展示记录并区分无权访问和空列表', async () => {
+    const first = { id: '71', amount_milli: '973000', created_at: '2026-11-19T00:00:00Z' }
+    mock.getGrants.mockResolvedValueOnce({ items: [first], next_before_id: first.id })
+      .mockRejectedValueOnce({ code: 40300 })
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      const open = () => wrapper.get('[aria-label="个人到账记录"]').trigger('click')
+      await open()
+      await flushPromises()
+      const dialog = () => wrapper.get('.payment-dialog-stub')
+      const button = (label: string) => dialog().findAll('button').find(item => item.text() === label)!
+      await button('加载更早记录').trigger('click')
+      await flushPromises()
+      expect(dialog().get('[role="alert"]').text()).toContain('无权查看到账记录')
+      expect(dialog().find('tbody tr').exists()).toBe(false)
+      expect(dialog().text()).not.toContain('暂无赠送积分记录')
+
+      await button('关闭').trigger('click')
+      await open()
+      await flushPromises()
+      expect(dialog().text()).toContain('暂无赠送积分记录')
+      expect(dialog().find('[role="alert"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('购买范围 tabs 关联稳定面板，并且只渲染当前账户表单', async () => {
     const wrapper = mountBillingCenter()
     try {
@@ -305,7 +362,8 @@ describe('计费中心', () => {
     await wrapper.findAll('button').find(item => item.text() === '查询支付状态')!.trigger('click'); await flushPromises()
     await wrapper.get('select').setValue('20'); await flushPromises()
     finishWallet({ available_milli: 1_000_000 }); await flushPromises()
-    expect(wrapper.text()).toContain('乙公司 企业积分9,000')
+    const card = wrapper.findAll('.summary-card').find(item => item.text().includes('乙公司 企业积分'))!
+    expect(card.get('strong').text()).toBe('9,000')
     wrapper.unmount()
   })
 

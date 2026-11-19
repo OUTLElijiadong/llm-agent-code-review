@@ -1,6 +1,7 @@
 """Run against an explicitly supplied, loopback-only empty MySQL instance."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from threading import Event
 from time import monotonic, sleep
@@ -562,3 +563,186 @@ def test_mysql_enterprise_wallet_purchase_refund_and_auto_renewal(fresh_chain, v
             assert call("PUT", endpoint, "owner", {"enterprise_id": company, "enabled": False})["last_attempt"] is None
     finally:
         client.close()
+
+
+
+def test_mysql_wallet_grants_history(fresh_chain, verified_model_catalog):
+    from fastapi import Depends, Header
+
+    from app.api.v1 import billing
+    from app.core.dependencies import authenticate_access_token, get_current_user
+    from app.models.billing_ledger import BillingWallet
+
+    sessions = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
+    test_key = f"qa-grants-{uuid4().hex[:12]}"
+    with sessions.begin() as db:
+        platform = db.query(User).filter_by(username="admin", role="super_admin", status=1).one()
+        actors = {name: User(username=f"{test_key}-{name}", password="fixture", role="user", status=1)
+                  for name in ("owner", "manager", "employee", "outsider")}
+        db.add_all(actors.values())
+        db.flush()
+        people = {name: user.id for name, user in actors.items()}
+        company = Enterprise(name=f"{test_key}-company", owner_id=people["owner"], seat_limit=3, status="active")
+        other = Enterprise(name=f"{test_key}-other", owner_id=people["outsider"], seat_limit=1, status="active")
+        db.add_all([company, other])
+        db.flush()
+        company_id, other_company_id = company.id, other.id
+        db.add_all([
+            EnterpriseMember(enterprise_id=company_id, user_id=people[name], role=role, status="active")
+            for name, role in (("owner", "owner"), ("manager", "admin"), ("employee", "member"))
+        ])
+        db.add(EnterpriseMember(
+            enterprise_id=other_company_id, user_id=people["outsider"], role="owner", status="active",
+        ))
+        headers = {
+            name: {"Authorization": f"Bearer {create_access_token(user.id, user.role, token_version=user.token_version or 0)}"}
+            for name, user in {**actors, "platform": platform}.items()
+        }
+
+    def test_db():
+        with sessions() as db:
+            yield db
+
+    path = "/api/billing/wallet/grants"
+    company_scope = f"?enterprise_id={company_id}"
+    other_scope = f"?enterprise_id={other_company_id}"
+
+    with closing(TestClient(app)) as client, patch.dict(app.dependency_overrides, {get_db: test_db}):
+        def call(method, path, role, payload=None, expected=200):
+            response = client.request(method, path, headers=headers[role], json=payload)
+            assert response.status_code == expected, (method, path, role, response.status_code, response.text[:250])
+            return response.json().get("data")
+
+        def top_up(owner_type, owner_id, amount, key):
+            return call("POST", "/api/billing/admin/wallet-topups", "platform", {
+                "owner_type": owner_type, "owner_id": owner_id,
+                "amount_milli": amount, "client_request_id": f"{test_key}-{key}", "reason": "内部赠送依据",
+            })
+
+        def row(grant):
+            return {"id": str(grant["batch_id"]), "amount_milli": str(grant["amount_milli"]),
+                    "created_at": grant["issued_at"]}
+
+        empty = {"items": [], "next_before_id": None}
+        assert client.get(path).status_code == 401
+        assert call("GET", path, "owner") == empty
+        assert call("GET", path + company_scope, "manager") == empty
+        with sessions() as db:
+            assert db.query(BillingWallet).filter_by(owner_type="user", owner_id=people["owner"]).count() == 0
+            assert db.query(BillingWallet).filter_by(owner_type="enterprise", owner_id=company_id).count() == 0
+        for query in ("?limit=0", "?limit=101", "?before_id=0", "?before_id=9223372036854775808",
+                      "?enterprise_id=0", "?enterprise_id=9223372036854775808"):
+            call("GET", path + query, "owner", expected=400)
+
+        first = top_up("user", people["owner"], 20_000_000, "first")
+        replay = top_up("user", people["owner"], 20_000_000, "first")
+        first_item = row(first)
+        assert first_item["created_at"].endswith("Z")
+        assert first["batch_id"] == replay["batch_id"] and replay["replayed"]
+        assert call("GET", path, "owner") == {"items": [first_item], "next_before_id": None}
+        assert call("GET", path + f"?before_id={first_item['id']}", "outsider") == empty
+
+        product = {"product": "reviewer_month", "quantity": 1}
+        priced = call("POST", "/api/billing/wallet/subscriptions/quote", "owner", product)
+        paid = call("POST", "/api/billing/wallet/subscriptions/purchase", "owner", {
+            **product, "expected_pricing_version": priced["pricing_version"],
+            "expected_amount_milli": priced["amount_milli"], "client_request_id": f"{test_key}-consume",
+        })
+        assert paid["status"] == "paid"
+        with sessions() as db:
+            batch = db.get(BillingCreditBatch, first["batch_id"])
+            assert batch.issued_milli == 20_000_000
+            assert batch.remaining_milli == batch.issued_milli - paid["amount_milli"]
+            assert db.query(BillingCreditBatch).filter_by(wallet_id=batch.wallet_id, kind="subscription").count() == 1
+            owner = db.get(User, people["owner"])
+            auth = create_access_token(owner.id, owner.role, token_version=owner.token_version or 0)
+            headers["owner"] = {"Authorization": f"Bearer {auth}"}
+        assert call("GET", path, "owner") == {"items": [first_item], "next_before_id": None}
+
+        second = top_up("user", people["owner"], 500_002, "second")
+        page = call("GET", path + "?limit=1", "owner")
+        assert page == {"items": [row(second)], "next_before_id": str(second["batch_id"])}
+        third = top_up("user", people["owner"], 700_003, "third")
+        assert call("GET", path + f"?limit=1&before_id={page['next_before_id']}", "owner") == {
+            "items": [first_item], "next_before_id": None,
+        }
+        assert call("GET", path, "owner") == {
+            "items": [row(third), row(second), first_item], "next_before_id": None,
+        }
+
+        company_topup = top_up("enterprise", company_id, 9_007_199_254_740_993, "company")
+        other_topup = top_up("enterprise", other_company_id, 401_005, "other-company")
+        for role in ("owner", "manager"):
+            assert call("GET", path + company_scope, role) == {
+                "items": [row(company_topup)], "next_before_id": None,
+            }
+        assert call("GET", path + company_scope, "manager")["items"][0]["amount_milli"] == "9007199254740993"
+        assert call("GET", path + other_scope, "outsider") == {
+            "items": [row(other_topup)], "next_before_id": None,
+        }
+        for role in ("employee", "outsider", "platform"):
+            call("GET", path + company_scope, role, expected=403)
+        call("GET", path + other_scope, "owner", expected=403)
+        assert call("GET", path, "manager") == empty
+
+        def authenticate(role, db):
+            return authenticate_access_token(headers[role]["Authorization"].removeprefix("Bearer "), db)
+
+        with sessions() as stale:
+            user = authenticate("manager", stale)
+            assert stale.query(EnterpriseMember).filter_by(enterprise_id=company_id, user_id=user.id).one().role == "admin"
+            role_path = f"/api/enterprises/{company_id}/members/{user.id}/role"
+            assert call("PUT", role_path, "owner", {"role": "member"})["role"] == "member"
+            call("GET", path + company_scope, "manager", expected=403)
+            with pytest.raises(ForbiddenError):
+                billing.wallet_grants(enterprise_id=company_id, before_id=None, limit=20, db=stale, user=user)
+
+        owner_paths = (path, path + company_scope)
+
+        def revoke_immediately_after_authentication(
+            authorization: str = Header(), db=Depends(get_db),
+        ):
+            user = get_current_user(authorization, db)
+            authenticated_version = user._authenticated_token_version
+            with sessions.begin() as writer:
+                writer.get(User, user.id).token_version = authenticated_version + 1
+            return user
+
+        revoked_requests = []
+        for scope_path in owner_paths:
+            with patch.dict(app.dependency_overrides, {get_current_user: revoke_immediately_after_authentication}):
+                response = client.get(scope_path, headers=headers["owner"])
+            revoked_requests.append((response.status_code, response.json().get("code")))
+            assert response.json().get("data") is None
+            with sessions() as db:
+                owner = db.get(User, people["owner"])
+                auth = create_access_token(owner.id, owner.role, token_version=owner.token_version or 0)
+                headers["owner"] = {"Authorization": f"Bearer {auth}"}
+        assert revoked_requests == [(401, 40102), (401, 40102)]
+
+        expiry = int(datetime.now(timezone.utc).timestamp()) + 60
+        with sessions() as db:
+            owner = db.get(User, people["owner"])
+            expiring = create_access_token(
+                owner.id, owner.role, token_version=owner.token_version or 0, expires_at=expiry,
+            )
+
+        class ExpiresWhileReading(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.fromtimestamp(next(page_clock), tz)
+
+        for scope_path in owner_paths:
+            page_clock = iter((expiry - 1, expiry))
+            with patch.object(billing, "datetime", ExpiresWhileReading):
+                response = client.get(scope_path, headers={"Authorization": f"Bearer {expiring}"})
+            assert (response.status_code, response.json().get("code")) == (401, 40101)
+            assert response.json().get("data") is None
+
+        with sessions() as stale:
+            user = authenticate("owner", stale)
+            with sessions.begin() as writer:
+                writer.get(User, user.id).status = 0
+            call("GET", path, "owner", expected=403)
+            with pytest.raises(ForbiddenError):
+                billing.wallet_grants(enterprise_id=None, before_id=None, limit=20, db=stale, user=user)
