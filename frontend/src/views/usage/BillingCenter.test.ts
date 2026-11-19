@@ -204,6 +204,58 @@ describe('计费中心', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('浮层内重读企业列表剔除草稿目标后禁用应用，关闭不写业务数据并保留原链接错误', async () => {
+    useRoute().query.scope = 'enterprise'
+    useRoute().query.enterprise_id = '999'
+    const first = { id: 10, name: '甲公司', role: 'owner', status: 'active' }
+    const second = { id: 20, name: '乙公司', role: 'admin', status: 'active' }
+    mock.listEnterprises
+      .mockResolvedValueOnce([first, second])
+      .mockRejectedValueOnce({ response: { status: 403 } })
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('无法管理链接中的企业')
+
+      const dialog = await openOptionsDialog(wrapper)
+      await fillOptionsDraft(dialog, { enterpriseId: 20, renewalSeats: 9 })
+
+      await wrapper.get('.page-head button').trigger('click')
+      await flushPromises()
+      expect(dialog.text()).toContain('企业列表加载失败')
+
+      let finishInnerRetry!: (companies: typeof first[]) => void
+      mock.listEnterprises.mockReturnValueOnce(new Promise<typeof first[]>(resolve => { finishInnerRetry = resolve }))
+      await dialog.findAll('button').find(button => button.text() === '刷新企业列表')!.trigger('click')
+      finishInnerRetry([first])
+      await flushPromises()
+
+      const apply = dialog.findAll('button').find(button => button.text() === '应用')!
+      expect(dialog.text()).toContain('企业管理权限已变更')
+      expect((dialog.get('select[aria-label="管理企业"]').element as HTMLSelectElement).value).toBe('')
+      expect(apply.attributes('disabled')).toBeDefined()
+      await apply.trigger('click')
+      expect(wrapper.get('.billing-page').attributes('data-xiaoling-enterprise-id')).toBeUndefined()
+
+      let finishEvictAll!: (companies: typeof first[]) => void
+      mock.listEnterprises.mockReturnValueOnce(new Promise<typeof first[]>(resolve => { finishEvictAll = resolve }))
+      await wrapper.get('.page-head button').trigger('click')
+      finishEvictAll([])
+      await flushPromises()
+      expect(dialog.text()).toContain('企业管理权限已变更')
+      expect(dialog.text()).toContain('请关闭后重新打开购买选项')
+      expect(dialog.find('input[autocomplete="organization"]').exists()).toBe(false)
+      expect(apply.attributes('disabled')).toBeDefined()
+
+      await dialog.findAll('button').find(button => button.text() === '取消')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('无法管理链接中的企业')
+      expect(mock.createOrder).not.toHaveBeenCalled()
+      expect(mock.walletPurchase).not.toHaveBeenCalled()
+      expect(mock.saveRenewal).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
   it('小菱钱包标记跟随实际购买范围和已选择企业，不沿用旧账号', async () => {
     mock.listEnterprises.mockResolvedValue([
       { id: 10, name: '甲公司', role: 'owner', status: 'active' },
