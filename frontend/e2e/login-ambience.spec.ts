@@ -82,3 +82,19 @@ test.describe("触屏登录", () => {
     await page.screenshot({ path: testInfo.outputPath("login-390x690.png"), fullPage: true })
   })
 })
+
+test.describe("平板登录", () => {
+  test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true })
+
+  test("横竖屏切换保留登录入口且无横向滚动", async ({ page }) => {
+    await page.goto("/login")
+    const form = page.getByRole("button", { name: "进入棱镜" })
+    await expect(page.getByText("棱镜 Prism", { exact: true })).toBeVisible()
+    for (const viewport of [{ width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
+      await page.setViewportSize(viewport)
+      await expect(form).toBeInViewport()
+      await expect(page.locator(".login-particles")).toBeHidden()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width)
+    }
+  })
+})

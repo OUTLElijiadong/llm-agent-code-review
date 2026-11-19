@@ -40,6 +40,17 @@
         reverse_proxy backend:8000
     }
 
+    handle /manifest.webmanifest {
+        root * /usr/share/caddy
+        header Content-Type application/manifest+json
+        file_server
+    }
+
+    handle /icons/* {
+        root * /usr/share/caddy
+        file_server
+    }
+
     handle {
         root * /usr/share/caddy
         try_files {path} {path}/ /index.html

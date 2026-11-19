@@ -71,6 +71,17 @@ server {
         try_files $uri =404;
     }
 
+    location = /manifest.webmanifest {
+        types { application/manifest+json webmanifest; }
+        error_page 404 =404 /index.html;
+        try_files $uri =404;
+    }
+
+    location ^~ /icons/ {
+        error_page 404 =404 /index.html;
+        try_files $uri =404;
+    }
+
     # hash 资源必须实际存在，不允许 SPA 回萺 index.html 伪装成 200。
     location ^~ /assets/ {
         # 资源缺失也用站点页面兜底，避免暴露 nginx 默认 404 页

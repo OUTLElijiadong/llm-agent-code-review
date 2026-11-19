@@ -349,6 +349,7 @@ const geoState = createLoadState()
 const agentsState = createLoadState()
 const tokenUsageState = createLoadState()
 const pendingRequests = new Map<LoadState, symbol>()
+let pendingAgentEvents: Map<string, { event: AgentEvent; status: AgentActivity['status'] }> | null = null
 const expandedUsageCode = ref<string | null>(null)
 const mapRef = ref<HTMLElement | null>(null)
 const tokenChartRef = ref<HTMLElement | null>(null)
@@ -739,13 +740,29 @@ async function loadGeo(manual = true): Promise<void> {
 }
 
 async function loadAgents(manual = true): Promise<void> {
-  await loadSection(agentsState, getAgentsActivity, (value) => {
-    agents.value = value ?? []
-    return agents.value.length > 0
-  }, manual, () => {
-    agents.value = []
-    expandedUsageCode.value = null
-  })
+  if (disposed || pendingRequests.has(agentsState) || (!manual && agentsState.permissionDenied)) return
+  // 只记录本次请求在途时收到的事件；不跨请求保留过时的运行状态。
+  const events = new Map<string, { event: AgentEvent; status: AgentActivity['status'] }>()
+  pendingAgentEvents = events
+  try {
+    await loadSection(agentsState, getAgentsActivity, (value) => {
+      agents.value = (value ?? []).map((agent) => {
+        const newer = events.get(agent.agent_code)
+        if (!newer) return agent
+        const snapshotTime = Date.parse(agent.last_seen_at || '')
+        const eventTime = Date.parse(newer.event.timestamp)
+        if (!Number.isFinite(eventTime) || (Number.isFinite(snapshotTime) && snapshotTime >= eventTime)) return agent
+        return { ...agent, status: newer.status, purpose: newer.event.message || agent.purpose,
+          last_seen_at: newer.event.timestamp, activity_source: 'event_bus' }
+      })
+      return agents.value.length > 0
+    }, manual, () => {
+      agents.value = []
+      expandedUsageCode.value = null
+    })
+  } finally {
+    if (pendingAgentEvents === events) pendingAgentEvents = null
+  }
 }
 
 async function loadTokenUsage(manual = true): Promise<void> {
@@ -834,6 +851,14 @@ function applyAgentEvent(event: AgentEvent): void {
   }
   const status = statusMap[event.type]
   if (!status) return
+  if (pendingAgentEvents && (pendingAgentEvents.has(event.agent) || pendingAgentEvents.size < 512)) {
+    const previous = pendingAgentEvents.get(event.agent)
+    const previousTime = Date.parse(previous?.event.timestamp || '')
+    const eventTime = Date.parse(event.timestamp)
+    if (Number.isFinite(eventTime) && (!Number.isFinite(previousTime) || eventTime >= previousTime)) {
+      pendingAgentEvents.set(event.agent, { event, status })
+    }
+  }
   const agent = agents.value.find((item) => item.agent_code === event.agent)
   if (!agent) return
   agent.status = status

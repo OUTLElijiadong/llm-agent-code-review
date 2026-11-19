@@ -38,3 +38,19 @@ flowchart LR
 ```
 
 锁内校验复用已有的预占锁与事件锁。HTTP 在授权后对缺失提案 ID 的旧页面提示刷新。新旧后端模块进入相同的发布兼容校验，不允许混用成对模块版本。
+
+## Web App 与原生容器
+
+```mermaid
+flowchart LR
+  B[普通浏览器] --> H[生产 HTTPS]
+  P[系统独立 Web App 窗口] --> H
+  T[Tauri WebView] --> H
+  H --> F[Prism 前端与静态安装资源]
+  H --> A[FastAPI]
+  A --> M[现有权限和数据库事务]
+```
+
+安装名称、应用范围、首页和 192／512 像素 PNG 来自 `frontend/public/manifest.webmanifest`。Apple 系统使用页面指定的 180 像素 PNG。Nginx 和 Caddy 使用标准清单 MIME 类型，独立静态地址缺失时返回 404。
+
+Tauri 原型加载现有 HTTPS 站点。按本地客户端职责限制导航及 native IPC。浏览器沿用现有认证、路由、流式会话与账单。该设计只需一个用户和数据来源，也无需相互同步 Web 与客户端版本的资源。

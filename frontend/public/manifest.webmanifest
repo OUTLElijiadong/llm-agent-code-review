@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "棱镜 Prism",
+  "short_name": "Prism",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#f7f8fc",
+  "background_color": "#f7f8fc",
+  "icons": [
+    { "src": "/icons/prism-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/prism-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

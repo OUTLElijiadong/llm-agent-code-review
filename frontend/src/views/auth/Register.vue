@@ -13,6 +13,7 @@ const userStore = useUserStore()
 
 const formRef = ref<FormInstance>()
 const loading = ref(false)
+const registerError = ref('')
 
 const form = reactive({
   username: '',
@@ -129,12 +130,20 @@ async function handleRegister(): Promise<void> {
         captcha_id: captcha.value.captcha_id,
         captcha_answer: form.captcha_answer,
       })
+      registerError.value = ''
       ElMessage.success('注册成功，请登录')
       router.replace('/login')
-    } catch {
-      /* 请求拦截器会展示后端返回的错误信息，避免重复 toast。 */
-      // 验证码一次性失效,失败后刷新一题
-      refreshCaptcha()
+    } catch (error: unknown) {
+      const failure = error as { code?: unknown; message?: unknown; next_action?: unknown } | null
+      const knownRejection = typeof failure?.code === 'number' && failure.code >= 40000 && failure.code < 50000
+      if (knownRejection && typeof failure?.message === 'string' && failure.message.trim()) {
+        const action = typeof failure.next_action === 'string' ? failure.next_action.trim() : ''
+        registerError.value = [failure.message.trim(), action].filter(Boolean).join('。')
+      } else {
+        registerError.value = '暂未确认注册结果，请尝试登录确认。'
+      }
+      // 验证码一次性失效,失败后刷新一题。
+      void refreshCaptcha()
     } finally {
       loading.value = false
     }
@@ -249,6 +258,11 @@ function goLogin(): void {
               />
             </div>
           </el-form-item>
+
+          <div v-if="registerError" class="register-error" role="alert">
+            {{ registerError }}
+            {{ captchaLoading ? '正在刷新验证码…' : captchaReady ? '验证码已刷新，请重新填写。' : '请刷新验证码后重试。' }}
+          </div>
 
           <button
             type="button"
@@ -388,6 +402,17 @@ function goLogin(): void {
 .captcha-q img { display: block; width: 144px; height: 48px; }
 .captcha-q.loading { opacity: 0.55; }
 .captcha-answer { flex: 1; min-width: 80px; }
+
+.register-error {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid #f0c4cc;
+  border-radius: 8px;
+  background: #fff4f5;
+  color: #a62b43;
+  font-size: 13px;
+  line-height: 1.5;
+}
 
 .btn-register {
   width: 100%;
