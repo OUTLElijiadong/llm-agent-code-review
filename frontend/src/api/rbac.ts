@@ -30,8 +30,9 @@ const BASE = '/rbac'
  * @param body - 角色分配入参(角色 ID 列表)
  * @returns 用户当前的角色列表
  */
-export function assignUserRoles(userId: number, body: UserRoleAssignIn): Promise<UserRoleItem[]> {
-  return post<UserRoleItem[]>(`${BASE}/users/${userId}/roles`, body)
+export function assignUserRoles(userId: number, body: UserRoleAssignIn, token?: string | null): Promise<UserRoleItem[]> {
+  return post<UserRoleItem[]>(`${BASE}/users/${userId}/roles`, body, undefined, undefined, false,
+    token === undefined ? undefined : { authTokenSnapshot: token })
 }
 
 /**
@@ -78,8 +79,9 @@ export function fetchUserDataScope(userId: number): Promise<DataScope> {
  * 列出全部角色
  * @returns 角色列表
  */
-export function listRoles(): Promise<Role[]> {
-  return get<Role[]>(`${BASE}/roles`)
+export function listRoles(token?: string | null): Promise<Role[]> {
+  return get<Role[]>(`${BASE}/roles`, undefined, undefined, false,
+    token === undefined ? undefined : { authTokenSnapshot: token })
 }
 
 /**

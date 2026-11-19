@@ -70,71 +70,36 @@
       <div v-if="showSecurityReport && securityReport.report_md" class="security-report-body report-markdown" v-html="securityReportHtml" />
     </section>
     <section v-if="domainReportHtml && canViewReport" class="card domain-report-body report-markdown" data-testid="domain-report-body" v-html="domainReportHtml" />
-    <!-- ============ T15 报告操作工具栏(模板类型 / 生成 / 预览 / 导出)============ -->
-    <section v-if="report && canViewReport" class="report-toolbar no-print">
-      <div class="toolbar-left">
-        <span class="toolbar-label font-mono">模板类型</span>
-        <el-select v-model="templateType" size="small" style="width: 200px">
-          <el-option
-            v-for="opt in templateTypeOptions"
-            :key="opt.value"
-            :label="opt.label"
-            :value="opt.value"
-          />
-        </el-select>
-      </div>
-      <div class="toolbar-right">
-        <el-button-group>
-          <el-button
-            v-if="canExport('json')"
-            size="small"
-            :loading="generatingFormat === 'json'"
-            @click="handleGenerate('json')"
-          >生成 JSON</el-button>
-          <el-button
-            v-if="canExport('html')"
-            size="small"
-            :loading="generatingFormat === 'html'"
-            @click="handleGenerate('html')"
-          >生成 HTML</el-button>
-          <el-button
-            v-if="canExport('pdf')"
-            size="small"
-            :loading="generatingFormat === 'pdf'"
-            @click="handleGenerate('pdf')"
-          >生成 PDF</el-button>
-          <el-button
-            v-if="canExport('word')"
-            size="small"
-            :loading="generatingFormat === 'word'"
-            @click="handleGenerate('word')"
-          >生成 Word</el-button>
-        </el-button-group>
-        <el-button
-          v-if="canViewReport && canExportIssueDetails && !loadError"
-          ref="previewButtonRef"
-          size="small"
-          :loading="previewing"
-          data-testid="report-preview-button"
-          @click="handlePreview"
-        >
-          <el-icon><View /></el-icon>预览 HTML
+    <section v-if="canCustomizeReport" class="report-toolbar no-print">
+      <el-button
+        size="small"
+        aria-haspopup="dialog"
+        data-testid="report-generation-options"
+        @click="openReportOptions"
+      >报告选项</el-button>
+      <el-button
+        ref="previewButtonRef"
+        size="small"
+        :loading="previewing"
+        data-testid="report-preview-button"
+        @click="handlePreview"
+      >
+        <el-icon><View /></el-icon>预览 HTML
+      </el-button>
+      <el-dropdown v-if="hasExportFormat" trigger="click" @command="handleExport">
+        <el-button size="small" :loading="exportingFormat !== null" :disabled="exportingFormat !== null">
+          <el-icon><Download /></el-icon>导出报告
+          <el-icon class="el-icon--right"><ArrowDown /></el-icon>
         </el-button>
-        <el-dropdown v-if="hasExportFormat" trigger="click" @command="handleExport">
-          <el-button size="small" :loading="exportingFormat !== null" :disabled="exportingFormat !== null">
-            <el-icon><Download /></el-icon>导出报告
-            <el-icon class="el-icon--right"><ArrowDown /></el-icon>
-          </el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item v-if="canExport('json')" :command="'json'">JSON</el-dropdown-item>
-              <el-dropdown-item v-if="canExport('html')" :command="'html'">HTML</el-dropdown-item>
-              <el-dropdown-item v-if="canExport('pdf')" :command="'pdf'">PDF</el-dropdown-item>
-              <el-dropdown-item v-if="canExport('word')" :command="'word'">Word</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item v-if="canExport('json')" :command="'json'">JSON</el-dropdown-item>
+            <el-dropdown-item v-if="canExport('html')" :command="'html'">HTML</el-dropdown-item>
+            <el-dropdown-item v-if="canExport('pdf')" :command="'pdf'">PDF</el-dropdown-item>
+            <el-dropdown-item v-if="canExport('word')" :command="'word'">Word</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </section>
 
     <section v-if="isSandboxReport && canViewReport" class="card" role="note">
@@ -691,6 +656,34 @@
     />
     <EmptyState v-else-if="!loading && !loadError" description="尚未加载报告数据" />
 
+    <PrismOptionsDialog v-if="canCustomizeReport" v-model="reportOptionsVisible" title="报告选项">
+      <div class="report-option-fields">
+        <label>
+          <span>报告模板</span>
+          <el-select v-model="draftTemplateType" aria-label="报告模板">
+            <el-option
+              v-for="option in templateTypeOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </label>
+        <div v-if="generationFormats.length" class="report-generation-buttons">
+          <el-button
+            v-for="format in generationFormats"
+            :key="format.value"
+            :disabled="generatingFormat !== null"
+            @click="generateFromReportOptions(format.value)"
+          >生成 {{ format.label }}</el-button>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="closeReportOptions">取消</el-button>
+        <el-button type="primary" @click="applyReportTemplate">应用模板</el-button>
+      </template>
+    </PrismOptionsDialog>
+
     <el-dialog
       v-model="previewFallbackVisible"
       title="HTML 报告预览"
@@ -727,6 +720,7 @@ import BaseChart from '@/components/chart/BaseChart.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { mustDiscardReadSnapshot, readableError } from '@/composables/withFeedback'
 import PrismLoading from '@/components/common/PrismLoading.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import {
   getReportDetail,
   generateReport as apiGenerateReport,
@@ -766,6 +760,8 @@ const selectedRemediationId = ref<number | null>(null)
 // ===== T15 新增:报告生成 / 预览 / 导出状态 =====
 /** 当前选择的模板类型(simple/detailed/compliance),影响生成/预览/导出 */
 const templateType = ref<ReportTemplateType>('detailed')
+const draftTemplateType = ref<ReportTemplateType>(templateType.value)
+const reportOptionsVisible = ref(false)
 /** 当前正在生成的格式(用于按钮 loading 态),null 表示无操作 */
 const generatingFormat = ref<ReportFormat | null>(null)
 /** 预览 HTML 报告的 loading 状态 */
@@ -905,11 +901,20 @@ const canExportIssueDetails = computed(() => {
     || ['security_scan', 'fullchain_audit'].includes(sourceType)
     || userStore.hasPermission('issue:view')
 })
+const canCustomizeReport = computed(() => canViewReport.value && canExportIssueDetails.value && !loadError.value)
 function canExport(format: ReportFormat): boolean {
-  return canViewReport.value && canExportIssueDetails.value && !loadError.value
-    && userStore.hasPermission(`report:export:${format}`)
+  return canCustomizeReport.value && userStore.hasPermission(`report:export:${format}`)
 }
-const hasExportFormat = computed(() => (['json', 'html', 'pdf', 'word'] as ReportFormat[]).some(canExport))
+const generationFormats = computed(() => ([
+  { label: 'JSON', value: 'json' },
+  { label: 'HTML', value: 'html' },
+  { label: 'PDF', value: 'pdf' },
+  { label: 'Word', value: 'word' },
+] satisfies Array<{ label: string; value: ReportFormat }>).filter(format => canExport(format.value)))
+const hasExportFormat = computed(() => generationFormats.value.length > 0)
+
+watch([canCustomizeReport, () => generationFormats.value.map(format => format.value).join(',')],
+  closeReportOptions, { flush: 'sync' })
 const isSandboxReport = computed(() => (report.value?.source?.type || report.value?.task?.review_type) === 'sandbox_test')
 const securityReport = computed(() => canViewSourceReport.value ? report.value?.source?.security_report : undefined)
 const securityReportHtml = computed(() => securityReport.value?.report_md ? renderMarkdown(securityReport.value.report_md) : '')
@@ -1476,6 +1481,8 @@ async function loadReportAndIssues(): Promise<void> {
 }
 
 function clearReportForAccessRevocation(): void {
+  templateType.value = 'detailed'
+  closeReportOptions()
   reportAccessRevoked.value = true
   accessGeneration++
   reportRequestVersion++
@@ -1510,6 +1517,8 @@ watch(() => [
   if (disposed) return
   const accountChanged = current[0] !== previous[0] || current[1] !== previous[1]
   if (accountChanged) {
+    templateType.value = 'detailed'
+    closeReportOptions()
     accessGeneration++
     reportRequestVersion++
     issueRequestVersion++
@@ -1677,6 +1686,29 @@ function cvssSeverityColor(score?: number | null): string {
   if (score >= 7) return '#E27C4A'
   if (score >= 4) return '#D9A857'
   return '#4FB87A'
+}
+
+function openReportOptions(): void {
+  if (!canCustomizeReport.value) return
+  draftTemplateType.value = templateType.value
+  reportOptionsVisible.value = true
+}
+
+function closeReportOptions(): void {
+  reportOptionsVisible.value = false
+  draftTemplateType.value = templateType.value
+}
+
+function applyReportTemplate(): void {
+  if (!reportOptionsVisible.value || !canCustomizeReport.value) return
+  templateType.value = draftTemplateType.value
+  closeReportOptions()
+}
+
+function generateFromReportOptions(format: ReportFormat): void {
+  if (!reportOptionsVisible.value || !canExport(format) || generatingFormat.value !== null) return
+  applyReportTemplate()
+  void handleGenerate(format)
 }
 
 /**
@@ -2700,8 +2732,7 @@ useAgentPageRefresh({ pages: ['/reports', '/reviews', '/issues'], refresh: loadR
 .report-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 8px;
   padding: 12px 16px;
   background: #fff;
   border: 1px solid var(--gray-100);
@@ -2710,23 +2741,25 @@ useAgentPageRefresh({ pages: ['/reports', '/reviews', '/issues'], refresh: loadR
   flex-wrap: wrap;
 }
 
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.report-toolbar > .el-button + .el-button,
+.report-generation-buttons > .el-button + .el-button {
+  margin-inline-start: 0;
 }
 
-.toolbar-label {
-  font-size: 12px;
-  color: var(--gray-600);
-  letter-spacing: 0.04em;
+.report-option-fields {
+  display: grid;
+  gap: 16px;
 }
 
-.toolbar-right {
-  display: flex;
-  align-items: center;
+.report-option-fields label {
+  display: grid;
+  gap: 6px;
+}
+
+.report-generation-buttons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  flex-wrap: wrap;
 }
 
 /* ============ T15 v3 字段卡片 ============ */

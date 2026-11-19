@@ -151,5 +151,30 @@ for (const width of [320, 390, 768]) {
     expect(layout.tableScroll!.left).toBeGreaterThanOrEqual(0)
     expect(layout.tableScroll!.right).toBeLessThanOrEqual(width)
     if (width < 400) expect(layout.tableScroll!.scrollWidth).toBeGreaterThan(layout.tableScroll!.clientWidth)
+
+    const requests: string[] = []
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (path.startsWith('/api/reports/') && path !== '/api/reports/181') requests.push(path)
+    })
+    const options = page.getByRole('button', { name: '报告选项' })
+    await options.click()
+    const dialog = page.getByRole('dialog', { name: '报告选项' })
+    const panel = page.locator('.prism-options-dialog')
+    await expect(dialog).toBeVisible()
+    expect((await panel.boundingBox())!.width).toBeLessThanOrEqual(width - 24)
+    for (const format of ['JSON', 'HTML', 'PDF', 'Word']) {
+      await expect(dialog.getByRole('button', { name: '生成 ' + format })).toBeVisible()
+    }
+    await dialog.locator('.el-select__wrapper').click()
+    const template = dialog.getByRole('combobox', { name: '报告模板' })
+    await expect(template).toHaveAttribute('aria-expanded', 'true')
+    await page.keyboard.press('Escape')
+    await expect(template).toHaveAttribute('aria-expanded', 'false')
+    await expect(dialog).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(options).toBeFocused()
+    expect(requests).toEqual([])
   })
 }

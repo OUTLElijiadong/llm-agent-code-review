@@ -8,23 +8,16 @@
       <div class="filter-bar">
         <el-input
           v-model="keyword"
+          aria-label="搜索用户名或邮箱"
           placeholder="搜索用户名/邮箱"
           clearable
-          style="width: 220px"
+          class="user-search-input"
           @clear="loadData"
           @keyup.enter="loadData"
         />
-        <el-select v-model="filterRole" placeholder="角色筛选" clearable style="width: 140px" @change="loadData">
-          <el-option label="管理员" value="admin" />
-          <el-option label="超级管理员" value="super_admin" />
-          <el-option label="审查员" value="reviewer" />
-          <el-option label="普通用户" value="user" />
-        </el-select>
-        <el-select v-model="filterStatus" placeholder="状态筛选" clearable style="width: 120px" @change="loadData">
-          <el-option label="启用" :value="1" />
-          <el-option label="禁用" :value="0" />
-        </el-select>
         <el-button type="primary" @click="loadData">查询</el-button>
+        <el-button aria-label="筛选用户" aria-haspopup="dialog" @click="openFilters">筛选</el-button>
+        <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
       </div>
 
       <!-- 用户卡片列表:替代表格,头像+名称/徽章为主行,邮箱/登录/注册等元信息降级为次行 -->
@@ -83,15 +76,40 @@
 
       <div class="pagination-wrapper">
         <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
+          :current-page="page"
+          :page-size="pageSize"
           :total="total"
           :page-sizes="[20, 50, 100]"
           layout="total, sizes, prev, pager, next"
-          @change="loadData"
+          @update:current-page="changePage"
+          @update:page-size="changePageSize"
         />
       </div>
     </el-card>
+
+    <PrismOptionsDialog v-model="filtersVisible" title="筛选用户">
+      <div class="user-filter-fields">
+        <label>
+          <span>角色</span>
+          <el-select v-model="draftFilters.role" aria-label="用户角色">
+            <el-option label="全部角色" value="all" />
+            <el-option v-for="(label, role) in roleLabels" :key="role" :label="label" :value="role" />
+          </el-select>
+        </label>
+        <label>
+          <span>状态</span>
+          <el-select v-model="draftFilters.status" aria-label="用户状态">
+            <el-option label="全部状态" value="all" />
+            <el-option :label="statusLabels[1]" :value="1" />
+            <el-option :label="statusLabels[0]" :value="0" />
+          </el-select>
+        </label>
+      </div>
+      <template #footer>
+        <el-button @click="filtersVisible = false">取消</el-button>
+        <el-button type="primary" @click="applyFilters">应用</el-button>
+      </template>
+    </PrismOptionsDialog>
 
     <el-dialog v-model="roleDialogVisible" title="编辑角色" width="520px" append-to-body>
       <el-form label-width="90px">
@@ -162,19 +180,37 @@
 
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
-import { ref, onMounted } from 'vue'
+import { useAgentChatScope } from '@/composables/useAgentChatScope'
+import { useUserStore } from '@/stores/user'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { CopyDocument } from '@element-plus/icons-vue'
 
 import EmptyState from '@/components/common/EmptyState.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { getUsers, toggleUserStatus, resetPassword, deleteUser } from '@/api/user'
 import { listRoles, assignUserRoles } from '@/api/rbac'
 import type { Role } from '@/types/rbac'
 import type { UserListItem } from '@/types/user'
 import { formatDateTime } from '@/utils/format'
+import { getToken } from '@/utils/token'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import { ElMessage } from 'element-plus/es/components/message/index'
 
 type UserRow = UserListItem
+
+const userStore = useUserStore()
+const canManageUsers = computed(() => Boolean(userStore.profile && userStore.token && userStore.isAdmin()))
+const userScope = useAgentChatScope(
+  () => userStore.profile?.id,
+  () => userStore.token,
+  () => canManageUsers.value ? 'manage' : '',
+)
+function captureUserRequest() {
+  const token = userStore.token
+  if (!canManageUsers.value || getToken() !== token) return null
+  const scopeCurrent = userScope.capture()
+  return { token, isCurrent: () => scopeCurrent() && getToken() === token }
+}
 
 const loading = ref(false)
 const submitting = ref(false)
@@ -184,8 +220,9 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
 const keyword = ref('')
-const filterRole = ref('')
-const filterStatus = ref<number | null>(null)
+const filtersVisible = ref(false)
+const filters = reactive<{ role: string; status: 'all' | 0 | 1 }>({ role: 'all', status: 'all' })
+const draftFilters = reactive({ ...filters })
 
 const roleDialogVisible = ref(false)
 const selectedUser = ref<UserRow | null>(null)
@@ -206,6 +243,12 @@ const roleLabels: Record<string, string> = {
   user: '普通用户',
 }
 
+const statusLabels = { 0: '禁用', 1: '启用' }
+const filterSummary = computed(() => [
+  filters.role === 'all' ? '' : roleLabel(filters.role),
+  filters.status === 'all' ? '' : statusLabels[filters.status],
+].filter(Boolean).join(' · '))
+
 function roleLabel(role: string) {
   return roleLabels[role] ?? role
 }
@@ -214,14 +257,17 @@ function roleLabel(role: string) {
 function loadRoles(): Promise<Role[]> {
   if (allRoles.value.length) return Promise.resolve(allRoles.value)
   if (!rolesRequest) {
-    rolesRequest = listRoles()
+    const scope = captureUserRequest()
+    if (!scope) return Promise.resolve([])
+    const request = listRoles(scope.token)
       .then((roles) => {
-        allRoles.value = roles
+        if (scope.isCurrent()) allRoles.value = roles
         return roles
       })
       .finally(() => {
-        rolesRequest = null
+        if (rolesRequest === request) rolesRequest = null
       })
+    rolesRequest = request
   }
   return rolesRequest
 }
@@ -238,6 +284,9 @@ function avatarInitial(row: UserListItem): string {
 }
 
 async function loadData() {
+  const scope = captureUserRequest()
+  if (!scope) return
+  const { token, isCurrent } = scope
   const request = ++listRequest
   loading.value = true
   loadError.value = ''
@@ -247,57 +296,98 @@ async function loadData() {
       page_size: pageSize.value,
     }
     if (keyword.value) params.keyword = keyword.value
-    if (filterRole.value) params.role = filterRole.value
-    if (filterStatus.value !== null) params.status = filterStatus.value
+    if (filters.role !== 'all') params.role = filters.role
+    if (filters.status !== 'all') params.status = filters.status
 
-    const data = await getUsers(params)
-    if (request !== listRequest) return
+    const data = await getUsers(params, token)
+    if (!isCurrent() || request !== listRequest) return
     users.value = data.items
     total.value = data.total
   } catch {
-    if (request !== listRequest) return
+    if (!isCurrent() || request !== listRequest) return
     users.value = []
     total.value = 0
     loadError.value = '用户列表加载失败，请检查网络后重试。'
   } finally {
-    if (request === listRequest) loading.value = false
+    if (isCurrent() && request === listRequest) loading.value = false
   }
 }
 
+function openFilters() {
+  if (!canManageUsers.value) return
+  Object.assign(draftFilters, filters)
+  filtersVisible.value = true
+}
+
+function applyFilters() {
+  if (!canManageUsers.value || !filtersVisible.value) return
+  Object.assign(filters, draftFilters)
+  page.value = 1
+  filtersVisible.value = false
+  void loadData()
+}
+
+function changePage(value: number) {
+  if (page.value === value) return
+  page.value = value
+  void loadData()
+}
+
+function changePageSize(value: number) {
+  if (pageSize.value === value) return
+  pageSize.value = value
+  page.value = Math.min(page.value, Math.max(1, Math.ceil(total.value / value)))
+  void loadData()
+}
+
 async function onSetRole(row: UserRow) {
+  const scope = captureUserRequest()
+  if (!scope) return
+  const { isCurrent } = scope
   try {
     const roles = await loadRoles()
     if (!roles.length) throw new Error('角色目录为空')
   } catch {
-    ElMessage.error('角色目录加载失败，请稍后重试。')
+    if (isCurrent()) ElMessage.error('角色目录加载失败，请稍后重试。')
     return
   }
+  if (!isCurrent()) return
   selectedUser.value = row
   selectedRole.value = BASE_ROLE_CODES.includes(row.role as never) ? row.role : 'user'
   roleDialogVisible.value = true
 }
 
 async function onConfirmRole() {
-  if (!selectedUser.value) return
+  const row = selectedUser.value
+  const scope = captureUserRequest()
+  if (!scope || !row) return
+  const { token, isCurrent } = scope
+  const role = selectedRole.value
   submitting.value = true
   try {
     // 统一走 RBAC 覆盖式分配：每个账号只能有一个基础角色。
-    const baseRole = allRoles.value.find((r) => r.code === selectedRole.value)
+    const baseRole = allRoles.value.find((r) => r.code === role)
     if (!baseRole) throw new Error('基础角色不存在')
-    await assignUserRoles(selectedUser.value.id, {
-      user_id: selectedUser.value.id,
+    await assignUserRoles(row.id, {
+      user_id: row.id,
       role_ids: [baseRole.id],
-    })
-    selectedUser.value.role = selectedRole.value
+    }, token)
+    if (!isCurrent()) return
+    row.role = role
     ElMessage.success('角色已保存')
     roleDialogVisible.value = false
-    loadData()
+    void loadData()
+  } catch (error) {
+    if (isCurrent()) throw error
   } finally {
-    submitting.value = false
+    if (isCurrent()) submitting.value = false
   }
 }
 
 async function onToggleStatus(row: UserListItem) {
+  const scope = captureUserRequest()
+  if (!scope) return
+  const { token, isCurrent } = scope
   const newStatus = row.status ? 0 : 1
   try {
     await ElMessageBox.confirm(
@@ -305,7 +395,9 @@ async function onToggleStatus(row: UserListItem) {
       '确认操作',
       { type: 'warning' },
     )
-    await toggleUserStatus(row.id, newStatus)
+    if (!isCurrent()) return
+    await toggleUserStatus(row.id, newStatus, token)
+    if (!isCurrent()) return
     ElMessage.success('操作成功')
     loadData()
   } catch {
@@ -314,11 +406,16 @@ async function onToggleStatus(row: UserListItem) {
 }
 
 async function onResetPassword(row: UserListItem) {
+  const scope = captureUserRequest()
+  if (!scope) return
+  const { token, isCurrent } = scope
   try {
     await ElMessageBox.confirm(`确定要重置用户「${row.username}」的密码并强制下线其旧会话吗？`, '确认重置密码', {
       type: 'warning',
     })
-    const data = await resetPassword(row.id)
+    if (!isCurrent()) return
+    const data = await resetPassword(row.id, token)
+    if (!isCurrent()) return
     resetPasswordUsername.value = row.username
     temporaryPassword.value = data.temporary_password
     passwordDialogVisible.value = true
@@ -328,27 +425,36 @@ async function onResetPassword(row: UserListItem) {
 }
 
 async function copyTemporaryPassword() {
+  const scope = captureUserRequest()
+  if (!scope || !passwordDialogVisible.value || !temporaryPassword.value) return
+  const { isCurrent } = scope
   try {
     await navigator.clipboard.writeText(temporaryPassword.value)
-    ElMessage.success('随机密码已复制')
+    if (isCurrent()) ElMessage.success('随机密码已复制')
   } catch {
-    ElMessage.warning('浏览器未允许自动复制，请手动选择密码')
+    if (isCurrent()) ElMessage.warning('浏览器未允许自动复制，请手动选择密码')
   }
 }
 
 function clearTemporaryPassword() {
+  if (passwordDialogVisible.value) return
   temporaryPassword.value = ''
   resetPasswordUsername.value = ''
 }
 
 async function onDelete(row: UserListItem) {
+  const scope = captureUserRequest()
+  if (!scope) return
+  const { token, isCurrent } = scope
   try {
     await ElMessageBox.confirm(
       `确定要删除用户「${row.username}」吗?\n删除为软删除:该账号将无法登录,但其项目与历史数据会保留。`,
       '确认删除用户',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
     )
-    await deleteUser(row.id)
+    if (!isCurrent()) return
+    await deleteUser(row.id, token)
+    if (!isCurrent()) return
     ElMessage.success(`用户「${row.username}」已删除`)
     loadData()
   } catch {
@@ -356,14 +462,47 @@ async function onDelete(row: UserListItem) {
   }
 }
 
-onMounted(() => {
+function loadAccountData() {
+  if (!canManageUsers.value) return
   void loadRoles().catch(() => {
     /* 用户列表与角色目录并行；目录失败时只影响角色编辑入口。 */
   })
   void loadData()
-})
+}
 
-useAgentPageRefresh({ pages: ['/admin/access'], refresh: loadData, canRefresh: () => !roleDialogVisible.value && !passwordDialogVisible.value && !submitting.value })
+watch([() => userStore.profile?.id, () => userStore.token, canManageUsers], () => {
+  users.value = []
+  total.value = 0
+  loading.value = false
+  loadError.value = ''
+  page.value = 1
+  keyword.value = ''
+  filtersVisible.value = false
+  Object.assign(filters, { role: 'all', status: 'all' })
+  Object.assign(draftFilters, filters)
+  roleDialogVisible.value = false
+  selectedUser.value = null
+  selectedRole.value = 'user'
+  submitting.value = false
+  allRoles.value = []
+  rolesRequest = null
+  passwordDialogVisible.value = false
+  clearTemporaryPassword()
+  // 登录可能在同一轮依次写入 token 与账号，等会话确定后只重新读取一次。
+  const isCurrent = userScope.capture()
+  void nextTick(() => {
+    if (isCurrent()) loadAccountData()
+  })
+}, { flush: 'sync' })
+
+onMounted(loadAccountData)
+
+useAgentPageRefresh({
+  pages: ['/admin/access'],
+  refresh: loadData,
+  canRefresh: () => canManageUsers.value && !filtersVisible.value
+    && !roleDialogVisible.value && !passwordDialogVisible.value && !submitting.value,
+})
 </script>
 
 <style scoped lang="scss">
@@ -384,10 +523,17 @@ useAgentPageRefresh({ pages: ['/admin/access'], refresh: loadData, canRefresh: (
 
 .filter-bar {
   display: flex;
-  gap: 12px;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 16px;
 }
+
+.filter-bar > .el-button + .el-button { margin-inline-start: 0; }
+.user-search-input { width: min(100%, 220px); }
+.filter-summary { color: var(--el-text-color-secondary); font-size: 0.875rem; }
+.user-filter-fields { display: grid; gap: 12px; }
+.user-filter-fields label { display: grid; gap: 6px; }
 
 /* ── 用户卡片列表(替代表格:头像+名称/徽章为主行,元信息降级为次行) ── */
 .user-cards { display: grid; gap: 10px; min-height: 120px; }

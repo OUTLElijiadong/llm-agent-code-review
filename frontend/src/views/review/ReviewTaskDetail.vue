@@ -297,37 +297,54 @@
       <aside class="pane pane-issues">
         <header class="pane-head">
           <span class="font-display">问题列表</span>
-          <span class="font-mono pane-count">{{ issueTotal }}</span>
+          <span v-if="!issuesLoading || issues.length" class="font-mono pane-count">{{ issueTotal }}</span>
         </header>
 
-        <!-- 严重度过滤 -->
-        <div class="filter-chips">
-          <button
-            v-for="sev in severityChips"
-            :key="sev.key"
-            class="chip"
-            :class="{ active: filter.severity === sev.value }"
-            @click="toggleSeverity(sev.value)"
-          >
-            <span class="chip-dot" :style="{ background: sev.color }"></span>
-            <span>{{ sev.label }}</span>
-            <span class="chip-num font-mono">{{ sev.count }}</span>
-          </button>
+        <div class="issue-filter-bar">
+          <el-button aria-label="筛选问题" aria-haspopup="dialog" @click="openIssueFilters">筛选</el-button>
+          <span v-if="issueFilterSummary" class="issue-filter-summary">{{ issueFilterSummary }}</span>
         </div>
-
-        <!-- 维度过滤 -->
-        <div class="filter-dims">
-          <button
-            v-for="d in dimChips"
-            :key="d.key"
-            class="dim-chip"
-            :class="{ active: filter.issue_type === d.key }"
-            :style="{ '--dim-color': d.color }"
-            @click="toggleDim(d.key)"
-          >
-            <span class="dim-dot" :style="{ background: d.color }"></span>{{ d.label }}
-          </button>
-        </div>
+        <PrismOptionsDialog v-model="issueFiltersVisible" title="筛选问题">
+          <div class="issue-filter-group">
+            <span>严重度</span>
+            <div class="filter-chips" role="group" aria-label="严重度">
+              <button
+                v-for="sev in severityChips"
+                :key="sev.key"
+                type="button"
+                class="chip"
+                :aria-pressed="issueFilterDraft.severity === sev.value"
+                :class="{ active: issueFilterDraft.severity === sev.value }"
+                @click="issueFilterDraft.severity = issueFilterDraft.severity === sev.value ? '' : sev.value"
+              >
+                <span class="chip-dot" :style="{ background: sev.color }"></span>
+                <span>{{ sev.label }}</span>
+                <span class="chip-num font-mono">{{ sev.count }}</span>
+              </button>
+            </div>
+          </div>
+          <div class="issue-filter-group">
+            <span>维度</span>
+            <div class="filter-dims" role="group" aria-label="维度">
+              <button
+                v-for="d in dimChips"
+                :key="d.key"
+                type="button"
+                class="dim-chip"
+                :aria-pressed="issueFilterDraft.issue_type === d.key"
+                :class="{ active: issueFilterDraft.issue_type === d.key }"
+                :style="{ '--dim-color': d.color }"
+                @click="issueFilterDraft.issue_type = issueFilterDraft.issue_type === d.key ? '' : d.key"
+              >
+                <span class="dim-dot" :style="{ background: d.color }"></span>{{ d.label }}
+              </button>
+            </div>
+          </div>
+          <template #footer>
+            <el-button @click="issueFiltersVisible = false">取消</el-button>
+            <el-button type="primary" @click="applyIssueFilters">应用</el-button>
+          </template>
+        </PrismOptionsDialog>
 
         <div class="pane-body issue-body">
           <div v-if="issuesError" class="issues-error" role="alert">
@@ -357,17 +374,17 @@
             </div>
             <span class="issue-status font-mono" :class="`is-${issue.status}`">{{ issueStatusLabel(issue.status) }}</span>
           </div>
-          <EmptyState v-if="!issuesError && issues.length === 0" :description="task?.status === 'success' ? '没有匹配的问题' : '尚无可展示的问题，不代表审查通过'" compact />
+          <EmptyState v-if="!issuesLoading && !issuesError && issues.length === 0" :description="task?.status === 'success' ? '没有匹配的问题' : '尚无可展示的问题，不代表审查通过'" compact />
         </div>
 
         <footer v-if="issueTotal > issuePageSize" class="pane-foot">
           <el-pagination
-            v-model:current-page="issuePage"
+            :current-page="issuePage"
             :page-size="issuePageSize"
             :total="issueTotal"
             layout="prev, pager, next"
             small
-            @current-change="onIssuePage"
+            @update:current-page="onIssuePage"
           />
         </footer>
       </aside>
@@ -384,7 +401,7 @@
 
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { goBack } from '@/utils/navigation'
 import { ArrowLeft, Lock, MagicStick, ZoomIn, ZoomOut, RefreshRight } from '@element-plus/icons-vue'
@@ -395,6 +412,7 @@ import AiPromptModal from '@/components/issue/AiPromptModal.vue'
 import SecurityScanModal from '@/components/security/SecurityScanModal.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import PrismLoading from '@/components/common/PrismLoading.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { getReviewTaskDetail, getTaskIssues } from '@/api/review'
 import { getDetail as getCodeFileDetail, getVersion as getCodeFileVersion } from '@/api/codeFile'
 import type { TaskDetailOut, TaskFileOut, IssueOut } from '@/types/review'
@@ -542,6 +560,7 @@ function recordDetailFailure(error: unknown): void {
     issueSequence++
     codeSequence++
     issuesAccessRevoked = true
+    issueFiltersVisible.value = false
     issueRequest = null
     task.value = null
     issues.value = []
@@ -571,6 +590,8 @@ const issues = ref<IssueOut[]>([])
 const issueTotal = ref(0)
 const issuePage = ref(1)
 const issuePageSize = ref(50)
+const issueFiltersVisible = ref(false)
+const issueFilterDraft = reactive({ severity: '', issue_type: '' })
 const filter = ref<{ severity: string; issue_type: string; status: string }>({
   severity: '',
   issue_type: '',
@@ -605,6 +626,7 @@ const securityScanVisible = ref(false)
 
 function discardIssueSnapshot(): void {
   issuesAccessRevoked = true
+  issueFiltersVisible.value = false
   issues.value = []
   issueTotal.value = 0
   selectedIssue.value = null
@@ -656,6 +678,10 @@ const severityChips = computed(() => {
 })
 
 const dimChips = computed(() => dimMeta)
+const issueFilterSummary = computed(() => [
+  severityChips.value.find((item) => item.value === filter.value.severity)?.label,
+  dimChips.value.find((item) => item.key === filter.value.issue_type)?.label,
+].filter(Boolean).join(' · '))
 
 const riskLevel = computed(() => {
   if (isTestScore.value) return '测试得分不代表安全风险评级'
@@ -1000,26 +1026,26 @@ async function onIssueReviewed(updated: IssueOut): Promise<void> {
   await Promise.all([loadTaskDetail(), doLoadIssues()])
 }
 
-/**
- * 切换严重度筛选条件，并使用后端认可的中文枚举值请求数据
- * @param value - 后端严重度枚举值
- * @returns void
- */
-function toggleSeverity(value: string): void {
-  filter.value.severity = filter.value.severity === value ? '' : value
-  issuePage.value = 1
-  doLoadIssues()
+function openIssueFilters(): void {
+  issueFilterDraft.severity = filter.value.severity
+  issueFilterDraft.issue_type = filter.value.issue_type
+  issueFiltersVisible.value = true
 }
 
-function toggleDim(key: string) {
-  filter.value.issue_type = filter.value.issue_type === key ? '' : key
+function applyIssueFilters(): void {
+  if (!issueFiltersVisible.value) return
+  issueFiltersVisible.value = false
+  if (issueFilterDraft.severity === filter.value.severity && issueFilterDraft.issue_type === filter.value.issue_type) return
+  filter.value.severity = issueFilterDraft.severity
+  filter.value.issue_type = issueFilterDraft.issue_type
   issuePage.value = 1
-  doLoadIssues()
+  void doLoadIssues()
 }
 
-function onIssuePage(p: number) {
+function onIssuePage(p: number): void {
+  if (issuePage.value === p) return
   issuePage.value = p
-  doLoadIssues()
+  void doLoadIssues()
 }
 
 /**
@@ -1051,6 +1077,7 @@ function goFile(projectId: number, fileId: number): void {
 }
 
 watch(taskId, () => {
+  issueFiltersVisible.value = false
   viewGeneration++
   issueSequence++
   codeSequence++
@@ -1637,6 +1664,22 @@ useAgentPageRefresh({ pages: ['/reviews', '/issues', '/security'], refresh: load
 }
 
 /* ============ 问题过滤 chip ============ */
+.issue-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.issue-filter-summary {
+  color: var(--gray-600);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.issue-filter-group + .issue-filter-group { margin-top: 12px; }
+
 .filter-chips {
   display: flex;
   gap: 6px;

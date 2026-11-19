@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { computed, nextTick } from 'vue'
+import { computed } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SummaryOut } from '@/types/dashboard'
 
@@ -57,8 +57,7 @@ function mountPage() {
     global: {
       stubs: {
         'el-button': { props: ['loading', 'disabled'], template: '<button :disabled="loading || disabled"><slot /></button>' },
-        'el-select': { name: 'ElSelect', props: ['modelValue'], template: '<select><slot /></select>' },
-        'el-option': { props: ['label', 'value'], template: '<option :value="value">{{ label }}</option>' },
+        teleport: true,
         'el-icon': { template: '<span><slot /></span>' },
         'el-alert': { template: '<div><slot name="title" /><slot /></div>' },
         BaseChart: { props: ['option'], template: '<div class="chart-output">{{ JSON.stringify(option) }}</div>' },
@@ -79,10 +78,10 @@ function section(wrapper: VueWrapper, key: string) {
 }
 
 async function changeRange(wrapper: VueWrapper, days: number) {
-  const select = wrapper.getComponent({ name: 'ElSelect' })
-  select.vm.$emit('update:modelValue', days)
-  select.vm.$emit('change', days)
-  await nextTick()
+  await wrapper.get('[data-testid="chart-period-trigger"]').trigger('click')
+  const dialog = wrapper.get('[role="dialog"]')
+  await dialog.get(`input[value="${days}"]`).setValue(true)
+  await dialog.findAll('button').find(button => button.text() === '应用')!.trigger('click')
 }
 
 beforeEach(() => {
@@ -102,6 +101,33 @@ beforeEach(() => {
 afterEach(() => { wrappers.splice(0).forEach((wrapper) => wrapper.unmount()) })
 
 describe('成员仪表盘真实读取状态', () => {
+  it('统计时间草稿取消不读取，应用只更新图表并保留摘要和后台状态', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const trigger = wrapper.get('[data-testid="chart-period-trigger"]')
+    expect(trigger.attributes('aria-haspopup')).toBe('dialog')
+    expect(trigger.text()).toBe('近 30 天')
+    await trigger.trigger('click')
+    let dialog = wrapper.get('[role="dialog"]')
+    await dialog.get('input[value="7"]').setValue(true)
+    await dialog.findAll('button').find(button => button.text() === '取消')!.trigger('click')
+    expect(mocks.getRiskDistribution).toHaveBeenCalledTimes(1)
+    expect(trigger.text()).toBe('近 30 天')
+    await trigger.trigger('click')
+    dialog = wrapper.get('[role="dialog"]')
+    expect((dialog.get('input[value="30"]').element as HTMLInputElement).checked).toBe(true)
+    await dialog.get('input[value="90"]').setValue(true)
+    await dialog.findAll('button').find(button => button.text() === '应用')!.trigger('click')
+    await flushPromises()
+    expect(trigger.text()).toBe('近 90 天')
+    for (const read of [mocks.getRiskDistribution, mocks.getIssueTypeStatistics, mocks.getReviewFrequency]) {
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(read).toHaveBeenLastCalledWith(90)
+    }
+    expect(mocks.getSummary).toHaveBeenCalledTimes(1)
+    expect(mocks.getRunning).toHaveBeenCalledTimes(1)
+  })
+
   it('待你继续中的小菱会话可点击并带当前账号返回的会话 ID 唤起小菱', async () => {
     const listener = vi.fn()
     window.addEventListener('prism:open-agent-chat', listener as EventListener)

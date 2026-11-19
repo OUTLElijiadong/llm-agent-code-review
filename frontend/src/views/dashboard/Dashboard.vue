@@ -12,17 +12,27 @@
         </p>
       </div>
       <div class="page-actions">
-        <el-select v-model="timeRange" size="small" style="width: 110px" @change="loadCharts">
-          <el-option label="近 7 天" :value="7" />
-          <el-option label="近 30 天" :value="30" />
-          <el-option label="近 90 天" :value="90" />
-          <el-option label="累计" :value="0" />
-        </el-select>
+        <el-button data-testid="chart-period-trigger" aria-haspopup="dialog"
+                   :aria-label="`更改统计时间，${rangeLabel}`" @click="openPeriod">
+          {{ rangeLabel }}
+        </el-button>
         <el-button :loading="loading" @click="loadDashboard">刷新数据</el-button>
         <el-button v-if="canExportWeeklyReport" data-testid="export-dashboard" :disabled="!canExportCurrentData" @click="onWeeklyReport">导出统计报告</el-button>
         <el-button v-if="canStartReview" type="primary" @click="onNewReview">+ 发起审查</el-button>
       </div>
     </header>
+    <PrismOptionsDialog v-model="periodVisible" title="统计时间">
+      <div role="radiogroup" aria-label="统计时间" class="chart-periods">
+        <label v-for="period in chartPeriods" :key="period">
+          <input v-model="draftPeriod" :value="period" type="radio" name="dashboard-period" />
+          {{ periodLabel(period) }}
+        </label>
+      </div>
+      <template #footer>
+        <el-button @click="periodVisible = false">取消</el-button>
+        <el-button type="primary" :disabled="draftPeriod === timeRange" @click="applyPeriod">应用</el-button>
+      </template>
+    </PrismOptionsDialog>
 
     <p class="load-feedback" role="status" aria-live="polite" data-testid="dashboard-progress">
       {{ loading ? '正在读取仪表盘' : '仪表盘读取结束' }} · 已返回 {{ completedReads }} / 5 项
@@ -225,7 +235,7 @@
           <p v-if="timeRange !== 0 && cumulativeIssueCount > 0" class="empty-hint" data-testid="risk-cumulative-hint">
             统计卡为累计口径，本窗口没有新问题；累计共
             <b class="hl font-mono">{{ cumulativeIssueCount }}</b> 个 ·
-            <button class="link" type="button" @click="switchToCumulative">切换累计查看</button>
+            <button class="link" type="button" @click="changePeriod(0)">切换累计查看</button>
           </p>
         </template>
       </article>
@@ -271,6 +281,7 @@ import type { EChartsCoreOption as EChartsOption } from 'echarts/core'
 import BaseChart from '@/components/chart/BaseChart.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import FluidProgress from '@/components/common/FluidProgress.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { useCountUp } from '@/composables/useCountUp'
 import { reviewRiskLevel, reviewScoreColor } from '@/utils/reviewScore'
 import SecurityPostureCard from '@/components/security/SecurityPostureCard.vue'
@@ -297,7 +308,15 @@ const canUseAgent = computed(() => userStore.hasPermission('agent:chat'))
 const canStartReview = computed(() => userStore.hasPermission('review:start'))
 const canViewSecurity = computed(() => userStore.hasPermission('security:view'))
 const canExportWeeklyReport = computed(() => userStore.hasPermission('report:export:html'))
-const timeRange = ref(30)
+const chartPeriods = [7, 30, 90, 0] as const
+type ChartPeriod = typeof chartPeriods[number]
+const timeRange = ref<ChartPeriod>(30)
+const draftPeriod = ref<ChartPeriod>(30)
+const periodVisible = ref(false)
+
+watch([() => userStore.profile?.id, () => userStore.token], () => {
+  periodVisible.value = false
+}, { flush: 'sync' })
 type LoadState = 'loading' | 'success' | 'error'
 type ChartKey = 'risk' | 'dimension' | 'score' | 'frequency'
 const summary = ref<SummaryOut | null>(null)
@@ -421,7 +440,10 @@ const scoreTrendData = ref<{ name: string; value: number }[]>([])
 const frequencyData = ref<{ name: string; value: number }[]>([])
 
 /* 时间窗口:0 表示累计;图表副标题统一口径,防"统计卡累计 vs 图表窗口"认知错位 */
-const rangeLabel = computed(() => (timeRange.value === 0 ? '累计' : `近 ${timeRange.value} 天`))
+function periodLabel(period: ChartPeriod): string {
+  return period === 0 ? '累计' : `近 ${period} 天`
+}
+const rangeLabel = computed(() => periodLabel(timeRange.value))
 const securityDays = computed(() => (timeRange.value === 0 ? 365 : timeRange.value))
 const riskRangeLabel = computed(() => (timeRange.value === 0 ? '全历史' : rangeLabel.value))
 const securityScopeNote = computed(() => {
@@ -433,10 +455,21 @@ const securityScopeNote = computed(() => {
 const riskTotal = computed(() => riskData.value.reduce((total, item) => total + item.value, 0))
 const cumulativeIssueCount = computed(() => summary.value?.total_issues ?? 0)
 
-function switchToCumulative() {
-  if (timeRange.value === 0) return
-  timeRange.value = 0
-  loadCharts()
+function openPeriod() {
+  draftPeriod.value = timeRange.value
+  periodVisible.value = true
+}
+
+function changePeriod(period: ChartPeriod) {
+  if (timeRange.value === period) return
+  timeRange.value = period
+  void loadCharts()
+}
+
+function applyPeriod() {
+  if (!periodVisible.value) return
+  periodVisible.value = false
+  changePeriod(draftPeriod.value)
 }
 
 const today = computed(() => {
@@ -918,6 +951,14 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
+.chart-periods {
+  display: grid;
+  gap: 6px;
+
+  label { display: flex; align-items: center; gap: 10px; min-height: 40px; cursor: pointer; }
+  input { accent-color: var(--el-color-primary); }
+}
+
 .load-feedback {
   color: var(--gray-500);
   font-size: 13px;

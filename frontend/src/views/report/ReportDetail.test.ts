@@ -55,6 +55,10 @@ function mountPage(): VueWrapper {
           emits: ['closed'],
           template: '<div v-if="modelValue" class="dialog-stub"><slot /></div>',
         },
+        PrismOptionsDialog: {
+          props: ['modelValue'],
+          template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>',
+        },
         'el-dropdown': { template: '<div><slot /><slot name="dropdown" /></div>' },
         'el-dropdown-item': { template: '<div><slot /></div>' },
         'el-dropdown-menu': { template: '<div><slot /></div>' },
@@ -417,6 +421,7 @@ describe('ReportDetail 报告口径', () => {
     expect(wrapper.text()).not.toContain('重复的领域报告摘要')
     expect(wrapper.find('[data-testid="report-export-word"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="report-export-pdf"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="report-generation-options"]').trigger('click')
     expect(wrapper.text()).toContain('生成 JSON')
     expect(wrapper.text()).toContain('生成 HTML')
     expect(wrapper.text()).toContain('生成 PDF')
@@ -989,6 +994,7 @@ describe('ReportDetail 格式权限', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
     const wrapper = mountPage()
     await flushPromises()
+    await wrapper.get('[data-testid="report-generation-options"]').trigger('click')
     expect(wrapper.text()).toContain('生成 JSON')
     expect(wrapper.text()).not.toContain('生成 HTML')
     expect(wrapper.find('[data-testid="report-export-pdf"]').exists()).toBe(false)

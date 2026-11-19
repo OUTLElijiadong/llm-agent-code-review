@@ -805,9 +805,12 @@ describe('审查详情真实执行状态', () => {
     await renderDetail()
     let finishOld!: (value: unknown) => void
     review.getTaskIssues.mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve }))
-    await wrapper.findAll('button.chip')[0].trigger('click')
+    const vm = (wrapper.vm.$ as unknown as { setupState: {
+      issueFilterDraft: { severity: string }; openIssueFilters: () => void; applyIssueFilters: () => void
+    } }).setupState
+    vm.openIssueFilters(); vm.issueFilterDraft.severity = '严重'; vm.applyIssueFilters()
     review.getTaskIssues.mockResolvedValue({ items: [], total: 0 })
-    await wrapper.findAll('button.chip')[1].trigger('click')
+    vm.openIssueFilters(); vm.issueFilterDraft.severity = '高'; vm.applyIssueFilters()
     await flushPromises()
     finishOld({ items: [{ id: 5, title: '旧筛选不应展示', description: '旧结果', severity: '高', issue_type: '安全漏洞', status: 'unfixed' }], total: 1 })
     await flushPromises()
@@ -857,5 +860,56 @@ describe('问题查看访问失效的独立恢复边界', () => {
     await state().retryIssues(); await flushPromises()
     expect(wrapper.find('.issues-error').exists()).toBe(false)
     expect(state().issues).toEqual([])
+  })
+})
+
+describe('审查问题筛选浮层', () => {
+  it('问题重新读取未完成时不显示没有匹配的问题', async () => {
+    review.getReviewTaskDetail.mockResolvedValue(taskResult({ status: 'success' }))
+    await renderDetail()
+    expect(wrapper.text()).toContain('没有匹配的问题')
+    const pending = deferred<{ items: never[]; total: number }>()
+    review.getTaskIssues.mockReturnValueOnce(pending.promise)
+    const vm = (wrapper.vm.$ as unknown as { setupState: { onIssuePage: (page: number) => void } }).setupState
+    vm.onIssuePage(2); await flushPromises()
+    expect(wrapper.text()).not.toContain('没有匹配的问题')
+    pending.resolve({ items: [], total: 0 }); await flushPromises()
+    expect(wrapper.text()).toContain('没有匹配的问题')
+  })
+
+  it('联合筛选草稿取消可丢弃，应用后一次读取首页并保留状态', async () => {
+    review.getReviewTaskDetail.mockResolvedValue(taskResult({ status: 'success' }))
+    await renderDetail()
+    const vm = (wrapper.vm.$ as unknown as { setupState: {
+      issuePage: number; issueFiltersVisible: boolean
+      filter: { severity: string; issue_type: string; status: string }
+      issueFilterDraft: { severity: string; issue_type: string }
+      openIssueFilters: () => void; applyIssueFilters: () => void
+    } }).setupState
+    vm.issuePage = 2; vm.filter.status = 'pending_review'
+    vm.openIssueFilters(); vm.issueFilterDraft.severity = '严重'; vm.issueFilterDraft.issue_type = 'security'
+    expect(review.getTaskIssues).toHaveBeenCalledTimes(1)
+    vm.issueFiltersVisible = false; vm.openIssueFilters()
+    expect(vm.issueFilterDraft).toEqual({ severity: '', issue_type: '' })
+    vm.issueFilterDraft.severity = '严重'; vm.issueFilterDraft.issue_type = 'security'
+    vm.applyIssueFilters(); await flushPromises()
+    expect(review.getTaskIssues).toHaveBeenCalledTimes(2)
+    expect(review.getTaskIssues).toHaveBeenLastCalledWith(21, expect.objectContaining({ page: 1, severity: '严重', issue_type: 'security', status: 'pending_review' }))
+    expect(wrapper.text()).toContain('危急')
+    expect(wrapper.text()).toContain('安全漏洞')
+    vm.openIssueFilters(); vm.applyIssueFilters(); await flushPromises()
+    expect(review.getTaskIssues).toHaveBeenCalledTimes(2)
+  })
+
+  it('切换任务或问题权限失效时关闭未应用的筛选', async () => {
+    await renderDetail()
+    const vm = (wrapper.vm.$ as unknown as { setupState: {
+      issueFiltersVisible: boolean; openIssueFilters: () => void; discardIssueSnapshot: () => void
+    } }).setupState
+    vm.openIssueFilters(); expect(vm.issueFiltersVisible).toBe(true)
+    route.params.id = '22'; await flushPromises()
+    expect(vm.issueFiltersVisible).toBe(false)
+    vm.openIssueFilters(); vm.discardIssueSnapshot()
+    expect(vm.issueFiltersVisible).toBe(false)
   })
 })

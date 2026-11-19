@@ -41,6 +41,23 @@ async function render() {
   await flushPromises()
 }
 function button(label: string) { return wrapper.findAll('button').find(node => node.text().includes(label)) }
+async function openReportOptions() {
+  await wrapper.get('[data-testid="report-generation-options"]').trigger('click')
+  await vi.waitFor(() => expect(document.body.querySelector('.prism-options-dialog')).not.toBeNull())
+  return document.body.querySelector<HTMLElement>('.prism-options-dialog')!
+}
+function dialogAction(dialog: HTMLElement, label: string) {
+  return [...dialog.querySelectorAll('button')].find(node => node.textContent?.trim() === label)
+}
+async function chooseTemplate(dialog: HTMLElement, label: string) {
+  dialog.querySelector<HTMLElement>('.el-select__wrapper')!.click()
+  await vi.waitFor(() => expect([...document.querySelectorAll<HTMLElement>('.el-select-dropdown__item')]
+    .some(node => node.textContent?.trim() === label)).toBe(true))
+  const choice = [...document.querySelectorAll<HTMLElement>('.el-select-dropdown__item')]
+    .find(node => node.textContent?.trim() === label)!
+  choice.click()
+  await flushPromises()
+}
 function state() { return (wrapper.vm as unknown as { $: { setupState: Record<string, (...args: string[]) => Promise<void>> } }).$.setupState }
 async function exportJsonFromMenu() {
   await button('导出报告')!.trigger('click')
@@ -210,13 +227,45 @@ it('报告封面区分项目主语言与本次审查文件语言', async () => {
 it('JSON独立权限通过真实生成按钮与ElementPlus下拉菜单完成对应调用', async () => {
   useUserStore().permissions.add('report:export:json')
   await render()
-  expect(button('生成 HTML')).toBeUndefined()
+  expect(button('生成 JSON')).toBeUndefined()
   expect(button('导出 PDF')).toBeUndefined()
-  await button('生成 JSON')!.trigger('click')
+  const dialog = await openReportOptions()
+  expect(dialogAction(dialog, '生成 HTML')).toBeUndefined()
+  expect(api.generateReport).not.toHaveBeenCalled()
+  await chooseTemplate(dialog, '简洁模板 (Simple)')
+  expect(api.generateReport).not.toHaveBeenCalled()
+  dialogAction(dialog, '生成 JSON')!.click()
   await flushPromises()
-  expect(api.generateReport).toHaveBeenCalledExactlyOnceWith(42, 'json', 'detailed')
+  expect(api.generateReport).toHaveBeenCalledExactlyOnceWith(42, 'json', 'simple')
   await exportJsonFromMenu()
-  expect(api.exportReport).toHaveBeenCalledExactlyOnceWith(42, 'json', 'detailed')
+  expect(api.exportReport).toHaveBeenCalledExactlyOnceWith(42, 'json', 'simple')
+})
+
+it('更改模板需明确应用，取消不会改预览/导出模板或发起生成', async () => {
+  useUserStore().permissions.add('report:export:pdf')
+  await render()
+  const initial = await openReportOptions()
+  await chooseTemplate(initial, '简洁模板 (Simple)')
+  dialogAction(initial, '取消')!.click()
+  await flushPromises()
+  expect(api.generateReport).not.toHaveBeenCalled()
+  expect(api.previewReport).not.toHaveBeenCalled()
+  expect(api.exportReport).not.toHaveBeenCalled()
+  await wrapper.get('[data-testid="report-export-pdf"]').trigger('click')
+  await flushPromises()
+  expect(api.exportReport).toHaveBeenLastCalledWith(42, 'pdf', 'detailed')
+
+  const next = await openReportOptions()
+  await chooseTemplate(next, '合规模板 (Compliance)')
+  dialogAction(next, '应用模板')!.click()
+  await flushPromises()
+  expect(api.generateReport).not.toHaveBeenCalled()
+  await wrapper.get('[data-testid="report-export-pdf"]').trigger('click')
+  await flushPromises()
+  expect(api.exportReport).toHaveBeenLastCalledWith(42, 'pdf', 'compliance')
+  await wrapper.get('[data-testid="report-preview-button"]').trigger('click')
+  await flushPromises()
+  expect(api.previewReport).toHaveBeenCalledExactlyOnceWith(42, 'compliance')
 })
 
 it('真实Pinia撤回格式权限后按钮隐藏，原错误重试handler也不能再下载', async () => {
@@ -225,10 +274,13 @@ it('真实Pinia撤回格式权限后按钮隐藏，原错误重试handler也不�
   await render()
   await exportJsonFromMenu()
   expect(button('重试导出')).toBeDefined()
+  const dialog = await openReportOptions()
+  expect(dialogAction(dialog, '生成 JSON')).toBeDefined()
   useUserStore().permissions.delete('report:export:json')
   await flushPromises()
   expect(button('导出报告')).toBeUndefined()
-  expect(button('生成 JSON')).toBeUndefined()
+  await vi.waitFor(() => expect(!dialog.isConnected
+    || dialog.closest<HTMLElement>('.el-overlay')?.style.display === 'none').toBe(true))
   expect(button('重试导出')).toBeUndefined()
   await state().retryExport()
   await state().handleGenerate('json')
@@ -250,8 +302,9 @@ it.each(['sandbox_test', 'pentest'])('来源未加载时无操作；%s已加载�
   expect(api.generateReport).not.toHaveBeenCalled()
   resolve({ ...report, source: { type } })
   await flushPromises()
-  expect(button('生成 JSON')).toBeDefined()
-  expect(button('生成 HTML')).toBeDefined()
+  const dialog = await openReportOptions()
+  expect(dialogAction(dialog, '生成 JSON')).toBeDefined()
+  expect(dialogAction(dialog, '生成 HTML')).toBeDefined()
   expect(button('导出 PDF')).toBeDefined()
   expect(wrapper.find('[data-testid="report-preview-button"]').exists()).toBe(true)
   await state().handleExport('html')

@@ -175,12 +175,20 @@ for (const width of [375, 768, 1280]) {
         }
         await page.locator('.chat-drawer .close-btn').click()
 
-        // EP 选择框传送到 body；不被玻璃页头/统计卡压住。
-        await page.locator('.page-actions .el-select').click()
-        const option = page.getByRole('option', { name: '近 30 天', exact: true })
-        await expect(option).toBeVisible()
-        await option.click()
-        await expect(page.locator('.page-actions .el-select')).toContainText('近 30 天')
+        // 统计时间浮层传送到 body，保留取消回焦和应用后的结果。
+        const previousDays = round % 2 === 1 ? 30 : 7
+        const nextDays = previousDays === 30 ? 7 : 30
+        const periodTrigger = page.getByRole('button', { name: `更改统计时间，近 ${previousDays} 天` })
+        await periodTrigger.click()
+        const period = page.getByRole('dialog', { name: '统计时间' })
+        await expect(period.getByRole('radio', { name: `近 ${previousDays} 天` })).toBeChecked()
+        await period.getByRole('radio', { name: `近 ${nextDays} 天` }).check()
+        await period.getByRole('button', { name: '取消', exact: true }).click()
+        await expect(periodTrigger).toBeFocused()
+        await periodTrigger.click()
+        await period.getByRole('radio', { name: `近 ${nextDays} 天` }).check()
+        await period.getByRole('button', { name: '应用', exact: true }).click()
+        await expect(page.getByRole('button', { name: `更改统计时间，近 ${nextDays} 天` })).toBeFocused()
       }
       expect(pageErrors).toEqual([])
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
