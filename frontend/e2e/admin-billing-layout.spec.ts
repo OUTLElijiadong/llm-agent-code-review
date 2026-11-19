@@ -233,13 +233,18 @@ test('390px 支付链接复制失败后可手工选中，迟到回执不会影�
     amount_fen: '400', amount_milli: null, quantity: 1, created_at: '2026-11-19T00:00:00Z',
     payment_code_url: 'https://qr.alipay.com/prism-fixture-' + (index + 1),
   }))
-  const requests: string[] = []
+  const billingWrites: string[] = []
+  page.on('request', request => {
+    const { pathname } = new URL(request.url())
+    if (pathname.startsWith('/api/billing/') && request.method() !== 'GET') {
+      billingWrites.push(request.method() + ' ' + pathname)
+    }
+  })
   await page.route(url => url.pathname === '/api/billing/order-history', route => route.fulfill({
     json: { code: 0, message: 'ok', data: { items: orders, next_before_id: null } },
   }))
   await page.route(url => url.pathname.startsWith('/api/billing/orders'), async route => {
     const { pathname } = new URL(route.request().url())
-    requests.push(route.request().method() + ' ' + pathname)
     const order = orders.find(row => pathname.endsWith('/' + row.order_no))
     await route.fulfill({ json: { code: 0, message: 'ok', data: order ?? [] } })
   })
@@ -290,7 +295,16 @@ test('390px 支付链接复制失败后可手工选中，迟到回执不会影�
   await clipboard(true)
   await expect(modal.locator('.billing-dialog-status')).toHaveText('支付链接已复制。')
   await expect(fallback).toHaveCount(0)
-  expect(requests.filter(request => !request.startsWith('GET '))).toEqual([])
+  await copy.press('Enter')
+  await expect(copiedText).toHaveAttribute('data-fixture-clipboard', orders[1].payment_code_url)
+  await page.keyboard.press('Escape')
+  await expect(modal).toBeHidden()
+  await openOrder(orders[0].order_no)
+  await expect(modal.getByText(orders[0].order_no, { exact: true })).toBeVisible()
+  await clipboard(true)
+  await expect(modal.locator('.billing-dialog-status')).toHaveText('订单状态 等待支付')
+  await expect(fallback).toHaveCount(0)
+  expect(billingWrites).toEqual([])
 })
 
 test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => {
