@@ -22,56 +22,82 @@
         <el-button :loading="projectsLoading" @click="loadProjects">重新加载项目</el-button>
       </el-alert>
       <div class="filter-bar">
-        <el-select
-          v-model="filters.project_id"
-          placeholder="项目"
-          clearable
-          style="width: 180px"
-          @change="reload"
-        >
-          <el-option
-            v-for="p in projects"
-            :key="p.id"
-            :label="p.project_name"
-            :value="p.id"
-          />
-        </el-select>
-        <el-select v-model="filters.severity" placeholder="严重程度" clearable style="width: 140px" @change="reload">
-          <el-option label="严重" value="严重" />
-          <el-option label="高" value="高" />
-          <el-option label="中" value="中" />
-          <el-option label="低" value="低" />
-        </el-select>
-        <el-select v-model="filters.issue_type" placeholder="问题类型" clearable style="width: 160px" @change="reload">
-          <el-option label="代码规范" value="代码规范" />
-          <el-option label="潜在Bug" value="潜在Bug" />
-          <el-option label="安全漏洞" value="安全漏洞" />
-          <el-option label="性能问题" value="性能问题" />
-          <el-option label="异常处理" value="异常处理" />
-          <el-option label="命名规范" value="命名规范" />
-          <el-option label="可维护性" value="可维护性" />
-          <el-option label="注释完整性" value="注释完整性" />
-        </el-select>
-        <el-select v-model="filters.status" placeholder="状态" style="width: 210px" @change="reload">
-          <el-option label="处理中（未修复/待复查）" value="active" />
-          <el-option label="全部状态" value="all" />
-          <el-option label="未修复" value="unfixed" />
-          <el-option label="已修复" value="fixed" />
-          <el-option label="已忽略" value="ignored" />
-          <el-option label="待复查" value="pending_review" />
-        </el-select>
         <el-input
           v-model="filters.keyword"
+          class="filter-search-input"
+          aria-label="搜索标题或描述"
           placeholder="搜索标题或描述"
           clearable
-          style="width: 220px"
-          @input="reloadDebounced"
-          @change="reload"
+          @input="onSearchInput"
+          @keyup.enter="onSearchCommit"
+          @clear="onSearchCommit"
         />
+        <el-button
+          aria-label="筛选问题"
+          aria-haspopup="dialog"
+          :disabled="!canViewIssues"
+          @click="openFilters"
+        >
+          筛选
+        </el-button>
+        <span v-if="filterSummary" class="filter-summary" data-testid="issue-filter-summary">{{ filterSummary }}</span>
         <el-button v-if="canBatchIssues" type="primary" :loading="batchSubmitting" :disabled="!selected.length" @click="onBatchMarkFixed">
           批量标记已修复 ({{ selected.length }})
         </el-button>
       </div>
+      <PrismOptionsDialog v-if="canViewIssues" v-model="filtersVisible" title="筛选问题">
+        <div class="dialog-filter-fields">
+          <div class="dialog-filter-field">
+            <span>项目</span>
+            <el-select v-model="draft.project_id" aria-label="项目" placeholder="全部项目" clearable filterable :value-on-clear="undefined">
+              <el-option
+                v-for="p in projects"
+                :key="p.id"
+                :label="p.project_name"
+                :value="p.id"
+              />
+            </el-select>
+            <p v-if="projectLoadError" class="dialog-filter-hint">项目选项加载失败，仍可筛选其他条件</p>
+          </div>
+          <div class="dialog-filter-field">
+            <span>严重程度</span>
+            <el-select v-model="draft.severity" aria-label="严重程度" placeholder="全部严重程度" clearable :value-on-clear="''">
+              <el-option label="严重" value="严重" />
+              <el-option label="高" value="高" />
+              <el-option label="中" value="中" />
+              <el-option label="低" value="低" />
+            </el-select>
+          </div>
+          <div class="dialog-filter-field">
+            <span>问题类型</span>
+            <el-select v-model="draft.issue_type" aria-label="问题类型" placeholder="全部类型" clearable :value-on-clear="''">
+              <el-option label="代码规范" value="代码规范" />
+              <el-option label="潜在Bug" value="潜在Bug" />
+              <el-option label="安全漏洞" value="安全漏洞" />
+              <el-option label="性能问题" value="性能问题" />
+              <el-option label="异常处理" value="异常处理" />
+              <el-option label="命名规范" value="命名规范" />
+              <el-option label="可维护性" value="可维护性" />
+              <el-option label="注释完整性" value="注释完整性" />
+            </el-select>
+          </div>
+          <div class="dialog-filter-field">
+            <span>状态</span>
+            <el-select v-model="draft.status" aria-label="状态" placeholder="状态">
+              <el-option label="处理中（未修复/待复查）" value="active" />
+              <el-option label="全部状态" value="all" />
+              <el-option label="未修复" value="unfixed" />
+              <el-option label="已修复" value="fixed" />
+              <el-option label="已忽略" value="ignored" />
+              <el-option label="待复查" value="pending_review" />
+            </el-select>
+          </div>
+        </div>
+        <template #footer>
+          <el-button @click="filtersVisible = false">取消</el-button>
+          <el-button type="primary" @click="applyFilters">应用</el-button>
+        </template>
+      </PrismOptionsDialog>
     </el-card>
 
     <el-card shadow="hover">
@@ -157,12 +183,13 @@
 
       <div class="pagination-wrapper">
         <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
+          :current-page="page"
+          :page-size="pageSize"
           :total="total"
           :page-sizes="[20, 50, 100]"
           layout="total, sizes, prev, pager, next"
-          @change="loadIssues"
+          @update:current-page="changePage"
+          @update:page-size="changePageSize"
         />
       </div>
     </el-card>
@@ -175,6 +202,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRouter } from 'vue-router'
 
 import EmptyState from '@/components/common/EmptyState.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { list as listIssues, updateStatus, batchUpdateStatus } from '@/api/issue'
 import { getProjects } from '@/api/project'
@@ -190,6 +218,7 @@ import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
 const userStore = useUserStore()
+const canViewIssues = computed(() => userStore.hasPermission('issue:view'))
 const canHandleIssues = computed(() => userStore.hasPermission('issue:handle'))
 const canBatchIssues = computed(() => userStore.hasPermission('issue:batch'))
 
@@ -214,6 +243,67 @@ const filters = reactive({
   status: 'active',
   keyword: '',
 })
+const filtersVisible = ref(false)
+const draft = reactive({
+  project_id: undefined as number | undefined,
+  severity: '',
+  issue_type: '',
+  status: 'active',
+})
+const statusFilterLabels: Record<string, string> = {
+  active: '处理中（未修复/待复查）',
+  all: '全部状态',
+  unfixed: '未修复',
+  fixed: '已修复',
+  ignored: '已忽略',
+  pending_review: '待复查',
+}
+const filterSummary = computed(() => [
+  filters.project_id && (projects.value.find((item) => item.id === filters.project_id)?.project_name || `项目 #${filters.project_id}`),
+  filters.severity && `严重度 ${filters.severity}`,
+  filters.issue_type,
+  statusFilterLabels[filters.status] || statusFilterLabels.active,
+].filter(Boolean).join(' · '))
+
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+let committedKeyword = ''
+
+function clearSearchTimer(): boolean {
+  if (!searchTimer) return false
+  clearTimeout(searchTimer)
+  searchTimer = null
+  return true
+}
+
+function openFilters(): void {
+  if (disposed || !canViewIssues.value) return
+  draft.project_id = filters.project_id
+  draft.severity = filters.severity
+  draft.issue_type = filters.issue_type
+  draft.status = filters.status || 'active'
+  filtersVisible.value = true
+}
+
+function applyFilters(): void {
+  if (!filtersVisible.value || disposed || !canViewIssues.value) return
+  filtersVisible.value = false
+  const nextProjectId = typeof draft.project_id === 'number' ? draft.project_id : undefined
+  const nextSeverity = draft.severity || ''
+  const nextIssueType = draft.issue_type || ''
+  const nextStatus = draft.status || 'active'
+  const hadPendingSearch = clearSearchTimer()
+  const filterChanged = nextProjectId !== filters.project_id
+    || nextSeverity !== filters.severity
+    || nextIssueType !== filters.issue_type
+    || nextStatus !== filters.status
+  if (!filterChanged && !hadPendingSearch && filters.keyword === committedKeyword) return
+  filters.project_id = nextProjectId
+  filters.severity = nextSeverity
+  filters.issue_type = nextIssueType
+  filters.status = nextStatus
+  page.value = 1
+  void loadIssues()
+}
 
 function severityTag(s: string): 'danger' | 'warning' | 'primary' | 'info' {
   // v2.0: 兼容中英文混存 (severityClass 把 high/medium/severe 归一化为 key)
@@ -246,7 +336,13 @@ function statusTag(s: string): 'success' | 'info' | 'warning' | 'primary' {
 }
 
 function statusLabel(s: string): string {
-  return { unfixed: '未修复', fixed: '已修复', ignored: '已忽略', pending_review: '待复查' }[s] || s
+  return {
+    all: '全部状态',
+    unfixed: '未修复',
+    fixed: '已修复',
+    ignored: '已忽略',
+    pending_review: '待复查',
+  }[s] || s
 }
 
 async function loadProjects(): Promise<void> {
@@ -292,7 +388,7 @@ onBeforeUnmount(() => {
   accountGeneration += 1
   projectRequestGeneration += 1
   issueRequestGeneration += 1
-  if (searchTimer) clearTimeout(searchTimer)
+  clearSearchTimer()
 })
 
 function losesIssueVisibility(error: unknown): boolean {
@@ -325,10 +421,24 @@ function issueScopeLabel(query: {
   ].filter(Boolean).join(' · ')
 }
 
+function syncSelectedWithRows(): void {
+  if (!canBatchIssues.value) {
+    selected.value = []
+    return
+  }
+  const handleableById = new Map(
+    rows.value.filter((r) => r.can_handle === true).map((r) => [r.id, r]),
+  )
+  selected.value = Array.from(new Set(selected.value.map((s) => s.id)))
+    .map((id) => handleableById.get(id))
+    .filter((r): r is IssueListItemOut => Boolean(r))
+}
+
 async function loadIssues(): Promise<void> {
-  if (disposed || !userStore.hasPermission('issue:view')) return
+  if (disposed || !canViewIssues.value) return
   const isCurrent = captureAccountTarget()
   const requestGeneration = ++issueRequestGeneration
+  committedKeyword = filters.keyword
   const query = {
     project_id: filters.project_id,
     severity: filters.severity || undefined,
@@ -346,12 +456,13 @@ async function loadIssues(): Promise<void> {
     total.value = data.total
     lastSuccessfulIssueScope.value = issueScopeLabel(query)
     issueLoadError.value = ''
-    // 数据刷新后勾选可能指向已不存在的问题,按新列表收敛(与原表格 selection 随数据重置一致)
-    selected.value = selected.value.filter((s) => rows.value.some((r) => r.id === s.id))
+    // 数据刷新后用新列表中仍可处理的同 id 行替换勾选,禁止保留 can_handle !== true 或已消失的项
+    syncSelectedWithRows()
   } catch (error) {
     if (!isCurrent() || requestGeneration !== issueRequestGeneration) return
     const message = requestErrorMessage(error, '暂时无法读取问题，请稍后重试。')
     if (losesIssueVisibility(error)) {
+      filtersVisible.value = false
       rows.value = []
       total.value = 0
       selected.value = []
@@ -367,17 +478,51 @@ async function loadIssues(): Promise<void> {
 }
 
 function reload(): void {
+  clearSearchTimer()
   page.value = 1
-  loadIssues()
+  void loadIssues()
 }
 
-// 关键词搜索防抖:输入停顿 400ms 后才触发,避免每次击键都请求
-let searchTimer: ReturnType<typeof setTimeout> | null = null
-function reloadDebounced(): void {
-  if (searchTimer) clearTimeout(searchTimer)
+// 关键词搜索防抖:输入停顿 400ms 后才触发,避免每次击键都请求；普通失焦不抢跑，回车或清空时立即提交并取消待发防抖
+function onSearchInput(): void {
+  clearSearchTimer()
+  if (disposed || !canViewIssues.value) return
+  if (filters.keyword === committedKeyword) return
   searchTimer = setTimeout(() => {
+    searchTimer = null
     reload()
   }, 400)
+}
+
+function onSearchCommit(): void {
+  clearSearchTimer()
+  if (disposed || !canViewIssues.value) return
+  if (filters.keyword === committedKeyword) return
+  reload()
+}
+
+function changePage(value: number): void {
+  const keywordPending = clearSearchTimer() || filters.keyword !== committedKeyword
+  if (disposed || !canViewIssues.value) return
+  if (keywordPending) {
+    page.value = 1
+    void loadIssues()
+    return
+  }
+  if (page.value === value) return
+  page.value = value
+  void loadIssues()
+}
+
+function changePageSize(value: number): void {
+  const keywordPending = clearSearchTimer() || filters.keyword !== committedKeyword
+  if (disposed || !canViewIssues.value) return
+  if (!keywordPending && pageSize.value === value) return
+  pageSize.value = value
+  page.value = keywordPending
+    ? 1
+    : Math.min(page.value, Math.max(1, Math.ceil(total.value / value)))
+  void loadIssues()
 }
 
 /** 展开区(描述全文)状态:按问题 id 记录,默认全部收起 */
@@ -385,10 +530,11 @@ const expandedIds = ref<Set<number>>(new Set())
 
 watch(
   [() => userStore.profile?.id, () => userStore.token, () => userStore.hasPermission('issue:view')],
-  () => {
+  ([nextId, nextToken], [prevId, prevToken]) => {
     const generation = ++accountGeneration
     issueRequestGeneration += 1
     projectRequestGeneration += 1
+    filtersVisible.value = false
     rows.value = []
     total.value = 0
     selected.value = []
@@ -401,7 +547,19 @@ watch(
     loading.value = false
     batchSubmitting.value = false
     filters.project_id = undefined
-    if (searchTimer) clearTimeout(searchTimer)
+    if (nextId !== prevId || nextToken !== prevToken) {
+      filters.severity = ''
+      filters.issue_type = ''
+      filters.status = 'active'
+      filters.keyword = ''
+      committedKeyword = ''
+      page.value = 1
+    }
+    draft.project_id = filters.project_id
+    draft.severity = filters.severity
+    draft.issue_type = filters.issue_type
+    draft.status = filters.status
+    clearSearchTimer()
     void nextTick(() => {
       if (!disposed && generation === accountGeneration) void Promise.all([loadProjects(), loadIssues()])
     })
@@ -415,8 +573,14 @@ watch(
   { flush: 'sync' },
 )
 
-watch([canHandleIssues, canBatchIssues], () => { actionPermissionGeneration += 1 }, { flush: 'sync' })
-watch(() => rows.value.map(row => `${row.id}:${row.can_handle}`).join('|'), () => { actionPermissionGeneration += 1 }, { flush: 'sync' })
+watch([canHandleIssues, canBatchIssues], () => {
+  actionPermissionGeneration += 1
+  if (!canBatchIssues.value) selected.value = []
+}, { flush: 'sync' })
+watch(() => rows.value.map(row => `${row.id}:${row.can_handle}`).join('|'), () => {
+  actionPermissionGeneration += 1
+  syncSelectedWithRows()
+}, { flush: 'sync' })
 watch(
   () => userStore.hasPermission('project:view'),
   (allowed) => {
@@ -424,7 +588,12 @@ watch(
     projects.value = []
     projectsLoading.value = false
     projectLoadError.value = ''
-    if (allowed) void loadProjects()
+    if (!allowed) {
+      filters.project_id = undefined
+      draft.project_id = undefined
+    } else {
+      void loadProjects()
+    }
   },
   { flush: 'sync' },
 )
@@ -463,7 +632,10 @@ async function onSetStatus(row: IssueListItemOut, status: string): Promise<void>
 
 async function onBatchMarkFixed(): Promise<void> {
   if (!canBatchIssues.value || batchSubmitting.value) return
-  if (!selected.value.length || selected.value.some(row => row.can_handle !== true)) return
+  if (
+    !selected.value.length
+    || selected.value.some(row => row.can_handle !== true || !rows.value.some(current => current.id === row.id && current.can_handle === true))
+  ) return
   const ids = selected.value.map((row) => row.id)
   const isCurrent = captureAccountTarget()
   const requestedScope = scopeGeneration
@@ -517,7 +689,11 @@ onMounted(async () => {
   await Promise.all([loadProjects(), loadIssues()])
 })
 
-useAgentPageRefresh({ pages: ['/issues', '/reviews', '/security'], refresh: loadIssues, canRefresh: () => !batchSubmitting.value })
+useAgentPageRefresh({
+  pages: ['/issues', '/reviews', '/security'],
+  refresh: loadIssues,
+  canRefresh: () => !batchSubmitting.value && !filtersVisible.value,
+})
 </script>
 
 <style scoped lang="scss">
@@ -564,6 +740,35 @@ useAgentPageRefresh({ pages: ['/issues', '/reviews', '/security'], refresh: load
   gap: 12px;
   flex-wrap: wrap;
   align-items: center;
+}
+
+.filter-search-input {
+  width: min(220px, 100%);
+}
+
+.filter-summary {
+  align-self: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.dialog-filter-fields,
+.dialog-filter-field {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.dialog-filter-field {
+  gap: 6px;
+}
+
+.dialog-filter-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--el-color-warning);
 }
 
 .pagination-wrapper {
