@@ -34,7 +34,7 @@
         <div class="avatar-current">
           <UserAvatar :avatar="currentAvatar" :name="userStore.displayName || ''" :user-id="profile?.id || 0" :size="72" />
           <div class="avatar-meta">
-            <p class="avatar-tip">挑一只喜欢的伙伴,或上传自己的图片(≤512KB,支持 PNG/JPEG/WebP/GIF)</p>
+            <p class="avatar-tip">PNG、JPEG、WebP、GIF，最大 512 KB</p>
             <div class="avatar-buttons">
               <input ref="avatarInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden @change="onUploadChange">
               <el-button :loading="avatarBusy" :disabled="avatarBusy" @click="avatarInput?.click()">上传图片</el-button>
@@ -42,22 +42,33 @@
             </div>
           </div>
         </div>
-        <p v-if="avatarError" role="alert" class="avatar-error">{{ avatarError }}</p>
-        <div class="builtin-grid">
-          <button
-            v-for="item in BUILTIN_AVATARS"
-            :key="item.key"
-            :disabled="avatarBusy"
-            type="button"
-            class="builtin-item"
-            :class="{ on: currentAvatar === `builtin:${item.key}` }"
-            :title="item.label"
-            @click="onPickBuiltin(item.key)"
-          >
-            <UserAvatar :avatar="`builtin:${item.key}`" :size="44" />
-            <span>{{ item.label }}</span>
-          </button>
-        </div>
+        <p v-if="avatarError && !avatarDialogOpen" role="alert" class="avatar-error">{{ avatarError }}</p>
+        <button v-if="avatarError && pendingAvatarAction && !avatarDialogOpen" type="button" class="avatar-retry" :disabled="avatarBusy" @click="retryAvatar">重试</button>
+        <el-button ref="avatarDialogButton" aria-haspopup="dialog" :disabled="avatarBusy" @click="openAvatarDialog">更换头像</el-button>
+        <PrismOptionsDialog :model-value="avatarDialogOpen" title="更换头像" :busy="avatarBusy"
+                            @update:model-value="onAvatarDialogUpdate" @closed="onAvatarDialogClosed">
+          <p v-if="avatarError" role="alert" class="avatar-error">{{ avatarError }}</p>
+          <div class="builtin-grid">
+            <button
+              v-for="item in BUILTIN_AVATARS"
+              :key="item.key"
+              :disabled="avatarBusy"
+              type="button"
+              class="builtin-item"
+              :class="{ on: currentAvatar === `builtin:${item.key}` }"
+              :aria-pressed="currentAvatar === `builtin:${item.key}`"
+              :title="item.label"
+              @click="onPickBuiltin(item.key)"
+            >
+              <UserAvatar :avatar="`builtin:${item.key}`" :size="44" />
+              <span>{{ item.label }}</span>
+            </button>
+          </div>
+          <template #footer>
+            <button v-if="avatarError && pendingAvatarAction" type="button" class="avatar-retry" :disabled="avatarBusy" @click="retryAvatar">重试</button>
+            <el-button :disabled="avatarBusy" @click="closeAvatarDialog">取消</el-button>
+          </template>
+        </PrismOptionsDialog>
       </el-card>
 
       <el-card shadow="hover" class="action-card">
@@ -107,6 +118,8 @@ import { ElMessage } from 'element-plus/es/components/message/index'
 
 import { clearAvatar, setBuiltinAvatar, uploadAvatarImage } from '@/api/avatar'
 import UserAvatar from '@/components/common/UserAvatar.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { getToken } from '@/utils/token'
 import { BUILTIN_AVATARS, invalidateAvatarCache } from '@/constants/avatars'
 
 const router = useRouter()
@@ -135,8 +148,13 @@ const roleTagType = computed<'danger' | 'warning' | 'primary'>(() => {
 })
 
 const avatarInput = ref<HTMLInputElement | null>(null)
+const avatarDialogButton = ref<{ $el?: HTMLElement } | null>(null)
+const avatarDialogOpen = ref(false)
 const avatarBusy = ref(false)
 const avatarError = ref('')
+const pendingAvatarAction = ref<((token: string) => Promise<{ avatar: string | null }>) | null>(null)
+let avatarRequestGeneration = 0
+let focusAfterAvatarSave = false
 function formatDate(time?: string): string {
   return time ? formatServerTime(time, 'minute') : '-'
 }
@@ -147,31 +165,93 @@ function syncAvatarFromProfile(): void {
 }
 syncAvatarFromProfile()
 
-async function changeAvatar(action: () => Promise<{ avatar: string | null }>): Promise<void> {
-  if (avatarBusy.value) return
+function captureAvatarTarget() {
   const userId = profile.value?.id
+  const token = userStore.token
+  const generation = avatarRequestGeneration
+  if (!userId || !token || getToken() !== token) return null
+  return {
+    token,
+    isCurrent: () => generation === avatarRequestGeneration && profile.value?.id === userId && userStore.token === token && getToken() === token,
+  }
+}
+
+function openAvatarDialog(): void {
+  focusAfterAvatarSave = false
+  pendingAvatarAction.value = null
+  avatarError.value = ''
+  avatarDialogOpen.value = true
+}
+
+function onAvatarDialogUpdate(open: boolean): void {
+  if (!open && avatarDialogOpen.value) closeAvatarDialog()
+}
+
+function onAvatarDialogClosed(): void {
+  if (!focusAfterAvatarSave || avatarDialogOpen.value) return
+  focusAfterAvatarSave = false
+  avatarDialogButton.value?.$el?.focus({ preventScroll: true })
+}
+
+async function changeAvatar(action: (token: string) => Promise<{ avatar: string | null }>): Promise<void> {
+  if (avatarBusy.value) return
+  const target = captureAvatarTarget()
+  if (!target) return
+  pendingAvatarAction.value = action
   avatarBusy.value = true
   avatarError.value = ''
   try {
-    const result = await action()
-    if (!userId || profile.value?.id !== userId) return
-    invalidateAvatarCache(userId)
+    const result = await action(target.token)
+    if (!target.isCurrent()) return
+    const userId = profile.value?.id
+    if (userId) invalidateAvatarCache(userId)
     currentAvatar.value = result.avatar || ''
     if (userStore.profile) userStore.profile.avatar = result.avatar
+    pendingAvatarAction.value = null
+    // 保存时入口暂时禁用了，关窗后再将焦点交回同一个入口。
+    focusAfterAvatarSave = avatarDialogOpen.value
+    avatarDialogOpen.value = false
     ElMessage.success('头像已更新')
-  } catch { avatarError.value = '头像更新失败，保留原有头像，请重新选择或上传。' }
-  finally { avatarBusy.value = false }
+  } catch {
+    if (!target.isCurrent()) return
+    avatarError.value = '头像更新失败，保留原有头像，请重新选择或上传。'
+  } finally {
+    if (target.isCurrent()) avatarBusy.value = false
+  }
 }
-function onPickBuiltin(key: string) { return changeAvatar(() => setBuiltinAvatar(key)) }
+function onPickBuiltin(key: string) { return changeAvatar(token => setBuiltinAvatar(key, token)) }
 async function onUploadChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  if (file.size > 512 * 1024) { avatarError.value = '图片不能超过 512KB'; return }
-  await changeAvatar(() => uploadAvatarImage(file))
+  if (file.size > 512 * 1024) {
+    pendingAvatarAction.value = null
+    avatarError.value = '图片不能超过 512KB'
+    return
+  }
+  await changeAvatar(token => uploadAvatarImage(file, token))
 }
-function onClearAvatar() { return changeAvatar(() => clearAvatar()) }
+function onClearAvatar() { return changeAvatar(token => clearAvatar(token)) }
+function closeAvatarDialog() {
+  if (avatarBusy.value) return
+  pendingAvatarAction.value = null
+  avatarError.value = ''
+  avatarDialogOpen.value = false
+}
+function retryAvatar() {
+  const action = pendingAvatarAction.value
+  if (action) return changeAvatar(action)
+}
+watch([() => profile.value?.id, () => userStore.token], () => {
+  avatarRequestGeneration += 1
+  focusAfterAvatarSave = false
+  avatarBusy.value = false
+  avatarDialogOpen.value = false
+  pendingAvatarAction.value = null
+  avatarError.value = ''
+  syncAvatarFromProfile()
+})
 watch(() => profile.value?.avatar, syncAvatarFromProfile)
 
 function openPreferenceDialog(): void {
@@ -242,7 +322,8 @@ async function handleLogout(): Promise<void> {
   border-bottom: 1px dashed var(--color-border-light, #ebeef5); margin-bottom: 14px;
 }
 .avatar-meta { flex: 1; min-width: 0; }
-.avatar-error { color: var(--el-color-danger); }
+.avatar-error, .avatar-retry { color: var(--el-color-danger); }
+.avatar-retry { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
 .builtin-item:disabled { opacity: .6; cursor: wait; }
 .avatar-tip { margin: 0 0 8px; font-size: 12px; color: var(--color-text-secondary, #909399); line-height: 1.6; }
 .avatar-buttons { display: flex; gap: 10px; align-items: center; }
