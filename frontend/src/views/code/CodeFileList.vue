@@ -1,24 +1,23 @@
 <template>
   <div class="code-file-list">
     <div class="toolbar">
-      <el-select
-        v-model="languageFilter"
-        placeholder="语言筛选"
-        clearable
-        class="filter-select"
-        @change="handleFilterChange"
-      >
-        <el-option label="Python" value="python" />
-        <el-option label="JavaScript" value="javascript" />
-        <el-option label="TypeScript" value="typescript" />
-        <el-option label="Java" value="java" />
-        <el-option label="Go" value="go" />
-        <el-option label="C++" value="cpp" />
-        <el-option label="Vue" value="vue" />
-        <el-option label="CSS" value="css" />
-        <el-option label="JSON" value="json" />
-      </el-select>
+      <el-button v-if="canView" aria-haspopup="dialog" @click="openFilters">筛选代码文件</el-button>
+      <span v-if="languageFilter">{{ filterLanguageLabel }}</span>
     </div>
+
+    <PrismOptionsDialog v-model="filterVisible" title="筛选代码文件">
+      <label class="language-field">
+        语言
+        <select v-model="draftLanguage">
+          <option value="">全部语言</option>
+          <option v-for="[code, label] in languages" :key="code" :value="code">{{ label }}</option>
+        </select>
+      </label>
+      <template #footer>
+        <el-button @click="filterVisible = false">取消</el-button>
+        <el-button type="primary" :disabled="draftLanguage === languageFilter" @click="applyFilters">应用</el-button>
+      </template>
+    </PrismOptionsDialog>
 
     <el-alert v-if="loadError" data-testid="file-load-error" type="warning" :closable="false" show-icon :title="loadError">
       <el-button :loading="loading" @click="fetchFiles">重试读取</el-button>
@@ -88,7 +87,12 @@
           </template>
           <template v-else>
             <el-button v-if="canView" link type="primary" @click="handleView(row)">查看代码</el-button>
-            <el-button v-if="canView" link type="primary" @click="handleHistory(row)">版本历史</el-button>
+            <el-dropdown v-if="canView" trigger="click" @command="handleHistory(row)">
+              <el-button link aria-haspopup="menu" :aria-label="'更多操作：' + row.file_name">更多</el-button>
+              <template #dropdown>
+                <el-dropdown-menu><el-dropdown-item command="history">版本历史</el-dropdown-item></el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </template>
       </el-table-column>
@@ -119,7 +123,12 @@
           </template>
           <template v-else>
             <el-button v-if="canView" type="primary" plain @click="handleView(row)">查看代码</el-button>
-            <el-button v-if="canView" plain @click="handleHistory(row)">版本历史</el-button>
+            <el-dropdown v-if="canView" trigger="click" @command="handleHistory(row)">
+              <el-button plain aria-haspopup="menu" :aria-label="'更多操作：' + row.file_name">更多</el-button>
+              <template #dropdown>
+                <el-dropdown-menu><el-dropdown-item command="history">版本历史</el-dropdown-item></el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </div>
       </article>
@@ -130,14 +139,14 @@
 
     <div v-if="total > 0" class="pagination-wrap">
       <el-pagination
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
+        :current-page="page"
+        :page-size="pageSize"
         :total="total"
         :page-sizes="[10, 20, 50]"
         :pager-count="isMobile ? 5 : 7"
         :layout="isMobile ? 'prev, pager, next' : 'total, sizes, prev, pager, next'"
-        @size-change="fetchFiles"
-        @current-change="fetchFiles"
+        @update:page-size="changePageSize"
+        @update:current-page="changePage"
       />
       <span v-if="isMobile" class="mobile-page-total">共 {{ total }} 个文件</span>
     </div>
@@ -156,10 +165,12 @@ import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
  *  - 添加文件类型徽章(文本/图片/压缩包/二进制)
  *  - 修复:确保压缩包上传后内部文件正常显示,不显示 base64 内容
  */
-import { ref, computed, onMounted, onBeforeUnmount, type Component } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch, type Component } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useMediaQuery } from '@vueuse/core'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { getToken } from '@/utils/token'
 
 import { Picture, Files, Document, Download } from '@element-plus/icons-vue'
 import { formatServerTime } from '@/utils/serverTime'
@@ -199,7 +210,15 @@ const files = ref<CodeFileOut[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
+const languages = [
+  ['python', 'Python'], ['javascript', 'JavaScript'], ['typescript', 'TypeScript'],
+  ['java', 'Java'], ['go', 'Go'], ['cpp', 'C++'], ['vue', 'Vue'], ['css', 'CSS'], ['json', 'JSON'],
+] as const
 const languageFilter = ref('')
+const draftLanguage = ref('')
+const filterVisible = ref(false)
+const filterLanguageLabel = computed(() => languages.find(([code]) => code === languageFilter.value)?.[1] ?? languageFilter.value)
+let scopeVersion = 0
 /** v2: 当前正在下载的二进制文件 ID,用于按钮 loading 状态 */
 const downloadingId = ref<number | null>(null)
 const downloadError = ref('')
@@ -267,6 +286,8 @@ function fileCategory(row: CodeFileOut): FileCategory {
 async function fetchFiles(): Promise<void> {
   if (!canView.value) return
   const version = ++requestVersion
+  const token = getToken()
+  const isCurrent = () => version === requestVersion && !disposed && canView.value && getToken() === token
   loading.value = true
   const params: Record<string, unknown> = {
     project_id: props.projectId,
@@ -278,13 +299,13 @@ async function fetchFiles(): Promise<void> {
   loadError.value = successfulQuery && successfulQuery !== query ? '正在读取新筛选条件；下方暂为旧筛选的上次成功结果。' : ''
   try {
     const res = await list(params)
-    if (version !== requestVersion || disposed) return
+    if (!isCurrent()) return
     files.value = res.items
     total.value = res.total
     successfulQuery = query
     loadError.value = ''
   } catch (error: unknown) {
-    if (version !== requestVersion || disposed) return
+    if (!isCurrent()) return
     if (mustDiscardReadSnapshot(error)) {
       files.value = []
       total.value = 0
@@ -294,16 +315,34 @@ async function fetchFiles(): Promise<void> {
       ? `文件读取失败（${readableError(error)}）；下方保留${successfulQuery === query ? '' : '旧筛选的'}上次成功结果，当前数据尚未更新。`
       : `文件读取失败（${readableError(error)}），尚未取得结果，请重试读取。`
   } finally {
-    if (version === requestVersion && !disposed) loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 
-/**
- * 语言筛选变更
- */
-function handleFilterChange(): void {
+function openFilters(): void {
+  draftLanguage.value = languageFilter.value
+  filterVisible.value = true
+}
+
+function applyFilters(): void {
+  filterVisible.value = false
+  if (draftLanguage.value === languageFilter.value) return
+  languageFilter.value = draftLanguage.value
   page.value = 1
-  fetchFiles()
+  void fetchFiles()
+}
+
+function changePage(value: number): void {
+  if (page.value === value) return
+  page.value = value
+  void fetchFiles()
+}
+
+function changePageSize(value: number): void {
+  if (pageSize.value === value) return
+  pageSize.value = value
+  page.value = Math.min(page.value, Math.max(1, Math.ceil(total.value / value)))
+  void fetchFiles()
 }
 
 /**
@@ -333,13 +372,16 @@ function handleHistory(row: CodeFileOut): void {
  */
 async function handleDownload(row: CodeFileOut): Promise<void> {
   if (!canDownload.value || downloadingId.value !== null) return
+  const scope = scopeVersion
+  const token = getToken()
+  const isCurrent = () => !disposed && scope === scopeVersion && getToken() === token
   downloadingId.value = row.id
   downloadError.value = ''
   let url: string | undefined
   let link: HTMLAnchorElement | undefined
   try {
     const blob = await downloadBinary(row.id)
-    if (disposed || !canDownload.value) return
+    if (!isCurrent() || !canDownload.value) return
     url = URL.createObjectURL(blob)
     link = document.createElement('a')
     link.href = url
@@ -348,23 +390,56 @@ async function handleDownload(row: CodeFileOut): Promise<void> {
     link.click()
     ElMessage.success('文件下载已开始')
   } catch (error) {
-    if (!disposed) downloadError.value = `下载未完成：${readableError(error)}。请核对浏览器下载记录后再手动重试。`
+    if (isCurrent()) downloadError.value = `下载未完成：${readableError(error)}。请核对浏览器下载记录后再手动重试。`
   } finally {
     link?.remove()
     if (url) URL.revokeObjectURL(url)
-    downloadingId.value = null
+    if (isCurrent()) downloadingId.value = null
   }
 }
 
-onMounted(() => {
-  fetchFiles()
-})
+watch([() => props.projectId, () => userStore.profile?.id, () => userStore.token, canView], () => {
+  const scope = ++scopeVersion
+  requestVersion++
+  files.value = []
+  total.value = 0
+  page.value = 1
+  successfulQuery = ''
+  loadError.value = ''
+  loading.value = false
+  filterVisible.value = false
+  draftLanguage.value = ''
+  languageFilter.value = ''
+  downloadingId.value = null
+  downloadError.value = ''
+  void nextTick(() => {
+    if (!disposed && scope === scopeVersion && canView.value) void fetchFiles()
+  })
+}, { flush: 'sync' })
+
+onMounted(fetchFiles)
 onBeforeUnmount(() => { disposed = true; requestVersion++ })
 
 useAgentPageRefresh({ pages: ['/code', '/projects'], refresh: fetchFiles })
 </script>
 
 <style scoped lang="scss">
+.language-field {
+  display: grid;
+  gap: 6px;
+
+  select {
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 1px solid var(--el-border-color);
+    border-radius: 8px;
+    color: var(--el-text-color-primary);
+    background: var(--el-bg-color);
+    font: inherit;
+  }
+}
+
 .code-file-list {
   min-width: 0;
 
@@ -375,9 +450,6 @@ useAgentPageRefresh({ pages: ['/code', '/projects'], refresh: fetchFiles })
     margin-bottom: 12px;
   }
 
-  .filter-select {
-    width: 140px;
-  }
 
   .pagination-wrap {
     display: flex;
@@ -424,7 +496,6 @@ useAgentPageRefresh({ pages: ['/code', '/projects'], refresh: fetchFiles })
 @media (max-width: 768px) {
   .code-file-list {
     .toolbar { min-width: 0; }
-    .filter-select { width: min(100%, 280px); }
     .desktop-file-table { display: none; }
     .mobile-file-list { display: grid; gap: 12px; min-height: 80px; }
     .mobile-file-card {

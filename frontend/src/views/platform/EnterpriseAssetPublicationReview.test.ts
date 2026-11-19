@@ -59,3 +59,121 @@ describe('平台全局资产审批', () => {
     prompt.mockRestore()
   })
 })
+
+describe('发布审核筛选草稿', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>(done => { resolve = done })
+    return { promise, resolve }
+  }
+  it('取消不修改来源和状态，应用后仅请求一次并清除旧状态对象', async () => {
+    const next = deferred<typeof pending[]>()
+    mock.list.mockResolvedValueOnce([pending]).mockReturnValueOnce(next.promise)
+    const wrapper = mount(EnterpriseAssetPublicationReview, { global: { stubs: { PrismOptionsDialog: true, PersonalPublicationReview: true } } })
+    await flushPromises()
+    const vm = (wrapper.vm.$ as unknown as { setupState: {
+      source: string; status: string; filtersVisible: boolean
+      filterDraft: { source: string; status: string }
+      openFilters: () => void; applyFilters: () => void
+    } }).setupState
+    vm.openFilters(); vm.filterDraft.status = 'approved'; vm.filtersVisible = false
+    vm.openFilters(); expect(vm.filterDraft).toEqual({ source: 'enterprise', status: 'pending' })
+    expect(mock.list).toHaveBeenCalledTimes(1)
+    vm.filterDraft.status = 'approved'; vm.applyFilters(); await flushPromises()
+    expect(mock.list).toHaveBeenCalledTimes(2)
+    expect(mock.list).toHaveBeenLastCalledWith('approved', 'platform-session')
+    expect(wrapper.text()).not.toContain('自动归纳 Agent')
+    expect(wrapper.text()).toContain('正在加载申请')
+    next.resolve([{ ...pending, status: 'approved' }]); await flushPromises()
+    expect(wrapper.text()).toContain('自动归纳 Agent')
+    vm.openFilters(); vm.applyFilters(); await flushPromises()
+    expect(mock.list).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+  it('切换到个人审核不发企业查询，返回企业时重新读取', async () => {
+    const wrapper = mount(EnterpriseAssetPublicationReview, { global: { stubs: { PrismOptionsDialog: true, PersonalPublicationReview: true } } })
+    await flushPromises()
+    const vm = (wrapper.vm.$ as unknown as { setupState: {
+      source: string; filterDraft: { source: string }; openFilters: () => void; applyFilters: () => void
+    } }).setupState
+    vm.openFilters(); vm.filterDraft.source = 'personal'; vm.applyFilters(); await flushPromises()
+    expect(vm.source).toBe('personal'); expect(mock.list).toHaveBeenCalledTimes(1)
+    vm.openFilters(); vm.filterDraft.source = 'enterprise'; vm.applyFilters(); await flushPromises()
+    expect(vm.source).toBe('enterprise'); expect(mock.list).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+  it('审批进行中不能切换筛选上下文，避免给结果归错对象', async () => {
+    const operation = deferred<typeof pending>()
+    mock.decide.mockReturnValueOnce(operation.promise)
+    const wrapper = mount(EnterpriseAssetPublicationReview, { global: { stubs: { PrismOptionsDialog: true, PersonalPublicationReview: true } } })
+    await flushPromises()
+    const vm = (wrapper.vm.$ as unknown as { setupState: {
+      source: string; filterDraft: { source: string }; openFilters: () => void; applyFilters: () => void
+    } }).setupState
+    await wrapper.findAll('button').find(button => button.text() === '批准进入全局目录')!.trigger('click')
+    vm.openFilters(); vm.filterDraft.source = 'personal'; vm.applyFilters()
+    expect(vm.source).toBe('enterprise'); expect(mock.decide).toHaveBeenCalledTimes(1)
+    operation.resolve({ ...pending, status: 'approved' }); await flushPromises()
+    wrapper.unmount()
+  })
+  it('筛选读取失败不能显示没有记录，仍可重试', async () => {
+    mock.list.mockResolvedValueOnce([pending]).mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mount(EnterpriseAssetPublicationReview, { global: { stubs: { PrismOptionsDialog: true, PersonalPublicationReview: true } } })
+    await flushPromises()
+    const vm = (wrapper.vm.$ as unknown as { setupState: {
+      filterDraft: { status: string }; openFilters: () => void; applyFilters: () => void
+    } }).setupState
+    vm.openFilters(); vm.filterDraft.status = 'approved'; vm.applyFilters(); await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('审批记录加载失败')
+    expect(wrapper.text()).not.toContain('此状态下没有全局发布记录')
+    wrapper.unmount()
+  })
+})
+
+describe('发布审核会话和筛选并发', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>(done => { resolve = done })
+    return { promise, resolve }
+  }
+  it('旧筛选列表迟到不覆盖新状态对象', async () => {
+    const older = deferred<typeof pending[]>()
+    mock.list.mockReturnValueOnce(older.promise).mockResolvedValueOnce([{ ...pending, id: 45, status: 'approved', title: '新状态条目' }])
+    const wrapper = mount(EnterpriseAssetPublicationReview, { global: { stubs: { PrismOptionsDialog: true, PersonalPublicationReview: true } } })
+    await flushPromises()
+    const vm = (wrapper.vm.$ as unknown as { setupState: {
+      filterDraft: { status: string }; openFilters: () => void; applyFilters: () => void
+    } }).setupState
+    vm.openFilters(); vm.filterDraft.status = 'approved'; vm.applyFilters(); await flushPromises()
+    older.resolve([pending]); await flushPromises()
+    expect(wrapper.text()).toContain('新状态条目')
+    expect(wrapper.text()).not.toContain('自动归纳 Agent')
+    wrapper.unmount()
+  })
+  it('账号切换后旧审批返回不能解除新审批的忙态', async () => {
+    const first = deferred<typeof pending>(), second = deferred<typeof pending>()
+    mock.decide.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const wrapper = mount(EnterpriseAssetPublicationReview, { global: { stubs: { PrismOptionsDialog: true, PersonalPublicationReview: true } } })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '批准进入全局目录')!.trigger('click')
+    auth.token = 'new-session'; useUserStore().token = 'new-session'; await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '批准进入全局目录')!.trigger('click')
+    expect(mock.decide).toHaveBeenCalledTimes(2)
+    first.resolve(pending); await flushPromises()
+    expect(wrapper.findAll('button').find(button => button.text() === '批准进入全局目录')!.attributes('disabled')).toBeDefined()
+    second.resolve(pending); await flushPromises()
+    wrapper.unmount()
+  })
+})
+
+it('同账号换令牌时 store 先更新、存储后更新仍读取新会话记录', async () => {
+  const wrapper = mount(EnterpriseAssetPublicationReview, { global: { stubs: { PrismOptionsDialog: true, PersonalPublicationReview: true } } })
+  await flushPromises()
+  expect(mock.list).toHaveBeenCalledTimes(1)
+  useUserStore().token = 'new-session'
+  auth.token = 'new-session'
+  await flushPromises()
+  expect(mock.list).toHaveBeenCalledTimes(2)
+  expect(mock.list).toHaveBeenLastCalledWith('pending', 'new-session')
+  wrapper.unmount()
+})

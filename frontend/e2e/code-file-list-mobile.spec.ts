@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 const longName = 'src/main/java/com/example/security/'.repeat(3) + 'WorkshopAdminSecurityConfig.java'
 const binaryName = 'workshop.db-shm'
 
-async function mockSession(page: Page, options: { empty?: boolean; failOnce?: boolean; shrinkOnPageTwo?: boolean; onFileRequest?: (page: number) => void } = {}) {
+async function mockSession(page: Page, options: { empty?: boolean; failOnce?: boolean; shrinkOnPageTwo?: boolean; onFileRequest?: (page: number, language: string | null) => void } = {}) {
   await page.addInitScript(() => localStorage.setItem('review_token', 'mobile-file-layout'))
   let failed = false
   let shrunk = false
@@ -19,12 +19,12 @@ async function mockSession(page: Page, options: { empty?: boolean; failOnce?: bo
       return route.fulfill({ body: 'SQLite fixture bytes', contentType: 'application/octet-stream' })
     }
     else if (pathname === '/api/code-files' && options.failOnce && !failed) {
-      options.onFileRequest?.(Number(new URL(route.request().url()).searchParams.get('page') || '1'))
+      options.onFileRequest?.(Number(new URL(route.request().url()).searchParams.get('page') || '1'), new URL(route.request().url()).searchParams.get('language'))
       failed = true
       return route.fulfill({ status: 503, json: { code: 50301, message: '读取暂不可用', data: null } })
     } else if (pathname === '/api/code-files') {
       const pageNumber = Number(new URL(route.request().url()).searchParams.get('page') || '1')
-      options.onFileRequest?.(pageNumber)
+      options.onFileRequest?.(pageNumber, new URL(route.request().url()).searchParams.get('language'))
       if (options.shrinkOnPageTwo && pageNumber === 2) {
         shrunk = true
         return route.fulfill({ json: { code: 0, message: 'ok', data: { items: [], total: 1, page: 2 } } })
@@ -54,7 +54,7 @@ for (const width of [320, 390]) {
     await expect(textCard.locator('.mobile-file-meta')).toContainText('3.7 KB')
     await expect(textCard.locator('.mobile-file-meta')).toContainText('v4')
     await expect(textCard.getByRole('button', { name: '查看代码' })).toBeVisible()
-    await expect(textCard.getByRole('button', { name: '版本历史' })).toBeVisible()
+    await expect(textCard.getByRole('button', { name: /更多操作/ })).toBeVisible()
 
     const binaryCard = page.locator('.mobile-file-card').nth(1)
     await expect(binaryCard.locator('.mobile-file-name')).toHaveText(binaryName)
@@ -74,7 +74,8 @@ for (const width of [320, 390]) {
     expect(geometry.actionsRight).toBeLessThanOrEqual(geometry.cardRight)
     expect(geometry.documentWidth).toBeLessThanOrEqual(width)
 
-    await textCard.getByRole('button', { name: '版本历史' }).click()
+    await textCard.getByRole('button', { name: /更多操作/ }).click()
+    await page.getByRole('menuitem', { name: '版本历史' }).click()
     await expect(page).toHaveURL(/\/code\/15\/file\/783\/versions$/)
   })
 }
@@ -143,4 +144,33 @@ test('手机文件卡片的文本查看、二进制元信息和下载操作均�
   const download = page.waitForEvent('download')
   await page.locator('.mobile-file-card').nth(1).getByRole('button', { name: '下载' }).click()
   expect((await download).suggestedFilename()).toBe(binaryName)
+})
+
+
+test('文件语言浮层先保留草稿，应用后回第一页且只读取一次', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const requests: [number, string | null][] = []
+  await mockSession(page, { onFileRequest: (currentPage, language) => requests.push([currentPage, language]) })
+  await page.goto('/code/15')
+  await expect(page.locator('.mobile-file-card')).toHaveCount(2)
+  await page.locator('.pagination-wrap').getByRole('button', { name: '下一页' }).click()
+  await expect(page.locator('.mobile-file-name')).toHaveText('README.md')
+
+  const filter = page.getByRole('button', { name: '筛选代码文件' })
+  const dialog = page.getByRole('dialog', { name: '筛选代码文件' })
+  await filter.click()
+  await dialog.getByLabel('语言').selectOption('java')
+  await expect.poll(() => requests).toEqual([[1, null], [2, null]])
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(filter).toBeFocused()
+
+  await filter.click()
+  await expect(dialog.getByLabel('语言')).toHaveValue('')
+  await dialog.getByLabel('语言').selectOption('java')
+  await dialog.getByRole('button', { name: '应用', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(filter).toBeFocused()
+  await expect(page.locator('.mobile-file-card')).toHaveCount(2)
+  await expect.poll(() => requests).toEqual([[1, null], [2, null], [1, 'java']])
 })

@@ -8,11 +8,16 @@ const projectApi = vi.hoisted(() => ({ getProjectDetail: vi.fn(), getAuditSource
 const fileApi = vi.hoisted(() => ({ list: vi.fn(), getDetail: vi.fn(), update: vi.fn(), downloadBinary: vi.fn(), upload: vi.fn(), uploadFolder: vi.fn(), listVersions: vi.fn(), getVersion: vi.fn(), restoreVersion: vi.fn() }))
 const membersApi = vi.hoisted(() => ({ listProjectMembers: vi.fn(), searchProjectMemberCandidates: vi.fn(), addProjectMember: vi.fn(), updateProjectMemberRole: vi.fn(), removeProjectMember: vi.fn() }))
 const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }))
+const routeData = vi.hoisted(() => ({ params: { id: '162', projectId: '999', fileId: '1892' } }))
 const confirm = vi.hoisted(() => vi.fn().mockResolvedValue(true))
 vi.mock('@/api/project', () => projectApi)
 vi.mock('@/api/codeFile', () => fileApi)
 vi.mock('@/api/projectMember', () => membersApi)
-vi.mock('vue-router', async (importOriginal) => ({ ...await importOriginal<typeof import('vue-router')>(), useRoute: () => ({ params: { id: '162', projectId: '999', fileId: '1892' } }), useRouter: () => router }))
+vi.mock('vue-router', async (importOriginal) => {
+  const { reactive } = await import('vue')
+  const route = reactive(routeData)
+  return { ...await importOriginal<typeof import('vue-router')>(), useRoute: () => route, useRouter: () => router }
+})
 vi.mock('element-plus/es/components/message-box/index', () => ({ ElMessageBox: { confirm } }))
 vi.mock('element-plus/es/components/message/index', () => ({ ElMessage: { success: vi.fn(), warning: vi.fn(), info: vi.fn() } }))
 vi.mock('@/components/editor/MonacoEditor.vue', () => ({ default: { props: ['readonly'], template: '<textarea class="editor-probe" :readonly="readonly" />' } }))
@@ -28,6 +33,12 @@ const file = { id: 1892, project_id: 162, file_name: 'qa.py', content: 'print(1)
 let wrapper: VueWrapper
 let pinia: ReturnType<typeof createPinia>
 function render(component: object) {
+  if (component === VersionHistory) {
+    const user = useUserStore()
+    if (!user.token) user.token = 'version-fixture'
+    if (!user.profile) user.profile = { id: 11 } as never
+    localStorage.setItem('review_token', user.token)
+  }
   wrapper = mount(component, { attachTo: document.body, global: { plugins: [ElementPlus, pinia], stubs: {
     AiPromptModal: { props: ['modelValue'], template: '<div class="ai-modal" :data-visible="modelValue" />' },
     SecurityScanModal: {
@@ -49,6 +60,7 @@ function uploadChoice(label: string) {
 // 页面和 Element Plus 按钮/表格/对话框真实挂载；只隔离网络与 Monaco/模型模态框。
 function handlers() { return wrapper.vm as unknown as Record<string, (...args: never[]) => Promise<void>> }
 beforeEach(() => {
+  routeData.params.fileId = '1892'; routeData.params.projectId = '999'
   confirm.mockReset().mockResolvedValue(true)
   pinia = createPinia(); setActivePinia(pinia)
   useUserStore().permissions = new Set(fullPermissions)
@@ -66,7 +78,7 @@ beforeEach(() => {
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   URL.createObjectURL = vi.fn(() => 'blob:qa'); URL.revokeObjectURL = vi.fn()
 })
-afterEach(() => { wrapper?.unmount(); document.body.innerHTML = '' })
+afterEach(() => { wrapper?.unmount(); document.body.innerHTML = ''; localStorage.removeItem('review_token') })
 
 describe('项目详情资源角色与 RBAC 求交', () => {
   it.each([false, undefined])('R3 可读但不可执行项目隐藏安全审计，直接打开无效 %s', async (canExecute) => {
@@ -464,5 +476,80 @@ describe('文件编辑与版本恢复真实项目授权', () => {
     expect(fileApi.downloadBinary).not.toHaveBeenCalled()
     await button('查看元信息').trigger('click')
     expect(router.push).toHaveBeenCalledWith('/code/162/file/1892')
+  })
+})
+
+describe('版本历史读取状态与隔离', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>(done => { resolve = done })
+    return { promise, resolve }
+  }
+  it('列表读取失败显示明确错误与重试，不显示暂无版本', async () => {
+    fileApi.listVersions.mockRejectedValueOnce(new Error('连接失败'))
+    render(VersionHistory); await flushPromises()
+    expect(wrapper.get('.version-list-error[role="alert"]').text()).toContain('版本列表加载失败')
+    expect(wrapper.text()).not.toContain('暂无版本记录')
+    await button('重试加载').trigger('click'); await flushPromises()
+    expect(wrapper.find('.version-list-error').exists()).toBe(false)
+    expect(wrapper.text()).toContain('v1')
+  })
+  it('空字符串是有效版本内容，不应显示加载失败', async () => {
+    fileApi.getVersion.mockResolvedValueOnce({ content: '', version_no: 1 })
+    render(VersionHistory); await flushPromises()
+    await button('查看').trigger('click'); await flushPromises()
+    expect(document.body.textContent).not.toContain('无法加载版本内容')
+    expect(document.body.querySelector('.content-textarea textarea')).not.toBeNull()
+  })
+  it('旧版本请求迟到不能覆盖正在查看的新版本', async () => {
+    const first = deferred<{ content: string; version_no: number }>()
+    const second = deferred<{ content: string; version_no: number }>()
+    fileApi.getVersion.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    render(VersionHistory); await flushPromises()
+    const vm = wrapper.vm as unknown as { handleView: (n: number) => Promise<void>; versionDetail: { content: string } | null }
+    const old = vm.handleView(1), latest = vm.handleView(2)
+    second.resolve({ content: 'new-version', version_no: 2 }); await latest
+    first.resolve({ content: 'old-version', version_no: 1 }); await old; await flushPromises()
+    expect(vm.versionDetail?.content).toBe('new-version')
+  })
+  it('账号或文件变化时关闭旧预览并丢弃迟到内容', async () => {
+    const pending = deferred<{ content: string; version_no: number }>()
+    fileApi.getVersion.mockReturnValueOnce(pending.promise)
+    const user = useUserStore(); user.token = 'version-session-a'; user.profile = { id: 11 } as never
+    render(VersionHistory); await flushPromises()
+    const vm = wrapper.vm as unknown as { handleView: (n: number) => Promise<void>; contentDialogVisible: boolean; versionDetail: { content: string } | null; route: { params: { fileId: string } } }
+    const old = vm.handleView(1)
+    user.token = 'version-session-b'; localStorage.setItem('review_token', 'version-session-b'); await flushPromises()
+    expect(vm.contentDialogVisible).toBe(false)
+    pending.resolve({ content: 'old-private-content', version_no: 1 }); await old; await flushPromises()
+    expect(vm.versionDetail).toBeNull()
+    vm.route.params.fileId = '1893'; await flushPromises()
+    expect(fileApi.listVersions).toHaveBeenLastCalledWith(1893)
+  })
+})
+
+describe('版本历史会话退出读取边界', () => {
+  it('资源与令牌同步切换仅按最终已登录上下文读取一次', async () => {
+    const user = useUserStore()
+    user.token = 'old-session'; user.profile = { id: 11 } as never
+    render(VersionHistory); await flushPromises()
+    fileApi.listVersions.mockClear(); fileApi.getDetail.mockClear()
+    const vm = wrapper.vm as unknown as { route: { params: { fileId: string } } }
+    vm.route.params.fileId = '1893'
+    user.token = 'new-session'; localStorage.setItem('review_token', 'new-session')
+    await flushPromises()
+    expect(fileApi.listVersions).toHaveBeenCalledExactlyOnceWith(1893)
+    expect(fileApi.getDetail).toHaveBeenCalledExactlyOnceWith(1893)
+  })
+  it('退出登录同步清空令牌与权限时不再读取列表或资源授权', async () => {
+    const user = useUserStore()
+    user.token = 'version-logout-fixture'; user.profile = { id: 11 } as never
+    localStorage.setItem('review_token', 'version-logout-fixture')
+    render(VersionHistory); await flushPromises()
+    fileApi.listVersions.mockClear(); fileApi.getDetail.mockClear(); projectApi.getProjectDetail.mockClear()
+    user.clearSession(); await flushPromises()
+    expect(fileApi.listVersions).not.toHaveBeenCalled()
+    expect(fileApi.getDetail).not.toHaveBeenCalled()
+    expect(projectApi.getProjectDetail).not.toHaveBeenCalled()
   })
 })

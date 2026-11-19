@@ -3,6 +3,7 @@ import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { useAgentChatScope } from '@/composables/useAgentChatScope'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 
 import { formatDate } from '@/utils/format'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
@@ -36,8 +37,10 @@ const adding = ref(false)
 const addVisible = ref(false)
 const addForm = reactive({ title: '', content: '' })
 
+const searchVisible = ref(false)
 const query = ref('')
 const searching = ref(false)
+const searchCompleted = ref(false)
 const hits = ref<SearchHit[]>([])
 let deleteConfirming = false
 
@@ -121,6 +124,7 @@ async function sync() {
 }
 
 async function doSearch() {
+  if (!searchVisible.value || searching.value) return
   const isCurrent = knowledgeScope.captureAccount()
   if (!query.value.trim()) {
     ElMessage.warning('请输入检索内容')
@@ -131,7 +135,7 @@ async function doSearch() {
     const data = await searchKnowledge({ query: query.value, top_k: 5 })
     if (!isCurrent()) return
     hits.value = data
-    if (hits.value.length === 0) ElMessage.info('没有命中,知识库可能还没有相关内容')
+    searchCompleted.value = true
   } finally {
     if (isCurrent()) searching.value = false
   }
@@ -150,6 +154,8 @@ watch([() => userStore.profile?.id, () => userStore.token], () => {
   total.value = 0
   page.value = 1
   sourceFilter.value = ''
+  searchVisible.value = false
+  searchCompleted.value = false
   query.value = ''
   hits.value = []
   addVisible.value = false
@@ -173,7 +179,8 @@ useAgentPageRefresh({ pages: ['/knowledge'], refresh: refreshKnowledge, canRefre
         <h2>个人知识库</h2>
         <p class="page-sub">专属于你的 RAG 知识库,聊天与审查会自动检索这里的内容(严格私密,他人不可见)</p>
       </div>
-      <div>
+      <div class="page-actions">
+        <el-button aria-haspopup="dialog" @click="searchVisible = true">检索测试</el-button>
         <el-button :loading="syncing" @click="sync">从平台同步</el-button>
         <el-button type="primary" @click="addVisible = true">添加文档</el-button>
       </div>
@@ -191,25 +198,6 @@ useAgentPageRefresh({ pages: ['/knowledge'], refresh: refreshKnowledge, canRefre
         <div class="stat-label">嵌入模式</div>
       </el-card>
     </div>
-
-    <el-card shadow="never" class="search-card">
-      <h3 class="block-title">检索测试</h3>
-      <div class="search-row">
-        <el-input v-model="query" placeholder="输入问题,看看会从你的知识库里检索到什么"
-          @keyup.enter="doSearch" />
-        <el-button type="primary" :loading="searching" @click="doSearch">检索</el-button>
-      </div>
-      <div v-if="hits.length" class="hits">
-        <div v-for="(h, i) in hits" :key="i" class="hit-item">
-          <div class="hit-head">
-            <el-tag size="small" :type="SOURCE_TAG[h.source_type] as any">{{ SOURCE[h.source_type] || h.source_type }}</el-tag>
-            <span class="hit-title">{{ h.title }}</span>
-            <span class="hit-score">相关度 {{ (h.score * 100).toFixed(0) }}%</span>
-          </div>
-          <div class="hit-content">{{ h.content }}</div>
-        </div>
-      </div>
-    </el-card>
 
     <el-card shadow="never">
       <div class="list-head">
@@ -243,6 +231,24 @@ useAgentPageRefresh({ pages: ['/knowledge'], refresh: refreshKnowledge, canRefre
       </div>
     </el-card>
 
+    <PrismOptionsDialog v-model="searchVisible" title="检索测试">
+      <form class="search-row" :aria-busy="searching || undefined" @submit.prevent="doSearch">
+        <el-input v-model="query" aria-label="检索问题" placeholder="输入检索问题" />
+        <el-button type="primary" native-type="submit" :loading="searching">检索</el-button>
+      </form>
+      <div v-if="hits.length" class="hits">
+        <div v-for="(h, i) in hits" :key="i" class="hit-item">
+          <div class="hit-head">
+            <el-tag size="small" :type="SOURCE_TAG[h.source_type] as any">{{ SOURCE[h.source_type] || h.source_type }}</el-tag>
+            <span class="hit-title">{{ h.title }}</span>
+            <span class="hit-score">相关度 {{ (h.score * 100).toFixed(0) }}%</span>
+          </div>
+          <div class="hit-content">{{ h.content }}</div>
+        </div>
+      </div>
+      <p v-else-if="searchCompleted && !searching" class="search-empty" role="status">未找到相关片段</p>
+    </PrismOptionsDialog>
+
     <el-dialog v-model="addVisible" title="添加知识文档" width="600px">
       <el-form label-width="60px">
         <el-form-item label="标题" required>
@@ -263,23 +269,26 @@ useAgentPageRefresh({ pages: ['/knowledge'], refresh: refreshKnowledge, canRefre
 
 <style scoped>
 .kb-page { padding: 4px; }
-.page-header { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 16px; }
+.page-header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.page-actions .el-button + .el-button { margin-inline-start: 0; }
 .page-header h2 { margin: 0; }
 .page-sub { color: var(--el-text-color-secondary); margin: 4px 0 0; font-size: 13px; max-width: 640px; }
 .stat-row { display: flex; gap: 12px; margin-bottom: 12px; }
 .stat-card { flex: 1; text-align: center; }
 .stat-num { font-size: 26px; font-weight: 700; }
 .stat-label { color: var(--el-text-color-secondary); font-size: 13px; margin-top: 4px; }
-.search-card { margin-bottom: 12px; }
 .block-title { margin: 0 0 12px; font-size: 15px; }
 .search-row { display: flex; gap: 10px; }
+.search-row .el-input { min-width: 0; }
+.search-empty { margin: 14px 0 0; color: var(--el-text-color-secondary); }
 .hits { margin-top: 14px; }
 .hit-item { padding: 10px 0; border-bottom: 1px dashed var(--el-border-color-lighter); }
-.hit-head { display: flex; align-items: center; gap: 8px; }
-.hit-title { font-weight: 600; }
+.hit-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.hit-title { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .hit-score { color: var(--el-text-color-secondary); font-size: 12px; margin-left: auto; }
 .hit-content { color: var(--el-text-color-regular); font-size: 13px; margin-top: 6px; line-height: 1.6;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  white-space: pre-wrap; overflow-wrap: anywhere; }
 .list-head { display: flex; justify-content: space-between; align-items: center; }
 .pager { display: flex; justify-content: flex-end; margin-top: 12px; }
 </style>

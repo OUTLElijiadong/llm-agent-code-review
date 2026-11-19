@@ -1,13 +1,11 @@
 <template>
   <div class="code-hub-page">
     <div class="page-header">
-      <div>
-        <h2>代码中心</h2>
-        <p class="page-sub">跨项目浏览所有代码文件，选择项目进入文件列表</p>
-      </div>
+      <h2>代码中心</h2>
       <el-input
         v-model="keyword"
-        placeholder="按项目名搜索"
+        placeholder="搜索项目"
+        aria-label="按项目名搜索"
         clearable
         class="search-input"
       >
@@ -45,12 +43,11 @@
           <el-tag v-if="proj.status === 'archived'" size="small" type="info">已归档</el-tag>
         </header>
         <h3 class="card-title">{{ proj.project_name }}</h3>
-        <p class="card-desc">{{ proj.description || '无描述' }}</p>
+        <p v-if="proj.description" class="card-desc">{{ proj.description }}</p>
         <footer class="card-foot">
           <span class="meta">{{ projectFileSummary(proj) }}</span>
-          <span class="meta">最近审查 {{ formatDate(proj.last_review_at) }}</span>
+          <span v-if="proj.last_review_at" class="meta">最近审查 {{ formatDate(proj.last_review_at) }}</span>
         </footer>
-        <span class="card-action" aria-hidden="true">浏览代码文件 <span>→</span></span>
       </article>
     </div>
   </div>
@@ -126,12 +123,7 @@ useAgentPageRefresh({ pages: ['/code', '/projects'], refresh: loadProjects })
     line-height: 1.3;
   }
 
-  .page-sub {
-    margin: 0;
-    color: var(--color-text-secondary, #909399);
-    font-size: 13px;
-    line-height: 1.5;
-  }
+
 }
 
 .search-input {
@@ -216,15 +208,4 @@ useAgentPageRefresh({ pages: ['/code', '/projects'], refresh: loadProjects })
   margin-top: auto;
 }
 
-.card-action {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 14px;
-  padding-top: 10px;
-  border-top: 1px solid var(--color-border-light, #ebeef5);
-  color: var(--brand-600, #5b58e8);
-  font-size: 12px;
-  font-weight: 600;
-}
 </style>

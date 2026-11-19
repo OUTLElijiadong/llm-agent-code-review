@@ -1,10 +1,14 @@
 <template>
-  <main class="statement-admin" :aria-busy="loading || uploading || reviewing">
+  <main v-if="canManageStatements" class="statement-admin" :aria-busy="loading || uploading || reviewing">
     <header class="page-head">
       <div>
         <h1>渠道账单对账</h1>
       </div>
-      <button v-if="view === 'trade'" type="button" :disabled="loading || uploading || reviewing" @click="refresh">刷新数据</button>
+      <div v-if="view === 'trade'" class="page-actions">
+        <button type="button" :disabled="loading || uploading || reviewing" @click="refresh">刷新数据</button>
+        <button ref="importTrigger" type="button" class="primary" aria-haspopup="dialog"
+                :aria-disabled="uploading || reviewing" @click="openImportDialog">导入渠道账单</button>
+      </div>
     </header>
 
     <nav class="bill-tabs" aria-label="账单类型"><button type="button" :aria-pressed="view === 'trade'" @click="view = 'trade'">交易账单</button>
@@ -21,12 +25,9 @@
     <p v-if="error" class="message error" role="alert">{{ error }}</p>
     <p v-if="notice" class="message notice" role="status">{{ notice }}</p>
 
-    <section class="panel import-panel" aria-labelledby="import-title">
-      <div class="section-title">
-        <div><h2 id="import-title">导入渠道账单</h2><p>接受 CSV、单 CSV ZIP 或 GZIP；文件上限 12 MiB。渠道 API 下载受商户配置和安全链接校验约束。</p></div>
-        <span class="private-badge">仅平台最高管理员</span>
-      </div>
-      <form class="import-form" @submit.prevent="importFile">
+    <PrismOptionsDialog :model-value="importVisible" title="导入渠道账单" :busy="uploading"
+                        @update:model-value="onImportDialogUpdate" @closed="restoreImportFocus">
+      <form id="statement-import-form" class="import-form" @submit.prevent="importStatement('file')">
         <label class="field">
           <span>支付渠道</span>
           <select v-model="channel" :disabled="uploading">
@@ -51,19 +52,24 @@
         </label>
         <label class="field file-field">
           <span>账单文件</span>
-          <input type="file" accept=".csv,.zip,.gz,.gzip,text/csv,application/zip,application/gzip" :disabled="uploading" @change="selectFile" />
-          <small>{{ file ? `${file.name} · ${formatBytes(file.size)}` : '选择原始下载文件；不会保留文件副本' }}</small>
+          <input ref="fileInput" type="file" accept=".csv,.zip,.gz,.gzip,text/csv,application/zip,application/gzip"
+                 :disabled="uploading" @change="selectFile" />
+          <small aria-live="polite">{{ file ? file.name + ' · ' + formatBytes(file.size) : 'CSV、单 CSV ZIP 或 GZIP，最多 12 MiB' }}</small>
         </label>
-        <div class="import-actions">
-          <button class="primary import-button" type="submit" :disabled="uploading || !file || !billDate">
-            {{ uploading ? '解析并匹配中…' : '上传并匹配' }}
-          </button>
-          <button class="import-button" type="button" :disabled="uploading || !billDate" @click="downloadAndImport">
-            {{ uploading ? '下载并匹配中…' : '从渠道 API 下载并匹配' }}
-          </button>
-        </div>
+        <p v-if="importError" class="message error" role="alert">{{ importError }}</p>
       </form>
-    </section>
+      <template #footer>
+        <button type="button" class="import-button" :disabled="uploading" @click="closeImportDialog">取消</button>
+        <button class="import-button" type="button" :disabled="uploading || !billDate"
+                @click="importStatement('channel')">
+          {{ importMode === 'channel' ? '下载并匹配中…' : '从渠道 API 下载并匹配' }}
+        </button>
+        <button class="primary import-button" type="submit" form="statement-import-form"
+                :disabled="uploading || !file || !billDate">
+          {{ importMode === 'file' ? '解析并匹配中…' : '上传并匹配' }}
+        </button>
+      </template>
+    </PrismOptionsDialog>
 
     <section class="panel batch-panel" aria-labelledby="batch-title">
       <div class="section-title">
@@ -181,10 +187,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
 import WechatFundStatements from './WechatFundStatements.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import {
   fetchBillingStatement, importBillingStatement, listBillingStatements, listBillingStatementRows, listBillingStatementReviews,
   reviewBillingStatementRow,
@@ -222,11 +229,15 @@ const discrepancyOptions = [
   { value: 'local_refund_missing_from_statement_candidate', label: '本地有退款、账单无记录（候选）' },
 ]
 const channel = ref<BillingStatementBatch['channel']>('wechat')
-const localToday = new Date()
-localToday.setDate(localToday.getDate() - 1)
-const billDate = ref(`${localToday.getFullYear()}-${String(localToday.getMonth() + 1).padStart(2, '0')}-${String(localToday.getDate()).padStart(2, '0')}`)
+const billDate = ref('')
 const billType = ref('ALL')
 const file = ref<File | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const importTrigger = ref<HTMLButtonElement | null>(null)
+const importVisible = ref(false)
+const importError = ref('')
+const importMode = ref<'file' | 'channel' | null>(null)
+let restoreAfterImport: (() => boolean) | null = null
 const batches = ref<BillingStatementBatch[]>([])
 const batchTotal = ref(0)
 const batchOffset = ref(0)
@@ -241,19 +252,27 @@ const discrepancyFilter = ref('')
 const reviewFilter = ref('')
 const loading = ref(false)
 const rowsLoading = ref(false)
-const uploading = ref(false)
+const uploading = computed(() => importMode.value !== null)
 const reviewing = ref(false)
 const error = ref('')
 const notice = ref('')
 const user = useUserStore()
 const currentUserId = computed(() => Number(user.profile?.id ?? 0))
+const canManageStatements = computed(() => Boolean(currentUserId.value && user.token && user.isSuperAdmin()))
 let batchRequest = 0
 let rowsRequest = 0
+let workspaceGeneration = 0
 
-watch(channel, value => { billType.value = value === 'wechat' ? 'ALL' : 'trade' })
+watch(channel, value => { billType.value = value === 'wechat' ? 'ALL' : 'trade' }, { flush: 'sync' })
 
-function currentSession(userId: number, token: string | null) {
-  return userId === currentUserId.value && token === getToken()
+function captureSession() {
+  const token = user.token
+  const generation = workspaceGeneration
+  if (!canManageStatements.value || token !== getToken()) return null
+  return {
+    token,
+    isCurrent: () => generation === workspaceGeneration && token === getToken(),
+  }
 }
 function channelLabel(value: string) { return value === 'wechat' ? '微信支付' : value === 'alipay' ? '支付宝' : value }
 function sourceLabel(value: string) {
@@ -278,41 +297,50 @@ function localStatus(row: BillingStatementRow) {
 }
 
 function clearWorkspaceState() {
-  batchRequest++; rowsRequest++
+  workspaceGeneration++; batchRequest++; rowsRequest++
+  restoreAfterImport = null
+  importMode.value = null
+  closeImportDialog()
+  view.value = 'trade'
   batches.value = []; batchTotal.value = 0; batchOffset.value = 0
   selectedBatch.value = null; rows.value = []; selectedRow.value = null
   reviewHistory.value = []; reviewNote.value = ''; rowTotal.value = 0; rowOffset.value = 0
-  loading.value = false; rowsLoading.value = false; uploading.value = false; reviewing.value = false
+  loading.value = false; rowsLoading.value = false; reviewing.value = false
   error.value = ''; notice.value = ''
 }
 
-async function loadBatches() {
+async function loadBatches(importedBatch?: BillingStatementBatch) {
+  const scope = captureSession()
+  if (!scope) return
+  const { token, isCurrent } = scope
   const request = ++batchRequest
-  const account = currentUserId.value, token = getToken()
-  if (!account) return
   loading.value = true; error.value = ''
   try {
     const result = await listBillingStatements(undefined, token, { limit: BATCH_PAGE_SIZE, offset: batchOffset.value })
-    if (request !== batchRequest || !currentSession(account, token)) return
+    if (request !== batchRequest || !isCurrent()) return
     batches.value = result.items
     batchTotal.value = result.total
-    const next = batches.value.find(item => item.id === selectedBatch.value?.id) || batches.value[0] || null
+    const next = importedBatch ?? batches.value.find(item => item.id === selectedBatch.value?.id) ?? batches.value[0] ?? null
     const changed = next?.id !== selectedBatch.value?.id
     selectedBatch.value = next
     if (!next) { rows.value = []; rowTotal.value = 0; selectedRow.value = null }
     else if (changed || rows.value.length === 0) await loadRows()
   } catch (reason) {
-    if (request === batchRequest && currentSession(account, token)) error.value = reason instanceof Error ? reason.message : '账单批次加载失败，请确认平台最高管理员权限后重试。'
+    if (request === batchRequest && isCurrent()) {
+      error.value = reason instanceof Error ? reason.message : '账单批次加载失败，请确认平台最高管理员权限后重试。'
+      if (importedBatch) await loadRows()
+    }
   } finally {
-    if (request === batchRequest && currentSession(account, token)) loading.value = false
+    if (request === batchRequest && isCurrent()) loading.value = false
   }
 }
 
 async function loadRows() {
   const batch = selectedBatch.value
-  if (!batch) return
+  const scope = captureSession()
+  if (!scope || !batch) return
+  const { token, isCurrent } = scope
   const request = ++rowsRequest
-  const account = currentUserId.value, token = getToken()
   rowsLoading.value = true
   try {
     const result = await listBillingStatementRows(batch.id, {
@@ -320,20 +348,22 @@ async function loadRows() {
       ...(reviewFilter.value ? { review_status: reviewFilter.value } : {}),
       limit: PAGE_SIZE, offset: rowOffset.value,
     }, token)
-    if (request !== rowsRequest || !currentSession(account, token) || selectedBatch.value?.id !== batch.id) return
+    if (request !== rowsRequest || !isCurrent() || selectedBatch.value?.id !== batch.id) return
     rows.value = result.items; rowTotal.value = result.total
     if (selectedRow.value) selectedRow.value = result.items.find(item => item.id === selectedRow.value?.id) || null
   } catch (reason) {
-    if (request === rowsRequest && currentSession(account, token)) error.value = reason instanceof Error ? reason.message : '对账明细加载失败。'
+    if (request === rowsRequest && isCurrent()) error.value = reason instanceof Error ? reason.message : '对账明细加载失败。'
   } finally {
-    if (request === rowsRequest && currentSession(account, token)) rowsLoading.value = false
+    if (request === rowsRequest && isCurrent()) rowsLoading.value = false
   }
 }
 
 async function refresh() {
+  const scope = captureSession()
+  if (!scope) return
   notice.value = ''
   await loadBatches()
-  if (selectedBatch.value) await loadRows()
+  if (scope.isCurrent() && selectedBatch.value) await loadRows()
 }
 function selectBatch(batch: BillingStatementBatch) {
   selectedBatch.value = batch; selectedRow.value = null; reviewHistory.value = []; reviewNote.value = ''
@@ -349,97 +379,127 @@ function changeBatchPage(delta: number) {
   rows.value = []; rowOffset.value = 0; void loadBatches()
 }
 
+function openImportDialog() {
+  if (uploading.value || reviewing.value || !captureSession()) return
+  restoreAfterImport = null
+  const yesterday = new Date()
+  yesterday.setDate(yesterday.getDate() - 1)
+  billDate.value = [yesterday.getFullYear(), yesterday.getMonth() + 1, yesterday.getDate()]
+    .map(part => String(part).padStart(2, '0')).join('-')
+  importVisible.value = true
+}
+
+function resetImportDialog() {
+  importVisible.value = false
+  channel.value = 'wechat'
+  billType.value = 'ALL'
+  billDate.value = ''
+  file.value = null
+  if (fileInput.value) fileInput.value.value = ''
+  importError.value = ''
+}
+
+function closeImportDialog() {
+  if (!uploading.value) resetImportDialog()
+}
+
+function onImportDialogUpdate(visible: boolean) {
+  if (!visible) closeImportDialog()
+}
+
+function restoreImportFocus() {
+  const isCurrent = restoreAfterImport
+  restoreAfterImport = null
+  if (!importVisible.value && isCurrent?.()) importTrigger.value?.focus()
+}
+
 function selectFile(event: Event) {
   const input = event.target as HTMLInputElement
   const candidate = input.files?.[0] || null
-  error.value = ''; notice.value = ''
+  importError.value = ''
   if (candidate && candidate.size > MAX_FILE_BYTES) {
-    file.value = null; input.value = ''
-    error.value = '文件超过 12 MiB。请使用渠道提供的单 CSV ZIP 或 GZIP 文件。'
+    file.value = null
+    input.value = ''
+    importError.value = '文件超过 12 MiB。请使用渠道提供的单 CSV ZIP 或 GZIP 文件。'
     return
   }
   file.value = candidate
 }
 
-async function importFile() {
-  const selectedFile = file.value
-  if (!selectedFile || !billDate.value || uploading.value) return
-  const account = currentUserId.value, token = getToken()
-  if (!account) return
-  uploading.value = true; error.value = ''; notice.value = ''
+async function importStatement(mode: 'file' | 'channel') {
+  const selectedFile = mode === 'file' ? file.value : null
+  if (!importVisible.value || !billDate.value || uploading.value || reviewing.value || (mode === 'file' && !selectedFile)) return
+  const scope = captureSession()
+  if (!scope) return
+  const { token, isCurrent } = scope
+  const input = { channel: channel.value, billDate: billDate.value, billType: billType.value }
+  importMode.value = mode
+  importError.value = ''
+  notice.value = ''
   try {
-    const batch = await importBillingStatement({ channel: channel.value, billDate: billDate.value, billType: billType.value, file: selectedFile }, token)
-    if (!currentSession(account, token)) return
-    file.value = null
+    const batch = selectedFile
+      ? await importBillingStatement({ ...input, file: selectedFile }, token)
+      : await fetchBillingStatement(input, token)
+    if (!isCurrent()) return
+    restoreAfterImport = isCurrent
+    resetImportDialog()
     batchOffset.value = 0
     selectedBatch.value = batch
-    rowOffset.value = 0; selectedRow.value = null; reviewHistory.value = []; reviewNote.value = ''
-    notice.value = `账单已解析并匹配，批次 #${batch.id} 包含 ${batch.row_count} 条渠道记录。原始文件未保存。`
-    await loadBatches()
-    selectedBatch.value = batch
-    await loadRows()
+    rows.value = []; rowTotal.value = 0; rowOffset.value = 0
+    selectedRow.value = null; reviewHistory.value = []; reviewNote.value = ''
+    notice.value = mode === 'file'
+      ? '账单已解析并匹配，批次 #' + batch.id + ' 包含 ' + batch.row_count + ' 条渠道记录。原始文件未保存。'
+      : '渠道账单已下载并校验，批次 #' + batch.id + ' 包含 ' + batch.row_count + ' 条记录；账本未被修改。'
+    await loadBatches(batch)
   } catch (reason) {
-    if (currentSession(account, token)) error.value = reason instanceof Error ? reason.message : '导入失败。请确认账单日期、渠道和文件格式。'
+    if (isCurrent()) importError.value = reason instanceof Error ? reason.message : mode === 'file'
+      ? '导入失败。请确认账单日期、渠道和文件格式。'
+      : '渠道下载失败。请检查商户配置、日期和渠道返回的下载链接。'
   } finally {
-    if (currentSession(account, token)) uploading.value = false
-  }
-}
-
-async function downloadAndImport() {
-  if (!billDate.value || uploading.value) return
-  const account = currentUserId.value, token = getToken()
-  if (!account) return
-  uploading.value = true; error.value = ''; notice.value = ''
-  try {
-    const batch = await fetchBillingStatement({ channel: channel.value, billDate: billDate.value, billType: billType.value }, token)
-    if (!currentSession(account, token)) return
-    batchOffset.value = 0; selectedBatch.value = batch
-    rowOffset.value = 0; selectedRow.value = null; reviewHistory.value = []; reviewNote.value = ''
-    notice.value = `渠道账单已下载并校验，批次 #${batch.id} 包含 ${batch.row_count} 条记录；账本未被修改。`
-    await loadBatches()
-    selectedBatch.value = batch
-    await loadRows()
-  } catch (reason) {
-    if (currentSession(account, token)) error.value = reason instanceof Error
-      ? reason.message : '渠道下载失败。请检查商户配置、日期和渠道返回的下载链接。'
-  } finally {
-    if (currentSession(account, token)) uploading.value = false
+    if (isCurrent()) importMode.value = null
   }
 }
 
 async function selectRow(row: BillingStatementRow) {
+  const scope = captureSession()
+  if (!scope) return
+  const { token, isCurrent } = scope
   selectedRow.value = row; reviewNote.value = ''; reviewHistory.value = []
-  const account = currentUserId.value, token = getToken()
   try {
     const result = await listBillingStatementReviews(row.id, token)
-    if (currentSession(account, token) && selectedRow.value?.id === row.id) reviewHistory.value = result.items
+    if (isCurrent() && selectedRow.value?.id === row.id) reviewHistory.value = result.items
   } catch {
-    if (currentSession(account, token) && selectedRow.value?.id === row.id) error.value = '审阅历史加载失败；仍可查看当前明细并记录新的审阅。'
+    if (isCurrent() && selectedRow.value?.id === row.id) error.value = '审阅历史加载失败；仍可查看当前明细并记录新的审阅。'
   }
 }
 
 async function submitReview(decision: BillingStatementReviewDecision) {
   const batch = selectedBatch.value, row = selectedRow.value, note = reviewNote.value.trim()
-  if (!batch || !row || !note || reviewing.value) return
-  const account = currentUserId.value, token = getToken()
+  if (!batch || !row || !note || reviewing.value || uploading.value) return
+  const scope = captureSession()
+  if (!scope) return
+  const { token, isCurrent } = scope
   reviewing.value = true; error.value = ''; notice.value = ''
   try {
     const updated = await reviewBillingStatementRow(batch.id, row.id, decision, note, token)
-    if (!currentSession(account, token)) return
+    if (!isCurrent()) return
     selectedRow.value = updated
     reviewNote.value = ''
     notice.value = `审阅已记录为“${reviewLabel(decision)}”。支付、退款和积分账本未被修改。`
     await Promise.all([loadRows(), selectRow(updated)])
   } catch (reason) {
-    if (currentSession(account, token)) error.value = reason instanceof Error ? reason.message : '审阅记录保存失败，请刷新后确认当前状态。'
+    if (isCurrent()) error.value = reason instanceof Error ? reason.message : '审阅记录保存失败，请刷新后确认当前状态。'
   } finally {
-    if (currentSession(account, token)) reviewing.value = false
+    if (isCurrent()) reviewing.value = false
   }
 }
 
-watch([currentUserId, () => user.token], () => {
+watch([currentUserId, () => user.token, canManageStatements], () => {
   clearWorkspaceState()
-  if (currentUserId.value) void loadBatches()
+  const scope = captureSession()
+  void nextTick(() => {
+    if (scope?.isCurrent()) void loadBatches()
+  })
 }, { flush: 'sync' })
 onMounted(() => {
   window.addEventListener('prism:auth-expired', clearWorkspaceState)
@@ -461,14 +521,16 @@ h1, h2, h3, p { margin-top: 0; }h1 { margin-bottom: 6px; font-size: 25px; }h2 { 
 .intro, .section-title p { margin: 0; color: #69718a; font-size: 13px; line-height: 1.55; }
 .panel { margin-bottom: 16px; padding: 17px; border: 1px solid #e7e9f1; border-radius: 13px; background: #fff; box-shadow: 0 4px 14px rgb(24 32 56 / 4%); }
 .boundary-note { display: grid; gap: 4px; margin-bottom: 16px; padding: 13px 15px; border: 1px solid #ead9ab; border-radius: 10px; color: #6d531d; background: #fff9e9; font-size: 12px; line-height: 1.55; }
-.private-badge, .count { color: #666f86; font-size: 12px; }.private-badge { padding: 5px 9px; border-radius: 18px; color: #555db4; background: #f0f1ff; white-space: nowrap; }
-.import-form { display: grid; grid-template-columns: 1fr 1fr 1.3fr 2fr auto; align-items: end; gap: 12px; margin-top: 16px; }
-.import-actions { display: grid; gap: 7px; }.import-actions .import-button { width: 100%; }
+.count { color: #666f86; font-size: 12px; }
+.page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.import-form { display: grid; gap: 12px; }
+.import-form .message { margin: 0; }
 .field { display: grid; min-width: 0; gap: 6px; color: #434a5d; font-size: 12px; }.field > span { font-weight: 600; }
 select, input[type="date"], input[type="file"], textarea { box-sizing: border-box; width: 100%; min-height: 37px; padding: 8px 10px; border: 1px solid #d8dce6; border-radius: 8px; color: inherit; background: #fff; font: inherit; }
-.file-field small, td small { display: block; margin-top: 4px; color: #7c8395; font-size: 10px; }.import-button { white-space: nowrap; }
+.file-field small, td small { display: block; margin-top: 4px; color: #7c8395; font-size: 10px; }
+.file-field small { overflow-wrap: anywhere; }
 button { min-height: 34px; padding: 7px 12px; border: 1px solid #d8dce6; border-radius: 8px; background: #fff; color: #30364b; font: inherit; font-size: 12px; cursor: pointer; }
-button:disabled { opacity: .55; cursor: not-allowed; }button:hover:not(:disabled) { border-color: #7e8bd0; background: #f8f8ff; }.primary { border-color: #4f70cb; background: #4f70cb; color: #fff; }.primary:hover:not(:disabled) { border-color: #405eb4; background: #405eb4; }
+button:disabled, button[aria-disabled='true'] { opacity: .55; cursor: not-allowed; }button:hover:not(:disabled) { border-color: #7e8bd0; background: #f8f8ff; }.primary { border-color: #4f70cb; background: #4f70cb; color: #fff; }.primary:hover:not(:disabled) { border-color: #405eb4; background: #405eb4; }
 .table-wrap { overflow-x: auto; margin-top: 13px; border: 1px solid #eceef3; border-radius: 9px; }table { width: 100%; border-collapse: collapse; font-size: 11px; white-space: nowrap; }
 th, td { padding: 9px 10px; border-bottom: 1px solid #eceef3; text-align: left; vertical-align: top; }th { color: #71798b; background: #fafbfc; font-weight: 600; }tr:last-child td { border-bottom: 0; }tr.selected { background: #f2f4ff; }
 .file-name { min-width: 145px; max-width: 210px; white-space: normal; overflow-wrap: anywhere; }.file-name small { white-space: nowrap; }code { color: #50576b; font-size: 10px; }
@@ -478,7 +540,6 @@ th, td { padding: 9px 10px; border-bottom: 1px solid #eceef3; text-align: left; 
 .status-chip { display: inline-block; max-width: 200px; padding: 4px 7px; border-radius: 6px; white-space: normal; line-height: 1.4; }.status-chip.success { color: #226242; background: #e9f7ef; }.status-chip.warning { color: #904b20; background: #fff0e7; }.status-chip.candidate { color: #765b1e; background: #fff7dc; }
 .review-panel { border-color: #d8dcf5; }.review-panel .section-title p { margin-top: 4px; }.review-facts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px 22px; margin: 15px 0; }.review-facts div { display: grid; grid-template-columns: 125px 1fr; gap: 8px; font-size: 12px; }.review-facts dt { color: #727a8c; }.review-facts dd { margin: 0; overflow-wrap: anywhere; }.note-field { max-width: 760px; }.note-field textarea { min-height: 76px; resize: vertical; }.review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }.review-actions span { color: #69718a; font-size: 12px; }
 .review-boundary { margin: 13px 0 0; color: #775b1d; font-size: 12px; line-height: 1.5; }.history { margin-top: 18px; padding-top: 14px; border-top: 1px solid #eceef3; }.history ol { display: grid; gap: 9px; margin: 0; padding-left: 20px; }.history li { color: #69718a; font-size: 11px; }.history li p { margin: 4px 0 0; color: #30364b; font-size: 12px; white-space: pre-wrap; }
-@media (max-width: 1050px) { .import-form { grid-template-columns: repeat(2,minmax(0,1fr)); }.file-field { grid-column: span 2; }.import-actions { grid-column: span 2; grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media (max-width: 700px) { .statement-admin { padding: 15px; }.page-head, .section-title { align-items: flex-start; flex-direction: column; }.import-form { grid-template-columns: 1fr; }.file-field { grid-column: auto; }.import-actions { grid-column: auto; grid-template-columns: 1fr; }.import-button { width: 100%; }.summary-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }.filters { align-items: stretch; flex-direction: column; }.filters .field { width: 100%; }.filters .count { margin: 0; padding: 0; }.review-facts { grid-template-columns: 1fr; }.review-facts div { grid-template-columns: 105px 1fr; }.pagination { align-items: flex-start; flex-direction: column; } }
 @media (max-width: 420px) { .summary-grid { grid-template-columns: 1fr; }.metric { grid-template-columns: 1fr auto; align-items: center; }.metric small { grid-column: 1 / -1; } }
 </style>
