@@ -205,6 +205,59 @@ for (const width of [1440, 390]) {
   })
 }
 
+test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => {
+  const enterpriseId = 19
+  const orderNo = 'enterprise-auto-renewal-fixture'
+  await page.setViewportSize({ width: 390, height: 800 })
+  await mockApi(page, false, 'reviewer')
+  await page.route('**/api/enterprises/mine', route => route.fulfill({
+    json: { code: 0, message: 'ok', data: [{ id: enterpriseId, name: '云杉研发', role: 'admin', status: 'active', seat_limit: 3 }] },
+  }))
+  let reads = 0
+  await page.route('**/api/billing/wallet/subscriptions/auto-renewal?*', async route => {
+    expect(route.request().method()).toBe('GET')
+    expect(new URL(route.request().url()).searchParams.get('enterprise_id')).toBe(String(enterpriseId))
+    reads++
+    await route.fulfill({ json: { code: 0, message: 'ok', data: {
+      enabled: true, quantity: 3, max_amount_milli: 60_000_000, authorized_at: '2026-11-18T00:00:00Z',
+      last_attempt: { status: 'paid', at: '2026-11-19T00:00:00Z', order_no: orderNo, order_status: 'paid' },
+    } } })
+  })
+  await page.route('**/api/billing/orders/' + orderNo, route => route.fulfill({
+    json: { code: 0, message: 'ok', data: {
+      order_no: orderNo, product: 'enterprise_renew', quantity: 3, enterprise_id: enterpriseId,
+      channel: 'wallet', status: 'paid', payment_status: 'paid', amount_milli: 51_750_000,
+      amount_fen: 0, created_at: '2026-11-19T00:00:00Z',
+    } },
+  }))
+  await page.goto('/billing?scope=enterprise&enterprise_id=' + enterpriseId)
+  await page.getByRole('button', { name: '自动续费设置' }).click()
+  const modal = page.getByRole('dialog', { name: '自动续费', exact: true })
+  const seats = modal.getByRole('spinbutton', { name: '每期续费席位' })
+  const limit = modal.getByRole('textbox', { name: '每期扣款上限（积分）' })
+  await expect(seats).toHaveValue('3')
+  await seats.fill('4')
+  await limit.fill('72000.5')
+  await modal.getByRole('button', { name: '查看订单' }).press('Enter')
+
+  const order = page.getByRole('dialog', { name: '订单详情' })
+  const back = order.getByRole('button', { name: '返回续费设置' })
+  await expect(back).toBeFocused()
+  await expect(order.getByText(orderNo, { exact: true })).toBeVisible()
+  await back.press('Enter')
+
+  await expect(modal.getByRole('region', { name: '自动续费设置' })).toBeFocused()
+  await expect(seats).toHaveValue('4')
+  await expect(limit).toHaveValue('72000.5')
+  await modal.getByRole('button', { name: '查看订单' }).press('Enter')
+  await expect(back).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(modal.getByRole('region', { name: '自动续费设置' })).toBeFocused()
+  await expect(seats).toHaveValue('4')
+  await expect(limit).toHaveValue('72000.5')
+  expect(reads).toBe(3)
+})
+
 test('退款审核队列在窄宽屏明确区分读取失败、待办与积分到账', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 })
   await mockApi(page)

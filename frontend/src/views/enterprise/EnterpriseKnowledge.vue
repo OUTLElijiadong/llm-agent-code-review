@@ -1,6 +1,9 @@
 <template>
   <section class="knowledge">
-    <div class="heading"><h2>企业知识库</h2><button :disabled="busy" @click="refresh">刷新</button></div>
+    <div class="heading"><h2>企业知识库</h2><div class="actions">
+      <button v-if="canManage && (editing || dirty)" type="button" :disabled="busy || loading" @click="newEntry()">新建条目</button>
+      <button :disabled="busy" @click="refresh">刷新</button>
+    </div></div>
     <p class="muted">企业内共享知识仅对本企业成员开放。附件支持 TXT、Markdown、DOCX 和可提取文字的 PDF；扫描件 OCR、外部语义嵌入暂不支持，小菱可检索命中的知识片段。</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <button v-if="conflictKey" type="button" @click="discardConflict">放弃旧创建请求</button>
@@ -68,14 +71,24 @@
         <label for="knowledge-title">标题</label><input id="knowledge-title" v-model.trim="title" :disabled="busy" maxlength="200" />
         <label for="knowledge-content">正文</label><textarea id="knowledge-content" v-model="content" :disabled="busy" maxlength="50000" rows="5" />
         <div class="actions"><button :disabled="busy || uncertain || !title || !content.trim()">{{ busy ? '保存中…' : '保存' }}</button>
-          <button v-if="editing" type="button" :disabled="busy" @click="resetEditor">取消编辑</button></div>
+          <button v-if="editing" type="button" :disabled="busy" @click="newEntry(false)">取消编辑</button></div>
       </form>
     </template>
+    <ElDialog v-if="canManage && !blocked" :model-value="confirmingDiscard" title="放弃未保存的草稿？" width="min(420px, calc(100vw - 32px))"
+      :show-close="false" :close-on-click-modal="false" @update:model-value="onDiscardVisibilityChange">
+      <p>这份知识草稿尚未保存。</p>
+      <template #footer>
+        <ElButton data-action="keep-knowledge-draft" @click="finishDiscard(false)">继续编辑</ElButton>
+        <ElButton type="danger" plain data-action="discard-knowledge-draft" @click="finishDiscard(true)">放弃草稿</ElButton>
+      </template>
+    </ElDialog>
   </section>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { matchedRouteKey, onBeforeRouteLeave } from 'vue-router'
+import { ElButton, ElDialog } from 'element-plus'
 import { getToken } from '@/utils/token'
 import { createEnterpriseKnowledge, deleteEnterpriseKnowledge, getEnterpriseKnowledge,
   deleteEnterpriseKnowledgeAttachment, downloadEnterpriseKnowledgeAttachment,
@@ -91,6 +104,12 @@ const hasMore = ref(false), pageLoading = ref(false), uncertain = ref(false), ch
 const queryInput = ref(''), query = ref(''), title = ref(''), content = ref(''), editing = ref<number | null>(null)
 const conflictKey = ref('')
 const editingVersion = ref<number | null>(null)
+const savedEditor = ref({ title: '', content: '' })
+const dirty = computed(() => props.canManage
+  && (title.value !== savedEditor.value.title || content.value !== savedEditor.value.content))
+const confirmingDiscard = ref(false)
+let resolveDiscard: ((discard: boolean) => void) | null = null
+let scopeToken: string | null = null
 const attachments = ref<EnterpriseKnowledgeAttachment[]>([]), attachmentResults = ref<EnterpriseKnowledgeAttachmentHit[]>([])
 const attachmentQueryInput = ref(''), attachmentQuery = ref(''), attachmentError = ref('')
 const attachmentLoading = ref(false), attachmentBusy = ref(false), attachmentUncertain = ref(false)
@@ -107,7 +126,38 @@ function formatBytes(value: number) {
   return `${(value / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function resetEditor() { editing.value = null; editingVersion.value = null; title.value = ''; content.value = '' }
+function resetEditor() {
+  editing.value = null; editingVersion.value = null; title.value = ''; content.value = ''
+  savedEditor.value = { title: '', content: '' }
+}
+function finishDiscard(discard: boolean) {
+  const resolve = resolveDiscard
+  resolveDiscard = null
+  confirmingDiscard.value = false
+  resolve?.(discard)
+}
+function onDiscardVisibilityChange(visible: boolean) {
+  if (!visible) finishDiscard(false)
+}
+function mayLeave(): boolean | Promise<boolean> {
+  if (scopeToken !== getToken()) return true
+  if (busy.value) return false
+  if (!dirty.value) return true
+  if (resolveDiscard) return false
+  return new Promise<boolean>(resolve => {
+    resolveDiscard = resolve
+    confirmingDiscard.value = true
+  })
+}
+defineExpose({ mayLeave })
+
+async function newEntry(clearSelection = true) {
+  const current = generation, token = getToken()
+  if (!await mayLeave() || current !== generation || token !== getToken() || !props.canManage) return
+  ++detailGeneration
+  if (clearSelection) selected.value = null
+  resetEditor()
+}
 function uncertaintyKey(account: number, company: number) { return `prism:uncertain-knowledge:${account}:${company}` }
 function recordUncertain(account: number, company: number) {
   const marker = crypto.randomUUID()
@@ -135,7 +185,7 @@ function knownRejection(cause: unknown) {
 function fail(cause: unknown, message: string) {
   const code = errorCode(cause)
   if ((code >= 40300 && code < 40400) || code === 403) {
-    ++generation; ++detailGeneration; items.value = []; selected.value = null; resetEditor()
+    ++generation; ++detailGeneration; items.value = []; selected.value = null; resetEditor(); finishDiscard(false)
     ++attachmentGeneration; attachments.value = []; attachmentResults.value = []; attachmentBusy.value = false
     attachmentLoading.value = false
     blocked.value = true; loading.value = false; error.value = '知识访问权限已变化，请刷新企业列表。'
@@ -147,7 +197,9 @@ function fail(cause: unknown, message: string) {
 }
 async function load() {
   const current = ++generation, company = props.enterpriseId, keyword = query.value
-  ++detailGeneration; selected.value = null; loading.value = true; error.value = ''; pageLoading.value = false
+  ++detailGeneration
+  if (!editing.value && !dirty.value) selected.value = null
+  loading.value = true; error.value = ''; pageLoading.value = false
   try {
     const result = await listEnterpriseKnowledge(company, keyword)
     if (current === generation) { items.value = result.items; hasMore.value = result.items.length === 30 }
@@ -335,16 +387,32 @@ async function more() {
   finally { if (current === generation) pageLoading.value = false }
 }
 async function open(id: number) {
-  const current = generation, detail = ++detailGeneration
+  if (selected.value?.id === id && (editing.value || dirty.value)) return
+  const current = generation, token = getToken()
+  if (!await mayLeave() || current !== generation || token !== getToken()) return
+  const detail = ++detailGeneration
+  resetEditor()
+  selected.value = null
+  const isCurrent = () => current === generation && detail === detailGeneration && token === getToken()
+  const editorUnchanged = () => !dirty.value && editing.value === null
   try {
     const result = await getEnterpriseKnowledge(props.enterpriseId, id)
-    if (current === generation && detail === detailGeneration) { selected.value = result; error.value = '' }
-  } catch (cause) { if (current === generation && detail === detailGeneration) fail(cause, '知识详情加载失败，请重试。') }
+    if (!isCurrent() || !editorUnchanged()) return
+    selected.value = result; error.value = ''
+  } catch (cause) {
+    if (!isCurrent()) return
+    const code = errorCode(cause)
+    if (editorUnchanged() || code === 403 || (code >= 40300 && code < 40400)) fail(cause, '知识详情加载失败，请重试。')
+  }
 }
-function edit() {
-  if (!selected.value) return
-  editing.value = selected.value.id; editingVersion.value = selected.value.version
-  title.value = selected.value.title; content.value = selected.value.content || ''
+async function edit() {
+  const row = selected.value, current = generation, token = getToken()
+  if (!props.canManage || !row || editing.value === row.id) return
+  if (!await mayLeave() || current !== generation || token !== getToken() || selected.value !== row) return
+  ++detailGeneration
+  editing.value = row.id; editingVersion.value = row.version
+  title.value = row.title; content.value = row.content || ''
+  savedEditor.value = { title: title.value, content: content.value }
 }
 async function requestKey(account: number, company: number, titleValue: string, body: string) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([titleValue, body])))
@@ -412,19 +480,46 @@ async function remove() {
   }
   finally { if (current === generation) busy.value = false }
 }
-watch(() => [props.enterpriseId, props.currentUserId] as const, () => {
+function clearScope() {
   ++generation; ++detailGeneration; items.value = []; selected.value = null; resetEditor(); pending.clear()
+  finishDiscard(false)
+  loading.value = false; pageLoading.value = false; hasMore.value = false
   blocked.value = false; busy.value = false; checked.value = false; conflictKey.value = ''; query.value = ''; queryInput.value = ''
   ++attachmentGeneration; attachments.value = []; attachmentResults.value = []; attachmentQuery.value = ''; attachmentQueryInput.value = ''
   attachmentError.value = ''; attachmentBusy.value = false; attachmentUncertain.value = false
   attachmentHasMore.value = false; attachmentPageLoading.value = false
   attachmentConflictKey.value = ''; selectedFile.value = null; pendingAttachmentKeys.clear()
+}
+watch(() => [props.enterpriseId, props.currentUserId, props.canManage] as const, () => {
+  clearScope()
+  scopeToken = getToken()
   try { uncertaintyMarker = sessionStorage.getItem(uncertaintyKey(props.currentUserId, props.enterpriseId)) }
   catch { uncertaintyMarker = null }
   uncertain.value = Boolean(uncertaintyMarker)
   void load(); void loadAttachments()
 }, { immediate: true, flush: 'sync' })
-onBeforeUnmount(() => { ++generation; ++detailGeneration; ++attachmentGeneration })
+function beforeUnload(event: BeforeUnloadEvent) {
+  if (scopeToken !== getToken() || !dirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+function clearExpiredSession() {
+  scopeToken = null
+  clearScope()
+  blocked.value = true
+  uncertaintyMarker = null; uncertain.value = false
+}
+if (inject(matchedRouteKey, null)) onBeforeRouteLeave(mayLeave)
+onMounted(() => {
+  window.addEventListener('beforeunload', beforeUnload)
+  window.addEventListener('prism:auth-expired', clearExpiredSession)
+})
+onBeforeUnmount(() => {
+  ++generation; ++detailGeneration; ++attachmentGeneration
+  finishDiscard(false)
+  window.removeEventListener('beforeunload', beforeUnload)
+  window.removeEventListener('prism:auth-expired', clearExpiredSession)
+})
 </script>
 
 <style scoped>

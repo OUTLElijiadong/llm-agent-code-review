@@ -226,7 +226,7 @@
       <EnterpriseRemoteTests v-if="activeSection === 'remote-tests' && companyId && currentUserId"
         :key="`${companyId}:${currentUserId}:remote-tests`" :enterprise-id="companyId" :current-user-id="currentUserId"
         :role="currentCompanyRole" :groups="groups" @access-lost="clearEnterpriseAccess" />
-      <EnterpriseKnowledge v-if="activeSection === 'knowledge' && companyId && currentUserId"
+      <EnterpriseKnowledge v-if="activeSection === 'knowledge' && companyId && currentUserId" ref="knowledgeRef"
         :key="`${companyId}:${currentUserId}`" :enterprise-id="companyId" :current-user-id="currentUserId"
         :can-manage="canManageCompany" @access-lost="clearEnterpriseAccess" />
       <EnterpriseAssets v-if="activeSection === 'assets' && companyId && currentUserId" ref="assetsRef"
@@ -281,6 +281,7 @@ type Section = 'chat' | 'forum' | 'announcement' | 'knowledge' | 'assets' | 'man
 const activeSection = ref<Section>('chat')
 const proactiveSettingsOpen = ref(false)
 const assetsRef = ref<{ mayLeave: () => boolean } | null>(null)
+const knowledgeRef = ref<{ mayLeave: () => boolean | Promise<boolean> } | null>(null)
 const companies = ref<Enterprise[]>([])
 const companyId = ref<number | null>(null)
 const requestedEnterpriseId = computed(() => {
@@ -871,8 +872,14 @@ function handleComposerKeydown(event: KeyboardEvent) {
     void send()
   }
 }
-function switchSection(section: Section) {
+async function switchSection(section: Section) {
   if (activeSection.value === 'assets' && section !== 'assets' && assetsRef.value && !assetsRef.value.mayLeave()) return
+  const knowledge = knowledgeRef.value
+  if (activeSection.value === 'knowledge' && section !== 'knowledge' && knowledge) {
+    const company = companyGeneration, auth = authGeneration, token = getToken()
+    if (!await knowledge.mayLeave() || knowledgeRef.value !== knowledge || activeSection.value !== 'knowledge'
+      || company !== companyGeneration || auth !== authGeneration || token !== getToken()) return
+  }
   if (section !== 'chat' && chatFloating.value && (window.innerWidth <= 760 || window.innerHeight <= 520)) {
     closeChatWindow()
   }

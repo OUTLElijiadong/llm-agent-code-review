@@ -224,9 +224,10 @@
       class="billing-payment-dialog"
       modal-class="billing-payment-overlay"
       transition="billing-payment-fade"
-      :close-on-click-modal="!creating && !savingRenewal"
+      :close-on-click-modal="!creating && !savingRenewal && !renewalOrderSource"
       :close-on-press-escape="!creating && !savingRenewal"
-      :show-close="!creating && !savingRenewal"
+      :show-close="!creating && !savingRenewal && !renewalOrderSource"
+      :before-close="beforePaymentDialogClose"
     >
       <template v-if="checkoutIntent">
         <dl class="checkout-summary">
@@ -263,7 +264,8 @@
         </div>
       </template>
 
-      <section v-else-if="renewalDialog" class="renewal-panel" aria-label="自动续费设置" :aria-busy="loadingRenewal || savingRenewal">
+      <section v-else-if="renewalDialog" ref="renewalPanel" class="renewal-panel" tabindex="-1"
+        aria-label="自动续费设置" :aria-busy="loadingRenewal || savingRenewal">
         <p class="muted">{{ renewalDialog.enterpriseId ? checkoutRenewalEnterpriseName : '个人审查员月度会员' }}</p>
         <p v-if="loadingRenewal" class="muted" role="status">正在读取授权…</p>
         <p v-else-if="renewalSaved" role="status">{{ renewalSettings?.enabled ? '已授权自动续费。' : '已关闭自动续费。' }}</p>
@@ -367,7 +369,10 @@
             </button>
           </template>
           <template v-else>
-            <button type="button" @click="closePaymentDialog">关闭</button>
+            <button v-if="renewalOrderSource" ref="renewalReturnButton" type="button" @click="returnToRenewalSettings">
+              返回续费设置
+            </button>
+            <button v-else type="button" @click="closePaymentDialog">关闭</button>
             <button
               v-if="shownOrder && canUseOrderActions(shownOrder)"
               :class="{ primary: !enterpriseEntryId }"
@@ -481,10 +486,17 @@ const quantity = ref(1)
 const editedRenewalSeats = ref<number | null>(null)
 type CheckoutIntent = Omit<Parameters<typeof createBillingOrder>[0],
   'client_request_id' | 'channel' | 'expected_pricing_version' | 'expected_amount_fen'>
+type RenewalDraft = {
+  baseline: Pick<WalletAutoRenewal, 'enabled' | 'quantity' | 'max_amount_milli' | 'authorized_at'>
+  enabled: boolean
+  quantity: number
+  limit: string
+}
+type RenewalSource = { enterpriseId: number | null; draft?: RenewalDraft }
 type PaymentDialog =
   | { kind: 'checkout'; intent: CheckoutIntent }
-  | { kind: 'order'; orderNo: string; enterpriseId: number | null; loaded: boolean; receiptHint?: boolean }
-  | { kind: 'renewal'; enterpriseId: number | null }
+  | { kind: 'order'; orderNo: string; enterpriseId: number | null; loaded: boolean; receiptHint?: boolean; renewalSource?: RenewalSource }
+  | { kind: 'renewal'; enterpriseId: number | null; draft?: RenewalDraft }
 
 const paymentDialog = ref<PaymentDialog | null>(null)
 const paymentDialogVisible = computed({
@@ -546,6 +558,9 @@ const walletAttempt = ref<WalletPurchaseAttempt | null>(null)
 const walletQuoting = ref(false)
 const walletError = ref('')
 const renewalDialog = computed(() => paymentDialog.value?.kind === 'renewal' ? paymentDialog.value : null)
+const renewalOrderSource = computed(() => paymentDialog.value?.kind === 'order' ? paymentDialog.value.renewalSource : undefined)
+const renewalPanel = ref<HTMLElement | null>(null)
+const renewalReturnButton = ref<HTMLButtonElement | null>(null)
 const paymentDialogTitle = computed(() => {
   if (checkoutIntent.value) return '选择支付方式'
   if (renewalDialog.value) return '自动续费'
@@ -1092,14 +1107,33 @@ async function loadAutoRenewal() {
   try {
     const settings = await getWalletAutoRenewal(dialog.enterpriseId, scope.token)
     if (!scope.isCurrent()) return
+    const draft = dialog.draft
+    const baseline = draft?.baseline
+    const sameAuthorization = baseline && settings.enabled === baseline.enabled && settings.quantity === baseline.quantity
+      && settings.max_amount_milli === baseline.max_amount_milli && settings.authorized_at === baseline.authorized_at
     renewalSettings.value = settings
     renewalNeedsRead.value = false
-    renewalEnabled.value = settings.enabled
-    renewalQuantity.value = dialog.enterpriseId ? settings.quantity ?? defaultEnterpriseSeats.value : 1
-    renewalLimit.value = settings.max_amount_milli == null ? '' : String(settings.max_amount_milli / 1000)
+    if (sameAuthorization && draft) {
+      renewalEnabled.value = draft.enabled
+      renewalQuantity.value = draft.quantity
+      renewalLimit.value = draft.limit
+    } else {
+      renewalEnabled.value = settings.enabled
+      renewalQuantity.value = dialog.enterpriseId ? settings.quantity ?? defaultEnterpriseSeats.value : 1
+      renewalLimit.value = settings.max_amount_milli == null ? '' : String(settings.max_amount_milli / 1000)
+      if (draft) renewalError.value = '自动续费授权已更新，请核对设置。'
+    }
+    dialog.draft = undefined
   } catch (error) {
-    if (scope.isCurrent()) renewalError.value = billingErrorCode(error) === 403
-      ? '当前账户无权管理此续费设置。' : '续费授权读取失败，请重试。'
+    if (!scope.isCurrent()) return
+    const code = billingErrorCode(error)
+    if (code === 401 || code === 403 || code === 404) {
+      dialog.draft = undefined
+      renewalSettings.value = null
+      renewalError.value = '当前账户无权管理此续费设置。'
+    } else {
+      renewalError.value = '续费授权读取失败，请重试。'
+    }
   } finally {
     if (scope.isCurrent()) loadingRenewal.value = false
   }
@@ -1108,8 +1142,29 @@ async function loadAutoRenewal() {
 function showRenewalOrder() {
   const dialog = renewalDialog.value
   const attempt = shownRenewalAttempt.value
-  if (!dialog || !attempt?.order_no || !attempt.order_status || savingRenewal.value) return
-  void selectOrder({ order_no: attempt.order_no, enterprise_id: dialog.enterpriseId })
+  const settings = renewalSettings.value
+  if (!dialog || !settings || !attempt?.order_no || !attempt.order_status || savingRenewal.value) return
+  const { enabled, quantity, max_amount_milli, authorized_at } = settings
+  const draft = {
+    baseline: { enabled, quantity, max_amount_milli, authorized_at },
+    enabled: renewalEnabled.value, quantity: renewalQuantity.value, limit: renewalLimit.value,
+  }
+  void selectOrder({ order_no: attempt.order_no, enterprise_id: dialog.enterpriseId }, false,
+    { enterpriseId: dialog.enterpriseId, draft })
+  void nextTick(() => renewalReturnButton.value?.focus())
+}
+
+function returnToRenewalSettings() {
+  const source = renewalOrderSource.value
+  if (!source) return
+  orderGeneration++
+  orderLoading.value = false
+  orderError.value = ''
+  refundReason.value = ''
+  resetCheckout()
+  paymentDialog.value = { kind: 'renewal', ...source }
+  void loadAutoRenewal()
+  void nextTick(() => renewalPanel.value?.focus())
 }
 
 async function saveAutoRenewal() {
@@ -1223,6 +1278,11 @@ function closePaymentDialog() {
   paymentDialog.value = null
 }
 
+function beforePaymentDialogClose(done: () => void) {
+  if (renewalOrderSource.value) returnToRenewalSettings()
+  else done()
+}
+
 function openCheckout(intent: CheckoutIntent) {
   if (!pricing.value || !canPurchase.value || (!onlinePaymentOptions.value.length && !walletSubscriptionFor(intent))) return
   resetCheckout()
@@ -1299,8 +1359,15 @@ async function setActiveOrder(order: DisplayOrder, orderRequest: number) {
       && orderRequest === orderGeneration && activeOrder.value?.order_no === order.order_no) activeRefund.value = refund
   }
 }
-async function selectOrder(receipt: Pick<DisplayOrder, 'order_no' | 'enterprise_id' | 'detail_access'>, refreshPage = false) {
+async function selectOrder(
+  receipt: Pick<DisplayOrder, 'order_no' | 'enterprise_id' | 'detail_access'>,
+  refreshPage = false,
+  renewalSource?: RenewalSource,
+) {
   if (creating.value || receipt.detail_access === 'unavailable') return
+  const previous = paymentDialog.value
+  const source = renewalSource ?? (previous?.kind === 'order' && previous.orderNo === receipt.order_no
+    ? previous.renewalSource : undefined)
   resetCheckout()
   const current = ++orderGeneration
   const sameOrder = shownOrder.value?.order_no === receipt.order_no
@@ -1309,7 +1376,7 @@ async function selectOrder(receipt: Pick<DisplayOrder, 'order_no' | 'enterprise_
   orderError.value = ''
   const selection: PaymentDialog = {
     kind: 'order', orderNo: receipt.order_no, enterpriseId: receipt.enterprise_id ?? null, loaded: sameOrder,
-    receiptHint: receipt.detail_access === 'personal_receipt',
+    receiptHint: receipt.detail_access === 'personal_receipt', renewalSource: source,
   }
   paymentDialog.value = selection
   const scope = capturePaymentScope()
@@ -1320,21 +1387,26 @@ async function selectOrder(receipt: Pick<DisplayOrder, 'order_no' | 'enterprise_
     if (!isOpen()) return
     if (order.order_no !== receipt.order_no) throw new Error('order number mismatch')
     if (order.detail_access === 'unavailable') {
-      paymentDialog.value = { ...selection, loaded: false }
+      paymentDialog.value = { ...selection, loaded: false, renewalSource: source && { enterpriseId: source.enterpriseId } }
       orderError.value = '该订单暂不可查看。'
       return
     }
     await setActiveOrder(order, current)
     if (!isOpen()) return
     const enterpriseId = canUseOrderActions(order) ? order.enterprise_id ?? null : null
-    paymentDialog.value = { ...selection, enterpriseId, loaded: true }
+    paymentDialog.value = { ...selection, enterpriseId, loaded: true,
+      renewalSource: source && (isPersonalReceipt(order) || enterpriseId !== source.enterpriseId
+        ? { enterpriseId: source.enterpriseId } : source) }
     if (isPersonalReceipt(order)) return
     const companyId = paidNewEnterpriseId(order)
     if (refreshPage) await load(companyId)
     else if (companyId) await loadEnterprises(generation, companyId)
-  } catch {
+  } catch (error) {
     if (isOpen()) {
-      paymentDialog.value = { ...selection, loaded: false }
+      const code = billingErrorCode(error)
+      const denied = code === 401 || code === 403 || code === 404
+      paymentDialog.value = { ...selection, loaded: false,
+        renewalSource: source && denied ? { enterpriseId: source.enterpriseId } : source }
       orderError.value = selection.receiptHint ? '付款收据加载失败。' : '订单详情加载失败。'
     }
   }
@@ -1464,7 +1536,8 @@ watch([entryScope, linkedEnterpriseId], ([, id]) => {
   enterpriseLinkUnavailable.value = false
   pendingEnterpriseLink = id
   if (!currentUserId.value || id === null) return
-  if (id !== selectedEnterpriseId.value && (checkoutIntent.value?.enterprise_id || renewalDialog.value?.enterpriseId)) {
+  const renewalEnterprise = renewalDialog.value?.enterpriseId ?? renewalOrderSource.value?.enterpriseId
+  if (id !== selectedEnterpriseId.value && (checkoutIntent.value?.enterprise_id || renewalEnterprise)) {
     orderGeneration++
     creating.value = false
     closePaymentDialog()
@@ -1475,7 +1548,7 @@ watch([purchaseScope, selectedEnterpriseId, enterpriseProduct], () => {
   editedRenewalSeats.value = null
 }, { flush: 'sync' })
 watch(purchaseScope, () => {
-  if (paymentDialog.value?.kind === 'checkout' || renewalDialog.value) {
+  if (paymentDialog.value?.kind === 'checkout' || renewalDialog.value || renewalOrderSource.value) {
     orderGeneration++
     creating.value = false
     closePaymentDialog()
@@ -1488,7 +1561,8 @@ watch(selectedEnterpriseId, async id => {
   enterpriseOrderGeneration++
   enterpriseOrders.value = []; enterpriseOrderError.value = ''; loadingEnterpriseOrders.value = false
   const dialog = paymentDialog.value
-  const dialogEnterprise = dialog?.kind === 'checkout' ? dialog.intent.enterprise_id : dialog?.enterpriseId
+  const dialogEnterprise = dialog?.kind === 'checkout' ? dialog.intent.enterprise_id
+    : renewalOrderSource.value?.enterpriseId ?? dialog?.enterpriseId
   const staleDialog = Boolean(dialogEnterprise && dialogEnterprise !== id)
     || (dialog?.kind === 'order' && !dialog.loaded)
   const order = activeOrder.value

@@ -1430,6 +1430,86 @@ describe('积分余额支付与续费授权', () => {
     } finally { wrapper.unmount() }
   })
 
+  it.each(['同一授权', '授权变化', '返回离线后恢复', '撤销访问', '订单拒绝'])(
+    '从续费订单返回核对%s并按当前授权恢复表单', async (state) => {
+      const settings = {
+        enabled: true, quantity: 1, max_amount_milli: 200_125, authorized_at: '2026-11-18T00:00:00Z',
+        last_attempt: { status: 'paid', at: '2026-11-19T00:00:00Z', order_no: 'renewal-1', order_status: 'paid' },
+      }
+      mock.getRenewal.mockResolvedValueOnce(settings)
+      mock.getOrder.mockResolvedValue({ order_no: 'renewal-1', channel: 'wallet', product: 'reviewer_month',
+        amount_fen: 4900, amount_milli: 12_250_000, status: 'paid', created_at: '2026-11-19T00:00:00Z' })
+      if (state === '订单拒绝') mock.getOrder.mockRejectedValueOnce({ code: 40300 })
+      if (state === '授权变化') mock.getRenewal.mockResolvedValueOnce({
+        ...settings, max_amount_milli: 300_000, authorized_at: '2026-11-19T00:00:00Z', last_attempt: null,
+      })
+      else if (state === '撤销访问') mock.getRenewal.mockRejectedValueOnce({ code: 40300 }).mockResolvedValueOnce(settings)
+      else if (state === '返回离线后恢复') mock.getRenewal.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(settings)
+      else mock.getRenewal.mockResolvedValueOnce(settings)
+      const wrapper = mountBillingCenter()
+      try {
+        await flushPromises()
+        const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!
+        await button('自动续费设置').trigger('click')
+        await flushPromises()
+        const dialog = () => wrapper.get('.payment-dialog-stub')
+        const input = () => dialog().get<HTMLInputElement>('input[inputmode="decimal"]')
+        await input().setValue('217.875')
+        await dialog().get('[aria-label="上次自动续费"] button').trigger('click')
+        await flushPromises()
+        expect(dialog().attributes('data-title')).toBe('订单详情')
+        if (state === '同一授权') {
+          await button('刷新订单状态').trigger('click')
+          await flushPromises()
+        }
+        await button('返回续费设置').trigger('click')
+        await flushPromises()
+        expect(dialog().attributes('data-title')).toBe('自动续费')
+        if (state === '返回离线后恢复' || state === '撤销访问') {
+          expect(dialog().find('input[inputmode="decimal"]').exists()).toBe(false)
+          await button('重新读取').trigger('click')
+          await flushPromises()
+        }
+        const denied = state === '撤销访问' || state === '订单拒绝'
+        const expected = state === '授权变化' ? '300' : denied ? '200.125' : '217.875'
+        expect(input().element.value).toBe(expected)
+        if (state === '授权变化') expect(dialog().get('[role="alert"]').text()).toContain('授权已更新')
+        expect(mock.getRenewal).toHaveBeenLastCalledWith(null, null)
+        expect(mock.saveRenewal).not.toHaveBeenCalled()
+      } finally { wrapper.unmount() }
+    },
+  )
+
+  it.each(['返回设置', '切换账号', '切换购买范围'])('续费查单未返回时%s，迟到订单不会改写当前界面', async (action) => {
+    const settings = { enabled: true, quantity: 1, max_amount_milli: 200_125,
+      last_attempt: { status: 'paid', at: '2026-11-19T00:00:00Z', order_no: 'slow-renewal', order_status: 'paid' } }
+    mock.getRenewal.mockResolvedValue(settings)
+    let resolveOrder!: (value: unknown) => void
+    mock.getOrder.mockReturnValueOnce(new Promise(resolve => { resolveOrder = resolve }))
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!
+      await button('自动续费设置').trigger('click')
+      await flushPromises()
+      await wrapper.get('input[inputmode="decimal"]').setValue('234.25')
+      await wrapper.get('[aria-label="上次自动续费"] button').trigger('click')
+      if (action === '返回设置') await button('返回续费设置').trigger('click')
+      else if (action === '切换账号') useUserStore().profile!.id = 2
+      else await wrapper.get('#purchase-scope-tab-enterprise').trigger('click')
+      resolveOrder({ order_no: 'slow-renewal', channel: 'wallet', product: 'reviewer_month', status: 'paid',
+        amount_fen: 4900, amount_milli: 12_250_000, created_at: '2026-11-19T00:00:00Z' })
+      await flushPromises()
+      expect(mock.getRefund).not.toHaveBeenCalled()
+      if (action === '返回设置') {
+        expect(wrapper.get('.payment-dialog-stub').attributes('data-title')).toBe('自动续费')
+        expect(wrapper.get<HTMLInputElement>('input[inputmode="decimal"]').element.value).toBe('234.25')
+      } else {
+        expect(wrapper.find('.payment-dialog-stub').exists()).toBe(false)
+      }
+    } finally { wrapper.unmount() }
+  })
+
   it('自动续费写入回执未知时禁止重复写，可在同一弹窗重读当前授权', async () => {
     mock.saveRenewal.mockRejectedValueOnce(new Error('请求超时'))
     const wrapper = mountBillingCenter()

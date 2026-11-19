@@ -486,6 +486,32 @@ describe('企业沟通', () => {
     wrapper.unmount()
   })
 
+  it('企业知识库的异步离开确认可取消导航并保留编辑器', async () => {
+    let resolveLeave!: (accepted: boolean) => void
+    const mayLeave = vi.fn(() => new Promise<boolean>(resolve => { resolveLeave = resolve }))
+    const knowledgeStub = defineComponent({ setup(_props, { expose }) {
+      expose({ mayLeave })
+      return () => h('div', { 'data-test': 'knowledge-editor' }, '知识未保存')
+    } })
+    const wrapper = mount(EnterpriseCommunication, { global: { stubs: { EnterpriseKnowledge: knowledgeStub } } })
+    const section = (label: string) => wrapper.findAll('.workspace-tabs button').find(button => button.text() === label)!
+    try {
+      await flushPromises()
+      await section('企业知识库').trigger('click')
+      expect(wrapper.find('[data-test="knowledge-editor"]').exists()).toBe(true)
+      await section('企业公告').trigger('click')
+      expect(mayLeave).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-test="knowledge-editor"]').exists()).toBe(true)
+      resolveLeave(false); await flushPromises()
+      expect(section('企业知识库').attributes('aria-pressed')).toBe('true')
+
+      await section('企业公告').trigger('click')
+      resolveLeave(true); await flushPromises()
+      expect(section('企业公告').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.find('[data-test="knowledge-editor"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('企业切换会直接卸载旧企业资产，不受离开提示阻拦', async () => {
     mock.listMyEnterprises.mockResolvedValue([
       { id: 10, name: '甲公司', role: 'owner', status: 'active' },

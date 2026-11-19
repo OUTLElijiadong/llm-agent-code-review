@@ -10,7 +10,7 @@ const groupRoom = {
 }
 
 async function installApi(context: BrowserContext, page: Page,
-                          options: { groupAssistantAvailable?: boolean } = {}): Promise<void> {
+                          options: { groupAssistantAvailable?: boolean; enterpriseRole?: 'owner' | 'member' } = {}): Promise<void> {
   await context.addInitScript(() => localStorage.setItem('review_token', 'enterprise-floating-chat-fixture'))
   await page.route('**/api/**', async (route) => {
     const request = route.request()
@@ -34,7 +34,7 @@ async function installApi(context: BrowserContext, page: Page,
         derived_summary: '', derived_stats: {},
       }
     } else if (pathname === '/api/enterprises/mine') {
-      data = [{ id: 10, name: '悬浮窗验收企业', status: 'active', role: 'member',
+      data = [{ id: 10, name: '企业空间验收', status: 'active', role: options.enterpriseRole ?? 'member',
         default_group_id: 22, subscription_status: 'active' }]
     } else if (pathname === '/api/enterprises/10/groups') {
       data = [{ id: 22, enterprise_id: 10, name: '研发组', status: 'active', my_role: 'leader' }]
@@ -322,6 +322,56 @@ for (const alreadyCompleted of [false, true]) {
     expect(new Set(lookups)).toEqual(new Set([savedClientKey]))
   })
 }
+
+test('企业知识草稿切换条目和功能前可取消，确认后才丢弃', async ({ page }) => {
+  const entries = '/api/enterprises/10/knowledge/entries'
+  const first = { id: 5, enterprise_id: 10, author_id: 1, version: 1, title: '交付规范', content: '交付说明正文' }
+  const second = { ...first, id: 6, title: '会议规范', content: '会议说明正文' }
+  const draft = '未保存的知识内容'
+  const writes: string[] = []
+  await installApi(page.context(), page, { enterpriseRole: 'owner' })
+  await page.route('**/api/enterprises/10/knowledge/**', async route => {
+    const request = route.request()
+    const pathname = new URL(request.url()).pathname
+    let data: unknown = { items: [] }
+    if (request.method() !== 'GET') writes.push(request.method())
+    if (pathname === entries) data = { items: [first, second] }
+    if (pathname === entries + '/5') data = first
+    if (pathname === entries + '/6') data = second
+    await route.fulfill({ json: { code: 0, message: 'ok', data } })
+  })
+
+  await page.goto('/enterprise')
+  const tabs = page.locator('.workspace-tabs')
+  const knowledge = tabs.getByRole('button', { name: '企业知识库', exact: true })
+  const announcement = tabs.getByRole('button', { name: '企业公告', exact: true })
+  const editor = page.getByRole('textbox', { name: '正文', exact: true })
+  const dialog = page.getByRole('dialog', { name: '放弃未保存的草稿？' })
+  await knowledge.click()
+  await page.getByRole('button', { name: first.title, exact: true }).click()
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  await editor.fill(draft)
+
+  await page.getByRole('button', { name: second.title, exact: true }).click()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '继续编辑' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(editor).toHaveValue(draft)
+  await expect(page.getByText(first.content, { exact: true })).toBeVisible()
+
+  await announcement.click()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '继续编辑' }).click()
+  await expect(knowledge).toHaveAttribute('aria-pressed', 'true')
+  await expect(editor).toHaveValue(draft)
+
+  await announcement.click()
+  await dialog.getByRole('button', { name: '放弃草稿' }).click()
+  await expect(announcement).toHaveAttribute('aria-pressed', 'true')
+  await knowledge.click()
+  await expect(editor).toHaveValue('')
+  expect(writes).toEqual([])
+})
 
 test('手机竖屏触控可打开并收起全屏小组聊天', async ({ browser, baseURL }) => {
   const context = await browser.newContext({

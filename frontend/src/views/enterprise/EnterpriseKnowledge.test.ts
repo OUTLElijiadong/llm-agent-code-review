@@ -33,6 +33,131 @@ describe('企业知识库', () => {
     wrapper.unmount()
   })
 
+  it('切换条目取消时保留详情和草稿，确认后只切到新条目', async () => {
+    const other = { ...item, id: 6, title: '测试规范', content: '新条目正文' }
+    api.listEnterpriseKnowledge.mockResolvedValue({ items: [item, other] })
+    api.getEnterpriseKnowledge.mockResolvedValueOnce(item).mockResolvedValueOnce(other)
+    const wrapper = mount(EnterpriseKnowledge, { props: { enterpriseId: 10, currentUserId: 1, canManage: true } })
+    const click = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+    try {
+      await flushPromises()
+      await click(item.title); await flushPromises()
+      await click('编辑')
+      await wrapper.get('#knowledge-content').setValue('原条目未保存正文')
+      await click(other.title); await flushPromises()
+      await wrapper.get('[data-action="keep-knowledge-draft"]').trigger('click')
+      await flushPromises()
+      expect(api.getEnterpriseKnowledge).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.body').text()).toBe(item.content)
+      expect((wrapper.get('#knowledge-content').element as HTMLTextAreaElement).value).toBe('原条目未保存正文')
+
+      await click(other.title); await flushPromises()
+      await wrapper.get('[data-action="discard-knowledge-draft"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.body').text()).toBe(other.content)
+      expect((wrapper.get('#knowledge-content').element as HTMLTextAreaElement).value).toBe('')
+      await click('编辑')
+      expect((wrapper.get('#knowledge-content').element as HTMLTextAreaElement).value).toBe(other.content)
+      expect(api.updateEnterpriseKnowledge).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['loaded', 'failed', 'revoked'])('确认放弃后目标详情延迟（%s）也不能保存旧稿', async result => {
+    const other = { ...item, id: 6, title: '测试规范', content: '新条目正文' }
+    let resolveDetail!: (row: typeof other) => void
+    let rejectDetail!: (cause: unknown) => void
+    api.listEnterpriseKnowledge.mockResolvedValue({ items: [item, other] })
+    api.getEnterpriseKnowledge.mockResolvedValueOnce(item).mockImplementationOnce(() =>
+      new Promise((resolve, reject) => { resolveDetail = resolve; rejectDetail = reject }))
+    api.updateEnterpriseKnowledge.mockResolvedValue(other)
+    const wrapper = mount(EnterpriseKnowledge, { props: { enterpriseId: 10, currentUserId: 1, canManage: true } })
+    const click = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+    const form = '[data-action="save"]'
+    try {
+      await flushPromises()
+      await click(item.title); await flushPromises()
+      await click('编辑')
+      await wrapper.get('#knowledge-content').setValue('已经放弃的原稿')
+      await click(other.title); await flushPromises()
+      await wrapper.get('[data-action="discard-knowledge-draft"]').trigger('click')
+      await flushPromises()
+      expect(api.getEnterpriseKnowledge).toHaveBeenLastCalledWith(10, other.id)
+      await wrapper.get(form).trigger('submit'); await flushPromises()
+      expect(api.updateEnterpriseKnowledge).not.toHaveBeenCalled()
+      expect(api.createEnterpriseKnowledge).not.toHaveBeenCalled()
+      expect((wrapper.get('#knowledge-content').element as HTMLTextAreaElement).value).toBe('')
+      expect(wrapper.find('.body').exists()).toBe(false)
+
+      if (result === 'loaded') {
+        resolveDetail(other); await flushPromises()
+        await click('编辑')
+        await wrapper.get('#knowledge-content').setValue('只保存目标条目')
+        await wrapper.get(form).trigger('submit'); await flushPromises()
+        expect(api.updateEnterpriseKnowledge).toHaveBeenCalledExactlyOnceWith(10, other.id,
+          other.title, '只保存目标条目', other.version, null)
+      } else {
+        rejectDetail(result === 'revoked' ? { code: 40300 } : new Error('network'))
+        await flushPromises()
+        expect(api.updateEnterpriseKnowledge).not.toHaveBeenCalled()
+        expect(wrapper.find('.body').exists()).toBe(false)
+        if (result === 'revoked') {
+          expect(wrapper.emitted('access-lost')).toHaveLength(1)
+          expect(wrapper.find(form).exists()).toBe(false)
+        } else {
+          expect((wrapper.get('#knowledge-content').element as HTMLTextAreaElement).value).toBe('')
+          expect(wrapper.get('[role="alert"]').text()).toContain('知识详情加载失败')
+        }
+      }
+    } finally { wrapper.unmount() }
+  })
+
+  it('目标详情等待期间新输入的文字不会被迟到结果覆盖', async () => {
+    const other = { ...item, id: 6, title: '测试规范', content: '新条目正文' }
+    let resolveDetail!: (row: typeof other) => void
+    api.listEnterpriseKnowledge.mockResolvedValue({ items: [item, other] })
+    api.getEnterpriseKnowledge.mockResolvedValueOnce(item)
+      .mockImplementationOnce(() => new Promise(resolve => { resolveDetail = resolve }))
+    const wrapper = mount(EnterpriseKnowledge, { props: { enterpriseId: 10, currentUserId: 1, canManage: true } })
+    const click = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+    try {
+      await flushPromises()
+      await click(item.title); await flushPromises()
+      await click('编辑')
+      await wrapper.get('#knowledge-content').setValue('旧内容')
+      await click(other.title); await flushPromises()
+      await wrapper.get('[data-action="discard-knowledge-draft"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('#knowledge-content').setValue('新输入的文字')
+      resolveDetail(other); await flushPromises()
+      expect((wrapper.get('#knowledge-content').element as HTMLTextAreaElement).value).toBe('新输入的文字')
+      expect(wrapper.find('.body').exists()).toBe(false)
+      expect(api.updateEnterpriseKnowledge).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('编辑其他条目或新建前保留尚未保存的内容，降权立即清空', async () => {
+    const wrapper = mount(EnterpriseKnowledge, { props: { enterpriseId: 10, currentUserId: 1, canManage: true } })
+    const click = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+    try {
+      await flushPromises()
+      await click(item.title); await flushPromises()
+      await wrapper.get('#knowledge-title').setValue('待写条目')
+      await wrapper.get('#knowledge-content').setValue('未完成的起草')
+      await click('编辑'); await flushPromises()
+      await wrapper.get('[data-action="keep-knowledge-draft"]').trigger('click')
+      await flushPromises()
+      expect((wrapper.get('#knowledge-content').element as HTMLTextAreaElement).value).toBe('未完成的起草')
+      await click('新建条目'); await flushPromises()
+      expect(wrapper.find('[data-action="discard-knowledge-draft"]').exists()).toBe(true)
+      await wrapper.setProps({ canManage: false }); await flushPromises()
+      expect(wrapper.find('[data-action="discard-knowledge-draft"]').exists()).toBe(false)
+      expect(wrapper.find('#knowledge-content').exists()).toBe(false)
+      await wrapper.setProps({ canManage: true }); await flushPromises()
+      expect((wrapper.get('#knowledge-content').element as HTMLTextAreaElement).value).toBe('')
+      expect(api.createEnterpriseKnowledge).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
   it('创建结果未知后重试使用相同请求键', async () => {
     vi.stubGlobal('crypto', { randomUUID: () => 'request-1', subtle: { digest: async () => new Uint8Array([1]).buffer } })
     api.createEnterpriseKnowledge.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(item)
