@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
+import BillingReviewQueue from '@/components/usage/BillingReviewQueue.vue'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
 import { decideBillingRefund, listBillingRefundReviews, type BillingRefund } from '@/api/billing'
@@ -75,8 +76,11 @@ async function decide(decision: 'approve' | 'reject'): Promise<void> {
     const result = wallet ? await decideBillingRefund(row.refund_no, decision, note, token, true)
       : await decideBillingRefund(row.refund_no, decision, note, token)
     if (!current(sequence, account, token)) return
+    rows.value = rows.value.filter(item => item.refund_no !== row.refund_no)
+    selected.value = null
+    reason.value = ''
     await load()
-    if (current(sequence, account, token) && !error.value) {
+    if (current(sequence, account, token) && !denied.value) {
       message.value = decision === 'reject' ? '退款已拒绝。'
         : result?.channel === 'wallet' && result.status === 'succeeded' ? '退款已批准，积分已退回原钱包。'
         : '审核已批准。'
@@ -99,13 +103,11 @@ onBeforeUnmount(() => { ++scope; ++listRequest })
 </script>
 
 <template>
-  <main class="reviews" :aria-busy="loading || busy">
-    <header><h1>退款待审核</h1><button type="button" data-action="refresh" :disabled="loading || busy" @click="load()">刷新</button></header>
-    <p v-if="error" role="alert" class="error">{{ error }}</p>
-    <p v-if="message" role="status">{{ message }}</p>
-    <p v-if="loading && !rows.length" role="status">正在加载…</p>
-    <p v-else-if="!rows.length && !denied">暂无待审核退款。</p>
-    <div v-if="!denied && rows.length" class="layout">
+  <BillingReviewQueue
+    title="退款待审核" empty="暂无待审核退款。" :has-items="rows.length > 0"
+    :loading="loading" :busy="busy" :message="message" :error="error" @refresh="load()"
+  >
+    <div v-if="!denied && rows.length" class="review-layout" :class="{ 'has-detail': selected }">
       <section aria-label="待审核退款">
         <button v-for="row in rows" :key="row.refund_no" type="button" class="review-row"
                 :data-refund="row.refund_no" :disabled="loading || busy"
@@ -129,25 +131,11 @@ onBeforeUnmount(() => { ++scope; ++listRequest })
         <textarea id="refund-review-reason" v-model.trim="reason" maxlength="500" rows="3" :disabled="loading || busy" />
         <div class="actions">
           <button type="button" :disabled="loading || busy || !reason" @click="decide('reject')">拒绝</button>
-          <button type="button" data-action="approve" :disabled="loading || busy || !reason" @click="decide('approve')">批准并冻结权益</button>
+          <button type="button" data-action="approve" :disabled="loading || busy || !reason" @click="decide('approve')">
+            {{ selected.channel === 'wallet' ? '批准并退回积分' : '批准并冻结权益' }}
+          </button>
         </div>
       </section>
     </div>
-  </main>
+  </BillingReviewQueue>
 </template>
-
-<style scoped>
-.reviews { max-width: 1100px; margin: auto; padding: 24px; }
-header, .actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-h1, h2 { margin-top: 0; } .error { color: var(--el-color-danger); }
-.layout { display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr); gap: 20px; }
-.review-row { display: block; width: 100%; margin-bottom: 6px; text-align: left; }
-.review-row small { display: block; margin-top: 4px; overflow-wrap: anywhere; }
-.review-row[aria-pressed="true"] { border-color: var(--el-color-primary); }
-dl { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 10px; } dd { margin: 0; overflow-wrap: anywhere; }
-textarea { display: block; box-sizing: border-box; width: 100%; margin: 8px 0; font: inherit; }
-button, textarea { padding: 8px; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--el-bg-color); color: var(--el-text-color-primary); }
-button:focus-visible, textarea:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
-button:disabled { opacity: .5; } .actions { justify-content: flex-start; }
-@media (max-width: 760px) { .reviews { padding: 14px; } .layout { grid-template-columns: 1fr; } button { min-height: 44px; } }
-</style>

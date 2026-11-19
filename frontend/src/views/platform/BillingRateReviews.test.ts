@@ -22,6 +22,20 @@ const row = { id: 2, created_by: 9, version_key: 'a'.repeat(64), effective_at: '
 beforeEach(() => { Object.values(api).forEach(fn => fn.mockReset()); account.profile.id = 5; account.token = 'review-session';
   api.cancellations.mockResolvedValue({ items: [] }); api.list.mockResolvedValue({ items: [row] }); api.get.mockResolvedValue(row); api.decide.mockResolvedValue(row) })
 describe('费率待复核', () => {
+  it('首次读取失败只显示错误，刷新成功后才显示空队列', async () => {
+    api.list.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({ items: [] })
+    const wrapper = mount(BillingRateReviews)
+    try {
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('待审费率加载失败')
+      expect(wrapper.text()).not.toContain('暂无待审草稿')
+      await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toContain('暂无待审草稿')
+    } finally { wrapper.unmount() }
+  })
+
   it('展示真实待审详情并使用独立费率审批接口', async () => {
     const wrapper = mount(BillingRateReviews); await flushPromises()
     await wrapper.get('[data-review="2"]').trigger('click'); await flushPromises()

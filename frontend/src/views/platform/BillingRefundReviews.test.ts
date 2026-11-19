@@ -24,6 +24,20 @@ beforeEach(() => {
 })
 
 describe('退款独立审核', () => {
+  it('首次读取失败只显示错误，刷新成功后才显示空队列', async () => {
+    api.list.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({ items: [] })
+    const wrapper = mount(BillingRefundReviews)
+    try {
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('待审核列表加载失败')
+      expect(wrapper.text()).not.toContain('暂无待审核退款')
+      await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toContain('暂无待审核退款')
+    } finally { wrapper.unmount() }
+  })
+
   it('展示服务端待审记录并以当前会话提交审核', async () => {
     api.list.mockResolvedValueOnce({ items: [row] }).mockResolvedValueOnce({ items: [] })
     const wrapper = mount(BillingRefundReviews); await flushPromises()
@@ -54,6 +68,25 @@ describe('退款独立审核', () => {
     expect(api.decide).toHaveBeenCalledWith('refund-1', 'approve', '已核对原付款钱包', 'review-a', true)
     expect(wrapper.text()).toContain('积分已退回原钱包')
     wrapper.unmount()
+  })
+
+  it('积分批准文案说明返还，审核成功但刷新失败时保留成功回执', async () => {
+    const walletRow = { ...row, channel: 'wallet', amount_fen: 0, amount_milli: 1_250_500 }
+    api.list.mockResolvedValueOnce({ items: [walletRow] }).mockRejectedValueOnce(new Error('network'))
+    api.confirm.mockResolvedValueOnce('confirm')
+    api.decide.mockResolvedValue({ ...walletRow, status: 'succeeded' })
+    const wrapper = mount(BillingRefundReviews)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-refund="refund-1"]').trigger('click')
+      expect(wrapper.get('[data-action="approve"]').text()).toBe('批准并退回积分')
+      await wrapper.get('#refund-review-reason').setValue('核对原钱包')
+      await wrapper.get('[data-action="approve"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('待审核列表加载失败')
+      expect(wrapper.text()).toContain('积分已退回原钱包')
+      expect(wrapper.find('[data-refund="refund-1"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
   })
 
   it('失去授权时清除待审内容', async () => {

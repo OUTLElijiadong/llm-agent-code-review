@@ -157,3 +157,66 @@ for (const width of [1440, 390]) {
     expect(actions).toEqual(['create', 'resume', 'refresh'])
   })
 }
+
+test('退款审核队列在窄宽屏明确区分读取失败、待办与积分到账', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 })
+  await mockApi(page)
+  const refund = {
+    refund_no: 'fixture-wallet-refund', order_no: 'fixture-wallet-order',
+    product: 'reviewer_month', channel: 'wallet', status: 'manual_review',
+    amount_fen: 0, amount_milli: 1_250_500, reason: '隔离验证',
+  }
+  let reads = 0
+  const actions: unknown[] = []
+  await page.route(/\/api\/billing\/refund-reviews(?:\?|$)/, async route => {
+    reads++
+    if (reads !== 2) {
+      await route.fulfill({ status: 503, json: { code: 50300, message: '暂不可用', data: null } })
+      return
+    }
+    await route.fulfill({ json: { code: 0, message: 'ok', data: { items: [refund] } } })
+  })
+  await page.route('**/api/billing/admin/refunds/fixture-wallet-refund/decision', async route => {
+    expect(route.request().method()).toBe('POST')
+    actions.push(route.request().postDataJSON())
+    await route.fulfill({ json: { code: 0, message: 'ok', data: { ...refund, status: 'succeeded' } } })
+  })
+
+  await page.goto('/admin/billing-refund-reviews')
+  await expect(page.getByRole('heading', { name: '退款待审核', exact: true })).toHaveCount(1)
+  const queue = page.locator('.review-queue')
+  await expect(queue.getByRole('alert')).toHaveText('待审核列表加载失败，请重试。')
+  await expect(queue.getByText('暂无待审核退款。')).toHaveCount(0)
+  await queue.getByRole('button', { name: '刷新' }).click()
+  const row = queue.getByRole('button', { name: /审查员会员.*1,250.5 积分/ })
+  await row.click()
+  await expect(queue.getByRole('heading', { name: '退款详情' })).toBeVisible()
+  await expect.poll(() => queue.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await queue.getByLabel('审核说明').fill('核对原钱包')
+  await queue.getByRole('button', { name: '批准并退回积分' }).click()
+  const confirmation = page.getByRole('dialog', { name: '积分退款审核' })
+  await expect(confirmation.getByText(/1,250.5 积分/)).toBeVisible()
+  await confirmation.getByRole('button', { name: '确认退回' }).click()
+  await expect(queue.getByText('退款已批准，积分已退回原钱包。')).toBeVisible()
+  await expect(queue.getByRole('alert')).toHaveText('待审核列表加载失败，请重试。')
+  await expect(row).toHaveCount(0)
+  expect(actions).toHaveLength(1)
+})
+
+test('切换空间时个人工作台和企业首页始终与导航一致', async ({ page }) => {
+  await mockApi(page, false, 'reviewer')
+  await page.goto('/enterprise')
+  const navigation = page.getByRole('navigation', { name: '主导航', exact: true })
+  const switcher = page.getByRole('button', { name: /切换到个人空间.*当前为企业空间/ })
+  await expect(switcher).toBeVisible()
+  await expect(navigation.locator('[data-route="/dashboard"]')).toHaveCount(0)
+  await expect(page.locator('.header-nav-item[data-route="/dashboard"]')).toHaveCount(0)
+
+  await page.goto('/dashboard')
+  await expect(page).toHaveURL(/\/enterprise$/)
+  await switcher.click()
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await expect(navigation.locator('[data-route="/dashboard"]')).toBeVisible()
+  await expect(page.getByRole('button', { name: /切换到企业空间.*当前为个人空间/ })).toBeVisible()
+})

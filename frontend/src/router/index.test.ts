@@ -21,6 +21,11 @@ describe('Agent Studio route permissions', () => {
 })
 
 describe('authenticated route visibility permissions', () => {
+  it('个人工作台与企业首页使用各自的空间标记', () => {
+    expect(router.resolve('/dashboard').meta.workspace).toBe('personal')
+    expect(router.resolve('/enterprise').meta.workspace).toBe('enterprise')
+  })
+
   const expected: Record<string, string> = {
     ProjectList: 'project:view',
     ProjectDetail: 'project:view',

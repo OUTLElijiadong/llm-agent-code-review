@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import BillingReviewQueue from '@/components/usage/BillingReviewQueue.vue'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
 import { formatServerTime } from '@/utils/serverTime'
@@ -75,18 +76,35 @@ async function decideCancellation(decision: 'approve' | 'reject') {
   finally { if (id === userId.value && token === getToken()) busy.value = false }
 }
 function date(value: string | number | null) { return formatServerTime(value, 'datetime', { fallback: '未核验' }) }
+function approvalStatus(effectiveAt: string) {
+  const deadline = billingRateApprovalDeadline(effectiveAt)
+  if (deadline === null) return '生效时间无效'
+  return canApprove(effectiveAt) ? `审批截止 ${date(deadline)}` : '审批已截止'
+}
 function margin(value: number | null | undefined) { return value == null ? '未核验' : `${(value / 100).toFixed(2)}%` }
 onMounted(() => { void load() })
 watch([userId, () => user.token], () => { ++generation; rows.value = []; selected.value = null; cancellations.value = []; selectedCancel.value = null; note.value = ''; error.value = ''; message.value = ''; loading.value = false; busy.value = false; denied.value = false; if (userId.value) void load() }, { flush: 'sync' })
 onBeforeUnmount(() => { ++generation })
 </script>
 <template>
-  <main class="reviews" :aria-busy="loading || busy">
-    <header><h1>费率待复核</h1><button type="button" data-action="refresh" :disabled="loading || busy" @click="load">刷新</button></header>
-    <p v-if="error" role="alert" class="error">{{ error }}</p><p v-if="message" role="status">{{ message }}</p>
-    <p v-if="loading && !rows.length" role="status">正在加载…</p><p v-else-if="!rows.length && !cancellations.length && !denied">暂无待审草稿。</p>
-    <div v-if="!denied && (rows.length || cancellations.length)" class="layout">
-      <section aria-label="待审费率"><button v-for="row in rows" :key="row.id" type="button" class="review-row" :data-review="row.id" :aria-pressed="selected?.id === row.id" :disabled="loading || busy" @click="open(row.id)">#{{ row.id }} · {{ row.version_key.slice(0, 12) }}<template v-if="!canApprove(row.effective_at) && billingRateApprovalDeadline(row.effective_at) !== null"> · 审批已截止</template></button><h3 v-if="cancellations.length">取消申请</h3><button v-for="item in cancellations" :key="item.id" type="button" class="review-row" :data-cancellation="item.id" :aria-pressed="selectedCancel?.id === item.id" :disabled="loading || busy" @click="openCancellation(item)">申请 #{{ item.id }} · 费率 #{{ item.catalog_id }}</button></section>
+  <BillingReviewQueue
+    title="费率待复核" empty="暂无待审草稿。" :has-items="rows.length > 0 || cancellations.length > 0"
+    :loading="loading" :busy="busy" :message="message" :error="error" @refresh="load"
+  >
+    <div v-if="!denied && (rows.length || cancellations.length)" class="review-layout" :class="{ 'has-detail': selected || selectedCancel }">
+      <section aria-label="待审费率">
+        <button v-for="row in rows" :key="row.id" type="button" class="review-row"
+                :data-review="row.id" :aria-pressed="selected?.id === row.id" :disabled="loading || busy" @click="open(row.id)">
+          <span>费率 #{{ row.id }}</span>
+          <small>{{ approvalStatus(row.effective_at) }}</small>
+        </button>
+        <h3 v-if="cancellations.length">取消申请</h3>
+        <button v-for="item in cancellations" :key="item.id" type="button" class="review-row"
+                :data-cancellation="item.id" :aria-pressed="selectedCancel?.id === item.id" :disabled="loading || busy"
+                @click="openCancellation(item)">
+          申请 #{{ item.id }} · 费率 #{{ item.catalog_id }}
+        </button>
+      </section>
       <section v-if="selected" aria-label="费率详情">
         <h2>费率 #{{ selected.id }}</h2>
         <dl>
@@ -147,14 +165,9 @@ onBeforeUnmount(() => { ++generation })
         </template>
       </section>
     </div>
-  </main>
+  </BillingReviewQueue>
 </template>
+
 <style scoped>
-.reviews { max-width: 1100px; margin: auto; padding: 24px; } header, .actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-h1, h2 { margin-top: 0; } .error { color: var(--el-color-danger); } .layout { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: 20px; }
-.review-row { display: block; width: 100%; margin-bottom: 6px; text-align: left; } .review-row[aria-pressed="true"] { border-color: var(--el-color-primary); }
-dl { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; } dd { margin: 0; overflow-wrap: anywhere; } .model { border-bottom: 1px solid var(--el-border-color); }
-textarea { display: block; box-sizing: border-box; width: 100%; margin: 8px 0; font: inherit; } button, textarea { padding: 8px; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--el-bg-color); color: var(--el-text-color-primary); }
-button:focus-visible, textarea:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; } button:disabled { opacity: .5; } .actions { justify-content: flex-start; }
-@media (max-width: 760px) { .reviews { padding: 14px; } .layout { grid-template-columns: 1fr; } button { min-height: 44px; } }
+.model { border-bottom: 1px solid var(--el-border-color); }
 </style>

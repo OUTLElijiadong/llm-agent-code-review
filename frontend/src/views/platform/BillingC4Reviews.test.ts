@@ -31,6 +31,20 @@ beforeEach(() => {
 })
 
 describe('委任的账本复核', () => {
+  it('首次读取失败只显示错误，刷新成功后才显示空队列', async () => {
+    api.list.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({ items: [] })
+    const wrapper = mount(BillingC4Reviews)
+    try {
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('待复核列表加载失败')
+      expect(wrapper.text()).not.toContain('暂无待复核提案')
+      await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toContain('暂无待复核提案')
+    } finally { wrapper.unmount() }
+  })
+
   it('只读取待审清单与详情，填写说明后复核', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const wrapper = mount(BillingC4Reviews)

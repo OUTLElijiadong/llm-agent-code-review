@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import BillingReviewQueue from '@/components/usage/BillingReviewQueue.vue'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
 import { decideBillingReservationReconciliation, getBillingC4Review, listBillingC4Reviews,
@@ -86,13 +87,11 @@ onBeforeUnmount(() => { ++generation })
 </script>
 
 <template>
-  <main class="reviews" :aria-busy="loading || busy">
-    <header><h1>账本待复核</h1><button type="button" :disabled="loading || busy" @click="load">刷新</button></header>
-    <p v-if="error" role="alert" class="error">{{ error }}</p>
-    <p v-if="message" role="status">{{ message }}</p>
-    <p v-if="loading && !rows.length" role="status">正在加载…</p>
-    <p v-else-if="!rows.length && !denied">暂无待复核提案。</p>
-    <div v-if="!denied && (rows.length || offset)" class="layout">
+  <BillingReviewQueue
+    title="账本待复核" empty="暂无待复核提案。" :has-items="rows.length > 0"
+    :loading="loading" :busy="busy" :message="message" :error="error" @refresh="load"
+  >
+    <div v-if="!denied && (rows.length || offset)" class="review-layout" :class="{ 'has-detail': selected }">
       <section aria-label="待复核提案">
         <button v-for="row in rows" :key="row.reservation.id" type="button" class="review-row"
                 :data-review="row.reservation.id" :disabled="loading || busy"
@@ -134,20 +133,5 @@ onBeforeUnmount(() => { ++generation })
         </template>
       </section>
     </div>
-  </main>
+  </BillingReviewQueue>
 </template>
-
-<style scoped>
-.reviews { max-width: 1100px; margin: auto; padding: 24px; }
-header, .actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-h1, h2 { margin-top: 0; } .error { color: var(--el-color-danger); }
-.layout { display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr); gap: 20px; }
-.review-row { display: block; width: 100%; margin-bottom: 6px; text-align: left; }
-.review-row[aria-pressed="true"] { border-color: var(--el-color-primary); }
-dl { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; } dd { margin: 0; overflow-wrap: anywhere; }
-textarea { display: block; box-sizing: border-box; width: 100%; margin: 8px 0; font: inherit; }
-button, textarea { padding: 8px; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--el-bg-color); color: var(--el-text-color-primary); }
-button:focus-visible, textarea:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
-button:disabled { opacity: .5; } .actions { justify-content: flex-start; }
-@media (max-width: 760px) { .reviews { padding: 14px; } .layout { grid-template-columns: 1fr; } button { min-height: 44px; } }
-</style>
