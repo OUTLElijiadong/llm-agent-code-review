@@ -670,6 +670,29 @@ describe('企业沟通', () => {
     wrapper.unmount()
   })
 
+  it('企业负责人可以直达当前企业的账单，普通成员没有账单链接', async () => {
+    mock.listMyEnterprises.mockResolvedValue([
+      { id: 10, name: '甲企业', role: 'owner', status: 'active' },
+      { id: 11, name: '乙企业', role: 'admin', status: 'active' },
+      { id: 12, name: '丙企业', role: 'member', status: 'active' },
+    ])
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      expect(wrapper.getComponent(RouterLinkStub).props('to')).toEqual({
+        name: 'BillingCenter', query: { scope: 'enterprise', enterprise_id: '10' },
+      })
+      await wrapper.get('#company-select').setValue('11')
+      await flushPromises()
+      expect(wrapper.getComponent(RouterLinkStub).props('to')).toEqual({
+        name: 'BillingCenter', query: { scope: 'enterprise', enterprise_id: '11' },
+      })
+      await wrapper.get('#company-select').setValue('12')
+      await flushPromises()
+      expect(wrapper.findComponent(RouterLinkStub).exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('恢复有效企业选择时保持用户上次选中的企业', async () => {
     workspaceState.activeEnterpriseId = 11
     mock.listMyEnterprises.mockResolvedValue([

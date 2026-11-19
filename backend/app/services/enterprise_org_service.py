@@ -289,6 +289,27 @@ def create_enterprise_from_paid_order(db: Session, *, owner_id: int, name: str,
     return company
 
 
+def _invitation_seat_limit(db: Session, company: Enterprise) -> int:
+    """Use a started, verified but ungranted period only as a conservative cap.
+
+    The caller holds the company lock. Read payment and gift state from the
+    existing fresh billing session so a prior MySQL RR snapshot cannot hide a
+    committed renewal. Do not take order or wallet locks in this read path.
+    """
+    from app.services.billing_admin_entitlement_service import effective_enterprise_seats
+    from app.services.billing_checkout_service import enterprise_subscription_period
+    from app.services.billing_subscription_rules import subscription_status
+
+    now = _now()
+    with _billing_authorization_session(db) as billing_db:
+        period = enterprise_subscription_period(billing_db, int(company.id), now=now)
+        if (period is None or period.granted_at is not None
+                or subscription_status(period.ends_at, now) not in {"active", "grace"}):
+            return int(company.seat_limit)
+        gifted = effective_enterprise_seats(billing_db, int(company.id), now=now)
+        return min(int(company.seat_limit), max(int(period.seats), gifted))
+
+
 def create_invitation(db: Session, enterprise_id: int, actor_id: int, *, ttl_hours: int = 24) -> str:
     company = _company(db, enterprise_id, lock=True)
     require_enterprise_admin(db, enterprise_id, actor_id, lock=True)
@@ -302,7 +323,7 @@ def create_invitation(db: Session, enterprise_id: int, actor_id: int, *, ttl_hou
     if subscription_status == "expired":
         raise ConflictError("企业订阅已过期，续费后才能邀请成员")
     active_count = _active_member_count_locked(db, enterprise_id)
-    if active_count >= company.seat_limit:
+    if active_count >= _invitation_seat_limit(db, company):
         raise ConflictError("企业席位不足，无法发出新邀请")
     if not 1 <= ttl_hours <= 168:
         raise ValidationError("邀请有效期必须为 1 至 168 小时")
@@ -348,7 +369,7 @@ def accept_invitation(db: Session, token: str, user_id: int) -> EnterpriseMember
     if existing and existing.status == "active":
         raise ConflictError("已是该企业成员")
     count = _active_member_count_locked(db, int(company.id))
-    if count >= company.seat_limit:
+    if count >= _invitation_seat_limit(db, company):
         raise ConflictError("企业席位不足")
     if existing:
         _advance_billing_group_version(existing)

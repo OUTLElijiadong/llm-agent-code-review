@@ -3,15 +3,21 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.api.v1 import billing
 from app.core.config import settings
-from app.models.billing_ledger import BillingCreditBatch, BillingOrder, BillingPaymentEvent
+from app.core.database import Base, get_db
+from app.core.dependencies import get_current_user
+from app.models.billing_ledger import BillingCreditBatch, BillingOrder, BillingPaymentEvent, BillingSubscriptionPeriod
 from app.models.enterprise_org import Enterprise, EnterpriseMember
 from app.models.rbac import Role, UserRole
 from app.models.user import User
-from app.services import billing_checkout_service, billing_ledger_service
+from app.services import billing_checkout_service, billing_ledger_service, billing_rate_catalog_service
 
 
 def _enable_fake_sales(monkeypatch, tmp_path: Path):
@@ -282,6 +288,139 @@ def test_enterprise_order_history_is_company_scoped_and_usable_by_admin(db):
         billing.enterprise_orders(company.id, db=db, user=employee)
     with pytest.raises(ForbiddenError):
         billing.enterprise_orders(company.id, db=db, user=outsider)
+
+
+
+@pytest.fixture
+def order_http():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(billing.router)
+
+    def test_db():
+        with session_factory() as session:
+            yield session
+
+    def test_user(x_actor: int = Header()):
+        with session_factory() as session:
+            return session.get(User, x_actor)
+
+    app.dependency_overrides[get_db] = test_db
+    app.dependency_overrides[get_current_user] = test_user
+    try:
+        with session_factory() as db, TestClient(app) as client:
+            billing_rate_catalog_service.seed_test_baseline(db)
+            db.commit()
+            yield db, client
+    finally:
+        engine.dispose()
+
+
+def _wallet_buy_http(client, *, actor_id, request_id, **fields):
+    headers = {"x-actor": str(actor_id)}
+    response = client.post("/billing/wallet/subscriptions/quote", headers=headers, json=fields)
+    assert response.status_code == 200, response.text
+    quote = response.json()["data"]
+    response = client.post("/billing/wallet/subscriptions/purchase", headers=headers, json={
+        **fields, "client_request_id": request_id,
+        "expected_pricing_version": quote["pricing_version"], "expected_amount_milli": quote["amount_milli"],
+    })
+    assert response.status_code == 200, response.text
+    return response.json()["data"]
+
+
+def test_wallet_enterprise_renewal_order_detail_restores_the_paid_period(order_http):
+    db, client = order_http
+    owner, manager, member, outsider = [
+        User(username=f"renewal-period-{role}", password="x", role="user", status=1)
+        for role in ("owner", "manager", "member", "outsider")
+    ]
+    db.add_all([owner, manager, member, outsider])
+    db.flush()
+    personal = billing_ledger_service.get_or_create_wallet(db, "user", owner.id)
+    billing_ledger_service.grant(db, wallet_id=personal.id, grant_key="renewal-test-personal",
+                                 kind="purchase", amount_milli=60_000_000)
+    db.commit()
+
+    created = _wallet_buy_http(client, actor_id=owner.id, request_id="company-term-initial",
+                               product="enterprise_create", quantity=3, enterprise_name="周期测试企业")
+    enterprise_id = created["enterprise_id"]
+    company_wallet = billing_ledger_service.get_or_create_wallet(db, "enterprise", enterprise_id)
+    billing_ledger_service.grant(db, wallet_id=company_wallet.id, grant_key="renewal-test-enterprise",
+                                 kind="purchase", amount_milli=40_000_000)
+    db.add_all([
+        EnterpriseMember(enterprise_id=enterprise_id, user_id=manager.id, role="admin", status="active"),
+        EnterpriseMember(enterprise_id=enterprise_id, user_id=member.id, role="member", status="active"),
+    ])
+    db.commit()
+
+    renewed = _wallet_buy_http(client, actor_id=owner.id, request_id="company-term-renewal",
+                               product="enterprise_renew", quantity=2, enterprise_id=enterprise_id)
+    assert renewed["starts_at"] == created["ends_at"]
+    assert renewed["starts_at"] < renewed["ends_at"]
+    assert renewed["status"] == "paid"
+    url = f'/billing/orders/{renewed["order_no"]}'
+    for actor in (owner, manager):
+        response = client.get(url, headers={"x-actor": str(actor.id)})
+        assert response.status_code == 200, response.text
+        detail = response.json()["data"]
+        for key in ("starts_at", "ends_at", "amount_milli", "status", "quantity"):
+            assert detail[key] == renewed[key]
+    for actor in (member, outsider):
+        assert client.get(url, headers={"x-actor": str(actor.id)}).status_code == 404
+
+
+def test_order_detail_reads_cash_subscription_period_but_never_fabricates_dates(order_http, monkeypatch):
+    db, client = order_http
+    buyer = User(username="cash-order-period", password="x", role="user", status=1)
+    db.add_all([buyer, Role(name="审查员", code="reviewer", status="active", sort=20, is_builtin=1)])
+    db.flush()
+    subscription = billing_checkout_service.create_order(
+        db, user_id=buyer.id, product="reviewer_month", quantity=1, channel="alipay",
+    )
+    pending = billing_checkout_service.create_order(
+        db, user_id=buyer.id, product="reviewer_month", quantity=1, channel="alipay",
+    )
+    topup = billing_checkout_service.create_order(
+        db, user_id=buyer.id, product="personal_credits", quantity=1, channel="alipay",
+    )
+    db.commit()
+    headers = {"x-actor": str(buyer.id)}
+    monkeypatch.setattr(billing, "_gateway_configured", lambda _channel: True)
+    monkeypatch.setattr(billing, "_provider_trade_query", lambda order: {
+        "state": "TRADE_SUCCESS", "order_no": order.order_no,
+        "trade_id": f"test-paid-{order.order_no}", "amount_fen": order.amount_fen,
+    })
+    refreshed_by_order = {}
+    for paid_order in (subscription, topup):
+        response = client.post(f"/billing/orders/{paid_order.order_no}/refresh", headers=headers)
+        assert response.status_code == 200, response.text
+        refreshed = response.json()["data"]
+        assert refreshed["status"] == "paid"
+        refreshed_by_order[paid_order.order_no] = refreshed
+
+    period = db.query(BillingSubscriptionPeriod).filter_by(order_no=subscription.order_no).one()
+    response = client.get(f"/billing/orders/{subscription.order_no}", headers=headers)
+    assert response.status_code == 200, response.text
+    detail = response.json()["data"]
+    assert detail["starts_at"] == period.starts_at.isoformat() + "Z"
+    assert detail["ends_at"] == period.ends_at.isoformat() + "Z"
+    assert refreshed_by_order[subscription.order_no] == detail
+
+    monkeypatch.setattr(billing, "_provider_trade_query", lambda _order: pytest.fail("已支付订单不应再次查渠道"))
+    refresh = client.post(f"/billing/orders/{subscription.order_no}/refresh", headers=headers)
+    assert refresh.status_code == 200
+    assert refresh.json()["data"] == detail
+    assert "starts_at" not in refreshed_by_order[topup.order_no]
+    assert "ends_at" not in refreshed_by_order[topup.order_no]
+
+    for no_period in (pending, topup):
+        response = client.get(f"/billing/orders/{no_period.order_no}", headers=headers)
+        assert response.status_code == 200, response.text
+        detail = response.json()["data"]
+        assert "starts_at" not in detail and "ends_at" not in detail
 
 
 def test_status_refresh_only_grants_after_provider_query_confirms_payment(db, monkeypatch):

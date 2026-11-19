@@ -22,9 +22,28 @@
         <article v-if="purchaseScope === 'enterprise' && selectedEnterprise && !enterpriseListError" class="summary-card">
           <span>{{ selectedEnterprise.name }} 企业积分</span>
           <strong>{{ enterpriseWallet ? number(enterpriseWallet.available_milli / 1000) : '—' }}</strong>
+          <dl class="enterprise-subscription">
+            <div v-if="selectedEnterprise.seat_limit != null">
+              <dt>已用 / 当前席位</dt>
+              <dd>{{ selectedEnterprise.active_member_count ?? '—' }} / {{ selectedEnterprise.seat_limit }}</dd>
+            </div>
+            <div v-if="selectedEnterprise.subscription_ends_at">
+              <dt>当前周期截止</dt>
+              <dd>{{ subscriptionDateTime(selectedEnterprise.subscription_ends_at) }}</dd>
+            </div>
+            <div v-if="selectedEnterprise.next_subscription_seats != null && selectedEnterprise.next_subscription_starts_at">
+              <dt>下个已付待生效</dt>
+              <dd>
+                {{ selectedEnterprise.next_subscription_seats }} 席
+                <small>{{ subscriptionDateTime(selectedEnterprise.next_subscription_starts_at) }}</small>
+              </dd>
+            </div>
+          </dl>
+          <small v-if="selectedSubscriptionLabel" class="subscription-state">{{ selectedSubscriptionLabel }}</small>
         </article>
       </section>
 
+      <p v-if="enterpriseLinkUnavailable && !enterpriseListError" class="muted" role="status">无法管理链接中的企业。</p>
       <p v-if="pricingError" class="error-note" role="alert">{{ pricingError }}</p>
       <p v-else-if="pricing && !pricing.sales_enabled" class="gate-note" role="status">线上收款暂未开放。</p>
       <p v-else-if="pricing && !onlinePaymentOptions.length" class="gate-note" role="status">线上支付渠道暂不可用。</p>
@@ -60,20 +79,20 @@
         </div>
         <template v-else>
           <label v-if="managedEnterprises.length" class="field"><span>管理企业</span>
-            <select v-model.number="selectedEnterpriseId">
+            <select :value="selectedEnterpriseId ?? ''" @change="selectBillingEnterprise">
               <option v-for="company in managedEnterprises" :key="company.id" :value="company.id">{{ company.name }}</option>
             </select>
           </label>
           <template v-if="selectedEnterprise">
             <label class="field"><span>购买内容</span>
               <select v-model="enterpriseProduct">
-                <option value="enterprise_renew">续费企业席位（按下一周期总席位计价）</option>
+                <option value="enterprise_renew">续费企业席位</option>
                 <option value="enterprise_credits">企业积分充值包</option>
               </select>
             </label>
-            <label v-if="enterpriseProduct === 'enterprise_renew'" class="field"><span>下一周期席位总数</span>
-              <input v-model.number="quantity" type="number" min="1" max="10000" step="1" inputmode="numeric" />
-              <small>缩减席位不会删除现有成员；席位数仅在续费周期开始时生效。</small>
+            <label v-if="enterpriseProduct === 'enterprise_renew'" class="field"><span>本次续费席位</span>
+              <input v-model.number="renewalSeatQuantity" type="number" min="1" max="10000" step="1" inputmode="numeric" />
+              <small>续费周期开始时应用新席位数。缩减席位会保留现有成员。</small>
             </label>
             <label v-else class="field"><span>积分充值包数量</span>
               <input v-model.number="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" />
@@ -172,7 +191,9 @@
       <template v-if="checkoutIntent">
         <dl class="checkout-summary">
           <div><dt>商品</dt><dd>{{ productName(checkoutIntent.product) }}</dd></div>
-          <div v-if="checkoutIntent.product !== 'reviewer_month'"><dt>数量</dt><dd>{{ checkoutIntent.quantity }}</dd></div>
+          <div v-if="checkoutIntent.product !== 'reviewer_month'">
+            <dt>{{ isEnterpriseSeatOrder(checkoutIntent.product) ? '席位数' : '数量' }}</dt><dd>{{ checkoutIntent.quantity }}</dd>
+          </div>
           <div v-if="checkoutEnterpriseName"><dt>企业</dt><dd>{{ checkoutEnterpriseName }}</dd></div>
           <div class="checkout-total">
             <dt>{{ paymentChannel === 'wallet' ? (walletAttempt ? '原应付积分' : '应付积分') : '应付金额' }}</dt>
@@ -208,21 +229,22 @@
         <p v-else-if="renewalSaved" role="status">{{ renewalSettings?.enabled ? '已授权自动续费。' : '已关闭自动续费。' }}</p>
         <template v-else-if="renewalSettings">
           <label class="payment-choice">
-            <input v-model="renewalEnabled" type="checkbox" :disabled="savingRenewal" />
+            <input v-model="renewalEnabled" type="checkbox" :disabled="savingRenewal || renewalNeedsRead" />
             <span>启用自动续费</span>
           </label>
           <template v-if="renewalEnabled">
-            <label v-if="renewalDialog.enterpriseId" class="field"><span>下期席位数</span>
-              <input v-model.number="renewalQuantity" type="number" min="1" max="10000" step="1" :disabled="savingRenewal" />
+            <label v-if="renewalDialog.enterpriseId" class="field"><span>每期续费席位</span>
+              <input v-model.number="renewalQuantity" type="number" min="1" max="10000" step="1" :disabled="savingRenewal || renewalNeedsRead" />
             </label>
             <label class="field"><span>每期扣款上限（积分）</span>
-              <input v-model.trim="renewalLimit" type="text" inputmode="decimal" :disabled="savingRenewal" />
+              <input v-model.trim="renewalLimit" type="text" inputmode="decimal" :disabled="savingRenewal || renewalNeedsRead" />
             </label>
             <p class="muted">已授权的续费从当前账户的积分余额扣除，超过上限或余额不足时跳过。可随时关闭。</p>
           </template>
         </template>
         <p v-if="renewalError" class="error-note" role="alert">{{ renewalError }}</p>
-        <button v-if="renewalError && !renewalSettings" type="button" :disabled="loadingRenewal" @click="loadAutoRenewal">重新读取</button>
+        <button v-if="renewalError && (!renewalSettings || renewalNeedsRead)" type="button"
+          :disabled="loadingRenewal || savingRenewal" @click="loadAutoRenewal">重新读取</button>
       </section>
 
       <section v-else-if="shownOrder" class="order-panel" aria-label="订单详情">
@@ -230,8 +252,9 @@
           <div><dt>状态</dt><dd>{{ orderStatus(shownOrder) }}</dd></div>
           <div><dt>商品</dt><dd>{{ productName(shownOrder.product) }}</dd></div>
           <div><dt>{{ shownOrder.channel === 'wallet' ? '积分扣款' : '金额' }}</dt><dd>{{ orderAmount(shownOrder) }}</dd></div>
-          <div v-if="shownOrder.channel === 'wallet' && shownOrder.starts_at && shownOrder.ends_at">
-            <dt>订阅周期</dt><dd>{{ dateTime(shownOrder.starts_at) }} 至 {{ dateTime(shownOrder.ends_at) }}</dd>
+          <div v-if="isEnterpriseSeatOrder(shownOrder.product)"><dt>席位数</dt><dd>{{ shownOrder.quantity }}</dd></div>
+          <div v-if="shownOrder.starts_at && shownOrder.ends_at">
+            <dt>订阅周期</dt><dd>{{ subscriptionDateTime(shownOrder.starts_at) }} 至 {{ subscriptionDateTime(shownOrder.ends_at) }}</dd>
           </div>
           <div><dt>订单号</dt><dd>{{ shownOrder.order_no }}</dd></div>
           <div v-if="canCancelOrder(shownOrder) && shownOrder.payment_expires_at">
@@ -367,11 +390,21 @@ const entitlementReadFailed = ref(false)
 const orderError = ref('')
 const entryScope = computed(() => route.query.scope === 'enterprise' ? 'enterprise' : 'personal')
 const purchaseScope = ref<'personal' | 'enterprise'>(entryScope.value)
+const linkedEnterpriseId = computed(() => {
+  const query = route.query.enterprise_id
+  if (typeof query !== 'string' || !/^[1-9]\d*$/.test(query)) return null
+  const id = Number(query)
+  return Number.isSafeInteger(id) ? id : null
+})
+const enterpriseLinkUnavailable = ref(false)
+let pendingEnterpriseLink = linkedEnterpriseId.value
+let pendingPaidEnterprise: number | null = null
 const personalProduct = ref<'personal_credits' | 'reviewer_month'>('personal_credits')
 const enterpriseProduct = ref<'enterprise_renew' | 'enterprise_credits'>('enterprise_renew')
 const selectedEnterpriseId = ref<number | null>(null)
 const enterpriseName = ref('')
 const quantity = ref(1)
+const editedRenewalSeats = ref<number | null>(null)
 type CheckoutIntent = Omit<Parameters<typeof createBillingOrder>[0],
   'client_request_id' | 'channel' | 'expected_pricing_version' | 'expected_amount_fen'>
 type PaymentDialog =
@@ -418,6 +451,7 @@ const renewalLimit = ref('')
 const loadingRenewal = ref(false)
 const savingRenewal = ref(false)
 const renewalSaved = ref(false)
+const renewalNeedsRead = ref(false)
 const renewalError = ref('')
 let generation = 0
 let pageGeneration = 0
@@ -434,6 +468,20 @@ const pendingWalletAttempts = new Map<string, WalletPurchaseAttempt>()
 
 const managedEnterprises = computed(() => enterprises.value.filter(item => item.role === 'owner' || item.role === 'admin'))
 const selectedEnterprise = computed(() => managedEnterprises.value.find(item => item.id === selectedEnterpriseId.value) ?? null)
+const selectedSubscriptionLabel = computed(() => {
+  const status = selectedEnterprise.value?.subscription_status
+  return status ? ({ active: '订阅有效', grace: '续费宽限期', expired: '订阅已过期', none: '' } as const)[status] : ''
+})
+const defaultEnterpriseSeats = computed(() => {
+  const seats = selectedEnterprise.value?.seat_limit
+  return typeof seats === 'number' && Number.isSafeInteger(seats) && seats >= 1 && seats <= 10_000 ? seats : 1
+})
+const renewalSeatQuantity = computed({
+  get: () => editedRenewalSeats.value ?? defaultEnterpriseSeats.value,
+  set: (value: number) => { editedRenewalSeats.value = value },
+})
+const purchaseQuantity = computed(() => purchaseScope.value === 'enterprise' && selectedEnterprise.value
+  && enterpriseProduct.value === 'enterprise_renew' ? renewalSeatQuantity.value : quantity.value)
 const checkoutEnterpriseName = computed(() => {
   const intent = checkoutIntent.value
   if (intent?.enterprise_name) return intent.enterprise_name
@@ -447,20 +495,20 @@ const quantityMaximum = computed(() => {
   if (!selectedEnterprise.value || enterpriseProduct.value === 'enterprise_renew') return 10000
   return 100
 })
-const validQuantity = computed(() => Number.isSafeInteger(quantity.value) && quantity.value >= 1
-  && quantity.value <= quantityMaximum.value)
+const validQuantity = computed(() => Number.isSafeInteger(purchaseQuantity.value) && purchaseQuantity.value >= 1
+  && purchaseQuantity.value <= quantityMaximum.value)
 const personalTotalFen = computed(() => personalProduct.value === 'reviewer_month'
   ? pricing.value?.reviewer_month.price_fen ?? 0
   : (pricing.value?.credit_pack.price_fen ?? 0) * (validQuantity.value ? quantity.value : 0))
 const enterpriseTotalFen = computed(() => (selectedEnterprise.value && enterpriseProduct.value === 'enterprise_renew'
   ? pricing.value?.enterprise_seat_month.price_fen ?? 0
-  : pricing.value?.credit_pack.price_fen ?? 0) * (validQuantity.value ? quantity.value : 0))
+  : pricing.value?.credit_pack.price_fen ?? 0) * (validQuantity.value ? purchaseQuantity.value : 0))
 const enterpriseCreateTotalFen = computed(() => (pricing.value?.enterprise_seat_month.price_fen ?? 0)
   * (validQuantity.value ? quantity.value : 0))
 const canPurchase = computed(() => Boolean(pricing.value && !loadingPricing.value && !pricingError.value && !creating.value))
 const canCreatePersonal = computed(() => Boolean(canPurchase.value
   && (personalProduct.value === 'reviewer_month' || (onlinePaymentOptions.value.length && validQuantity.value))))
-const canCreateEnterprise = computed(() => Boolean(canPurchase.value && validQuantity.value
+const canCreateEnterprise = computed(() => Boolean(canPurchase.value && !loadingEnterprises.value && validQuantity.value
   && (selectedEnterprise.value
     ? enterpriseProduct.value === 'enterprise_renew' || onlinePaymentOptions.value.length
     : enterpriseName.value.trim())))
@@ -508,7 +556,7 @@ const renewalMaxMilli = computed(() => {
   const amount = Math.round(Number(renewalLimit.value) * 1000)
   return Number.isSafeInteger(amount) && amount > 0 ? amount : null
 })
-const canSaveRenewal = computed(() => Boolean(renewalSettings.value && !loadingRenewal.value && !savingRenewal.value
+const canSaveRenewal = computed(() => Boolean(renewalSettings.value && !loadingRenewal.value && !savingRenewal.value && !renewalNeedsRead.value
   && (renewalEnabled.value
     ? (Number.isSafeInteger(renewalQuantity.value) && renewalQuantity.value >= 1
       && renewalQuantity.value <= 10_000 && renewalMaxMilli.value !== null)
@@ -534,6 +582,8 @@ const orderAmount = (order: DisplayOrder) => order.channel === 'wallet'
   ? (order.amount_milli == null ? '积分余额' : points(order.amount_milli))
   : money(order.amount_fen)
 const dateTime = (value: string) => new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
+const subscriptionDateTime = (value: string) => dateTime(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`)
+const isEnterpriseSeatOrder = (product: BillingOrder['product']) => product === 'enterprise_create' || product === 'enterprise_renew'
 const productName = (product: BillingOrder['product']) => ({
   personal_credits: '个人积分充值', reviewer_month: '个人审查员月度会员', enterprise_credits: '企业积分充值',
   enterprise_create: '创建企业并购买席位', enterprise_renew: '企业席位续费',
@@ -650,8 +700,18 @@ async function loadEnterpriseOrders(id: number, current = generation) {
 function refreshEnterpriseOrders() {
   if (selectedEnterpriseId.value) void loadEnterpriseOrders(selectedEnterpriseId.value)
 }
+function selectBillingEnterprise(event: Event) {
+  const id = Number((event.target as HTMLSelectElement).value)
+  if (!managedEnterprises.value.some(item => item.id === id)) return
+  pendingEnterpriseLink = null
+  enterpriseLinkUnavailable.value = false
+  selectedEnterpriseId.value = id
+}
 async function loadEnterprises(current = generation, paidEnterpriseId: number | null = null) {
-  const request = ++enterprisesGeneration, account = currentUserId.value, token = getToken()
+  const account = currentUserId.value
+  if (!account || current !== generation) return
+  if (paidEnterpriseId) pendingPaidEnterprise = paidEnterpriseId
+  const request = ++enterprisesGeneration, token = getToken()
   const isCurrent = () => request === enterprisesGeneration && current === generation
     && account === currentUserId.value && token === getToken()
   loadingEnterprises.value = true; enterpriseListError.value = ''
@@ -660,10 +720,14 @@ async function loadEnterprises(current = generation, paidEnterpriseId: number | 
     if (!isCurrent()) return
     enterprises.value = result
     workspace.setEnterpriseMembership(result.length > 0)
-    const requestedId = Number(route.query.enterprise_id)
     const managed = managedEnterprises.value
-    const nextEnterpriseId = [paidEnterpriseId, selectedEnterpriseId.value, requestedId]
+    if (pendingEnterpriseLink !== null) {
+      enterpriseLinkUnavailable.value = !managed.some(item => item.id === pendingEnterpriseLink)
+    }
+    const nextEnterpriseId = [pendingPaidEnterprise, pendingEnterpriseLink, selectedEnterpriseId.value]
       .find(id => managed.some(item => item.id === id)) ?? managed[0]?.id ?? null
+    pendingPaidEnterprise = null
+    pendingEnterpriseLink = null
     if (selectedEnterpriseId.value !== nextEnterpriseId) selectedEnterpriseId.value = nextEnterpriseId
   } catch (error) {
     if (isCurrent()) {
@@ -844,7 +908,10 @@ async function confirmWalletCheckout() {
     }
     void loadOrders(current)
     if (input.enterprise_id) {
-      const nextWallet = await getEnterpriseBillingWallet(input.enterprise_id).catch(() => null)
+      const [nextWallet] = await Promise.all([
+        getEnterpriseBillingWallet(input.enterprise_id).catch(() => null),
+        input.product === 'enterprise_renew' ? loadEnterprises(current) : Promise.resolve(),
+      ])
       if (!isCurrent() || selectedEnterpriseId.value !== input.enterprise_id) return
       if (nextWallet) enterpriseWallet.value = nextWallet
       await loadEnterpriseOrders(input.enterprise_id, current)
@@ -907,8 +974,9 @@ async function loadAutoRenewal() {
     const settings = await getWalletAutoRenewal(dialog.enterpriseId, scope.token)
     if (!scope.isCurrent()) return
     renewalSettings.value = settings
+    renewalNeedsRead.value = false
     renewalEnabled.value = settings.enabled
-    renewalQuantity.value = dialog.enterpriseId ? settings.quantity ?? (validQuantity.value ? quantity.value : 1) : 1
+    renewalQuantity.value = dialog.enterpriseId ? settings.quantity ?? defaultEnterpriseSeats.value : 1
     renewalLimit.value = settings.max_amount_milli == null ? '' : String(settings.max_amount_milli / 1000)
   } catch (error) {
     if (scope.isCurrent()) renewalError.value = billingErrorCode(error) === 403
@@ -934,8 +1002,11 @@ async function saveAutoRenewal() {
     renewalSettings.value = settings
     renewalSaved.value = true
   } catch (error) {
-    if (scope.isCurrent()) renewalError.value = billingErrorCode(error) === 403
-      ? '当前账户无权修改此续费设置。' : '续费设置尚未确认，请重试。'
+    if (scope.isCurrent()) {
+      renewalNeedsRead.value = true
+      renewalError.value = billingErrorCode(error) === 403
+        ? '当前账户无权修改此续费设置。' : '续费设置结果待确认，请重新读取。'
+    }
   } finally {
     if (scope.isCurrent()) savingRenewal.value = false
   }
@@ -998,7 +1069,7 @@ function createPersonalOrder() {
 function createEnterpriseOrder() {
   if (!validQuantity.value) return
   if (selectedEnterprise.value) {
-    return void openCheckout({ product: enterpriseProduct.value, quantity: quantity.value,
+    return void openCheckout({ product: enterpriseProduct.value, quantity: purchaseQuantity.value,
       enterprise_id: selectedEnterprise.value.id })
   }
   if (!enterpriseName.value.trim()) return
@@ -1015,6 +1086,7 @@ function resetCheckout() {
   loadingRenewal.value = false
   savingRenewal.value = false
   renewalSaved.value = false
+  renewalNeedsRead.value = false
   renewalError.value = ''
 }
 
@@ -1234,6 +1306,20 @@ watch([checkoutWalletSubscription, paymentChannel], ([input, channel]) => {
   if (input && channel === 'wallet') void loadWalletQuote()
 })
 watch(entryScope, value => { purchaseScope.value = value })
+watch([entryScope, linkedEnterpriseId], ([, id]) => {
+  enterpriseLinkUnavailable.value = false
+  pendingEnterpriseLink = id
+  if (!currentUserId.value || id === null) return
+  if (id !== selectedEnterpriseId.value && (checkoutIntent.value?.enterprise_id || renewalDialog.value?.enterpriseId)) {
+    orderGeneration++
+    creating.value = false
+    closePaymentDialog()
+  }
+  void loadEnterprises()
+}, { flush: 'sync' })
+watch([purchaseScope, selectedEnterpriseId, enterpriseProduct], () => {
+  editedRenewalSeats.value = null
+}, { flush: 'sync' })
 watch(purchaseScope, () => {
   if (paymentDialog.value?.kind === 'checkout' || renewalDialog.value) {
     orderGeneration++
@@ -1282,6 +1368,10 @@ watch([currentUserId, () => user.token], () => {
   pricingError.value = ''; walletReadFailed.value = false; entitlementReadFailed.value = false
   orderError.value = ''; loading.value = false; loadingPricing.value = false; loadingOrders.value = false; creating.value = false
   orderLoading.value = false
+  enterpriseLinkUnavailable.value = false
+  pendingEnterpriseLink = linkedEnterpriseId.value
+  pendingPaidEnterprise = null
+  editedRenewalSeats.value = null
   purchaseScope.value = entryScope.value; personalProduct.value = 'personal_credits'; enterpriseProduct.value = 'enterprise_renew'
   closePaymentDialog()
   selectedEnterpriseId.value = null; enterpriseName.value = ''; quantity.value = 1
@@ -1322,6 +1412,12 @@ h2 { margin: 0; font-size: 17px; }
 .summary-card span { color: var(--el-text-color-secondary); font-size: 13px; }
 .summary-card strong { display: block; margin: 8px 0; font-size: 24px; font-variant-numeric: tabular-nums; }
 .summary-card small { font-size: 12px; }
+.enterprise-subscription { margin: 8px 0; padding-top: 7px; border-top: 1px solid var(--surface-border); }
+.enterprise-subscription:empty { display: none; }
+.enterprise-subscription > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 10px; padding: 4px 0; font-size: 13px; }
+.enterprise-subscription dt, .subscription-state { color: var(--el-text-color-secondary); }
+.enterprise-subscription dd { margin: 0; font-variant-numeric: tabular-nums; }
+.enterprise-subscription dd small { color: var(--el-text-color-secondary); }
 
 .purchase { max-width: 760px; }
 .tabs { justify-content: flex-start; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--surface-border); }

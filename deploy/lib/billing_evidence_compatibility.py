@@ -212,6 +212,24 @@ REVIEWED_WALLET_REFUND_GENERATIONS = (
 )
 
 
+# The new organization response and invitation checks share the verified
+# period reader; only accept the reviewed 4.3.7 combination.
+ENTERPRISE_RENEWAL_CHANGED_MODULES = {
+    'api/v1/billing.py': '3e02ae9fb77b61a4f1d6578669c7b4f67e288c278d49c0a84dad8584145d1d81',
+    'api/v1/enterprise_org.py': '120d665ef1f067f2fa5996b2436cd52c3a946181eddb319deec0796a51d52251',
+    'services/billing_checkout_service.py': '47cc05abc9dd7f5192bd5d70bef31f2e22f18102eebba04e1e72c7a31c943ba0',
+    'services/enterprise_org_service.py': 'bad4e82345c8d1c64d2866910493fc21172bbcde09c43fc6dd9eb9701410e042',
+}
+REVIEWED_ENTERPRISE_RENEWAL_PROFILE = {
+    **REVIEWED_ENTERPRISE_PAID_TEXT_PROFILE,
+    **ENTERPRISE_RENEWAL_CHANGED_MODULES,
+}
+
+
+def _renewal_profile_present(digests: dict[str, str]) -> bool:
+    return any(digests.get(path) == digest for path, digest in ENTERPRISE_RENEWAL_CHANGED_MODULES.items())
+
+
 def module_digest(path: pathlib.Path) -> str:
     module = ast.parse(path.read_text(encoding='utf-8'))
     return hashlib.sha256(ast.dump(module, include_attributes=False).encode()).hexdigest()
@@ -231,8 +249,12 @@ def _wallet_refund_generation(root: pathlib.Path, digests: dict[str, str]) -> bo
 
 def wallet_reader(root: pathlib.Path, digests: dict[str, str] | None = None) -> str:
     if digests is None:
-        paths = REVIEWED_WALLET_REFUND_PROFILE.keys()
+        paths = REVIEWED_ENTERPRISE_RENEWAL_PROFILE.keys()
         digests = {path: module_digest(root / path) for path in paths if (root / path).is_file()}
+    if _renewal_profile_present(digests):
+        if all(digests.get(path) == digest for path, digest in REVIEWED_ENTERPRISE_RENEWAL_PROFILE.items()):
+            return "supported_refunds"
+        return "incompatible"
     if _wallet_refund_generation(root, digests):
         for profile in REVIEWED_WALLET_REFUND_GENERATIONS:
             if all(digests.get(path) == digest for path, digest in profile.items()):
@@ -249,14 +271,14 @@ def wallet_reader(root: pathlib.Path, digests: dict[str, str] | None = None) -> 
 
 def probe(root: pathlib.Path) -> bool:
     # Parse one module at a time to fit the isolated image probe memory cap.
-    paths = REVIEWED_WALLET_REFUND_PROFILE.keys()
+    paths = REVIEWED_ENTERPRISE_RENEWAL_PROFILE.keys()
     digests = {path: module_digest(root / path) for path in paths if (root / path).is_file()}
     wallet_mode = wallet_reader(root, digests)
     if wallet_mode == "incompatible":
         return False
     if wallet_mode == "supported_refunds":
-        # Both reviewed refund generations cover the same module paths.
-        approved = set(REVIEWED_WALLET_REFUND_PROFILE)
+        approved = set(REVIEWED_ENTERPRISE_RENEWAL_PROFILE if _renewal_profile_present(digests)
+                       else REVIEWED_WALLET_REFUND_PROFILE)
     else:
         approved = set()
         for profile in REVIEWED_TRANSITION_PROFILES:

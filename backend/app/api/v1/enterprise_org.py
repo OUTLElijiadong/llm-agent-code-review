@@ -1,4 +1,6 @@
 """企业成员和小组 API；企业创建由支付成功的可信服务负责。"""
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, Query
 from pydantic import Field
 from sqlalchemy.orm import Session
@@ -65,12 +67,13 @@ def my_enterprises(db: Session = Depends(get_db), user: User = Depends(get_curre
     ).filter(EnterpriseMember.user_id == user.id, EnterpriseMember.status == "active",
              Enterprise.status.in_(["active", "suspended"])).order_by(Enterprise.id).all()
     result = []
+    observed_at = datetime.now(timezone.utc)
     for company, member in rows:
-        subscription = billing_checkout_service.enterprise_subscription_info(db, company.id)
+        subscription = billing_checkout_service.enterprise_subscription_info(db, company.id, now=observed_at)
         active_members = db.query(EnterpriseMember).filter_by(
             enterprise_id=company.id, status="active"
         ).count()
-        result.append({
+        row = {
             "id": company.id,
             "name": company.name,
             "status": company.status,
@@ -81,7 +84,12 @@ def my_enterprises(db: Session = Depends(get_db), user: User = Depends(get_curre
             "subscription_status": subscription["status"],
             "subscription_ends_at": subscription["ends_at"].isoformat() if subscription["ends_at"] else None,
             "over_capacity": active_members > company.seat_limit,
-        })
+        }
+        if member.role in {"owner", "admin"}:
+            next_period = billing_checkout_service.next_paid_enterprise_period(db, company.id, now=observed_at)
+            row["next_subscription_seats"] = next_period.seats if next_period else None
+            row["next_subscription_starts_at"] = next_period.starts_at if next_period else None
+        result.append(row)
     return Resp(data=result)
 
 

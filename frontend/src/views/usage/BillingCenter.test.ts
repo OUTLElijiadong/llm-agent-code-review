@@ -72,6 +72,7 @@ const pricing = (salesEnabled: boolean, version = 'catalog-v1', creditPackPriceF
 
 beforeEach(() => {
   delete useRoute().query.scope
+  delete useRoute().query.enterprise_id
   useUserStore().profile!.id = 1
   useUserStore().token = ''
   localStorage.removeItem('review_token')
@@ -511,6 +512,160 @@ describe('计费中心', () => {
     }), null)
     expect(wrapper.text()).toContain('¥207.00')
     wrapper.unmount()
+  })
+
+  it('选择对应企业显示当前及已付待生效席位，默认当前席位并保存主动修改', async () => {
+    useRoute().query.scope = 'enterprise'
+    useRoute().query.enterprise_id = '20'
+    const a = { id: 10, name: '甲公司', role: 'owner', status: 'active', seat_limit: 5, active_member_count: 2 }
+    const b = { id: 20, name: '乙公司', role: 'admin', status: 'active', seat_limit: 9, active_member_count: 7,
+      subscription_status: 'active', subscription_ends_at: '2026-12-01T00:00:00Z',
+      next_subscription_seats: 11, next_subscription_starts_at: '2026-12-01T00:00:00Z' }
+    mock.pricing.mockResolvedValue(pricing(true))
+    mock.listEnterprises.mockResolvedValue([a, b])
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      const seats = () => wrapper.get<HTMLInputElement>('.purchase input[type="number"]')
+      const select = () => wrapper.findAll('select')[0]!
+      expect((select().element as HTMLSelectElement).value).toBe('20')
+      expect(wrapper.text()).toContain('已用 / 当前席位')
+      expect(wrapper.text()).toContain('7 / 9')
+      expect(wrapper.text()).toContain('当前周期截止')
+      expect(wrapper.text()).toContain('下个已付待生效')
+      expect(wrapper.text()).toContain('11 席')
+      expect(seats().element.value).toBe('9')
+
+      await seats().setValue('12')
+      mock.listEnterprises.mockResolvedValue([a, { ...b, seat_limit: 8 }])
+      await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+      await flushPromises()
+      expect(seats().element.value).toBe('12')
+
+      const product = wrapper.findAll('select')[1]!
+      await product.setValue('enterprise_credits')
+      await product.setValue('enterprise_renew')
+      expect(seats().element.value).toBe('8')
+      await select().setValue('10')
+      expect(seats().element.value).toBe('5')
+      await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+      await flushPromises()
+      expect((select().element as HTMLSelectElement).value).toBe('10')
+    } finally { wrapper.unmount() }
+  })
+
+  it('同页更换账单链接只选择当前目录验证的企业，并取消旧确认弹窗', async () => {
+    useRoute().query.scope = 'enterprise'
+    useRoute().query.enterprise_id = '10'
+    mock.listEnterprises.mockResolvedValue([
+      { id: 10, name: '甲公司', role: 'owner', status: 'active', seat_limit: 3 },
+      { id: 20, name: '乙公司', role: 'owner', status: 'active', seat_limit: 7 },
+    ])
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.payment-dialog-stub').text()).toContain('甲公司')
+      let finishDirectory!: (result: unknown) => void
+      mock.listEnterprises.mockReturnValueOnce(new Promise(resolve => { finishDirectory = resolve }))
+      useRoute().query.enterprise_id = '20'
+      await flushPromises()
+      expect(wrapper.find('.payment-dialog-stub').exists()).toBe(false)
+      expect(mock.companyWallet).not.toHaveBeenCalledWith(20)
+      finishDirectory([
+        { id: 10, name: '甲公司', role: 'owner', status: 'active', seat_limit: 3 },
+        { id: 20, name: '乙公司', role: 'owner', status: 'active', seat_limit: 7 },
+      ])
+      await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('.purchase input').element.value).toBe('7')
+      useRoute().query.enterprise_id = '999'
+      await flushPromises()
+      expect((wrapper.findAll('select')[0]!.element as HTMLSelectElement).value).toBe('20')
+      expect(mock.companyWallet).not.toHaveBeenCalledWith(999)
+    } finally { wrapper.unmount() }
+  })
+
+  it('无权管理的账单链接提示无法管理，改选有权企业或移除链接后清除提示', async () => {
+    useRoute().query.scope = 'enterprise'
+    useRoute().query.enterprise_id = '999'
+    mock.listEnterprises.mockResolvedValue([
+      { id: 10, name: '甲公司', role: 'owner', status: 'active', seat_limit: 3 },
+      { id: 20, name: '乙公司', role: 'admin', status: 'active', seat_limit: 7 },
+      { id: 999, name: '丙公司', role: 'member', status: 'active', seat_limit: 4 },
+    ])
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      const notice = '无法管理链接中的企业。'
+      const select = () => wrapper.get<HTMLSelectElement>('.purchase select')
+      expect(select().element.value).toBe('10')
+      expect(wrapper.text()).toContain(notice)
+      expect(mock.companyWallet).not.toHaveBeenCalledWith(999)
+
+      await select().setValue('20')
+      expect(wrapper.text()).not.toContain(notice)
+      await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+      await flushPromises()
+      expect(select().element.value).toBe('20')
+      expect(wrapper.text()).not.toContain(notice)
+
+      useRoute().query.enterprise_id = '998'
+      await flushPromises()
+      expect(wrapper.text()).toContain(notice)
+      useRoute().query.enterprise_id = 'invalid'
+      await flushPromises()
+      expect(wrapper.text()).not.toContain(notice)
+      delete useRoute().query.enterprise_id
+      await flushPromises()
+      expect(wrapper.text()).not.toContain(notice)
+    } finally { wrapper.unmount() }
+  })
+
+  it('余额续费确认后重读企业目录，保留当前席位并显示待生效计划', async () => {
+    useRoute().query.scope = 'enterprise'
+    const company = { id: 10, name: '甲公司', role: 'owner', status: 'active', seat_limit: 5, active_member_count: 4 }
+    mock.listEnterprises.mockResolvedValue([company])
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      await wrapper.get('.purchase input[type="number"]').setValue('8')
+      await wrapper.findAll('button').find(button => button.text() === '选择支付方式')!.trigger('click')
+      await flushPromises()
+      mock.walletPurchase.mockResolvedValue({
+        order_no: 'planned-renewal', enterprise_id: 10, product: 'enterprise_renew', quantity: 8,
+        channel: 'wallet', status: 'paid', amount_milli: 500_000, created_at: '2026-11-20T00:00:00Z',
+        starts_at: '2026-12-01T00:00:00Z', ends_at: '2027-01-01T00:00:00Z',
+      })
+      mock.listEnterprises.mockResolvedValue([{
+        ...company, next_subscription_seats: 8, next_subscription_starts_at: '2026-12-01T00:00:00Z',
+      }])
+      await wrapper.get('.payment-dialog-stub .checkout-actions .primary').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.payment-dialog-stub').text()).toContain('planned-renewal')
+      expect(wrapper.get('.enterprise-subscription').text()).toContain('4 / 5')
+      expect(wrapper.get('.enterprise-subscription').text()).toContain('8 席')
+      expect(mock.listEnterprises).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
+  })
+
+  it('重新打开已付企业续费订单仍显示实购席位及订阅周期', async () => {
+    const paid = { order_no: 'renewed', enterprise_id: 10, product: 'enterprise_renew', amount_fen: 55_200,
+      quantity: 8, channel: 'alipay', status: 'paid', payment_status: 'paid', starts_at: '2026-12-01T00:00:00Z',
+      ends_at: '2027-01-01T00:00:00Z', created_at: '2026-11-10T00:00:00Z' }
+    mock.orders.mockResolvedValue([paid])
+    mock.getOrder.mockResolvedValue(paid)
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '查看')!.trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('.payment-dialog-stub')
+      expect(dialog.text()).toContain('席位数8')
+      expect(dialog.text()).toContain('订阅周期')
+      expect(dialog.text()).toContain('2026/12/1')
+      expect(dialog.text()).toContain('2027/1/1')
+    } finally { wrapper.unmount() }
   })
 
   it('既有企业的续费确认弹窗明确显示付款企业', async () => {
@@ -996,6 +1151,30 @@ describe('积分余额支付与续费授权', () => {
     expect(mock.saveRenewal).toHaveBeenLastCalledWith({ enabled: false }, null)
     expect(dialog().text()).toContain('已关闭自动续费')
     wrapper.unmount()
+  })
+
+  it('自动续费写入回执未知时禁止重复写，可在同一弹窗重读当前授权', async () => {
+    mock.saveRenewal.mockRejectedValueOnce(new Error('请求超时'))
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(item => item.text() === '自动续费设置')!.trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('.payment-dialog-stub')
+      await dialog.get('input[type="checkbox"]').setValue(true)
+      await dialog.get('input[inputmode="decimal"]').setValue('200')
+      const confirm = () => dialog.findAll('button').find(button => button.text() === '确认授权')!
+      await confirm().trigger('click'); await flushPromises()
+      expect(confirm().attributes('disabled')).toBeDefined()
+      expect(dialog.text()).not.toContain('已授权自动续费')
+      mock.getRenewal.mockResolvedValueOnce({ enabled: true, quantity: 1, max_amount_milli: 200_000 })
+      await dialog.findAll('button').find(button => button.text() === '重新读取')!.trigger('click')
+      await flushPromises()
+      expect(mock.getRenewal).toHaveBeenCalledTimes(2)
+      expect(mock.saveRenewal).toHaveBeenCalledTimes(1)
+      expect(dialog.get<HTMLInputElement>('input[type="checkbox"]').element.checked).toBe(true)
+      expect(dialog.get<HTMLInputElement>('input[inputmode="decimal"]').element.value).toBe('200')
+    } finally { wrapper.unmount() }
   })
 
   it('刷新个人订单时保留表格与 DOM，使用 aria-busy 说明该区状态', async () => {

@@ -1217,19 +1217,34 @@ def _reconcile_enterprise_after_refund(db: Session, order: BillingOrder,
     db.flush()
 
 
-def enterprise_subscription_period(db: Session, enterprise_id: int, *, now: datetime | None = None):
-    """Latest started and verified enterprise period, excluding future or unpaid orders."""
+def _verified_enterprise_periods(db: Session, enterprise_id: int):
     from app.services.billing_wallet_subscription_service import subscription_payment_evidence
 
-    observed_at = _naive(now) if now is not None else _now()
     return (db.query(BillingSubscriptionPeriod)
               .join(BillingSubscription, BillingSubscription.id == BillingSubscriptionPeriod.subscription_id)
               .join(BillingOrder, BillingOrder.order_no == BillingSubscriptionPeriod.order_no)
               .filter(BillingSubscription.owner_type == "enterprise", BillingSubscription.owner_id == enterprise_id,
                       BillingSubscription.product == "enterprise", BillingOrder.status == "paid",
-                      subscription_payment_evidence(), BillingSubscriptionPeriod.starts_at <= observed_at,
-                      ~BillingOrder.order_no.in_(_pending_refund_orders(db)))
-              .order_by(BillingSubscriptionPeriod.ends_at.desc(), BillingSubscriptionPeriod.id.desc()).first())
+                      subscription_payment_evidence(),
+                      ~BillingOrder.order_no.in_(_pending_refund_orders(db))))
+
+
+def enterprise_subscription_period(db: Session, enterprise_id: int, *, now: datetime | None = None):
+    """Latest started and verified enterprise period, excluding future or unpaid orders."""
+    observed_at = _naive(now) if now is not None else _now()
+    return (_verified_enterprise_periods(db, enterprise_id)
+            .filter(BillingSubscriptionPeriod.starts_at <= observed_at)
+            .order_by(BillingSubscriptionPeriod.ends_at.desc(), BillingSubscriptionPeriod.id.desc()).first())
+
+
+def next_paid_enterprise_period(db: Session, enterprise_id: int, *, now: datetime | None = None):
+    """First future period with verified payment and no pending refund."""
+    observed_at = _naive(now) if now is not None else _now()
+    return (_verified_enterprise_periods(db, enterprise_id)
+            .filter(BillingOrder.enterprise_id == enterprise_id,
+                    BillingOrder.product.in_({"enterprise_create", "enterprise_renew"}),
+                    BillingSubscriptionPeriod.starts_at > observed_at)
+            .order_by(BillingSubscriptionPeriod.starts_at, BillingSubscriptionPeriod.id).first())
 
 
 def enterprise_subscription_status(db: Session, enterprise_id: int, *, now: datetime | None = None) -> str:

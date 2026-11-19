@@ -61,7 +61,7 @@ def test_wallet_reader_rejects_unreviewed_or_mixed_modules(tmp_path):
     app = ROOT / "backend/app"
     assert reader.wallet_reader(app) == "supported_refunds"
     assert reader.probe(app)
-    profile = reader.REVIEWED_WALLET_REFUND_PROFILE
+    profile = reader.REVIEWED_ENTERPRISE_RENEWAL_PROFILE
     for relative in profile:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)

@@ -146,3 +146,46 @@ def test_accept_first_serializes_revoke(fresh_chain):
             enterprise_id=company, user_id=user, status='active'
         ).count() == 1
         assert check.get(EnterpriseInvitation, invite_id).revoked_at is not None
+
+
+@pytest.mark.parametrize("action", ["create", "accept"])
+def test_stale_snapshot_respects_started_paid_seat_reduction(fresh_chain, action):
+    """A committed paid reduction must cap seats before the activation scheduler runs."""
+    from datetime import datetime
+    from app.models.billing_ledger import (
+        BillingOrder, BillingPaymentEvent, BillingSubscription, BillingSubscriptionPeriod,
+    )
+
+    factory = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
+    company, owner, candidate, token, invite_id = setup_invite(factory)
+    with factory() as stale:
+        assert str(stale.execute(text("SELECT @@transaction_isolation")).scalar_one()).upper() == "REPEATABLE-READ"
+        assert stale.query(EnterpriseInvitation).filter_by(id=invite_id).one().use_count == 0
+        now = datetime.utcnow()
+        order_no = f"seat-rr-{uuid4().hex}"
+        with factory.begin() as writer:
+            locked_company = org._company(writer, company, lock=True)
+            assert locked_company.seat_limit == 3
+            sub = BillingSubscription(owner_type="enterprise", owner_id=company, product="enterprise",
+                                      anchor_at=now - timedelta(days=1),
+                                      last_end_at=now + timedelta(days=30), next_offset=1)
+            writer.add(sub)
+            writer.flush()
+            writer.add(BillingOrder(order_no=order_no, user_id=owner, enterprise_id=company,
+                                    product="enterprise_renew", amount_fen=13800, quantity=2,
+                                    channel="alipay", status="paid", payment_status="paid"))
+            writer.add(BillingPaymentEvent(channel="alipay", trade_id=f"trade-{uuid4().hex}",
+                                           order_no=order_no, amount_fen=13800))
+            writer.add(BillingSubscriptionPeriod(
+                subscription_id=sub.id, order_no=order_no, starts_at=now - timedelta(seconds=5),
+                ends_at=now + timedelta(days=30), credit_milli=10_000_000, seats=2, granted_at=None,
+            ))
+        with pytest.raises(ConflictError, match="席位不足"):
+            if action == "create":
+                org.create_invitation(stale, company, owner)
+            else:
+                org.accept_invitation(stale, token, candidate)
+        stale.rollback()
+    with factory() as verify:
+        assert verify.query(EnterpriseMember).filter_by(enterprise_id=company, status="active").count() == 2
+        assert verify.query(EnterpriseInvitation).filter_by(id=invite_id).one().use_count == 0

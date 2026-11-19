@@ -249,7 +249,9 @@ def _rollback_reviewed_digests():
     digests = {}
     for profile in reader_gate.REVIEWED_TRANSITION_PROFILES:
         digests.update(profile)
-    for relative in reader_gate.ENTERPRISE_PAID_TEXT_CHANGED_MODULES.keys() & FINGERPRINTS.keys():
+    later_paths = (reader_gate.ENTERPRISE_PAID_TEXT_CHANGED_MODULES.keys()
+                   | reader_gate.ENTERPRISE_RENEWAL_CHANGED_MODULES.keys())
+    for relative in later_paths & FINGERPRINTS.keys():
         digests.setdefault(relative, FINGERPRINTS[relative])
     return digests
 
@@ -258,7 +260,7 @@ def _copy_reviewed_reader(tmp_path, *, historical=False):
     app = ROOT / 'backend/app'
     paths = set(FINGERPRINTS).union(*reader_gate.REVIEWED_TRANSITION_PROFILES)
     if not historical:
-        paths.update(reader_gate.REVIEWED_WALLET_REFUND_PROFILE)
+        paths.update(reader_gate.REVIEWED_ENTERPRISE_RENEWAL_PROFILE)
     for relative in paths:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -307,9 +309,13 @@ def test_paid_text_and_433_accept_only_whole_release_profiles(tmp_path, monkeypa
     original_digest = reader_gate.module_digest
     old_paths = paths.copy()
 
+    previous = _enterprise_436_digests()
+
     def digest_with_433_modules(path):
         relative = path.relative_to(tmp_path).as_posix()
-        return profile[relative] if relative in old_paths else original_digest(path)
+        return profile[relative] if relative in old_paths else (
+            previous[relative] if relative in previous else original_digest(path)
+        )
 
     monkeypatch.setattr(reader_gate, 'module_digest', digest_with_433_modules)
     assert reader_gate.wallet_reader(tmp_path) == 'supported_refunds'
@@ -328,6 +334,43 @@ def test_paid_text_and_433_accept_only_whole_release_profiles(tmp_path, monkeypa
         assert reader_gate.wallet_reader(tmp_path) == 'incompatible'
         assert not probe(tmp_path)
         path.write_text(original, encoding='utf-8')
+
+
+def _enterprise_436_digests():
+    return {
+        "api/v1/billing.py": reader_gate.REVIEWED_ENTERPRISE_PAID_TEXT_PROFILE["api/v1/billing.py"],
+        "api/v1/enterprise_org.py": "19061e60ddac94cad872a14377d19581b84720ff341d28bd89809541d8c025df",
+        "services/billing_checkout_service.py": reader_gate.REVIEWED_ENTERPRISE_PAID_TEXT_PROFILE[
+            "services/billing_checkout_service.py"
+        ],
+        "services/enterprise_org_service.py": "757ea5ceb181e4ee6735521554ae8be8e74ee57c3b8636f34e0367f297b57694",
+    }
+
+
+def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path, monkeypatch):
+    _copy_reviewed_reader(tmp_path)
+    previous = _enterprise_436_digests()
+    changed = reader_gate.ENTERPRISE_RENEWAL_CHANGED_MODULES
+    assert changed.keys() == previous.keys()
+    assert all(changed[path] != previous[path] for path in changed)
+    assert reader_gate.wallet_reader(tmp_path) == "supported_refunds"
+    assert probe(tmp_path)
+
+    current_digest = reader_gate.module_digest
+    obsolete = set(previous)
+
+    def digest_with_prior_revision(path):
+        relative = path.relative_to(tmp_path).as_posix()
+        return previous[relative] if relative in obsolete else current_digest(path)
+
+    monkeypatch.setattr(reader_gate, "module_digest", digest_with_prior_revision)
+    assert reader_gate.wallet_reader(tmp_path) == "supported_refunds"
+    assert probe(tmp_path)
+    for relative in previous:
+        obsolete.clear()
+        obsolete.add(relative)
+        assert reader_gate.wallet_reader(tmp_path) == "incompatible"
+        assert not probe(tmp_path)
 
 
 def _legacy_4153_entry_and_handlers(root):

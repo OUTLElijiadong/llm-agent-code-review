@@ -31,6 +31,7 @@ from app.models.billing_ledger import (
     BillingStatementBatch,
     BillingStatementReviewEvent,
     BillingStatementRow,
+    BillingSubscriptionPeriod,
     BillingWallet,
 )
 from app.models.user import User
@@ -1079,14 +1080,23 @@ def create_payment_order(payload: OrderRequest, db: Session = Depends(get_db), u
     return Resp(data=_order_view(order))
 
 
-@router.get("/orders/{order_no}")
-def order_detail(order_no: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    order = _accessible_order(db, order_no, user)
+def _order_receipt_view(db: Session, order: BillingOrder) -> dict:
     result = _order_view(order)
     if order.channel == "wallet":
         result["amount_milli"] = (db.query(BillingWalletSubscriptionDebit.amount_milli)
                                   .filter_by(order_no=order.order_no).scalar())
-    return Resp(data=result)
+    if order.product in {"reviewer_month", "enterprise_create", "enterprise_renew"}:
+        period = (db.query(BillingSubscriptionPeriod.starts_at, BillingSubscriptionPeriod.ends_at)
+                  .filter_by(order_no=order.order_no).one_or_none())
+        if period is not None:
+            result.update(starts_at=period.starts_at, ends_at=period.ends_at)
+    return result
+
+
+@router.get("/orders/{order_no}")
+def order_detail(order_no: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    order = _accessible_order(db, order_no, user)
+    return Resp(data=_order_receipt_view(db, order))
 
 
 def _accessible_order(db: Session, order_no: str, user: User, *, refund_access: bool = False) -> BillingOrder:
@@ -1111,7 +1121,7 @@ def refresh_order_status(order_no: str, db: Session = Depends(get_db), user: Use
     """Query the provider; only a signed paid result can grant product benefits."""
     order = _accessible_order(db, order_no, user)
     if order.status in {"paid", "refunded", "cancelled"}:
-        return Resp(data=_order_view(order))
+        return Resp(data=_order_receipt_view(db, order))
     if not _gateway_configured(order.channel):
         raise HTTPException(status_code=503, detail="支付渠道查单配置尚未就绪")
     try:
@@ -1129,7 +1139,7 @@ def refresh_order_status(order_no: str, db: Session = Depends(get_db), user: Use
         logger.warning("payment status query unknown for order {}: {}", order_no, type(exc).__name__)
         raise HTTPException(status_code=502, detail="支付状态暂不能确认；请稍后重试") from exc
     db.refresh(order)
-    return Resp(data=_order_view(order))
+    return Resp(data=_order_receipt_view(db, order))
 
 
 @router.post("/orders/{order_no}/cancel")

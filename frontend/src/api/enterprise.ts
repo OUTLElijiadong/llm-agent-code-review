@@ -10,6 +10,8 @@ export interface Enterprise {
   active_member_count?: number
   subscription_status?: 'active' | 'grace' | 'expired' | 'none'
   subscription_ends_at?: string | null
+  next_subscription_seats?: number | null
+  next_subscription_starts_at?: string | null
   over_capacity?: boolean
 }
 

@@ -29,6 +29,9 @@
         <select id="company-select" :value="companyId ?? ''" @change="chooseCompany(Number(($event.target as HTMLSelectElement).value))">
           <option v-for="company in companies" :key="company.id" :value="company.id">{{ company.name }}</option>
         </select>
+        <RouterLink v-if="canManageCompany" class="enterprise-billing-link"
+          :to="{ name: 'BillingCenter', query: { scope: 'enterprise', enterprise_id: String(companyId) } }"
+        >管理账单</RouterLink>
       </div>
       <p v-if="chatError && !selectedRoom" class="notice error" role="alert">{{ chatError }}</p>
       <nav class="workspace-tabs" aria-label="企业功能">
@@ -1474,7 +1477,12 @@ onBeforeUnmount(() => {
 button, select, input, textarea { font: inherit; border: 1px solid #d9ddeb; background: #fff; border-radius: 8px; padding: 8px 10px; color: inherit; }
 button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #7379ec; outline-offset: 2px; }
-.workspace-top { justify-content: flex-start; margin: 22px 0 14px; font-size: 14px; }
+.workspace-top { justify-content: flex-start; flex-wrap: wrap; margin: 22px 0 14px; font-size: 14px; }
+.enterprise-billing-link {
+  min-height: 34px; display: inline-flex; align-items: center; margin-inline-start: auto; padding: 0 10px;
+  border: 1px solid #d9ddeb; border-radius: 8px; color: #4551ad; text-decoration: none;
+}
+.enterprise-billing-link:focus-visible { outline: 2px solid #7379ec; outline-offset: 2px; }
 .workspace-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .workspace-tabs [aria-pressed='true'] { background: #eff0ff; color: #424cc5; border-color: #cfd2ff; }
 .card, .notice { background: #fff; border: 1px solid #e9eaf3; border-radius: 14px; padding: 18px; }

@@ -1,4 +1,6 @@
 """验证组织 API 在服务端强制隔离，不依赖前端隐藏。"""
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi import FastAPI, Header
 from fastapi.responses import JSONResponse
@@ -11,6 +13,7 @@ from app.api.v1.enterprise_org import router
 from app.core.database import Base, get_db
 from app.core.dependencies import get_current_user
 from app.core.exceptions import AppError
+from app.models.billing_ledger import BillingOrder, BillingPaymentEvent, BillingRefund, BillingSubscription, BillingSubscriptionPeriod
 from app.models.user import User
 from app.services.enterprise_org_service import create_enterprise_from_paid_order
 
@@ -90,6 +93,61 @@ def test_my_enterprise_summary_exposes_subscription_and_seat_state(setup):
     assert row["subscription_status"] == "none"
     assert row["subscription_ends_at"] is None
     assert row["over_capacity"] is False
+
+
+def test_my_enterprise_lists_only_first_verified_future_period_for_billing_admin(setup):
+    client, first, second, owner1, owner2, _, employee = setup
+    invite = client.post(f"/enterprise/{first}/invitations", headers=_headers(owner1), json={})
+    joined = client.post("/enterprise/invitations/accept", headers=_headers(employee),
+                         json={"token": invite.json()["data"]["token"]})
+    assert joined.status_code == 200
+
+    db = client.app.dependency_overrides[get_db]()
+    now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    sub = BillingSubscription(owner_type="enterprise", owner_id=first, product="enterprise",
+                              anchor_at=now, last_end_at=now + timedelta(days=120), next_offset=5)
+    db.add(sub)
+    db.flush()
+    cases = [
+        (-1, 2, True, first, "enterprise_renew"),
+        (0.5, 3, True, second, "enterprise_renew"),
+        (0.75, 3, True, first, "reviewer_month"),
+        (1, 1, False, first, "enterprise_renew"),
+        (2, 4, True, first, "enterprise_renew"),
+        (3, 6, True, first, "enterprise_renew"),
+        (4, 8, True, first, "enterprise_renew"),
+    ]
+    for offset, seats, verified, order_enterprise, product in cases:
+        order_no = f"next-period-{offset}"
+        starts = now + timedelta(days=offset)
+        db.add(BillingOrder(order_no=order_no, user_id=owner1, enterprise_id=order_enterprise, product=product,
+                            amount_fen=6900 * seats, quantity=seats, channel="wechat", status="paid",
+                            payment_status="paid", paid_at=now))
+        db.add(BillingSubscriptionPeriod(subscription_id=sub.id, order_no=order_no, starts_at=starts,
+                                        ends_at=starts + timedelta(days=30), seats=seats,
+                                        credit_milli=5_000_000 * seats))
+        if verified:
+            db.add(BillingPaymentEvent(channel="wechat", trade_id=order_no, order_no=order_no,
+                                       amount_fen=6900 * seats))
+        if offset == 2:
+            db.add(BillingRefund(order_no=order_no, refund_no="transition-refund", amount_fen=6900 * seats,
+                                 reason="测试", status="processing", requested_by=owner1))
+    db.commit()
+
+    result = client.get("/enterprise/mine", headers=_headers(owner1))
+    assert result.status_code == 200
+    info = result.json()["data"][0]
+    assert info["seat_limit"] == 2
+    assert info["active_member_count"] == 2
+    assert info["next_subscription_seats"] == 6
+    assert datetime.fromisoformat(info["next_subscription_starts_at"]).astimezone(timezone.utc) == (
+        now.replace(tzinfo=timezone.utc) + timedelta(days=3)
+    )
+    other = client.get("/enterprise/mine", headers=_headers(owner2)).json()["data"][0]
+    assert other["next_subscription_seats"] is None
+    member = client.get("/enterprise/mine", headers=_headers(employee)).json()["data"][0]
+    assert "next_subscription_seats" not in member
+    assert "next_subscription_starts_at" not in member
 
 
 def test_group_role_does_not_become_company_admin(setup):
