@@ -170,6 +170,7 @@ class ReservationReconciliationProposal(StrictInputModel):
 class ReservationReconciliationDecision(StrictInputModel):
     decision: Literal["approve", "reject"]
     note: str = Field(min_length=1, max_length=500)
+    expected_proposal_id: int | None = Field(default=None, strict=True, ge=1, le=2**63 - 1)
 
 
 class ReservationStaleRecovery(StrictInputModel):
@@ -1830,8 +1831,13 @@ def decide_reservation_reconciliation(
 ):
     try:
         billing_c4_reviewer_service.require_reviewer(db, int(admin.id), int(admin.token_version or 0))
+        if payload.expected_proposal_id is None:
+            raise billing_reservation_reconciliation_service.ReconciliationError(
+                "此页面没有提交提案编号，请刷新后重新核对"
+            )
         reservation, event = billing_reservation_reconciliation_service.decide_reconciliation(
             db, reservation_id=reservation_id, actor_id=admin.id,
+            expected_proposal_id=payload.expected_proposal_id,
             decision=payload.decision, note=payload.note,
         )
         if admin.role != "super_admin":
@@ -1846,12 +1852,16 @@ def decide_reservation_reconciliation(
             db, reservation, held_milli=sum(int(part.reserved_milli) for part in parts),
         )
         return Resp(data={"reservation": row, "event": _reservation_reconciliation_event_view(event)})
-    except billing_reservation_reconciliation_service.ReconciliationBlocked as exc:
-        db.commit()
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except billing_reservation_reconciliation_service.ReconciliationError as exc:
-        db.rollback()
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if isinstance(exc, billing_reservation_reconciliation_service.ReconciliationBlocked):
+            db.commit()
+        else:
+            db.rollback()
+        message = str(exc)
+        return JSONResponse(
+            status_code=409,
+            content={**Resp(code=40900, message=message).model_dump(), "detail": message},
+        )
 
 
 @router.put("/admin/reconciliation/reviewers/{user_id}")

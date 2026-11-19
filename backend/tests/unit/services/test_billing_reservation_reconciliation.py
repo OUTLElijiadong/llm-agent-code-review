@@ -43,7 +43,7 @@ def _reservation(db, request_key="reconcile-1", *, unknown=True, tool_counts=Non
     grant(db, wallet_id=wallet.id, grant_key=f"grant:{request_key}", kind="purchase", amount_milli=100_000)
     reservation = reserve(
         db, request_key=request_key, model_name="deepseek-flash", user_id=101,
-        max_milli=80_000, personal_wallet_id=wallet.id, provider_identity=PROVIDER, now=NOW,
+        max_milli=80_000, personal_wallet_id=wallet.id, provider_identity=PROVIDER, now=NOW, clock=lambda: NOW,
     )
     if unknown:
         if tool_counts is None:
@@ -72,7 +72,7 @@ def _gifted_reservation(db, cap: int):
     reservation = reserve(
         db, request_key=key, model_name="deepseek-flash", user_id=101, personal_wallet_id=wallet.id,
         max_milli=billing_ledger_service.quote_milli("deepseek-flash", 1000, 1000),
-        max_input_tokens=1000, max_output_tokens=1000, provider_identity=PROVIDER, now=NOW,
+        max_input_tokens=1000, max_output_tokens=1000, provider_identity=PROVIDER, now=NOW, clock=lambda: NOW,
     )
     mark_unknown(db, key, server_tool_search_calls=0, server_tool_fetch_calls=0)
     db.commit()
@@ -115,7 +115,7 @@ def test_gifted_model_proposal_and_approval_use_net_wallet_amount(
     db.commit()
 
     approved, approval_event = reconciliation.decide_reconciliation(
-        db, reservation_id=reservation.id, actor_id=12, decision="approve", note="复核冻结赠予和钱包净额",
+        db, reservation_id=reservation.id, actor_id=12, expected_proposal_id=proposal.id, decision="approve", note="复核冻结赠予和钱包净额",
     )
     db.commit()
     db.refresh(quota)
@@ -140,7 +140,7 @@ def test_valid_persisted_gift_proposal_with_legacy_gross_amount_can_be_approved(
     db.commit()
 
     approved, event = reconciliation.decide_reconciliation(
-        db, reservation_id=reservation.id, actor_id=12, decision="approve", note="复核历史有效提案",
+        db, reservation_id=reservation.id, actor_id=12, expected_proposal_id=proposal.id, decision="approve", note="复核历史有效提案",
     )
     assert (approved.gross_milli, approved.actual_milli, event.actual_milli) == (2800, 1200, 1200)
 
@@ -153,7 +153,7 @@ def test_gifted_approval_rejects_gross_proposal_amount_the_previous_gate_disallo
 
     with pytest.raises(reconciliation.ReconciliationBlocked, match="重算结果不一致"):
         reconciliation.decide_reconciliation(
-            db, reservation_id=reservation.id, actor_id=12, decision="approve", note="核对提案金额",
+            db, reservation_id=reservation.id, actor_id=12, expected_proposal_id=proposal.id, decision="approve", note="核对提案金额",
         )
     assert reservation.status == db.query(BillingGiftTokenAttempt).one().status == "unknown"
     assert db.query(BillingTokenQuotaUsage).one().reserved_tokens == 2000
@@ -184,10 +184,10 @@ def test_settlement_requires_two_different_reviewers_and_uses_snapshot_quote(db)
 
     with pytest.raises(reconciliation.ReconciliationError, match="不能审批本人"):
         reconciliation.decide_reconciliation(
-            db, reservation_id=reservation.id, actor_id=11, decision="approve", note="同一人不能自批",
+            db, reservation_id=reservation.id, actor_id=11, expected_proposal_id=proposal.id, decision="approve", note="同一人不能自批",
         )
     approved, approval_event = reconciliation.decide_reconciliation(
-        db, reservation_id=reservation.id, actor_id=12, decision="approve", note="已交叉核验供应商凭据",
+        db, reservation_id=reservation.id, actor_id=12, expected_proposal_id=proposal.id, decision="approve", note="已交叉核验供应商凭据",
     )
     db.commit()
 
@@ -218,7 +218,7 @@ def test_verified_not_sent_release_requires_second_reviewer_and_releases_holds(d
     )
     db.commit()
     settled, approval_event = reconciliation.decide_reconciliation(
-        db, reservation_id=reservation.id, actor_id=22, decision="approve", note="确认请求未发送",
+        db, reservation_id=reservation.id, actor_id=22, expected_proposal_id=proposal.id, decision="approve", note="确认请求未发送",
     )
     db.commit()
 
@@ -234,7 +234,7 @@ def test_verified_not_sent_release_requires_second_reviewer_and_releases_holds(d
 
 def test_release_proposal_is_blocked_if_provider_usage_arrives_before_approval(db):
     wallet, reservation = _reservation(db)
-    reconciliation.propose_reconciliation(
+    proposal = reconciliation.propose_reconciliation(
         db, reservation_id=reservation.id, actor_id=23, resolution="release_not_sent",
         provider_request_id=None, input_tokens=None, output_tokens=None,
         **{**EVIDENCE, "evidence_reference": "provider-no-request-race-9"},
@@ -245,7 +245,7 @@ def test_release_proposal_is_blocked_if_provider_usage_arrives_before_approval(d
     db.commit()
     with pytest.raises(reconciliation.ReconciliationError, match="用量"):
         reconciliation.decide_reconciliation(
-            db, reservation_id=reservation.id, actor_id=24, decision="approve", note="供应商补录了工具用量",
+            db, reservation_id=reservation.id, actor_id=24, expected_proposal_id=proposal.id, decision="approve", note="供应商补录了工具用量",
         )
     db.commit()
 
@@ -320,11 +320,11 @@ def test_missing_counts_can_use_two_person_zero_evidence_without_changing_provid
     assert (proposal.model_search_calls_evidence, proposal.model_fetch_calls_evidence) == (0, 0)
     with pytest.raises(reconciliation.ReconciliationBlocked, match="不能审批本人"):
         reconciliation.decide_reconciliation(
-            db, reservation_id=reservation.id, actor_id=45, decision="approve", note="不得自批",
+            db, reservation_id=reservation.id, actor_id=45, expected_proposal_id=proposal.id, decision="approve", note="不得自批",
         )
     db.commit()
     settled, approval = reconciliation.decide_reconciliation(
-        db, reservation_id=reservation.id, actor_id=46, decision="approve", note="独立核验原始证据",
+        db, reservation_id=reservation.id, actor_id=46, expected_proposal_id=proposal.id, decision="approve", note="独立核验原始证据",
     )
     db.commit()
     assert settled.status == "settled" and settled.actual_milli == 30_000
@@ -347,7 +347,7 @@ def test_external_evidence_requires_explicit_integer_zero_pair(db, search, fetch
 
 def test_external_evidence_cannot_override_later_positive_provider_usage(db):
     _, reservation = _reservation(db)
-    reconciliation.propose_reconciliation(
+    proposal = reconciliation.propose_reconciliation(
         db, reservation_id=reservation.id, actor_id=45, resolution="settle",
         provider_request_id="resp-race", input_tokens=10_000, output_tokens=5_000,
         model_search_calls_evidence=0, model_fetch_calls_evidence=0, **EVIDENCE,
@@ -357,7 +357,7 @@ def test_external_evidence_cannot_override_later_positive_provider_usage(db):
     db.commit()
     with pytest.raises(reconciliation.ReconciliationBlocked, match="冲突"):
         reconciliation.decide_reconciliation(
-            db, reservation_id=reservation.id, actor_id=46, decision="approve", note="账单变更应阻断",
+            db, reservation_id=reservation.id, actor_id=46, expected_proposal_id=proposal.id, decision="approve", note="账单变更应阻断",
         )
     db.commit()
     assert reservation.status == "unknown" and reservation.server_tool_search_calls == 1
@@ -365,7 +365,7 @@ def test_external_evidence_cannot_override_later_positive_provider_usage(db):
 
 def test_external_evidence_and_later_matching_provider_zero_requires_new_review(db):
     _, reservation = _reservation(db)
-    reconciliation.propose_reconciliation(
+    proposal = reconciliation.propose_reconciliation(
         db, reservation_id=reservation.id, actor_id=45, resolution="settle",
         provider_request_id="resp-late-zero", input_tokens=10_000, output_tokens=5_000,
         model_search_calls_evidence=0, model_fetch_calls_evidence=0, **EVIDENCE,
@@ -375,7 +375,7 @@ def test_external_evidence_and_later_matching_provider_zero_requires_new_review(
     db.commit()
     with pytest.raises(reconciliation.ReconciliationBlocked, match="冲突"):
         reconciliation.decide_reconciliation(
-            db, reservation_id=reservation.id, actor_id=46, decision="approve", note="原始证据已变化",
+            db, reservation_id=reservation.id, actor_id=46, expected_proposal_id=proposal.id, decision="approve", note="原始证据已变化",
         )
     db.commit()
     assert reservation.status == "unknown"
@@ -384,7 +384,7 @@ def test_external_evidence_and_later_matching_provider_zero_requires_new_review(
 
 def test_stale_proposal_cannot_overwrite_automatic_settlement(db):
     _, reservation = _reservation(db, tool_counts=(0, 0))
-    reconciliation.propose_reconciliation(
+    proposal = reconciliation.propose_reconciliation(
         db, reservation_id=reservation.id, actor_id=51, resolution="settle",
         provider_request_id="resp-race-42", input_tokens=10_000, output_tokens=5_000,
         **EVIDENCE,
@@ -396,10 +396,10 @@ def test_stale_proposal_cannot_overwrite_automatic_settlement(db):
 
     with pytest.raises(reconciliation.ReconciliationError, match="状态已变化"):
         reconciliation.decide_reconciliation(
-            db, reservation_id=reservation.id, actor_id=52, decision="approve", note="复核",
+            db, reservation_id=reservation.id, actor_id=52, expected_proposal_id=proposal.id, decision="approve", note="复核",
         )
     rejected, rejection_event = reconciliation.decide_reconciliation(
-        db, reservation_id=reservation.id, actor_id=52, decision="reject", note="预占已自动结算，关闭过期提案",
+        db, reservation_id=reservation.id, actor_id=52, expected_proposal_id=proposal.id, decision="reject", note="预占已自动结算，关闭过期提案",
     )
     db.commit()
     assert rejected.status == "settled"
@@ -515,18 +515,18 @@ def test_team_model_crash_recovery_fences_worker_and_requires_two_reviewers(db, 
     assert (task.status, task.lease_generation, task.lease_token) == (expected_status, 6, None)
     assert team.status == expected_status
     assert not reconciliation.can_recover_stale_team_model_attempt(db, reservation, now=NOW)
-    reconciliation.propose_reconciliation(
+    proposal = reconciliation.propose_reconciliation(
         db, reservation_id=reservation.id, actor_id=21, resolution="release_not_sent",
         provider_request_id=None, input_tokens=None, output_tokens=None, **EVIDENCE,
     )
     db.commit()
     with pytest.raises(reconciliation.ReconciliationBlocked, match="不能审批本人"):
         reconciliation.decide_reconciliation(
-            db, reservation_id=reservation.id, actor_id=21, decision="approve", note="自批",
+            db, reservation_id=reservation.id, actor_id=21, expected_proposal_id=proposal.id, decision="approve", note="自批",
         )
     db.commit()
     released, _ = reconciliation.decide_reconciliation(
-        db, reservation_id=reservation.id, actor_id=22, decision="approve", note="复核未发送证据",
+        db, reservation_id=reservation.id, actor_id=22, expected_proposal_id=proposal.id, decision="approve", note="复核未发送证据",
     )
     db.commit()
     assert released.status == "released" and released.provider_attempt_started_at is None
@@ -677,7 +677,7 @@ def test_decision_without_any_proposal_appends_minimal_block_event(db):
 
     with pytest.raises(reconciliation.ReconciliationBlocked, match="没有待复核的对账提案"):
         reconciliation.decide_reconciliation(
-            db, reservation_id=reservation.id, actor_id=81, decision="approve", note="没有提案不得审批",
+            db, reservation_id=reservation.id, actor_id=81, expected_proposal_id=1, decision="approve", note="没有提案不得审批",
         )
     db.commit()
 

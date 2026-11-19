@@ -597,9 +597,11 @@ def propose_reconciliation(db: Session, *, reservation_id: int, actor_id: int,
 
 
 def decide_reconciliation(db: Session, *, reservation_id: int, actor_id: int,
-                         decision: str, note: str):
+                         expected_proposal_id: int, decision: str, note: str):
     if type(actor_id) is not int or actor_id <= 0:
         raise ReconciliationError("审核账号无效")
+    if type(expected_proposal_id) is not int or expected_proposal_id <= 0:
+        raise ReconciliationError("待复核提案编号无效")
     if decision not in {"approve", "reject"}:
         raise ReconciliationError("审核决定无效")
     normalized_note = _required_text(note, "复核说明", 500)
@@ -614,6 +616,8 @@ def decide_reconciliation(db: Session, *, reservation_id: int, actor_id: int,
                           reason="没有待复核的对账提案，账本未变更", proposal=prior_proposal)
         _block_action(db, reservation_id=reservation_id, actor_id=actor_id,
                       resolution=None, reason="没有待复核的对账提案，账本未变更")
+    if proposal.id != expected_proposal_id:
+        raise ReconciliationError("待复核提案已变更，请刷新后重新核对")
     if proposal.actor_id == actor_id:
         _block_action(db, reservation_id=reservation_id, actor_id=actor_id,
                       resolution=proposal.resolution, reason="提案人不能审批本人提案", proposal=proposal)

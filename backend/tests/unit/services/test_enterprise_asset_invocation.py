@@ -672,6 +672,7 @@ def test_dual_approved_not_sent_child_recovery_uses_new_parent_generation_key(as
             db,
             reservation_id=reservation.id,
             actor_id=102,
+            expected_proposal_id=proposal.id,
             decision="approve",
             note="第二管理员复核未发送证据",
         )

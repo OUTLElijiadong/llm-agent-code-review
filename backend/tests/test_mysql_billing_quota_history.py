@@ -139,19 +139,19 @@ def test_c4_settlement_sees_quota_link_created_after_old_snapshot(fresh_chain, v
                          max_milli=40_000, enterprise_wallet_id=wallet, enterprise_id=company,
                          provider_identity=PROVIDER)
         mark_unknown(db, record.request_key, server_tool_search_calls=0, server_tool_fetch_calls=0)
-        reconciliation.propose_reconciliation(
+        proposal = reconciliation.propose_reconciliation(
             db, reservation_id=record.id, actor_id=1, resolution="settle", provider_request_id="test-provider",
             input_tokens=10_000, output_tokens=5_000, evidence_reference="test-evidence",
             evidence_sha256="a" * 64, note="隔离测试",
         )
-        record_id = record.id
+        record_id, proposal_id = record.id, proposal.id
     with sessions() as old:
         assert old.query(BillingReservationLimit).filter_by(reservation_id=record_id).count() == 0
         with sessions.begin() as current:
             quota.set_limit(current, company, owner, period=quota.current_period(), scope="enterprise",
                             limit_credits=50)
         result, _ = reconciliation.decide_reconciliation(
-            old, reservation_id=record_id, actor_id=2, decision="approve", note="隔离复核",
+            old, reservation_id=record_id, actor_id=2, expected_proposal_id=proposal_id, decision="approve", note="隔离复核",
         )
         assert result.status == "settled"
         old.commit()

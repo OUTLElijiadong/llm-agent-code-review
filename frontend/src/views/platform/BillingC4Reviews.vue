@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import BillingReviewQueue from '@/components/usage/BillingReviewQueue.vue'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
@@ -47,9 +47,11 @@ async function load(pageOffset = offset.value): Promise<void> {
   const isCurrent = () => current(sequence, account, token) && request === requestId
   loading.value = true; error.value = ''; denied.value = false
   try {
-    const page = await listBillingC4Reviews(PAGE_SIZE, pageOffset, token)
+    const page = await listBillingC4Reviews(PAGE_SIZE + 1, pageOffset, token)
     if (!isCurrent()) return
-    rows.value = page.items; hasMore.value = page.items.length === PAGE_SIZE; offset.value = pageOffset
+    rows.value = page.items.slice(0, PAGE_SIZE)
+    hasMore.value = page.items.length > PAGE_SIZE
+    offset.value = pageOffset
     selected.value = null; note.value = ''
   } catch (cause) {
     if (isCurrent()) fail(cause, '待复核列表加载失败，请重试。')
@@ -75,14 +77,25 @@ async function decide(decision: 'approve' | 'reject'): Promise<void> {
   const sequence = scope
   busy.value = true; error.value = ''; message.value = ''
   try {
-    await decideBillingReservationReconciliation(row.reservation.id, decision, reason, token)
+    await decideBillingReservationReconciliation(row.reservation.id, {
+      expected_proposal_id: row.proposal.id, decision, note: reason,
+    }, token)
     if (!current(sequence, account, token)) return
     rows.value = rows.value.filter(item => item.reservation.id !== row.reservation.id)
     selected.value = null; note.value = ''
     message.value = decision === 'approve' ? '复核已批准。' : '提案已拒绝。'
     await load()
   } catch (cause) {
-    if (current(sequence, account, token)) fail(cause, '复核未完成，请刷新并核对当前状态。')
+    if (!current(sequence, account, token)) return
+    const code = cause && typeof cause === 'object' && 'code' in cause ? Number(cause.code) : 0
+    if (code === 409 || (code >= 40900 && code < 41000)) {
+      selected.value = null
+      note.value = ''
+      await load()
+      if (current(sequence, account, token) && !denied.value && !error.value) {
+        error.value = '复核未完成。请重新打开当前提案并重新核对证据。'
+      }
+    } else fail(cause, '复核未完成，请刷新并核对当前状态。')
   } finally { if (current(sequence, account, token)) busy.value = false }
 }
 function refresh(): void {
@@ -92,7 +105,13 @@ function page(step: -1 | 1): void {
   if (!loading.value && !busy.value) void load(Math.max(0, offset.value + step * PAGE_SIZE))
 }
 onMounted(() => { void load() })
-watch([userId, () => user.token], () => { ++scope; clear(); if (userId.value) void load() }, { flush: 'sync' })
+watch([userId, () => user.token], () => {
+  const sequence = ++scope
+  clear()
+  void nextTick(() => {
+    if (sequence === scope && userId.value && user.token && getToken() === user.token) void load()
+  })
+}, { flush: 'sync' })
 onBeforeUnmount(() => { ++scope })
 </script>
 

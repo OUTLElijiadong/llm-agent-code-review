@@ -677,11 +677,13 @@ export function proposeBillingReservationReconciliation(reservationId: number, i
   )
 }
 
-export function decideBillingReservationReconciliation(reservationId: number,
-                                                       decision: 'approve' | 'reject', note: string,
-                                                       token?: string | null) {
+export function decideBillingReservationReconciliation(reservationId: number, input: {
+  expected_proposal_id: number
+  decision: 'approve' | 'reject'
+  note: string
+}, token?: string | null) {
   return post<{ reservation: BillingReservationReconciliation; event: BillingReservationReconciliationEvent }>(
-    `/billing/admin/reservations/${reservationId}/reconciliation/decision`, { decision, note },
+    `/billing/admin/reservations/${reservationId}/reconciliation/decision`, input,
     undefined, undefined, false, token === undefined ? undefined : { authTokenSnapshot: token },
   )
 }

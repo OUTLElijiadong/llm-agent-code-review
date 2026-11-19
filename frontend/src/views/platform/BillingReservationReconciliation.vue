@@ -20,27 +20,36 @@
     <p v-if="error" class="message error" role="alert">{{ error }}</p>
     <p v-if="notice" class="message notice" role="status">{{ notice }}</p>
 
-    <section class="panel filters" aria-label="模型预占筛选">
-      <label class="field">
-        <span>预占状态</span>
-        <select v-model="status" :disabled="loading || busy" @change="load">
-          <option value="">全部状态</option>
-          <option value="unknown">结果未知（可提案）</option>
-          <option value="reserved">仍预占</option>
-          <option value="reviewed">已有审计历史</option>
-        </select>
-      </label>
-      <label class="field">
-        <span>计费类别</span>
-        <select v-model="billableKind" :disabled="loading || busy" @change="offset = 0; load()">
-          <option value="">全部类型</option>
-          <option value="model">模型 Token</option>
-          <option value="search">Search 按次</option>
-          <option value="fetch">Fetch 按次</option>
-        </select>
-      </label>
+    <div class="filters">
+      <button type="button" aria-haspopup="dialog" :aria-disabled="busy" @click="openFilters">筛选预占</button>
       <span class="count">{{ total }} 条记录</span>
-    </section>
+    </div>
+    <PrismOptionsDialog v-model="filtersVisible" title="筛选预占">
+      <div class="filter-fields">
+        <label class="field">
+          <span>预占状态</span>
+          <select v-model="draftStatus" aria-label="预占状态">
+            <option value="">全部状态</option>
+            <option value="unknown">结果未知（可提案）</option>
+            <option value="reserved">仍预占</option>
+            <option value="reviewed">已有审计历史</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>计费类别</span>
+          <select v-model="draftBillableKind" aria-label="计费类别">
+            <option value="">全部类型</option>
+            <option value="model">模型 Token</option>
+            <option value="search">Search 按次</option>
+            <option value="fetch">Fetch 按次</option>
+          </select>
+        </label>
+      </div>
+      <template #footer>
+        <button type="button" @click="filtersVisible = false">取消</button>
+        <button type="button" class="primary" :disabled="loading || busy" @click="applyFilters">应用</button>
+      </template>
+    </PrismOptionsDialog>
 
     <section v-if="loading && rows.length === 0" class="panel empty" role="status">正在读取未结模型和工具预占…</section>
     <section v-else-if="rows.length === 0" class="panel empty">当前筛选下没有未结模型或工具预占。</section>
@@ -61,15 +70,15 @@
             <td v-if="row.billable_kind === 'model'">模型内 Search {{ row.server_tool_search_calls ?? '—' }}<small>Fetch {{ row.server_tool_fetch_calls ?? '—' }}</small></td>
             <td v-else>{{ row.tool_successful_calls === null ? '成功次数待确认' : `成功 ${row.tool_successful_calls}` }}<small>Attempt {{ row.provider_attempt_started_at ? '已开始' : '未开始' }}</small></td>
             <td>{{ dateTime(row.created_at) }}</td>
-            <td><button type="button" :aria-pressed="selected?.id === row.id" @click="select(row)">{{ selected?.id === row.id ? '当前记录' : '查看' }}</button></td>
+            <td><button type="button" :aria-pressed="selected?.id === row.id" :disabled="loading || busy" @click="select(row)">{{ selected?.id === row.id ? '当前记录' : '查看' }}</button></td>
           </tr>
         </tbody>
       </table>
       <footer v-if="total > PAGE_SIZE" class="pagination">
         <span>第 {{ Math.floor(offset / PAGE_SIZE) + 1 }} / {{ Math.ceil(total / PAGE_SIZE) }} 页</span>
         <div>
-          <button type="button" :disabled="offset === 0 || loading" @click="changePage(-1)">上一页</button>
-          <button type="button" :disabled="offset + PAGE_SIZE >= total || loading" @click="changePage(1)">下一页</button>
+          <button type="button" :disabled="offset === 0 || loading || busy" @click="changePage(-1)">上一页</button>
+          <button type="button" :disabled="offset + PAGE_SIZE >= total || loading || busy" @click="changePage(1)">下一页</button>
         </div>
       </footer>
     </section>
@@ -189,9 +198,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import BillingC4ReviewerManagement from './BillingC4ReviewerManagement.vue'
 import {
   decideBillingReservationReconciliation,
@@ -206,6 +216,9 @@ import {
 const PAGE_SIZE = 100
 const status = ref<'' | 'reserved' | 'unknown' | 'reviewed'>('')
 const billableKind = ref<'' | 'model' | 'search' | 'fetch'>('')
+const filtersVisible = ref(false)
+const draftStatus = ref<typeof status.value>('')
+const draftBillableKind = ref<typeof billableKind.value>('')
 const rows = ref<BillingReservationReconciliation[]>([])
 const selected = ref<BillingReservationReconciliation | null>(null)
 const history = ref<BillingReservationReconciliationEvent[]>([])
@@ -229,6 +242,7 @@ const decisionNote = ref('')
 const user = useUserStore()
 const currentUserId = computed(() => Number(user.profile?.id ?? 0))
 let generation = 0
+let accountGeneration = 0
 
 const pendingProposal = computed(() => selected.value?.pending_proposal ?? null)
 const canPropose = computed(() => {
@@ -280,7 +294,7 @@ function resetSelection() { selected.value = null; history.value = []; clearForm
 
 async function load() {
   const current = ++generation, account = currentUserId.value, token = tokenSnapshot()
-  if (!account) return
+  if (!account || !token) return
   loading.value = true; error.value = ''; notice.value = ''
   try {
     const result = await listBillingReservationReconciliation(status.value || undefined, token, {
@@ -292,6 +306,7 @@ async function load() {
     if (selected.value) {
       const currentRow = result.items.find(row => row.id === selected.value?.id)
       if (currentRow) {
+        if (currentRow.pending_proposal?.id !== selected.value.pending_proposal?.id) decisionNote.value = ''
         selected.value = currentRow
         await loadHistory(current, account, token, currentRow.id)
       } else resetSelection()
@@ -311,6 +326,7 @@ async function loadHistory(current: number, account: number, token: string | nul
   history.value = result.items
 }
 async function select(row: BillingReservationReconciliation) {
+  if (busy.value || loading.value) return
   const current = ++generation, account = currentUserId.value, token = tokenSnapshot()
   selected.value = row; history.value = []; clearForm()
   resolution.value = row.can_settle ? 'settle' : 'release_not_sent'
@@ -324,20 +340,26 @@ async function select(row: BillingReservationReconciliation) {
 }
 async function runAction(action: () => Promise<unknown>, success: string) {
   const current = generation, account = currentUserId.value, token = tokenSnapshot()
-  if (!selected.value || busy.value) return
+  if (!selected.value || !account || !token || loading.value || busy.value) return
+  const scope = accountGeneration
+  const isCurrentAccount = () => scope === accountGeneration && account === currentUserId.value && token === tokenSnapshot()
   busy.value = true; error.value = ''; notice.value = ''
   try {
     await action()
-    if (current !== generation || account !== currentUserId.value || token !== tokenSnapshot()) return
+    if (current !== generation || !isCurrentAccount()) return
     await load()
-    if (account === currentUserId.value && token === tokenSnapshot()) notice.value = success
+    if (isCurrentAccount()) notice.value = success
   } catch (reason) {
-    if (current === generation && account === currentUserId.value && token === tokenSnapshot()) {
-      const message = reason instanceof Error ? reason.message : '对账操作失败；请刷新并检查当前账本状态。'
+    if (current === generation && isCurrentAccount()) {
+      const code = reason && typeof reason === 'object' && 'code' in reason ? Number(reason.code) : 0
+      if (code === 409 || (code >= 40900 && code < 41000)) decisionNote.value = ''
+      const message = reason && typeof reason === 'object' && 'message' in reason && typeof reason.message === 'string'
+        ? reason.message
+        : '对账操作失败，请刷新并检查当前账本状态。'
       await load()
-      if (account === currentUserId.value && token === tokenSnapshot()) error.value = message
+      if (isCurrentAccount()) error.value = message
     }
-  } finally { busy.value = false }
+  } finally { if (isCurrentAccount()) busy.value = false }
 }
 function propose() {
   const row = selected.value
@@ -358,15 +380,17 @@ function propose() {
     '提案已提交。必须由另一位获授权管理员复核后才会改动账本。')
 }
 function decide(decision: 'approve' | 'reject') {
-  const row = selected.value, note = decisionNote.value.trim()
-  if (!row || !pendingProposal.value || !note) return
+  const row = selected.value, proposal = pendingProposal.value, note = decisionNote.value.trim()
+  const token = tokenSnapshot()
+  if (!row || !proposal || !note || !token || proposal.actor_id === currentUserId.value) return
   const success = decision === 'approve'
     ? '复核通过，账本变更已完成。'
     : row.status === 'unknown'
       ? '提案已拒绝，预占继续冻结。'
       : '过期提案已拒绝并归档；账本此前已终结，没有再次变更。'
-  return runAction(() => decideBillingReservationReconciliation(row.id, decision, note, tokenSnapshot()),
-    success)
+  return runAction(() => decideBillingReservationReconciliation(row.id, {
+    expected_proposal_id: proposal.id, decision, note,
+  }, token), success)
 }
 function recoverStaleAttempt() {
   const row = selected.value
@@ -391,20 +415,47 @@ function recoverStaleAttempt() {
       : '预占已转入待对账，未扣费或释放额度；请按外部证据提交双人复核提案。',
   )
 }
+function openFilters() {
+  if (busy.value) return
+  draftStatus.value = status.value
+  draftBillableKind.value = billableKind.value
+  filtersVisible.value = true
+}
+function applyFilters() {
+  if (busy.value || loading.value) return
+  filtersVisible.value = false
+  if (status.value === draftStatus.value && billableKind.value === draftBillableKind.value) return
+  status.value = draftStatus.value
+  billableKind.value = draftBillableKind.value
+  offset.value = 0
+  resetSelection()
+  void load()
+}
 function changePage(direction: -1 | 1) {
-  offset.value = Math.max(0, Math.min(offset.value + direction * PAGE_SIZE, Math.max(0, total.value - PAGE_SIZE)))
-  resetSelection(); void load()
+  if (loading.value || busy.value) return
+  const finalPage = Math.floor(Math.max(0, total.value - 1) / PAGE_SIZE) * PAGE_SIZE
+  const next = Math.max(0, Math.min(offset.value + direction * PAGE_SIZE, finalPage))
+  if (next === offset.value) return
+  offset.value = next
+  resetSelection()
+  void load()
 }
 onMounted(() => { void load() })
 watch([currentUserId, () => user.token], () => {
+  const scope = ++accountGeneration
   generation++; rows.value = []; total.value = 0; offset.value = 0; resetSelection()
   loading.value = false; busy.value = false; error.value = ''; notice.value = ''
-  if (currentUserId.value) void load()
+  status.value = ''; billableKind.value = ''; filtersVisible.value = false
+  draftStatus.value = ''; draftBillableKind.value = ''
+  void nextTick(() => {
+    if (scope === accountGeneration && currentUserId.value && user.token && tokenSnapshot() === user.token) void load()
+  })
 }, { flush: 'sync' })
-onBeforeUnmount(() => { generation++ })
+onBeforeUnmount(() => { generation++; accountGeneration++ })
 </script>
 
 <style scoped>
+.filter-fields { display: grid; gap: 12px; }
 .reconciliation-admin { max-width: 1540px; margin: 0 auto; padding: 24px; color: #20243a; }
 .page-head, .detail-head, .event-head, .actions, .pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .page-head { margin-bottom: 18px; }.eyebrow { margin: 0 0 5px; color: #5667b3; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
@@ -413,7 +464,7 @@ h1, h2, h3, p { margin-top: 0; }.page-head p:not(.eyebrow), .muted, .hint, .evid
 .boundary-note { display: grid; gap: 6px; margin-bottom: 16px; padding: 13px 15px; border: 1px solid #f1d9a8; border-radius: 10px; color: #624c22; background: #fffaf0; font-size: 13px; line-height: 1.55; }
 button { min-height: 34px; padding: 7px 12px; border: 1px solid #d8dce6; border-radius: 8px; color: #30364b; background: #fff; font: inherit; cursor: pointer; }
 button:disabled { opacity: .55; cursor: not-allowed; }.primary { border-color: #4f70cb; color: #fff; background: #4f70cb; }.danger { border-color: #d44b55; color: #bd3340; }
-.filters { display: flex; align-items: end; justify-content: space-between; }.field { display: grid; gap: 6px; color: #434a5d; font-size: 13px; }
+.filters { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }.field { display: grid; gap: 6px; color: #434a5d; font-size: 13px; }
 select, input, textarea { box-sizing: border-box; width: 100%; min-height: 36px; padding: 8px 10px; border: 1px solid #d8dce6; border-radius: 8px; color: inherit; background: #fff; font: inherit; }
 textarea { resize: vertical; }.count { color: #6b7283; font-size: 13px; }.empty { color: #69718a; text-align: center; }
 .table-wrap { overflow-x: auto; padding: 0; }table { width: 100%; border-collapse: collapse; font-size: 12px; white-space: nowrap; }
@@ -427,5 +478,5 @@ td small { display: block; margin-top: 4px; color: #7b8292; }.selected { backgro
 .proposal-form { display: grid; gap: 12px; max-width: 760px; }.token-inputs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }.decision-note { max-width: 760px; }.warning { padding: 10px 12px; border-radius: 8px; color: #754b14; background: #fff6e3; }.evidence-note { padding: 9px 11px; border-radius: 8px; background: #f5f6fa; }.actions { justify-content: flex-start; margin-top: 12px; }.pagination { padding: 12px 15px; color: #69718a; font-size: 12px; }.pagination div { display: flex; gap: 8px; }
 .external-counts { display: grid; gap: 8px; margin: 0; padding: 12px; border: 1px solid #dce1ea; border-radius: 8px; }.external-counts label { display: flex; align-items: center; gap: 8px; }.external-counts input { width: auto; }
 .message { padding: 12px 14px; border-radius: 9px; }.error { color: #aa2732; background: #fff1f1; }.notice { color: #256344; background: #edf8f1; }
-@media (max-width: 720px) { .reconciliation-admin { padding: 15px; }.page-head, .detail-head, .filters { align-items: flex-start; flex-direction: column; }.facts, .token-inputs { grid-template-columns: 1fr; }.facts div { grid-template-columns: 95px minmax(0,1fr); }.actions { flex-wrap: wrap; } }
+@media (max-width: 720px) { .reconciliation-admin { padding: 15px; }.page-head, .detail-head { align-items: flex-start; flex-direction: column; }.facts, .token-inputs { grid-template-columns: 1fr; }.facts div { grid-template-columns: 95px minmax(0,1fr); }.actions { flex-wrap: wrap; } }
 </style>

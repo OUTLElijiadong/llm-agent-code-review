@@ -314,6 +314,8 @@ def test_paid_text_and_433_accept_only_whole_release_profiles(tmp_path, monkeypa
     previous[wallet_service] = profile[wallet_service]
     wallet_model = "models/billing_wallet_subscription.py"
     previous[wallet_model] = profile[wallet_model]
+    reconciliation_service = "services/billing_reservation_reconciliation_service.py"
+    previous[reconciliation_service] = profile[reconciliation_service]
 
     def digest_with_433_modules(path):
         relative = path.relative_to(tmp_path).as_posix()
@@ -368,6 +370,7 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
         if relative in {
             "api/v1/enterprise_chat.py", "services/enterprise_assistant_runtime_service.py",
             "services/billing_wallet_subscription_service.py", "models/billing_wallet_subscription.py",
+            "services/billing_reservation_reconciliation_service.py",
         }:
             return reader_gate.REVIEWED_ENTERPRISE_PAID_TEXT_PROFILE[relative]
         return previous[relative] if relative in obsolete else current_digest(path)
@@ -392,13 +395,14 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
     reader_gate.REVIEWED_ENTERPRISE_MENTION_RECEIPT_PROFILE,
     reader_gate.REVIEWED_WALLET_RENEWAL_ATTEMPT_PROFILE,
     reader_gate.REVIEWED_WALLET_GRANTS_PROFILE,
+    reader_gate.REVIEWED_WALLET_ORDER_HISTORY_PROFILE,
 ], ids=["renewal", "enterprise-history", "personal-receipt", "refund-receipt", "history-refresh", "fee-cancellation",
-        "mention-receipt", "renewal-attempt", "wallet-grants"])
+        "mention-receipt", "renewal-attempt", "wallet-grants", "wallet-order-history"])
 def test_current_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, prior_profile):
     _copy_reviewed_reader(tmp_path)
     assert probe(tmp_path)
     original = reader_gate.module_digest
-    current = reader_gate.REVIEWED_WALLET_ORDER_HISTORY_PROFILE
+    current = reader_gate.REVIEWED_RECONCILIATION_PROPOSAL_PROFILE
     changed = {path for path in current if current[path] != prior_profile[path]}
     assert changed
     checkout = tmp_path / "services/billing_checkout_service.py"
@@ -426,6 +430,31 @@ def test_current_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, pri
     monkeypatch.setattr(reader_gate, "module_digest", mixed_checkout)
     assert reader_gate.wallet_reader(tmp_path) == "incompatible"
     assert not probe(tmp_path)
+
+
+def test_reconciliation_proposal_contract_requires_matching_api_and_service(tmp_path, monkeypatch):
+    _copy_reviewed_reader(tmp_path)
+    api = "api/v1/billing.py"
+    service = "services/billing_reservation_reconciliation_service.py"
+    previous = reader_gate.REVIEWED_WALLET_ORDER_HISTORY_PROFILE
+    baseline_digest = reader_gate.module_digest
+    prior_paths = set()
+
+    def digest_with_prior_reconciliation(path):
+        relative = path.relative_to(tmp_path).as_posix()
+        return previous[relative] if relative in prior_paths else baseline_digest(path)
+
+    monkeypatch.setattr(reader_gate, "module_digest", digest_with_prior_reconciliation)
+    assert reader_gate.wallet_reader(tmp_path) == "supported_refunds"
+    for old in (api, service):
+        prior_paths.clear()
+        prior_paths.add(old)
+        assert reader_gate.wallet_reader(tmp_path) == "incompatible"
+        assert not probe(tmp_path)
+
+    prior_paths.update((api, service))
+    assert reader_gate.wallet_reader(tmp_path) == "supported_refunds"
+    assert probe(tmp_path)
 
 
 def test_wallet_order_history_rejects_unknown_and_missing_billing_api(tmp_path):

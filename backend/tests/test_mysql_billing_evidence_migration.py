@@ -86,7 +86,7 @@ def test_mysql_external_evidence_settles_without_fabricating_provider_usage(fres
         proposal_id = proposal.id
     with factory.begin() as db:
         settled, event = reconciliation.decide_reconciliation(
-            db, reservation_id=reservation_id, actor_id=2, decision="approve", note="第二位管理员复核",
+            db, reservation_id=reservation_id, actor_id=2, expected_proposal_id=proposal_id, decision="approve", note="第二位管理员复核",
         )
         assert settled.status == "settled" and event.related_event_id == proposal_id
         assert (event.model_search_calls_evidence, event.model_fetch_calls_evidence) == (0, 0)
@@ -109,18 +109,19 @@ def test_mysql_approval_uses_current_provider_counts_in_old_snapshot(fresh_chain
         ledger.mark_unknown(db, key)
         reservation_id = reservation.id
     with factory.begin() as db:
-        reconciliation.propose_reconciliation(
+        proposal = reconciliation.propose_reconciliation(
             db, reservation_id=reservation_id, actor_id=1, resolution="settle", provider_request_id="provider-race",
             input_tokens=10, output_tokens=10, model_search_calls_evidence=0, model_fetch_calls_evidence=0,
             evidence_reference="provider-record", evidence_sha256="a" * 64, note="核验证据",
         )
+        proposal_id = proposal.id
     with factory() as approver:
         assert approver.get(BillingReservation, reservation_id).server_tool_search_calls is None
         with factory.begin() as provider_db:
             ledger.mark_unknown(provider_db, key, server_tool_search_calls=0, server_tool_fetch_calls=0)
         with pytest.raises(reconciliation.ReconciliationBlocked, match="冲突"):
             reconciliation.decide_reconciliation(
-                approver, reservation_id=reservation_id, actor_id=2, decision="approve", note="须读取最新记录",
+                approver, reservation_id=reservation_id, actor_id=2, expected_proposal_id=proposal_id, decision="approve", note="须读取最新记录",
             )
         approver.commit()
     with factory() as db:

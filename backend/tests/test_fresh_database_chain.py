@@ -941,6 +941,7 @@ def test_model_reservation_reconciliation_allows_only_one_concurrent_approval(
             try:
                 reconciliation.decide_reconciliation(
                     db, reservation_id=reservation_id, actor_id=actor_id,
+                    expected_proposal_id=proposal_id,
                     decision="approve", note=f"第二人复核 #{actor_id}",
                 )
                 db.commit()
@@ -1218,6 +1219,7 @@ def test_mysql_team_asset_c4_release_allows_claim_and_fences_late_child_worker(
                     db,
                     reservation_id=reservation_id,
                     actor_id=actor_id,
+                    expected_proposal_id=proposal_id,
                     decision="approve",
                     note=f"独立复核 #{actor_id}",
                 )
@@ -2689,6 +2691,7 @@ def test_mysql_persists_search_fetch_reservation_with_tool_price_snapshot(fresh_
                 approve_start.wait(timeout=10)
                 reconciliation.decide_reconciliation(
                     db, reservation_id=reservation_id, actor_id=actor_id,
+                    expected_proposal_id=proposal_id,
                     decision="approve", note="并发审批锁序验证",
                 )
                 db.commit()
@@ -5518,7 +5521,7 @@ def test_mysql_tool_unsent_replay_and_c4_decision_lock_order(fresh_chain, monkey
         with sessions() as db:
             try:
                 reconciliation.decide_reconciliation(
-                    db, reservation_id=reservation_id, actor_id=org, decision="approve", note="锁序测试",
+                    db, reservation_id=reservation_id, actor_id=org, expected_proposal_id=1, decision="approve", note="锁序测试",
                 )
             except reconciliation.ReconciliationBlocked:
                 db.commit()

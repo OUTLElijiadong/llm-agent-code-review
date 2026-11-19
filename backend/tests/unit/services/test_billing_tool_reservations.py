@@ -330,10 +330,10 @@ def test_tool_unknown_reconciliation_uses_snapshot_and_requires_a_second_reviewe
 
     with pytest.raises(reconciliation.ReconciliationError, match="不能审批本人"):
         reconciliation.decide_reconciliation(
-            db, reservation_id=reservation.id, actor_id=20, decision="approve", note="自批不得通过",
+            db, reservation_id=reservation.id, actor_id=20, expected_proposal_id=proposal.id, decision="approve", note="自批不得通过",
         )
     approved, event = reconciliation.decide_reconciliation(
-        db, reservation_id=reservation.id, actor_id=21, decision="approve",
+        db, reservation_id=reservation.id, actor_id=21, expected_proposal_id=proposal.id, decision="approve",
         note="已独立核对供应商记录",
     )
     db.commit()

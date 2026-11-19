@@ -11,7 +11,12 @@ from sqlalchemy import event, text
 from sqlalchemy.orm import sessionmaker
 
 from app.core.exceptions import ForbiddenError
-from app.models.billing_ledger import BillingReconciliationReviewerGrant
+from app.models.billing_ledger import (
+    BillingCreditBatch,
+    BillingReconciliationReviewerGrant,
+    BillingReservation,
+    BillingReservationReconciliationEvent,
+)
 from app.models.rbac import Role, UserRole
 from app.models.user import User
 from app.services import billing_c4_reviewer_service as c4
@@ -23,7 +28,11 @@ from app.services.billing_ledger_service import (
     mark_unknown,
     reserve,
 )
-from app.services.billing_reservation_reconciliation_service import decide_reconciliation, propose_reconciliation
+from app.services.billing_reservation_reconciliation_service import (
+    ReconciliationError,
+    decide_reconciliation,
+    propose_reconciliation,
+)
 
 fresh_chain = chain.fresh_chain
 fresh_chain_url = chain.fresh_chain_url
@@ -51,10 +60,10 @@ def test_mysql_reviewer_revocation_serializes_with_authority(fresh_chain, verifi
                               user_id=payer.id, max_milli=80_000, personal_wallet_id=wallet.id,
                               provider_identity=provider)
         mark_unknown(db, reservation.request_key, server_tool_search_calls=0, server_tool_fetch_calls=0)
-        propose_reconciliation(db, reservation_id=reservation.id, actor_id=1, resolution="settle",
+        proposal = propose_reconciliation(db, reservation_id=reservation.id, actor_id=1, resolution="settle",
                                provider_request_id="probe", input_tokens=100, output_tokens=100,
                                evidence_reference="probe", evidence_sha256="b" * 64, note="test")
-        reviewer_id, reservation_id = reviewer.id, reservation.id
+        reviewer_id, reservation_id, proposal_id = reviewer.id, reservation.id, proposal.id
     locked, release, started, sql_started = Event(), Event(), Event(), Event()
     contender_thread, contender_connection = [], []
 
@@ -76,6 +85,7 @@ def test_mysql_reviewer_revocation_serializes_with_authority(fresh_chain, verifi
             assert release.wait(10)
             if winner == "review":
                 result, _ = decide_reconciliation(db, reservation_id=reservation_id, actor_id=reviewer_id,
+                                                  expected_proposal_id=proposal_id,
                                                   decision="approve", note="review")
                 assert result.status == "settled"
             db.commit()
@@ -129,3 +139,83 @@ def test_mysql_reviewer_revocation_serializes_with_authority(fresh_chain, verifi
         event.remove(fresh_chain, "before_cursor_execute", observe_lock)
     with sessions() as db:
         assert db.query(BillingReconciliationReviewerGrant).filter_by(user_id=reviewer_id).one().active == 0
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_mysql_decision_binds_seen_proposal_across_repeatable_snapshot(fresh_chain, verified_model_catalog, action):
+    sessions = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
+    suffix = uuid4().hex
+    grant_key = f"c4-replacement-grant-{suffix}"
+    provider = BillingProviderIdentity("deepseek-official-v1", "deepseek", "api.deepseek.com", "system")
+
+    def propose(db, reservation_id, reference, input_tokens):
+        return propose_reconciliation(
+            db, reservation_id=reservation_id, actor_id=1, resolution="settle",
+            provider_request_id=f"{reference}-{suffix}", input_tokens=input_tokens, output_tokens=1000,
+            evidence_reference=reference, evidence_sha256="f" * 64, note="合成凭证核对",
+        ).id
+
+    with sessions.begin() as db:
+        payer = User(username=f"c4replacement{suffix[:12]}", password="x", role="user", status=1)
+        db.add(payer)
+        db.flush()
+        wallet = get_or_create_wallet(db, "user", payer.id)
+        grant(db, wallet_id=wallet.id, grant_key=grant_key, kind="purchase", amount_milli=100_000)
+        reservation = reserve(
+            db, request_key=f"c4-replacement-{suffix}", model_name="deepseek-flash",
+            user_id=payer.id, max_milli=80_000, personal_wallet_id=wallet.id, provider_identity=provider,
+        )
+        mark_unknown(db, reservation.request_key, server_tool_search_calls=0, server_tool_fetch_calls=0)
+        reservation_id = reservation.id
+        first_id = propose(db, reservation_id, "first", 1000)
+
+    def events(db):
+        return db.query(BillingReservationReconciliationEvent).filter_by(reservation_id=reservation_id)
+
+    def state(db):
+        reservation = db.get(BillingReservation, reservation_id)
+        credit = db.query(BillingCreditBatch).filter_by(grant_key=grant_key).one()
+        return (
+            reservation.status, reservation.actual_milli, credit.remaining_milli, credit.reserved_milli,
+            tuple((row.id, row.decision, row.related_event_id)
+                  for row in events(db).order_by(BillingReservationReconciliationEvent.id)),
+        )
+
+    with sessions() as stale:
+        snapshot = state(stale)
+        assert snapshot[4] == ((first_id, "proposed", None),)
+        with sessions.begin() as newer:
+            _, first_rejection = decide_reconciliation(
+                newer, reservation_id=reservation_id, actor_id=2, expected_proposal_id=first_id,
+                decision="reject", note="第一份证据作废",
+            )
+            assert first_rejection.related_event_id == first_id
+            second_id = propose(newer, reservation_id, "replacement", 11000)
+        assert state(stale) == snapshot
+        with sessions() as observer:
+            before = state(observer)
+        assert before[:4] == snapshot[:4]
+        assert before[4][-1] == (second_id, "proposed", None)
+
+        with pytest.raises(ReconciliationError, match="提案已变更"):
+            decide_reconciliation(
+                stale, reservation_id=reservation_id, actor_id=2, expected_proposal_id=first_id,
+                decision=action, note="旧页面的复核决定",
+            )
+        stale.commit()
+
+    with sessions.begin() as current:
+        assert state(current) == before
+        settled, approved = decide_reconciliation(
+            current, reservation_id=reservation_id, actor_id=2, expected_proposal_id=second_id,
+            decision="approve", note="明确核对第二份证据",
+        )
+        assert settled.status == "settled"
+        assert approved.related_event_id == second_id and approved.actual_milli > 0
+        actual_milli = approved.actual_milli
+
+    with sessions() as db:
+        after = state(db)
+        assert after[:4] == ("settled", actual_milli, before[2] - actual_milli, 0)
+        assert after[4][:-1] == before[4]
+        assert after[4][-1][1:] == ("approved", second_id)

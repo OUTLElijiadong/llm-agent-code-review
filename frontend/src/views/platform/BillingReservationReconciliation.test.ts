@@ -233,7 +233,10 @@ describe('平台模型账本人工对账工作台', () => {
 
   it('Search 提案输入成功请求次数，不要求模型 Token，并携带计费类别', async () => {
     api.list.mockResolvedValue({ items: [searchReservation], total: 1, limit: 100, offset: 0 })
-    const wrapper = mount(BillingReservationReconciliation)
+    const wrapper = mount(BillingReservationReconciliation, { global: { stubs: { PrismOptionsDialog: {
+      props: ['modelValue'],
+      template: '<div v-if="modelValue" role="dialog"><slot/><slot name="footer"/></div>',
+    } } } })
     await flushPromises()
     expect(api.list).toHaveBeenCalledWith(undefined, 'session-a', { limit: 100, offset: 0 })
     await openReservation(wrapper, 8)
@@ -253,8 +256,10 @@ describe('平台模型账本人工对账工作台', () => {
       evidence_reference: 'provider-case-search', evidence_sha256: 'e'.repeat(64),
       note: '外部账单确认一次成功请求',
     }, 'session-a')
-    const kindFilter = wrapper.findAll('select').find(select => select.text().includes('Search 按次'))
-    await kindFilter!.setValue('search')
+    await wrapper.get('[aria-haspopup="dialog"]').trigger('click')
+    const kindFilter = wrapper.get('select[aria-label="计费类别"]')
+    await kindFilter.setValue('search')
+    await wrapper.findAll('button').find(button => button.text() === '应用')!.trigger('click')
     await flushPromises()
     expect(api.list).toHaveBeenLastCalledWith(undefined, 'session-a', {
       limit: 100, offset: 0, billable_kind: 'search',
@@ -280,6 +285,73 @@ describe('平台模型账本人工对账工作台', () => {
     wrapper.unmount()
   })
 
+  it('部分尾页从完整页边界读取，筛选关闭不读取，应用状态和类别只读取一次', async () => {
+    api.list.mockResolvedValue({ items: [unknownReservation], total: 150, limit: 100, offset: 0 })
+    const wrapper = mount(BillingReservationReconciliation, {
+      global: { stubs: { PrismOptionsDialog: {
+        props: ['modelValue'],
+        template: '<div v-if="modelValue" role="dialog"><slot/><slot name="footer"/></div>',
+      } } },
+    })
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '下一页')!.trigger('click')
+      await flushPromises()
+      expect(api.list).toHaveBeenLastCalledWith(undefined, 'session-a', { limit: 100, offset: 100 })
+      expect(wrapper.text()).toContain('第 2 / 2 页')
+      const open = () => wrapper.get('[aria-haspopup="dialog"]').trigger('click')
+      await open()
+      await wrapper.get('select[aria-label="预占状态"]').setValue('unknown')
+      await wrapper.findAll('button').find(button => button.text() === '取消')!.trigger('click')
+      expect(api.list).toHaveBeenCalledTimes(2)
+      await open()
+      expect((wrapper.get('select[aria-label="预占状态"]').element as HTMLSelectElement).value).toBe('')
+      await wrapper.get('select[aria-label="预占状态"]').setValue('unknown')
+      await wrapper.get('select[aria-label="计费类别"]').setValue('model')
+      await wrapper.findAll('button').find(button => button.text() === '应用')!.trigger('click')
+      await flushPromises()
+      expect(api.list).toHaveBeenCalledTimes(3)
+      expect(api.list).toHaveBeenLastCalledWith('unknown', 'session-a', {
+        limit: 100, offset: 0, billable_kind: 'model',
+      })
+    } finally { wrapper.unmount() }
+  })
+
+  it('旧复核结束时不会解除新账号的提交锁', async () => {
+    account.setProfile?.({ id: 2, username: 'reviewer-a', role: 'super_admin', status: 1 })
+    api.list.mockResolvedValue({ items: [{ ...unknownReservation, pending_proposal: pendingProposal }],
+      total: 1, limit: 100, offset: 0 })
+    let finishOld!: (value: unknown) => void
+    let finishNew!: (value: unknown) => void
+    api.decide.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve }))
+    const wrapper = mount(BillingReservationReconciliation)
+    const approve = () => wrapper.get('.proposal-review button.primary')
+    const note = () => wrapper.get('.proposal-review textarea')
+    try {
+      await flushPromises()
+      await openReservation(wrapper, 5)
+      await note().setValue('旧账号核对')
+      await approve().trigger('click')
+      await flushPromises()
+      account.setProfile?.({ id: 3, username: 'reviewer-b', role: 'super_admin', status: 1 })
+      account.setToken?.('session-b')
+      await flushPromises()
+      await openReservation(wrapper, 5)
+      await note().setValue('新账号核对')
+      await approve().trigger('click')
+      await flushPromises()
+      expect(api.decide).toHaveBeenCalledTimes(2)
+      finishOld({})
+      await flushPromises()
+      expect(approve().element.hasAttribute('disabled')).toBe(true)
+      expect(approve().text()).toContain('提交中')
+      finishNew({})
+      await flushPromises()
+      expect(wrapper.get('[role="status"].notice').text()).toContain('复核通过')
+    } finally { wrapper.unmount() }
+  })
+
   it('提案人不能自批，另一位最高管理员可审批并完成后查看审计历史', async () => {
     api.list.mockResolvedValue({
       items: [{ ...unknownReservation, pending_proposal: pendingProposal }], total: 1, limit: 100, offset: 0,
@@ -301,7 +373,7 @@ describe('平台模型账本人工对账工作台', () => {
     await wrapper.get('textarea[placeholder="写明证据核验方式和审批依据"]').setValue('已独立复核供应商记录')
     await wrapper.findAll('button').find(button => button.text() === '批准并执行账本变更')!.trigger('click')
     await flushPromises()
-    expect(api.decide).toHaveBeenCalledWith(5, 'approve', '已独立复核供应商记录', 'session-b')
+    expect(api.decide).toHaveBeenCalledWith(5, { expected_proposal_id: pendingProposal.id, decision: 'approve', note: '已独立复核供应商记录' }, 'session-b')
     expect(wrapper.text()).toContain('复核通过，账本变更已完成')
     wrapper.unmount()
   })

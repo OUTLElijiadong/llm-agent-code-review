@@ -14,6 +14,7 @@ from app.api.v1.billing import router
 from app.core.database import Base, get_db
 from app.core.exceptions import AppError
 from app.core.security import create_access_token
+from app.models.billing_ledger import BillingCreditBatch, BillingReservationReconciliationEvent
 from app.models.rbac import Role, UserRole
 from app.models.user import User
 from app.services.billing_ledger_service import (
@@ -45,7 +46,7 @@ def system():
     provider = BillingProviderIdentity("deepseek-official-v1", "deepseek", "api.deepseek.com", "system")
     reservation = reserve(db, request_key="c4-auth-probe", model_name="deepseek-flash", user_id=4,
                           max_milli=80_000, personal_wallet_id=wallet.id, provider_identity=provider,
-                          now=datetime(2026, 11, 6))
+                          now=datetime(2026, 11, 6), clock=lambda: datetime(2026, 11, 6))
     mark_unknown(db, reservation.request_key, server_tool_search_calls=0, server_tool_fetch_calls=0)
     db.commit()
     app = FastAPI()
@@ -69,6 +70,101 @@ def _headers(user):
     return {"Authorization": "Bearer " + create_access_token(user.id, user.role, user.token_version)}
 
 
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_stale_reconciliation_decision_cannot_apply_to_replacement_proposal(system, action):
+    client, db, users, reservation = system
+    owner, reviewer, _, member = users
+    owner_headers, reviewer_headers = _headers(owner), _headers(reviewer)
+    path = f"/api/billing/admin/reservations/{reservation.id}/reconciliation"
+    reviewer_grant = f"/api/billing/admin/reconciliation/reviewers/{reviewer.id}"
+    assert client.put(reviewer_grant, headers=owner_headers, json={"active": True, "reason": "独立复核"}).status_code == 200
+
+    def propose(reference, input_tokens):
+        result = client.post(path + "/proposals", headers=owner_headers, json={
+            "resolution": "settle", "provider_request_id": reference, "input_tokens": input_tokens,
+            "output_tokens": 1_000, "evidence_reference": reference, "evidence_sha256": "a" * 64,
+            "note": "按供应商回执复核用量",
+        })
+        assert result.status_code == 200, result.text
+        return result.json()["data"]["id"]
+
+    def ledger_state():
+        db.expire_all()
+        credit = db.query(BillingCreditBatch).filter_by(grant_key="c4-grant-probe").one()
+        events = db.query(BillingReservationReconciliationEvent).filter_by(reservation_id=reservation.id).order_by(
+            BillingReservationReconciliationEvent.id,
+        ).all()
+        return (
+            credit.remaining_milli, credit.reserved_milli, credit.refund_reserved_milli,
+            reservation.status, reservation.actual_milli,
+            tuple((event.id, event.decision, event.related_event_id) for event in events),
+        )
+
+    def assert_conflict(response, reason):
+        assert response.status_code == 409
+        body = response.json()
+        assert reason in body["detail"]
+        assert body["code"] == 40900
+        assert body["message"] == body["detail"]
+        assert body["data"] is None
+
+    first = propose("synthetic-first-proposal", 1_000)
+    visible = client.get(f"/api/billing/reconciliation/reviews/{reservation.id}", headers=reviewer_headers)
+    assert visible.json()["data"]["proposal"]["id"] == first
+    rejected = client.post(path + "/decision", headers=reviewer_headers,
+                           json={"decision": "reject", "note": "第一份证据需更正",
+                                 "expected_proposal_id": first})
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["data"]["event"]["related_event_id"] == first
+    second = propose("synthetic-replacement-proposal", 11_000)
+    assert second != first
+    before = ledger_state()
+
+    stale = client.post(path + "/decision", headers=reviewer_headers,
+                        json={"decision": action, "note": "基于界面已核验的首份提案",
+                              "expected_proposal_id": first})
+    observed = (stale.json().get("data") or {}).get("event", {})
+    assert stale.status_code == 409, {
+        "http_status": stale.status_code,
+        "first_proposal": first,
+        "current_proposal": second,
+        "decided_proposal": observed.get("related_event_id"),
+    }
+    assert_conflict(stale, "提案已变更")
+    assert ledger_state() == before
+    assert client.get(f"/api/billing/reconciliation/reviews/{reservation.id}",
+                      headers=reviewer_headers).json()["data"]["proposal"]["id"] == second
+
+    legacy = client.post(path + "/decision", headers=reviewer_headers,
+                         json={"decision": action, "note": "旧版客户端尚未提供提案编号"})
+    assert_conflict(legacy, "没有提交提案编号")
+    assert ledger_state() == before
+    for invalid_id in (0, True, str(second)):
+        malformed = client.post(path + "/decision", headers=reviewer_headers, json={
+            "decision": action, "note": "提案编号类型错误", "expected_proposal_id": invalid_id,
+        })
+        assert malformed.status_code == 422
+        assert ledger_state() == before
+    denied = client.post(path + "/decision", headers=_headers(member),
+                         json={"decision": action, "note": "无权限"})
+    assert denied.status_code == 403
+    assert ledger_state() == before
+
+    can_approve = client.post(path + "/decision", headers=reviewer_headers, json={
+        "decision": "approve", "note": "独立核对第二份证据", "expected_proposal_id": second,
+    })
+    assert can_approve.status_code == 200, can_approve.text
+    result = can_approve.json()["data"]
+    assert result["event"]["related_event_id"] == second
+    assert result["reservation"]["status"] == "settled"
+    after = ledger_state()
+    actual = result["reservation"]["actual_milli"]
+    assert actual > 0
+    assert after[:3] == (before[0] - actual, 0, before[2])
+    assert after[5][:-1] == before[5]
+    assert after[5][-1][1:] == ("approved", second)
+
+
 def test_unique_super_admin_can_delegate_only_pending_review_and_cannot_self_approve(system):
     client, db, users, reservation = system
     owner, reviewer, other_admin, member = users
@@ -76,8 +172,9 @@ def test_unique_super_admin_can_delegate_only_pending_review_and_cannot_self_app
     proposal = {"resolution": "settle", "provider_request_id": "probe", "input_tokens": 100,
                 "output_tokens": 100, "evidence_reference": "probe", "evidence_sha256": "b" * 64,
                 "note": "凭证对照"}
-    decision = {"decision": "approve", "note": "独立复核"}
-    assert client.post(prefix + "/proposals", headers=_headers(owner), json=proposal).status_code == 200
+    submitted = client.post(prefix + "/proposals", headers=_headers(owner), json=proposal)
+    assert submitted.status_code == 200
+    decision = {"decision": "approve", "note": "独立复核", "expected_proposal_id": submitted.json()["data"]["id"]}
     assert client.post(prefix + "/decision", headers=_headers(owner), json=decision).status_code == 409
     assert client.post(prefix + "/decision", headers=_headers(reviewer), json=decision).status_code == 403
     manage = f"/api/billing/admin/reconciliation/reviewers/{reviewer.id}"

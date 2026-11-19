@@ -76,7 +76,7 @@ def test_reservation_reconciliation_api_is_super_admin_only_and_dual_approved():
     reservation = reserve(
         db, request_key="api-internal-key-no-chat-content", model_name="deepseek-flash", user_id=ordinary.id,
         max_milli=80_000, personal_wallet_id=wallet.id, provider_identity=PROVIDER,
-        now=datetime(2026, 11, 6),
+        now=datetime(2026, 11, 6), clock=lambda: datetime(2026, 11, 6),
     )
     mark_unknown(db, reservation.request_key, server_tool_search_calls=0, server_tool_fetch_calls=0)
     db.commit()
@@ -112,7 +112,7 @@ def test_reservation_reconciliation_api_is_super_admin_only_and_dual_approved():
 
         no_proposal = client.post(
             f"/api/billing/admin/reservations/{reservation.id}/reconciliation/decision",
-            headers=headers1, json={"decision": "approve", "note": "不得审批不存在的提案"},
+            headers=headers1, json={"decision": "approve", "note": "不得审批不存在的提案", "expected_proposal_id": 1},
         )
         assert no_proposal.status_code == 409
         initial_history = client.get(
@@ -139,12 +139,12 @@ def test_reservation_reconciliation_api_is_super_admin_only_and_dual_approved():
 
         self_approval = client.post(
             f"/api/billing/admin/reservations/{reservation.id}/reconciliation/decision",
-            headers=headers1, json={"decision": "approve", "note": "自批不得成功"},
+            headers=headers1, json={"decision": "approve", "note": "自批不得成功", "expected_proposal_id": proposal.json()["data"]["id"]},
         )
         assert self_approval.status_code == 409
         approved = client.post(
             f"/api/billing/admin/reservations/{reservation.id}/reconciliation/decision",
-            headers=headers2, json={"decision": "approve", "note": "第二名管理员复核通过"},
+            headers=headers2, json={"decision": "approve", "note": "第二名管理员复核通过", "expected_proposal_id": proposal.json()["data"]["id"]},
         )
         assert approved.status_code == 200
         assert approved.json()["data"]["reservation"]["status"] == "settled"
@@ -186,7 +186,7 @@ def test_external_zero_counts_api_preserves_absent_provider_usage():
     grant(db, wallet_id=wallet.id, grant_key="evidence-grant", kind="purchase", amount_milli=100_000)
     reservation = reserve(db, request_key="evidence-api", model_name="deepseek-flash", user_id=101,
                           max_milli=80_000, personal_wallet_id=wallet.id, provider_identity=PROVIDER,
-                          now=datetime(2026, 11, 6))
+                          now=datetime(2026, 11, 6), clock=lambda: datetime(2026, 11, 6))
     mark_unknown(db, reservation.request_key)
     db.commit()
     client = _client(db, admins)
@@ -210,7 +210,7 @@ def test_external_zero_counts_api_preserves_absent_provider_usage():
         assert proposal.status_code == 200
         assert proposal.json()["data"]["model_search_calls_evidence"] == 0
         decision = client.post(f"/api/billing/admin/reservations/{reservation.id}/reconciliation/decision",
-                               headers={"x-test-user": "2"}, json={"decision": "approve", "note": "复核证据"})
+                               headers={"x-test-user": "2"}, json={"decision": "approve", "note": "复核证据", "expected_proposal_id": proposal.json()["data"]["id"]})
         assert decision.status_code == 200
         result = decision.json()["data"]
         assert result["reservation"]["status"] == "settled"
@@ -306,12 +306,12 @@ def test_tool_reconciliation_api_filters_billable_kind_and_requires_count_and_du
 
         own_approval = client.post(
             f"/api/billing/admin/reservations/{reservation.id}/reconciliation/decision",
-            headers=headers_one, json={"decision": "approve", "note": "本人不得自批"},
+            headers=headers_one, json={"decision": "approve", "note": "本人不得自批", "expected_proposal_id": proposed.json()["data"]["id"]},
         )
         assert own_approval.status_code == 409
         approved = client.post(
             f"/api/billing/admin/reservations/{reservation.id}/reconciliation/decision",
-            headers=headers_two, json={"decision": "approve", "note": "独立核验供应商调用记录"},
+            headers=headers_two, json={"decision": "approve", "note": "独立核验供应商调用记录", "expected_proposal_id": proposed.json()["data"]["id"]},
         )
         assert approved.status_code == 200
         result = approved.json()["data"]["reservation"]
