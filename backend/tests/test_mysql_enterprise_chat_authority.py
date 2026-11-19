@@ -678,3 +678,91 @@ def test_retry_late_result_cannot_overwrite_reclaimed_generation(fresh_chain, mo
             assert db.query(BillingReservation).filter_by(enterprise_id=enterprise_id).count() == 0
     finally:
         release.set()
+
+
+def test_recovery_mysql_token_rotation_after_request_snapshot_is_denied(fresh_chain):
+    from fastapi import Depends, FastAPI
+    from fastapi.responses import JSONResponse
+    from fastapi.testclient import TestClient
+    from app.api.v1.enterprise_chat import router
+    from app.core.database import get_db
+    from app.core.dependencies import get_current_user
+    from app.core.exceptions import AppError
+
+    sessions, enterprise_id, _group_id, _owner, _author, room_id, public_id = _seed(fresh_chain)
+    actor_id = _initiator_user_id(sessions, public_id)
+    app = FastAPI(); app.include_router(router)
+    @app.exception_handler(AppError)
+    async def handle_error(_request, exc):
+        return JSONResponse(status_code=exc.http_status, content={"message": exc.message})
+    def get_session():
+        with sessions() as db:
+            yield db
+    def authenticated_before_rotation(db=Depends(get_db)):
+        actor = db.get(User, actor_id)
+        actor._authenticated_token_version = int(actor.token_version or 0)
+        # Commit a concurrent credential change after the request's old RR snapshot.
+        with sessions.begin() as writer:
+            writer.get(User, actor_id).token_version += 1
+        return actor
+    app.dependency_overrides[get_db] = get_session
+    app.dependency_overrides[get_current_user] = authenticated_before_rotation
+    with TestClient(app) as client:
+        response = client.get(f"/enterprises/{enterprise_id}/conversations/{room_id}/assistant-runs",
+                              params={"source_client_message_id": "source"})
+        assert response.status_code == 403
+        assert "登录状态" in response.json()["message"]
+
+
+def test_recovery_mysql_shared_user_lock_serializes_token_rotation(fresh_chain):
+    from fastapi import Depends, FastAPI
+    from fastapi.responses import JSONResponse
+    from fastapi.testclient import TestClient
+    from sqlalchemy import event
+    from app.api.v1.enterprise_chat import router
+    from app.core.database import get_db
+    from app.core.dependencies import get_current_user
+    from app.core.exceptions import AppError
+
+    sessions, enterprise_id, _group_id, _owner, _author, room_id, public_id = _seed(fresh_chain)
+    actor_id = _initiator_user_id(sessions, public_id)
+    app = FastAPI(); app.include_router(router)
+    @app.exception_handler(AppError)
+    async def handle_error(_request, exc):
+        return JSONResponse(status_code=exc.http_status, content={"message": exc.message})
+    def get_session():
+        with sessions() as db:
+            yield db
+    def current_user(db=Depends(get_db)):
+        actor = db.get(User, actor_id)
+        actor._authenticated_token_version = 0
+        return actor
+    app.dependency_overrides[get_db] = get_session
+    app.dependency_overrides[get_current_user] = current_user
+    writer_started, writer_done = Event(), Event()
+    executor = ThreadPoolExecutor(max_workers=1)
+    futures = []
+    def rotate():
+        with sessions.begin() as writer:
+            writer_started.set()
+            writer.get(User, actor_id).token_version = 1
+        writer_done.set()
+    def before_query(conn, cursor, statement, parameters, context, executemany):
+        sql = statement.lower()
+        if "from enterprise_chat_message" in sql and "client_message_id" in sql and not futures:
+            futures.append(executor.submit(rotate))
+            assert writer_started.wait(2)
+            assert not writer_done.wait(0.25), "token 修改不应越过持有的共享锁"
+    event.listen(fresh_chain, "before_cursor_execute", before_query)
+    try:
+        with TestClient(app) as client:
+            url = f"/enterprises/{enterprise_id}/conversations/{room_id}/assistant-runs"
+            response = client.get(url, params={"source_client_message_id": "source"})
+            assert response.status_code == 200
+            assert response.json()["data"]["items"][0]["run_id"] == public_id
+            assert futures and writer_done.wait(5)
+            assert client.get(url, params={"source_client_message_id": "source"}).status_code == 403
+        futures[0].result(timeout=5)
+    finally:
+        event.remove(fresh_chain, "before_cursor_execute", before_query)
+        executor.shutdown(wait=True)

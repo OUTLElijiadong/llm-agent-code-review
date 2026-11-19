@@ -257,6 +257,7 @@ import {
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { getToken } from '@/utils/token'
+import { forgetMentionReceipt, mentionReceipts, pruneMentionReceipts, rememberMentionReceipt } from '@/utils/enterpriseMentionReceipt'
 import EnterpriseCommunity from './EnterpriseCommunity.vue'
 import EnterpriseManagement from './EnterpriseManagement.vue'
 import EnterpriseUsage from './EnterpriseUsage.vue'
@@ -297,7 +298,7 @@ const assistantAvailable = ref(false)
 const billingContext = ref<EnterpriseAssistantBillingContext | null>(null)
 const billingContextState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const assistantRetry = ref<{ enterpriseId: number; conversationId: number; sourceMessageId: number;
-  accountId: number; token: string | null } | null>(null)
+  accountId: number; token: string | null; clientMessageId?: string } | null>(null)
 const assistantRun = ref<EnterpriseAssistantRun | null>(null)
 const assistantRunConversationId = ref<number | null>(null)
 const assistantClarification = ref<EnterpriseAssistantClarification | null>(null)
@@ -396,6 +397,7 @@ let fetchedCursor = 0
 let oldestCursor = 0
 let messagesInitialized = false
 let loadingRoomGeneration: number | null = null
+let restoringRoomGeneration: number | null = null
 let poll: ReturnType<typeof setInterval> | null = null
 let lastWorkspaceRefreshAt = 0
 let lastResumeRefreshAt = Number.NEGATIVE_INFINITY
@@ -430,6 +432,7 @@ function pruneGroupDrafts(accountId: number, enterpriseId: number, memberGroupId
   }
 }
 function pruneFormerEnterprises(accountId: number, enterpriseIds: Set<number>) {
+  pruneMentionReceipts(accountId, enterpriseId => !enterpriseIds.has(enterpriseId))
   for (const key of roomDrafts.keys()) {
     const [owner, enterprise] = key.split(':').map(Number)
     if (owner === accountId && !enterpriseIds.has(enterprise)) roomDrafts.delete(key)
@@ -445,7 +448,7 @@ function createClientMessageId() {
   return `msg_${Date.now().toString(36)}_${fallbackMessageSequence.toString(36)}_${random}`
 }
 
-async function pendingMessageKey(userId: number, enterpriseId: number, conversationId: number, content: string) {
+async function messageFingerprint(content: string) {
   const encoded = new TextEncoder().encode(content)
   let hash: string
   if (globalThis.crypto?.subtle) {
@@ -458,7 +461,11 @@ async function pendingMessageKey(userId: number, enterpriseId: number, conversat
     for (const byte of encoded) value = ((value ^ BigInt(byte)) * 0x100000001b3n) & 0xffffffffffffffffn
     hash = value.toString(16).padStart(16, '0')
   }
-  const key = `prism:pending-message:${userId}:${enterpriseId}:${conversationId}:${hash}`
+  return hash
+}
+
+async function pendingMessageKey(userId: number, enterpriseId: number, conversationId: number, content: string) {
+  const key = ['prism:pending-message', userId, enterpriseId, conversationId, await messageFingerprint(content)].join(':')
   let id = pendingIds.get(key)
   try { id ||= sessionStorage.getItem(key) || undefined } catch { /* 浏览器禁用存储时仍保留本页内幂等键。 */ }
   if (!id) {
@@ -469,9 +476,11 @@ async function pendingMessageKey(userId: number, enterpriseId: number, conversat
   return { key, id }
 }
 
-function clearPendingMessage(key: string) {
-  pendingIds.delete(key)
-  try { sessionStorage.removeItem(key) } catch { /* 已确认成功，不影响消息结果。 */ }
+function clearPendingMessage(key: string, expectedClientId: string) {
+  if (pendingIds.get(key) === expectedClientId) pendingIds.delete(key)
+  try {
+    if (sessionStorage.getItem(key) === expectedClientId) sessionStorage.removeItem(key)
+  } catch { /* 已确认成功，不影响消息结果。 */ }
 }
 function assistantRecoveryKey(accountId: number, enterpriseId: number, conversationId: number) {
   return `prism:assistant-recovery:${accountId}:${enterpriseId}:${conversationId}`
@@ -497,7 +506,11 @@ function clearAssistantRecovery(accountId: number, enterpriseId: number, convers
   catch { /* 清理失败不影响服务端授权与账本。 */ }
 }
 function clearEnterpriseAccess() {
-  if (currentUserId.value && companyId.value) clearEnterpriseDrafts(currentUserId.value, companyId.value)
+  if (currentUserId.value && companyId.value) {
+    const enterpriseId = companyId.value
+    clearEnterpriseDrafts(currentUserId.value, enterpriseId)
+    pruneMentionReceipts(currentUserId.value, id => id === enterpriseId)
+  }
   if (currentUserId.value && companyId.value && roomId.value) {
     clearAssistantRecovery(currentUserId.value, companyId.value, roomId.value)
   }
@@ -628,6 +641,8 @@ function acceptAssistantRun(run: EnterpriseAssistantRun, enterpriseId: number, c
   } else {
     clearAssistantClarification()
   }
+  const pendingReceipt = assistantRetry.value
+  if (pendingReceipt?.clientMessageId && pendingReceipt.sourceMessageId !== run.source_message_id) return
   const pendingSource = loadAssistantRecovery(accountId, enterpriseId, conversationId)
   if (pendingSource && run.source_message_id && pendingSource !== run.source_message_id) {
     assistantRetry.value = { enterpriseId, conversationId, sourceMessageId: pendingSource, accountId, token }
@@ -691,14 +706,48 @@ function assistantRequestIsCurrent(auth: number, accountId: number, token: strin
     && generation === roomGeneration && conversationId === roomId.value && enterpriseId === companyId.value
 }
 async function restoreAssistantRun(enterpriseId: number, conversationId: number,
-                                   accountId: number, token: string | null, generation: number) {
+                                   accountId: number, token: string | null, generation: number, pendingOnly = false) {
   const auth = authGeneration
   const isCurrent = () => assistantRequestIsCurrent(auth, accountId, token, generation, enterpriseId, conversationId)
-  if (!roomVerified.value || !isCurrent()) return
+  if (!roomVerified.value || !isCurrent() || restoringRoomGeneration === generation) return
   const previousRun = assistantRun.value, previousRetry = assistantRetry.value
+  const canApply = () => isCurrent() && assistantRun.value === previousRun && assistantRetry.value === previousRetry
+  restoringRoomGeneration = generation
   try {
+    const receipts = mentionReceipts(accountId, enterpriseId, conversationId, token)
+    for (const receipt of receipts) {
+      const result = await listEnterpriseAssistantRuns(enterpriseId, conversationId, token, receipt.clientId)
+      if (!canApply()) return
+      const sourceMessageId = result.source_message_id
+      if (typeof sourceMessageId !== 'number' || !Number.isSafeInteger(sourceMessageId) || sourceMessageId <= 0) continue
+      const draftKey = roomDraftKey(accountId, enterpriseId, conversationId)
+      const currentDraft = draft.value, storedDraft = roomDrafts.get(draftKey)
+      const fingerprint = receipt.messageKey.split(':').at(-1)
+      const submittedDrafts = [currentDraft, storedDraft?.content ?? ''].map(async value =>
+        Boolean(value.trim()) && await messageFingerprint(value.trim()) === fingerprint)
+      const [sameInput, sameStoredDraft] = await Promise.all(submittedDrafts)
+      if (!canApply() || sending.value) return
+      // Releasing the original key is safe only if the compared drafts did not change during hashing.
+      if (draft.value === currentDraft && roomDrafts.get(draftKey) === storedDraft) {
+        if (sameInput) draft.value = ''
+        if (sameStoredDraft) roomDrafts.delete(draftKey)
+        clearPendingMessage(receipt.messageKey, receipt.clientId)
+      }
+      const active = result.items.find(run => run.source_message_id === sourceMessageId)
+      if (active) {
+        forgetMentionReceipt(accountId, enterpriseId, conversationId, receipt.clientId)
+        acceptAssistantRun(active, enterpriseId, conversationId, accountId, token)
+        chatError.value = ''
+      } else {
+        assistantRetry.value = { enterpriseId, conversationId, sourceMessageId, accountId, token,
+          clientMessageId: receipt.clientId }
+        chatError.value = '消息已发送，可从原消息恢复小菱。'
+      }
+      return
+    }
+    if (pendingOnly) return
     const result = await listEnterpriseAssistantRuns(enterpriseId, conversationId, token)
-    if (!isCurrent() || assistantRun.value !== previousRun || assistantRetry.value !== previousRetry) return
+    if (!canApply()) return
     const sourceMessageId = loadAssistantRecovery(accountId, enterpriseId, conversationId)
     const active = (sourceMessageId ? result.items.find(run => run.source_message_id === sourceMessageId) : undefined)
       ?? result.items[0]
@@ -720,6 +769,9 @@ async function restoreAssistantRun(enterpriseId: number, conversationId: number,
     if (!isCurrent()) return
     const code = typeof error === 'object' && error !== null && 'code' in error ? Number(error.code) : 0
     if ((code >= 40300 && code < 40500) || code === 403 || code === 404) clearEnterpriseAccess()
+    else if (code === 409 || (code >= 40900 && code < 41000)) chatError.value = '已有小菱运行，状态待核对。'
+  } finally {
+    if (restoringRoomGeneration === generation) restoringRoomGeneration = null
   }
 }
 async function pollAssistantRun() {
@@ -858,6 +910,8 @@ async function refreshWorkspaceResources(id: number, current: number, includeCon
         groupAccessRevisions.set(groupId, (groupAccessRevisions.get(groupId) ?? 0) + 1)
       }
       if (accountId) {
+        pruneMentionReceipts(accountId, (enterpriseId, groupId) =>
+          enterpriseId === id && groupId !== null && revokedGroupIds.has(groupId))
         for (const room of rooms.value) {
           if (room.kind === 'group' && room.group_id !== null && revokedGroupIds.has(room.group_id)) {
             clearAssistantRecovery(accountId, id, room.id)
@@ -1008,6 +1062,10 @@ async function refreshVisibleState(forceWorkspace = false) {
     else await loadCompanies()
   }
   await Promise.all([refreshMessages(), pollAssistantRun(), billingRefresh])
+  const accountId = currentUserId.value, enterpriseId = companyId.value, conversationId = roomId.value
+  if (forceWorkspace && accountId && enterpriseId && conversationId && !sending.value && !assistantRetry.value) {
+    await restoreAssistantRun(enterpriseId, conversationId, accountId, getToken(), roomGeneration, true)
+  }
 }
 function refreshOnResume() {
   if (document.visibilityState !== 'visible') return
@@ -1063,7 +1121,14 @@ async function openAssistantApprovalConversation(conversationId: number) {
 }
 async function selectRoom(id: number) {
   ++openGeneration
-  if (roomId.value === id && roomVerified.value) { await refreshMessages(); return }
+  if (roomId.value === id && roomVerified.value) {
+    const accountId = currentUserId.value, enterpriseId = companyId.value, token = getToken(), generation = roomGeneration
+    await refreshMessages()
+    if (accountId && enterpriseId && !sending.value && !assistantRetry.value) {
+      await restoreAssistantRun(enterpriseId, id, accountId, token, generation, true)
+    }
+    return
+  }
   rememberRoomDraft()
   teamProgressOpen.value = false
   const accountId = currentUserId.value, enterpriseId = companyId.value
@@ -1174,6 +1239,12 @@ async function loadMessages(older: boolean) {
     if (older && messageList) messageList.scrollTop = messageList.scrollHeight - previousHeight + previousTop
     else if (initial) scrollToBottom()
     else if (result.items.length && messagesPinned.value) followIfPinned()
+    if (!initial && result.items.length && !sending.value && !assistantRetry.value) {
+      const receipts = mentionReceipts(accountId, enterpriseId, conversationId, token)
+      const arrived = result.items.some(item => item.sender_id === accountId
+        && receipts.some(receipt => receipt.clientId === item.client_message_id))
+      if (arrived) await restoreAssistantRun(enterpriseId, conversationId, accountId, token, current, true)
+    }
   } catch (error) {
     if (isCurrent()) {
       const code = typeof error === 'object' && error !== null && 'code' in error ? Number(error.code) : 0
@@ -1240,6 +1311,9 @@ async function retryAssistant(target: 'run' | 'message') {
       ? await retryEnterpriseAssistantRun(enterpriseId, conversationId, run.run_id, token)
       : await requestEnterpriseAssistant(enterpriseId, conversationId, pending.sourceMessageId, token)
     if (!isCurrent()) return
+    if (target === 'message' && pending.clientMessageId) {
+      forgetMentionReceipt(accountId, enterpriseId, conversationId, pending.clientMessageId)
+    }
     acceptAssistantRun(result, enterpriseId, conversationId, accountId, token)
     chatError.value = ''
   } catch (error) {
@@ -1250,7 +1324,11 @@ async function retryAssistant(target: 'run' | 'message') {
       else if ((code >= 40300 && code < 40500) || code === 403 || code === 404) clearEnterpriseAccess()
       else {
         chatError.value = '恢复结果暂未确认；请刷新运行状态后再决定是否重试，系统不会自动重复计费请求。'
-        await pollAssistantRun()
+        if (target === 'message' && pending.clientMessageId) {
+          await restoreAssistantRun(enterpriseId, conversationId, accountId, token, currentRoom, true)
+        } else {
+          await pollAssistantRun()
+        }
       }
     }
   } finally {
@@ -1387,16 +1465,20 @@ async function send() {
   const roomKey = `${accountId}:${enterpriseId}:${conversationId}`
   sendingRooms.value = new Set(sendingRooms.value).add(roomKey)
   chatError.value = ''
+  const mentioned = content.includes('@小菱')
   try {
     const request = await pendingMessageKey(accountId, enterpriseId, conversationId, content)
     if (!isCurrent()) return
+    if (mentioned) {
+      rememberMentionReceipt(accountId, enterpriseId, conversationId, token,
+        { clientId: request.id, messageKey: request.key, groupId })
+    }
     const availability = ++assistantAvailabilitySequence
     const result = await sendEnterpriseMessage(enterpriseId, conversationId, content, request.id, token)
-    clearPendingMessage(request.key)
+    clearPendingMessage(request.key, request.id)
     const sameAccount = auth === authGeneration && currentUserId.value === accountId && token === getToken()
     const sameGroupAccess = groupId === null || groupRevision === groupAccessRevisions.get(groupId)
     if (sameAccount && sameGroupAccess && roomDrafts.get(roomKey)?.content.trim() === content) roomDrafts.delete(roomKey)
-    const mentioned = content.includes('@小菱')
     if (!isCurrent()) {
       const source = result.message
       if (!sameAccount || company !== companyGeneration || companyId.value !== enterpriseId || !sameGroupAccess
@@ -1408,6 +1490,7 @@ async function send() {
       if (mentioned) {
         // 聊天已确认写入，重新验证原会话后才可恢复小菱。
         saveAssistantRecovery(accountId, enterpriseId, conversationId, source.id)
+        forgetMentionReceipt(accountId, enterpriseId, conversationId, request.id)
         if (returnedToRoom) await restoreAssistantRun(enterpriseId, conversationId, accountId, token, roomGeneration)
       }
       return
@@ -1420,15 +1503,18 @@ async function send() {
     if (!available || !assistantAvailable.value) {
       assistantRetry.value = { enterpriseId, conversationId, sourceMessageId: result.message.id, accountId, token }
       saveAssistantRecovery(accountId, enterpriseId, conversationId, result.message.id)
+      forgetMentionReceipt(accountId, enterpriseId, conversationId, request.id)
       chatError.value = '消息已发送，小菱暂未启动。'
       return
     }
-    await runAssistant(enterpriseId, conversationId, result.message.id, accountId, token, current)
+    const run = runAssistant(enterpriseId, conversationId, result.message.id, accountId, token, current)
+    forgetMentionReceipt(accountId, enterpriseId, conversationId, request.id)
+    await run
   } catch (error) {
     if (isCurrent()) {
       const code = typeof error === 'object' && error !== null && 'code' in error ? Number(error.code) : 0
       if ((code >= 40300 && code < 40500) || code === 403 || code === 404) clearEnterpriseAccess()
-      else chatError.value = '消息发送失败，请重试。'
+      else chatError.value = mentioned ? '发送结果待确认。' : '消息发送失败，请重试。'
     }
   }
   finally {
@@ -1450,6 +1536,7 @@ watch([currentUserId, () => user.token], ([current, token], [previous, previousT
   ++authGeneration
   ++companyGeneration; ++roomGeneration; ++openGeneration
   groupAccessRevisions.clear()
+  if (previous) pruneMentionReceipts(previous, () => true)
   companies.value = []; companyId.value = null; roomId.value = null
   rooms.value = []; groups.value = []; directory.value = []; messages.value = []; draft.value = ''; roomVerified.value = false
   roomDrafts.clear()

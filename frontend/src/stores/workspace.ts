@@ -1,6 +1,7 @@
 import { defineStore, getActivePinia } from 'pinia'
 import { ref } from 'vue'
 import { hasEnterpriseMembership as requestEnterpriseMembership } from '@/services/enterpriseMembership'
+import { tokenFingerprint } from '@/utils/sessionFingerprint'
 
 export type WorkspaceMode = 'personal' | 'enterprise'
 
@@ -23,18 +24,6 @@ interface SavedWorkspace {
 }
 
 const STORAGE_KEY = 'prism.workspace-context.v1'
-
-/**
- * 返回仅用于识别当前登录会话的短指纹；不保存认证令牌，也不承担授权用途。
- */
-function tokenFingerprint(token: string): string {
-  let hash = 2166136261
-  for (let index = 0; index < token.length; index += 1) {
-    hash ^= token.charCodeAt(index)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0).toString(36)
-}
 
 function readSavedWorkspace(identity: string): SavedWorkspace | null {
   try {

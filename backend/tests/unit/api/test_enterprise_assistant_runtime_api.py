@@ -393,3 +393,159 @@ def test_billing_context_enforces_direct_membership_and_current_account_token():
     client.close()
     db.close()
     engine.dispose()
+
+
+def test_source_client_message_recovery_is_scoped_current_and_includes_terminal_runs(monkeypatch):
+    engine, db, client, room, source = _client()
+
+    def current_user(x_test_user: int = Header(), x_token_version: int = Header(default=0)):
+        user = db.get(User, x_test_user)
+        user._authenticated_token_version = x_token_version
+        return user
+
+    client.app.dependency_overrides[get_current_user] = current_user
+    run = EnterpriseAssistantRun(
+        public_id="ear_recovery", request_key="enterprise-assistant:ear_recovery",
+        enterprise_id=10, conversation_id=room.id, initiator_user_id=2,
+        source_message_id=source.id, status="completed", prompt_sha256="0" * 64,
+    )
+    db.add(run); db.flush()
+    db.add(EnterpriseAssistantRuntimeState(
+        assistant_run_id=run.id, enterprise_id=10, conversation_id=room.id,
+        initiator_user_id=2, source_message_id=source.id, status="completed",
+        checkpoint_json='{"run_id":"ear_recovery","model":"test","transcript":[],"tools":[],"status":"completed"}',
+        permission_snapshot_json="{}", permission_snapshot_sha256="0" * 64,
+        lease_generation=0, billing_invocation_count=0, version=1,
+    ))
+    db.add(EnterpriseChatMessage(
+        enterprise_id=10, conversation_id=room.id, sender_id=None, sender_type="assistant",
+        assistant_run_id=run.id, client_message_id="ear_recovery", content="模型答复",
+    ))
+    db.commit()
+    direct = enterprise_chat_service.open_conversation(db, 10, 2, "direct", other_user_id=1)
+    private_source = enterprise_chat_service.send_message(db, 10, 2, direct.id, "private-key", "不返回的私聊正文")
+    group = enterprise_chat_service.open_conversation(db, 10, 2, "group", group_id=100)
+    enterprise_chat_service.send_message(db, 10, 2, group.id, "group-key", "不返回的小组正文")
+    db.add_all([
+        Enterprise(id=20, name="乙公司", owner_id=3, seat_limit=3, status="active", paid_order_id="p2"),
+        EnterpriseMember(enterprise_id=20, user_id=3, role="owner", status="active"),
+    ])
+    db.commit()
+    url = f"/enterprises/10/conversations/{room.id}/assistant-runs"
+    try:
+        ordinary = client.get(url, headers={"x-test-user": "2"})
+        assert ordinary.status_code == 200
+        assert set(ordinary.json()["data"]) == {"items", "assistant_mode"}
+        response = client.get(url, headers={"x-test-user": "2"}, params={"source_client_message_id": "assistant-result"})
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["source_message_id"] == source.id
+        assert data["items"][0]["run_id"] == "ear_recovery"
+        assert data["items"][0]["status"] == "completed"
+        assert data["items"][0]["message"]["content"] == "模型答复"
+        assert source.content not in response.text
+        absent = client.get(url, headers={"x-test-user": "2"}, params={"source_client_message_id": "missing"})
+        assert absent.status_code == 200 and absent.json()["data"]["source_message_id"] is None
+        assert absent.json()["data"]["items"] == []
+        different_case = client.get(url, headers={"x-test-user": "2"},
+                                    params={"source_client_message_id": "ASSISTANT-RESULT"})
+        assert different_case.json()["data"]["source_message_id"] is None
+        # A room participant may recover only their own message, even with a known key.
+        other = client.get(url, headers={"x-test-user": "1"}, params={"source_client_message_id": "assistant-result"})
+        assert other.status_code == 200 and other.json()["data"]["source_message_id"] is None
+        private_url = f"/enterprises/10/conversations/{direct.id}/assistant-runs"
+        found_without_run = client.get(private_url, headers={"x-test-user": "2"},
+                                       params={"source_client_message_id": "private-key"})
+        assert found_without_run.status_code == 200
+        assert found_without_run.json()["data"]["source_message_id"] == private_source.id
+        assert found_without_run.json()["data"]["items"] == []
+        assert "不返回的私聊正文" not in found_without_run.text
+        assert client.get(private_url, headers={"x-test-user": "3"},
+                          params={"source_client_message_id": "private-key"}).status_code == 403
+        group_url = f"/enterprises/10/conversations/{group.id}/assistant-runs"
+        assert client.get(group_url, headers={"x-test-user": "1"},
+                          params={"source_client_message_id": "group-key"}).status_code == 403
+        assert client.get(f"/enterprises/20/conversations/{room.id}/assistant-runs", headers={"x-test-user": "3"},
+                          params={"source_client_message_id": "assistant-result"}).status_code == 404
+        for params in ([('source_client_message_id', '')], [('source_client_message_id', 'x' * 81)],
+                       [('source_client_message_id', 'assistant-result'), ('source_client_message_id', 'private-key')]):
+            assert client.get(url, headers={"x-test-user": "2"}, params=params).status_code == 422
+        with monkeypatch.context() as patched:
+            patched.setattr("app.services.billing_checkout_service.enterprise_subscription_status", lambda *_: "expired")
+            assert client.get(url, headers={"x-test-user": "2"},
+                              params={"source_client_message_id": "assistant-result"}).status_code == 403
+        group_member = db.query(EnterpriseGroupMember).filter_by(enterprise_id=10, group_id=100, user_id=2).one()
+        group_member.status = "removed"; db.commit()
+        assert client.get(group_url, headers={"x-test-user": "2"},
+                          params={"source_client_message_id": "group-key"}).status_code == 403
+        db.get(User, 2).token_version = 1; db.commit()
+        assert client.get(url, headers={"x-test-user": "2"},
+                          params={"source_client_message_id": "assistant-result"}).status_code == 403
+        db.query(EnterpriseMember).filter_by(enterprise_id=10, user_id=2).one().status = "removed"
+        db.commit()
+        assert client.get(url, headers={"x-test-user": "2", "x-token-version": "1"},
+                          params={"source_client_message_id": "assistant-result"}).status_code == 403
+    finally:
+        client.close(); db.close(); engine.dispose()
+
+
+def test_source_client_message_recovery_keeps_legacy_completed_receipt():
+    engine, db, client, room, source = _client()
+    def current_user(x_test_user: int = Header()):
+        user = db.get(User, x_test_user)
+        user._authenticated_token_version = 0
+        return user
+    client.app.dependency_overrides[get_current_user] = current_user
+    source.content = "@小菱 历史问题"
+    db.commit()
+    run = EnterpriseAssistantRun(public_id="ear_legacy", request_key="legacy-recovery", enterprise_id=10,
+        conversation_id=room.id, initiator_user_id=2, source_message_id=source.id,
+        status="completed", prompt_sha256="0" * 64)
+    db.add(run); db.flush()
+    db.add(EnterpriseChatMessage(enterprise_id=10, conversation_id=room.id, sender_type="assistant",
+        assistant_run_id=run.id, client_message_id=run.public_id, content="历史答复"))
+    db.commit()
+    try:
+        response = client.get(f"/enterprises/10/conversations/{room.id}/assistant-runs",
+            headers={"x-test-user": "2"}, params={"source_client_message_id": source.client_message_id})
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["source_message_id"] == source.id
+        assert data["items"][0]["run_id"] == run.public_id
+        assert data["items"][0]["status"] == "completed"
+        assert data["items"][0]["source_message_id"] == data["source_message_id"] == source.id
+        assert data["items"][0]["message"]["content"] == "历史答复"
+        assert data["items"][0]["pending"] is None
+        assert source.content not in response.text
+        replay = client.post(f"/enterprises/10/conversations/{room.id}/assistant-runs",
+                             headers={"x-test-user": "2"}, json={"source_message_id": source.id})
+        assert replay.status_code == 200
+        assert replay.json()["data"]["run_id"] == run.public_id
+        assert "source_message_id" not in replay.json()["data"]
+    finally:
+        client.close(); db.close(); engine.dispose()
+
+
+def test_source_client_message_recovery_rejects_unsafe_legacy_without_state():
+    engine, db, client, room, source = _client()
+    def current_user(x_test_user: int = Header()):
+        user = db.get(User, x_test_user)
+        user._authenticated_token_version = 0
+        return user
+    client.app.dependency_overrides[get_current_user] = current_user
+    run = EnterpriseAssistantRun(public_id="ear_incomplete", request_key="incomplete-recovery", enterprise_id=10,
+        conversation_id=room.id, initiator_user_id=2, source_message_id=source.id,
+        status="running", prompt_sha256="0" * 64)
+    db.add(run); db.commit()
+    try:
+        url = f"/enterprises/10/conversations/{room.id}/assistant-runs"
+        params = {"source_client_message_id": source.client_message_id}
+        response = client.get(url, headers={"x-test-user": "2"}, params=params)
+        assert response.status_code == 409
+        assert "运行" in response.json()["message"]
+        run.status = "completed"; db.commit()
+        no_answer = client.get(url, headers={"x-test-user": "2"}, params=params)
+        assert no_answer.status_code == 409
+        assert db.query(EnterpriseAssistantRun).filter_by(enterprise_id=10, conversation_id=room.id).count() == 1
+    finally:
+        client.close(); db.close(); engine.dispose()

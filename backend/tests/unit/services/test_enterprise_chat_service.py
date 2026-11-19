@@ -23,7 +23,10 @@ from app.core.exceptions import (
     PaymentRequiredError,
     ValidationError,
 )
+from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
+from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebitPart
 from app.models.billing_ledger import (
+    BillingCreditBatch,
     BillingOrder,
     BillingPaymentEvent,
     BillingRefund,
@@ -62,6 +65,8 @@ def orgdb():
         EnterpriseAuditEvent.__table__, BillingOrder.__table__, BillingPaymentEvent.__table__,
         BillingRefund.__table__,
         BillingSubscription.__table__, BillingSubscriptionPeriod.__table__, BillingWallet.__table__,
+        BillingAdminEntitlementGrant.__table__, BillingCreditBatch.__table__, BillingWalletSubscriptionDebit.__table__,
+        BillingWalletSubscriptionDebitPart.__table__,
     ])
     session = sessionmaker(bind=engine, expire_on_commit=False)()
     for n, role in [(1, "admin"), (2, "user"), (3, "user"), (4, "user")]:
@@ -289,6 +294,9 @@ def test_announcement_write_admin_only_and_cross_org_hidden(orgdb):
 
 
 def test_assistant_request_rejects_wrong_sender_and_requires_paid_scope(orgdb):
+    users = {user_id: orgdb.get(User, user_id) for user_id in (2, 3)}
+    for user in users.values():
+        user._authenticated_token_version = 0
     room = chat.open_conversation(orgdb, 10, 2, "direct", other_user_id=3)
     message = chat.send_message(orgdb, 10, 2, room.id, "m", "@小菱 请分析")
     payload = AssistantRunIn(source_message_id=message.id)

@@ -65,6 +65,17 @@ async function installApi(context: BrowserContext, page: Page,
   })
 }
 
+function recordConversationPosts(page: Page) {
+  const posts: Array<{ pathname: string, body: unknown }> = []
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url())
+    if (request.method() === 'POST' && /\/conversations\/\d+\/(messages|assistant-runs)$/.test(pathname)) {
+      posts.push({ pathname, body: request.postDataJSON() })
+    }
+  })
+  return posts
+}
+
 async function openGroupChat(page: Page): Promise<void> {
   await page.goto('/enterprise')
   await expect(page.getByRole('heading', { name: '企业空间' })).toBeVisible()
@@ -151,13 +162,7 @@ test('跨会话等待发送回执后，返回公司群可按原消息恢复小�
   let storedMessage: (typeof original & { client_message_id: string }) | null = null
   let releaseReceipt!: () => void
   const delayedReceipt = new Promise<void>(resolve => { releaseReceipt = resolve })
-  const posts: Array<{ pathname: string, body: unknown }> = []
-  page.on('request', (request) => {
-    const { pathname } = new URL(request.url())
-    if (request.method() === 'POST' && /\/conversations\/\d+\/(messages|assistant-runs)$/.test(pathname)) {
-      posts.push({ pathname, body: request.postDataJSON() })
-    }
-  })
+  const posts = recordConversationPosts(page)
 
   await installApi(page.context(), page, { groupAssistantAvailable: true })
   await page.route('**/api/enterprises/10/conversations/9/**', async (route) => {
@@ -229,6 +234,94 @@ test('跨会话等待发送回执后，返回公司群可按原消息恢复小�
     releaseReceipt()
   }
 })
+
+for (const alreadyCompleted of [false, true]) {
+  test(alreadyCompleted
+    ? '已保存的艾特丢失回执，刷新后直接显示已有答复'
+    : '已保存的艾特丢失回执，刷新后按原消息显式恢复小菱', async ({ page }) => {
+    const companyPath = '/api/enterprises/10/conversations/9'
+    const question = '@小菱 请概括项目进展'
+    const answer = '项目进展已整理。'
+    const sourceId = 73
+    const newerMessage = {
+      id: 400, conversation_id: companyRoom.id, sender_id: 2, sender_type: 'human',
+      client_message_id: 'latest-browser-message', content: '请在会前更新进度。',
+      create_time: '2026-11-07T08:20:00Z',
+    }
+    const completedRun = {
+      assistant_mode: 'enterprise_agent_runtime', run_id: 'recovered-browser-fixture', status: 'completed',
+      initiator_user_id: 1, source_message_id: sourceId, pending: null,
+      message: { ...newerMessage, id: 74, sender_id: null, sender_type: 'assistant',
+        client_message_id: 'recovery-browser-reply', content: answer },
+    }
+    let savedClientKey = ''
+    const lookups: string[] = []
+    const posts = recordConversationPosts(page)
+
+    await installApi(page.context(), page)
+    await page.route('**/api/enterprises/10/conversations/9/**', async (route) => {
+      const request = route.request()
+      const { pathname, searchParams } = new URL(request.url())
+      const method = request.method()
+      let data: unknown
+      if (pathname === companyPath + '/messages' && method === 'POST') {
+        // The server has saved the message, then the response is lost on the wire.
+        savedClientKey = request.postDataJSON().client_message_id
+        return route.abort('failed')
+      } else if (pathname === companyPath + '/messages' && method === 'GET') {
+        // The original message is older than the loaded history page.
+        data = { items: [newerMessage], assistant_available: true }
+      } else if (pathname === companyPath + '/assistant-billing-context' && method === 'GET') {
+        data = { enabled: true, status: 'group', group_id: 22, group_name: '研发组' }
+      } else if (pathname === companyPath + '/assistant-runs' && method === 'GET') {
+        const key = searchParams.get('source_client_message_id')
+        if (key !== null) lookups.push(key)
+        const found = Boolean(savedClientKey && key === savedClientKey)
+        data = { items: found && alreadyCompleted ? [completedRun] : [],
+          source_message_id: found ? sourceId : null, assistant_mode: 'enterprise_agent_runtime' }
+      } else if (pathname === companyPath + '/assistant-runs' && method === 'POST') {
+        data = completedRun
+      } else return route.fallback()
+      await route.fulfill({ json: { code: 0, message: 'ok', data } })
+    })
+
+    const room = page.getByRole('region', { name: '公司群会话' })
+    const open = page.locator('.conversation-quick-actions').getByRole('button', { name: '公司群', exact: true })
+    const recover = room.getByRole('button', { name: '检查后重试小菱', exact: true })
+    await page.goto('/enterprise')
+    await open.click()
+    await room.getByRole('textbox', { name: '消息内容' }).fill(question)
+    const lost = page.waitForEvent('requestfailed', request =>
+      new URL(request.url()).pathname === companyPath + '/messages' && request.method() === 'POST',
+    )
+    await room.getByRole('button', { name: '发送', exact: true }).click()
+    const messagePost = { pathname: companyPath + '/messages', body: (await lost).postDataJSON() }
+    expect(messagePost.body).toEqual({ content: question, client_message_id: expect.any(String) })
+    expect(savedClientKey).not.toBe('')
+    expect(posts).toEqual([messagePost])
+
+    await page.reload()
+    await open.click()
+    await expect(room.getByText(newerMessage.content, { exact: true })).toBeVisible()
+    await expect(room.getByText(question, { exact: true })).toHaveCount(0)
+    if (alreadyCompleted) {
+      await expect(room.getByText(answer, { exact: true })).toBeVisible()
+      await expect(recover).toHaveCount(0)
+      expect(posts).toEqual([messagePost])
+    } else {
+      await expect(recover).toBeEnabled()
+      expect(posts).toEqual([messagePost])
+      await recover.click()
+      await expect(room.getByText(answer, { exact: true })).toBeVisible()
+      await expect(recover).toHaveCount(0)
+      expect(posts).toEqual([
+        messagePost,
+        { pathname: companyPath + '/assistant-runs', body: { source_message_id: sourceId } },
+      ])
+    }
+    expect(new Set(lookups)).toEqual(new Set([savedClientKey]))
+  })
+}
 
 test('手机竖屏触控可打开并收起全屏小组聊天', async ({ browser, baseURL }) => {
   const context = await browser.newContext({

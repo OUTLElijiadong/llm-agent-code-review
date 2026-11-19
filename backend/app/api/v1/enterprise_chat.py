@@ -1,7 +1,7 @@
 """企业会话 API；企业小菱运行与个人 Agent 执行权限严格分离。"""
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request
 from pydantic import Field, StrictBool, StrictInt
 from sqlalchemy.orm import Session
 
@@ -223,8 +223,21 @@ async def request_assistant(enterprise_id: int, conversation_id: int, payload: A
 
 
 @router.get("/{conversation_id}/assistant-runs", response_model=Resp[dict])
-def list_assistant_runs(enterprise_id: int, conversation_id: int,
+def list_assistant_runs(enterprise_id: int, conversation_id: int, request: Request,
+                        source_client_message_id: str | None = Query(default=None, min_length=1, max_length=80),
                         db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if len(request.query_params.getlist("source_client_message_id")) > 1:
+        raise HTTPException(status_code=422, detail="客户端消息编号只能提供一次")
+    if source_client_message_id is not None:
+        token_version = getattr(user, "_authenticated_token_version", None)
+        if type(token_version) is not int:
+            raise ForbiddenError("登录状态无法核验，请重新登录")
+        source_id, item = assistant_runtime.find_own_run_by_client_message(
+            db, enterprise_id=enterprise_id, user_id=int(user.id), conversation_id=conversation_id,
+            client_message_id=source_client_message_id, expected_token_version=token_version,
+        )
+        return Resp(data={"items": [_run_result(item)] if item else [], "source_message_id": source_id,
+                          "assistant_mode": "enterprise_agent_runtime"})
     items = assistant_runtime.list_active_runs(
         db, enterprise_id=enterprise_id, user_id=int(user.id), conversation_id=conversation_id,
     )

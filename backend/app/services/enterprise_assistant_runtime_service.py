@@ -3581,6 +3581,13 @@ def _status_payload(db: Session, run: EnterpriseAssistantRun, state: EnterpriseA
     }
 
 
+def _legacy_completed_receipt(db: Session, run: EnterpriseAssistantRun) -> dict[str, Any] | None:
+    message = assistant_service._result_message(db, run)
+    if run.status == "completed" and message is not None:
+        return {"run_id": run.public_id, "status": "completed", "message": message, "pending": None}
+    return None
+
+
 async def run_for_message(
     db: Session, *, enterprise_id: int, user_id: int, conversation_id: int, source_message_id: int,
     _proactive_event_id: int | None = None, expected_token_version: int | None = None,
@@ -3646,9 +3653,9 @@ async def run_for_message(
                 work, enterprise_id=enterprise_id, conversation_id=conversation_id, run_public_id=existing.public_id
             )
             if state is None:
-                message = assistant_service._result_message(work, existing)
-                if existing.status == "completed" and message is not None:
-                    return {"run_id": existing.public_id, "status": "completed", "message": message, "pending": None}
+                receipt = _legacy_completed_receipt(work, existing)
+                if receipt is not None:
+                    return receipt
                 raise ConflictError("这条消息关联历史只读运行，没有企业工具检查点；请新发消息重新 @小菱")
             return _status_payload(work, existing, state)
         assistant_service._require_subscription(work, enterprise_id)
@@ -4154,6 +4161,54 @@ def get_run_status(
     if not _can_read_run_content(db, room, user_id):
         return _minimal_run_status(run, state)
     return _status_payload(db, run, state)
+
+
+def find_own_run_by_client_message(
+    db: Session, *, enterprise_id: int, user_id: int, conversation_id: int,
+    client_message_id: str, expected_token_version: int,
+) -> tuple[int | None, dict[str, Any] | None]:
+    """Read one caller-owned source and its run under current room authority."""
+    # Authentication may already have opened a repeatable-read snapshot. Start a
+    # fresh transaction and acquire the company lock before any consistent read.
+    with _factory(db).begin() as work:
+        enterprise_org_service._company(work, enterprise_id, lock=True, shared_lock=True)
+        enterprise_org_service.require_enterprise_member(
+            work, enterprise_id, user_id, lock=True, shared_member_lock=True,
+        )
+        account = (work.query(User).filter_by(id=user_id, status=1).populate_existing()
+                   .with_for_update(read=True).first())
+        if account is None or int(account.token_version or 0) != expected_token_version:
+            raise ForbiddenError("登录状态已变化，请重新登录")
+        room = enterprise_chat_service.get_conversation(
+            work, enterprise_id, user_id, conversation_id, lock=True, shared_lock=True,
+        )
+        if room.kind == "group":
+            enterprise_org_service.require_group_member(
+                work, enterprise_id, int(room.group_id), user_id, allow_admin=False,
+                lock=True, shared_group_lock=True, shared_member_lock=True,
+            )
+        source = (work.query(EnterpriseChatMessage).filter_by(
+            enterprise_id=enterprise_id, conversation_id=conversation_id, sender_id=user_id,
+            sender_type="human", client_message_id=client_message_id,
+        ).first())
+        # MySQL collations can compare distinct client keys equal; never return
+        # another spelling when the requested key differs byte-for-byte.
+        if source is None or source.client_message_id != client_message_id:
+            return None, None
+        run = (work.query(EnterpriseAssistantRun).filter_by(
+            enterprise_id=enterprise_id, conversation_id=conversation_id,
+            source_message_id=source.id, initiator_user_id=user_id,
+        ).first())
+        if run is None:
+            return int(source.id), None
+        state = _state_for_run(work, enterprise_id=enterprise_id, conversation_id=conversation_id,
+                               run_public_id=run.public_id)
+        if state is None:
+            receipt = _legacy_completed_receipt(work, run)
+            if receipt is None:
+                raise ConflictError("该消息已有运行但状态不完整，请联系管理员核对后再操作")
+            return int(source.id), {**receipt, "source_message_id": int(source.id)}
+        return int(source.id), _status_payload(work, run, state)
 
 
 def list_active_runs(db: Session, *, enterprise_id: int, user_id: int, conversation_id: int) -> list[dict[str, Any]]:

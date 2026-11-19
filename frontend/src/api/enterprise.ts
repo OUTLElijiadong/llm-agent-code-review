@@ -337,10 +337,11 @@ export const requestEnterpriseAssistant = (enterpriseId: number, conversationId:
     { source_message_id: sourceMessageId }, undefined, [40200, 40300, 40301, 40303, 40360, 40361, 40400, 40901], true,
     { authTokenSnapshot: token },
   )
-export const listEnterpriseAssistantRuns = (enterpriseId: number, conversationId: number, token?: string | null) =>
-  get<{ items: EnterpriseAssistantRun[]; assistant_mode: 'enterprise_agent_runtime' }>(
+export const listEnterpriseAssistantRuns = (enterpriseId: number, conversationId: number, token?: string | null,
+                                            sourceClientMessageId?: string) =>
+  get<{ items: EnterpriseAssistantRun[]; source_message_id?: number | null; assistant_mode: 'enterprise_agent_runtime' }>(
     `/enterprises/${enterpriseId}/conversations/${conversationId}/assistant-runs`,
-    undefined, [40300, 40301, 40303, 40400], true,
+    sourceClientMessageId === undefined ? undefined : { source_client_message_id: sourceClientMessageId }, [40300, 40301, 40303, 40400], true,
     token === undefined ? undefined : { authTokenSnapshot: token },
   )
 export const getEnterpriseAssistantRun = (enterpriseId: number, conversationId: number, runId: string,
