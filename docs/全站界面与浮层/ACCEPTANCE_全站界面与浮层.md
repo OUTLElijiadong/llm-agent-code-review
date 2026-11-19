@@ -251,3 +251,8 @@
 - 容器仅有回环，无默认路由。测试 CA 只安装进容器，域名映射到本地合成服务。Xvfb 从桌面裁剪的 1200×800 窗口确认显示登录卡片、账号与密码输入区、登录按钮和页面背景。全尺寸截图 SHA-256 `4343c5e20f2fd64daeae55dcb89fe08c5cd2f31366b2542aa679d1f618eef856`。证据目录 `/var/tmp/prism-tauri-web497.TUDgDJ/result.KzJLGx`，复用脚本 `/var/tmp/prism-tauri-web497.TUDgDJ/run.sh`。
 
 - 在同一 Linux 安装包中加载 4.9.8 候选静态资源。夹具仅合成认证读取、订单和剪贴板失败，候选 JS 未修改，网络仍只用回环。实际点击查看订单与复制链接，1200×800 窗口显示手动复制字段和选区。未执行全选，直接按一次 Ctrl+C 从 X11 剪贴板读回 95 字符，与测试链接逐字一致。记录中的请求都是 GET，零资金或订单写入。证据 `/var/tmp/prism-tauri-copy498.4lJhI7/result.yLeTgZ/`，截图 SHA-256 `f270178ccd02fd1723c7d49b960d17f933400c901ceb41b6cba5ac4388fe4f2d`。
+
+## 4.9.8 发布复验
+
+- 2026-11-20 07:54:52（UTC+8）发布完成，提交 `df0497e13c8f50ae555ca1869313764b64a7d497`。双域健康、就绪、镜像、后端 APP_RELEASE 和发布账本一致。迁移 `126_project_enterprise_binding`，独立库恢复 186 张表。备份通过 SHA-256 校验，已清理上版镜像标签及备份，服务器保留本版一份 SQL 备份。
+- 线上实际计费资源 `BillingCenter-CpXgiWD8.js` 与双域及运行镜像逐字节一致，SHA-256 `164b55193a034e2a06b5328d7f0080f149ce3da814992662850a9109bb472f75`。断网浏览器复用该资源，额外覆盖切单后旧 Clipboard 成功和失败迟到，记录所有 `/api/billing/` 请求，断言零写。1 项通过。验收日志 `/var/tmp/prism-copy-498.kmWRmI/live-copy.log`。
