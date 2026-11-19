@@ -227,7 +227,10 @@ test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => 
   await page.route('**/api/billing/wallet/subscriptions/auto-renewal?*', async route => {
     expect(route.request().method()).toBe('GET')
     expect(new URL(route.request().url()).searchParams.get('enterprise_id')).toBe(String(enterpriseId))
-    if (++reads === 1) await initialRead
+    if (++reads === 1) {
+      await initialRead
+      await new Promise(resolve => setTimeout(resolve, 650))
+    }
     await route.fulfill({ json: { code: 0, message: 'ok', data: {
       enabled: true, quantity: 3, max_amount_milli: 60_000_000, authorized_at: '2026-11-18T00:00:00Z',
       last_attempt: { status: 'paid', at: '2026-11-19T00:00:00Z', order_no: orderNo, order_status: 'paid' },
@@ -263,8 +266,11 @@ test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => 
   const seats = modal.getByRole('spinbutton', { name: '每期续费席位' })
   const limit = modal.getByRole('textbox', { name: '每期扣款上限（积分）' })
   await expect(modal).not.toHaveAttribute('aria-describedby')
-  const status = modal.locator('[aria-live="polite"][aria-atomic="true"]')
-  await expect(status).toHaveText('上次自动续费 · 已扣款')
+  const status = modal.locator('.billing-dialog-status')
+  const lastRenewal = modal.getByRole('heading', { name: '上次自动续费 · 已扣款' })
+  await expect(lastRenewal).toHaveText('上次自动续费 · 已扣款')
+  await expect(status).toHaveText('续费设置已读取。')
+  await expect(status).not.toContainText('已扣款')
   await expect(headerClose).toBeFocused()
   await expect(seats).toHaveValue('3')
   await seats.fill('4')
@@ -286,7 +292,8 @@ test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => 
   await expect(modal.getByRole('region', { name: '自动续费设置' })).toBeFocused()
   await expect(seats).toHaveValue('4')
   await expect(limit).toHaveValue('72000.5')
-  await expect(status).toHaveText('上次自动续费 · 已扣款')
+  await expect(lastRenewal).toHaveText('上次自动续费 · 已扣款')
+  await expect(status).toBeEmpty()
   expect(reads).toBe(3)
   await page.keyboard.press('Escape')
   await expect(modal).toBeHidden()

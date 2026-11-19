@@ -359,7 +359,7 @@
         </template>
         <section v-if="shownRenewalAttempt" class="renewal-attempt" aria-label="上次自动续费">
           <div>
-            <p>上次自动续费 · {{ renewalAttemptLabel }}</p>
+            <h3>上次自动续费 · {{ renewalAttemptLabel }}</h3>
             <time class="muted" :datetime="shownRenewalAttempt.at">{{ dateTime(shownRenewalAttempt.at) }}</time>
           </div>
           <button v-if="shownRenewalAttempt.order_no && shownRenewalAttempt.order_status" type="button"
@@ -674,6 +674,8 @@ const renewalEnabled = ref(false)
 const renewalQuantity = ref(1)
 const renewalLimit = ref('')
 const loadingRenewal = ref(false)
+const announceRenewalRead = ref(false)
+const renewalReadAnnouncementDelayMs = 500
 const savingRenewal = ref(false)
 const renewalSaved = ref(false)
 const renewalNeedsRead = ref(false)
@@ -1025,7 +1027,7 @@ const paymentDialogStatus = computed(() => {
     if (loadingRenewal.value) return ''
     if (savingRenewal.value) return '正在保存续费设置…'
     if (renewalSaved.value) return renewalSettings.value?.enabled ? '已授权自动续费。' : '已关闭自动续费。'
-    if (!renewalError.value && shownRenewalAttempt.value) return `上次自动续费 · ${renewalAttemptLabel.value}`
+    if (!renewalError.value && announceRenewalRead.value) return '续费设置已读取。'
     return ''
   }
   if (paymentDialog.value?.kind !== 'order') return ''
@@ -1573,7 +1575,9 @@ async function loadAutoRenewal() {
   const dialog = renewalDialog.value
   if (!dialog || loadingRenewal.value) return
   const scope = capturePaymentScope()
+  const startedAt = performance.now()
   loadingRenewal.value = true
+  announceRenewalRead.value = false
   renewalError.value = ''
   try {
     const settings = await getWalletAutoRenewal(dialog.enterpriseId, scope.token)
@@ -1583,6 +1587,8 @@ async function loadAutoRenewal() {
     const sameAuthorization = baseline && settings.enabled === baseline.enabled && settings.quantity === baseline.quantity
       && settings.max_amount_milli === baseline.max_amount_milli && settings.authorized_at === baseline.authorized_at
     renewalSettings.value = settings
+    // Only acknowledge a noticeable wait. Fast reads are presented with the dialog.
+    announceRenewalRead.value = performance.now() - startedAt >= renewalReadAnnouncementDelayMs
     renewalNeedsRead.value = false
     if (sameAuthorization && draft) {
       renewalEnabled.value = draft.enabled
@@ -1747,6 +1753,7 @@ function resetCheckout() {
   resetWalletQuote()
   renewalSettings.value = null
   loadingRenewal.value = false
+  announceRenewalRead.value = false
   savingRenewal.value = false
   renewalSaved.value = false
   renewalNeedsRead.value = false
@@ -2264,6 +2271,7 @@ dd { margin: 0; text-align: end; overflow-wrap: anywhere; color: var(--el-text-c
   border-block-start: 1px solid var(--surface-border);
   padding-block-start: 10px;
 }
+.renewal-attempt h3 { margin: 0; font: inherit; }
 .renewal-attempt time { display: block; margin-block-start: 3px; font-variant-numeric: tabular-nums; }
 .wallet-feedback { margin-top: 12px; }
 .wallet-feedback button, .renewal-panel button { justify-self: start; }

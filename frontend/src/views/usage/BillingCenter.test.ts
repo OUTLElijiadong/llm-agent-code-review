@@ -1920,7 +1920,7 @@ describe('积分余额支付与续费授权', () => {
     mock.saveRenewal.mockReturnValueOnce(new Promise(resolve => {
       finishRenewal = () => resolve({ enabled: true, quantity: 1, max_amount_milli: 200_125 })
     }))
-    const live = () => dialog().get('[aria-live="polite"][aria-atomic="true"]')
+    const live = () => dialog().get('.billing-dialog-status[aria-live="polite"][aria-atomic="true"]')
     const originalLive = live().element
     const submit = button()
     await submit.trigger('click')
@@ -1949,6 +1949,33 @@ describe('积分余额支付与续费授权', () => {
     wrapper.unmount()
   })
 
+  it('续费授权等待较久后只播报读取完成，历史结果在原位置展示一次', async () => {
+    const wrapper = mountBillingCenter()
+    const elapsed = vi.spyOn(performance, 'now').mockReturnValue(10)
+    try {
+      await flushPromises()
+      let finishRead!: () => void
+      mock.getRenewal.mockReturnValueOnce(new Promise(resolve => {
+        finishRead = () => resolve({
+          enabled: true, quantity: 1, max_amount_milli: 200_125,
+          last_attempt: { status: 'price_limit', at: '2026-11-19T00:00:00Z' },
+        })
+      }))
+      await wrapper.findAll('button').find(item => item.text() === '自动续费设置')!.trigger('click')
+      const dialog = wrapper.get('.payment-dialog-stub')
+      expect(dialog.get('.billing-dialog-status').text()).toBe('')
+      elapsed.mockReturnValue(810)
+      finishRead()
+      await flushPromises()
+      expect(dialog.get('.billing-dialog-status').text()).toBe('续费设置已读取。')
+      expect(dialog.get('h3').text()).toBe('上次自动续费 · 超过授权上限，未扣款')
+      expect(dialog.text().split('超过授权上限，未扣款')).toHaveLength(2)
+    } finally {
+      elapsed.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it.each([
     ['price_limit', null, null, '超过授权上限，未扣款'],
     ['insufficient_balance', null, null, '积分余额不足，未扣款'],
@@ -1969,7 +1996,9 @@ describe('积分余额支付与续费授权', () => {
       const result = dialog.get('[aria-label="上次自动续费"]')
       expect(result.text()).toContain(label)
       expect(result.get('time').attributes('datetime')).toBe('2026-11-19T00:00:00Z')
-      expect(dialog.get('[aria-live="polite"][aria-atomic="true"]').text()).toBe(`上次自动续费 · ${label}`)
+      expect(result.get('h3').text()).toBe(`上次自动续费 · ${label}`)
+      expect(dialog.get('.billing-dialog-status').text()).toBe('')
+      expect(dialog.text().split(`上次自动续费 · ${label}`)).toHaveLength(2)
       if (orderNo) {
         mock.getOrder.mockResolvedValueOnce({ order_no: orderNo, channel: 'wallet', product: 'reviewer_month',
           amount_fen: 4900, amount_milli: 12_250_000, status: orderStatus, created_at: '2026-11-19T00:00:00Z' })
