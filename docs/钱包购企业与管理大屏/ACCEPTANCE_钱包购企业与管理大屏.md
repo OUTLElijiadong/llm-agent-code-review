@@ -46,3 +46,17 @@
 - 先复现退款读取失败或提交响应丢失仍显示申请表。修复后通过 53 项钱包组件测试，覆盖同一订单保留表单原因、失败回读、账号和订单切换及原有继续支付。
 - 服务器 Chromium 三项通过。凭证原场景、账户键盘切换、暂不可用退款查询、无完整回执后重新查询和只提交一次均通过。
 - 类型、变更文件静态检查以及账本兼容探针通过。后端代码、迁移、实际渠道配置未修改。
+
+## 企业钱包联测复跑
+
+同一企业的联测已纳入现有 MySQL 钱包订阅测试。它复用回环地址且要求空库的夹具，从基线脚本迁移到当前 head，并使用真实订单、企业和退款接口。到期续费用可注入时钟直接执行账本服务，核对原分摊批次的金额与到期日、退款审核权限、当期席位、授权上限及重复调度。
+
+在配置了一次性空 MySQL 的环境中，从仓库根目录运行：
+
+```bash
+cd backend
+PRISM_FRESH_CHAIN_REQUIRED=1 python -m pytest -q -o addopts='' \
+  tests/test_mysql_billing_wallet_subscription.py::test_mysql_enterprise_wallet_purchase_refund_and_auto_renewal
+```
+
+连接通过 `PRISM_FRESH_CHAIN_MYSQL_URL` 指定，仅指向回环地址的一次性空实例。该夹具会创建并删除测试库。服务器断网容器完整模块共 8 项通过。

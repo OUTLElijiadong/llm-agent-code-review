@@ -330,3 +330,162 @@ def test_mysql_refunded_wallet_receipt_exact_parts_and_null_expiry(fresh_chain, 
                                   kind="wallet_refund", issued_milli=1, remaining_milli=1))
         db.flush()
         assert query.count() == 0
+
+
+def test_mysql_enterprise_wallet_purchase_refund_and_auto_renewal(fresh_chain, verified_model_catalog):
+    from app.models.billing_ledger import BillingRefund, BillingWallet
+    from app.models.billing_wallet_subscription import BillingWalletRenewalAuthorization, BillingWalletSubscriptionDebitPart
+
+    # A single company exercises the public API and the production renewal service.
+    sessions = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
+    with sessions.begin() as db:
+        platform = db.query(User).filter_by(username="admin", role="super_admin", status=1).one()
+        people = {role: User(username=f"qa-lifecycle-{role}", password="fixture", role="user", status=1)
+                  for role in ("owner", "manager", "employee", "outsider")}
+        db.add_all(people.values())
+        db.flush()
+        actors = {**people, "platform": platform}
+        headers = {role: {"Authorization": f"Bearer {create_access_token(user.id, user.role, token_version=user.token_version or 0)}"}
+                   for role, user in actors.items()}
+        actor_ids = {role: user.id for role, user in actors.items()}
+
+    def test_db():
+        with sessions() as db:
+            yield db
+
+    client = TestClient(app)
+    try:
+        with patch.dict(app.dependency_overrides, {get_db: test_db}):
+            def call(method, path, role, payload=None, expected=200):
+                response = client.request(method, f"/api{path}", headers=headers[role], json=payload)
+                assert response.status_code == expected, (
+                    method, path.split("?")[0], role, expected, response.status_code, response.text[:450],
+                )
+                return response.json().get("data")
+
+            def top_up(owner_type, owner_id, amount, key):
+                return call("POST", "/billing/admin/wallet-topups", "platform", {
+                    "owner_type": owner_type, "owner_id": owner_id, "amount_milli": amount,
+                    "client_request_id": key, "reason": "隔离账本验收",
+                })
+
+            def quote(payload, role="owner"):
+                return call("POST", "/billing/wallet/subscriptions/quote", role, payload)
+
+            def purchase(payload, key, role="owner"):
+                price = quote(payload, role)
+                order = call("POST", "/billing/wallet/subscriptions/purchase", role, {
+                    **payload, "client_request_id": key, "expected_pricing_version": price["pricing_version"],
+                    "expected_amount_milli": price["amount_milli"],
+                })
+                return price, order
+
+            top_up("user", actor_ids["owner"], 60_000_000, "qa-budget-personal")
+            first_payload = {"product": "enterprise_create", "quantity": 3, "enterprise_name": "隔离验收企业"}
+            price, first = purchase(first_payload, "qa-first")
+            assert price["amount_milli"] == first["amount_milli"] == 51_750_000
+            assert first["status"] == first["payment_status"] == "paid"
+            assert call("GET", "/billing/wallet", "owner")["available_milli"] == 8_250_000
+            company = first["enterprise_id"]
+            org = f"/enterprises/{company}"
+            company_wallet = f"/billing{org}/wallet"
+            company_usage = f"/billing{org}/usage"
+            assert call("GET", company_wallet, "owner")["available_milli"] == 15_000_000
+
+            def invite(role):
+                invitation = call("POST", f"{org}/invitations", "owner", {"ttl_hours": 1})
+                return call("POST", "/enterprises/invitations/accept", role, {"token": invitation["token"]})
+
+            invite_extra = call("POST", f"{org}/invitations", "owner", {"ttl_hours": 1})
+            for role in ("manager", "employee"):
+                assert invite(role)["role"] == "member"
+            manager_id = actor_ids["manager"]
+            assert call("PUT", f"{org}/members/{manager_id}/role", "owner", {"role": "admin"})["role"] == "admin"
+            assert len(call("GET", f"{org}/members", "manager")) == 3
+            call("POST", f"{org}/invitations", "owner", {"ttl_hours": 1}, expected=409)
+            call("POST", "/enterprises/invitations/accept", "outsider", {"token": invite_extra["token"]}, expected=409)
+            group = call("POST", f"{org}/groups", "owner", {"name": "隔离验收小组"})
+            employee_id = actor_ids["employee"]
+            call("PUT", f"{org}/groups/{group['id']}/members", "owner", {"user_id": employee_id, "role": "leader"})
+            call("GET", f"{company_usage}?group_id={group['id']}&history_after=0", "employee")
+            call("GET", company_usage, "employee", expected=403)
+            call("GET", company_wallet, "outsider", expected=403)
+
+            top_up("enterprise", company, 80_000_000, "qa-budget-company")
+            before = call("GET", company_wallet, "manager")["available_milli"]
+            assert before == 95_000_000
+            renewal_payload = {"product": "enterprise_renew", "quantity": 4, "enterprise_id": company}
+            price_next, future = purchase(renewal_payload, "qa-future", "manager")
+            assert future["amount_milli"] == price_next["amount_milli"] == 69_000_000
+            assert future["starts_at"] == first["ends_at"]
+            assert call("GET", company_wallet, "owner")["available_milli"] == before - future["amount_milli"]
+            data, = call("GET", "/enterprises/mine", "manager")
+            assert (data["seat_limit"], data["next_subscription_seats"], data["active_member_count"]) == (3, 4, 3)
+            paths = f"/billing/orders/{future['order_no']}/refunds"
+            call("POST", paths, "employee", {"reason": "仅企业管理员可申请"}, expected=404)
+            refund = call("POST", paths, "owner", {"reason": "撤回下一期续费"})
+            assert refund["status"] == "manual_review"
+            decision = f"/billing/admin/refunds/{refund['refund_no']}/decision"
+            call("POST", decision, "manager", {"decision": "approve", "reason": "仅平台审核"}, expected=403)
+            call("POST", decision, "platform", {"decision": "approve", "reason": "确认退款"}, expected=409)
+            approved = {"decision": "approve", "reason": "确认退款", "confirm_wallet_review": True}
+            assert call("POST", decision, "platform", approved)["status"] == "succeeded"
+            assert call("POST", decision, "platform", approved)["status"] == "succeeded"
+            assert call("GET", company_wallet, "owner")["available_milli"] == before
+            account, = call("GET", "/enterprises/mine", "owner")
+            assert (account["seat_limit"], account["next_subscription_seats"], account["active_member_count"]) == (3, None, 3)
+            assert account["subscription_status"] == "active"
+            assert call("GET", f"/billing/orders/{future['order_no']}", "manager")["status"] == "refunded"
+            with sessions() as db:
+                debit = db.query(Debit).filter_by(order_no=future["order_no"]).one()
+                refund_row = db.query(BillingRefund).filter_by(refund_no=refund["refund_no"]).one()
+                parts = db.query(BillingWalletSubscriptionDebitPart).filter_by(debit_id=debit.id).all()
+                rows = [db.query(BillingCreditBatch).filter_by(
+                    grant_key=f"wallet-refund:{refund_row.refund_no}:{part.id}").one() for part in parts]
+                assert len(parts) == 2
+                for part, returned in zip(parts, rows, strict=True):
+                    original_batch = db.get(BillingCreditBatch, part.batch_id)
+                    assert returned.wallet_id == debit.wallet_id
+                    assert returned.issued_milli == part.amount_milli
+                    assert returned.expires_at == original_batch.expires_at
+                assert sum(row.issued_milli for row in rows) == debit.amount_milli
+
+            endpoint = "/billing/wallet/subscriptions/auto-renewal"
+            due_at = datetime.fromisoformat(first["ends_at"]) + timedelta(seconds=1)
+            due_at = due_at.astimezone(timezone.utc).replace(tzinfo=None) if due_at.tzinfo else due_at
+            auto = {"enterprise_id": company, "enabled": True, "quantity": 3, "max_amount_milli": 51_749_999}
+            call("PUT", endpoint, "employee", auto, expected=403)
+            assert call("PUT", endpoint, "owner", auto)["enabled"]
+
+            with sessions() as db:
+                wallet = db.query(BillingWallet).filter_by(owner_type="enterprise", owner_id=company).one()
+                wallet_id = wallet.id
+                authorization = db.query(BillingWalletRenewalAuthorization).filter_by(wallet_id=wallet_id).one().id
+                assert authorization in wallet_service.due_auto_renewal_ids(db, now=due_at)
+                available_at_due = ledger.available_milli(db, wallet_id, now=due_at)
+                assert available_at_due == 80_000_000
+
+            def scheduler():
+                with sessions.begin() as db:
+                    return wallet_service.process_auto_renewal(db, authorization_id=authorization, now=due_at)
+
+            assert scheduler()["status"] == "price_limit"
+            assert call("GET", company_wallet, "owner")["available_milli"] == before
+            assert call("PUT", endpoint, "owner", {**auto, "max_amount_milli": 51_750_000})["enabled"]
+            result = scheduler()
+            assert (result["status"], result["quantity"], result["amount_milli"]) == ("paid", 3, 51_750_000)
+            assert scheduler()["status"] == "not_due"
+            with sessions() as db:
+                assert ledger.available_milli(db, wallet_id, now=due_at) == available_at_due - result["amount_milli"] + 15_000_000
+                paid = db.query(BillingOrder).filter_by(enterprise_id=company, status="paid").all()
+                assert len(paid) == 2
+                rows = db.query(BillingSubscriptionPeriod).join(
+                    BillingOrder, BillingSubscriptionPeriod.order_no == BillingOrder.order_no
+                ).filter(BillingOrder.enterprise_id == company, BillingOrder.status == "paid").all()
+                assert {row.seats for row in rows} == {3}
+                assert len(rows) == 2
+                assert authorization not in wallet_service.due_auto_renewal_ids(db, now=due_at)
+                auto_debit = db.query(Debit).filter_by(order_no=result["order_no"], wallet_id=wallet_id).one()
+                assert auto_debit.renews_period_id is not None
+    finally:
+        client.close()
