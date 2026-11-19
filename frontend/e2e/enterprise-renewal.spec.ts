@@ -54,10 +54,14 @@ test('从指定企业续费后，原订单可回读席位和周期', async ({ pa
       purchases++
       data = receipt
     } else if (pathname.endsWith('/refunds')) data = null
-    else if (pathname.endsWith('/orders')) data = purchases ? [receipt] : []
+    else if (pathname === '/api/billing/order-history') data = {
+      items: purchases ? [{ ...receipt, id: '45', amount_fen: '0', amount_milli: '51750000' }] : [],
+      next_before_id: null,
+    }
     else if (pathname === `/api/billing/orders/${orderNo}`) {
       detailReads++
-      data = receipt
+      expect(new URL(request.url()).searchParams.get('amount_format')).toBe('decimal_string')
+      data = { ...receipt, amount_fen: '0', amount_milli: '51750000' }
     } else if (pathname.endsWith('/conversations')) data = { items: [], assistant_available: false }
     await route.fulfill({ json: { code: 0, message: 'ok', data } })
   })

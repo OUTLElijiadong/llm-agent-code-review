@@ -1,5 +1,6 @@
 """只读计费视图与经过签名验证的支付通知入口；收款下单默认关闭。"""
 
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_super_admin
-from app.core.exceptions import AuthError, ForbiddenError
+from app.core.exceptions import AuthError, ForbiddenError, NotFoundError
 from app.models.billing_ledger import (
     BillingCreditBatch,
     BillingOrder,
@@ -514,12 +515,9 @@ def personal_wallet(db: Session = Depends(get_db), user: User = Depends(get_curr
     return Resp(data=_wallet_balance(db, "user", user.id))
 
 
-@router.get("/wallet/grants")
-def wallet_grants(enterprise_id: int | None = Query(default=None, gt=0, le=2**63 - 1),
-                  before_id: int | None = Query(default=None, gt=0, le=2**63 - 1),
-                  limit: int = Query(default=20, ge=1, le=100),
-                  db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """List the original amounts of administrative credits to the current wallet."""
+@contextmanager
+def _wallet_history_read(db: Session, user: User, enterprise_id: int | None):
+    """Read wallet history with current account and enterprise authority."""
     user_id = int(user.id)
     token_version = getattr(user, "_authenticated_token_version", None)
     token_expires_at = getattr(user, "_authenticated_token_expires_at", None)
@@ -528,9 +526,6 @@ def wallet_grants(enterprise_id: int | None = Query(default=None, gt=0, le=2**63
 
     if enterprise_id is not None:
         billing_wallet_subscription_service._check_actor(db, user_id, enterprise_id, lock=True, shared_lock=True)
-        owner_type, owner_id = "enterprise", enterprise_id
-    else:
-        owner_type, owner_id = "user", user_id
     # A shared current read avoids the authentication snapshot and holds the
     # account through the page read. For companies, keep company/member first.
     account = (
@@ -545,6 +540,19 @@ def wallet_grants(enterprise_id: int | None = Query(default=None, gt=0, le=2**63
         raise AuthError("登录状态已过期，请重新登录", code=40101)
 
     with enterprise_org_service._billing_authorization_session(db) as current:
+        yield current
+    if token_expires_at <= int(datetime.now(timezone.utc).timestamp()):
+        raise AuthError("登录状态已过期，请重新登录", code=40101)
+
+
+@router.get("/wallet/grants")
+def wallet_grants(enterprise_id: int | None = Query(default=None, gt=0, le=2**63 - 1),
+                  before_id: int | None = Query(default=None, gt=0, le=2**63 - 1),
+                  limit: int = Query(default=20, ge=1, le=100),
+                  db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """List the original amounts of administrative credits to the current wallet."""
+    owner_type, owner_id = ("user", int(user.id)) if enterprise_id is None else ("enterprise", enterprise_id)
+    with _wallet_history_read(db, user, enterprise_id) as current:
         query = (
             current.query(BillingCreditBatch.id, BillingCreditBatch.issued_milli, BillingCreditBatch.created_at)
             .select_from(BillingWallet)
@@ -555,8 +563,6 @@ def wallet_grants(enterprise_id: int | None = Query(default=None, gt=0, le=2**63
         if before_id is not None:
             query = query.filter(BillingCreditBatch.id < before_id)
         rows = query.order_by(BillingCreditBatch.id.desc()).limit(limit + 1).all()
-    if token_expires_at <= int(datetime.now(timezone.utc).timestamp()):
-        raise AuthError("登录状态已过期，请重新登录", code=40101)
     page = rows[:limit]
     return Resp(data={
         "items": [
@@ -979,9 +985,7 @@ def _verified_personal_receipts(db: Session, user_id: int, order_numbers: list[s
     return {row.order_no: row for row in rows}
 
 
-@router.get("/orders")
-def orders(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    items = _order_list(db, BillingOrder.user_id == user.id)
+def _annotate_personal_order_access(db: Session, user_id: int, items: list[dict]) -> None:
     company_ids = {item["enterprise_id"] for item in items if item["enterprise_id"] is not None}
     manageable_ids = set()
     if company_ids:
@@ -989,10 +993,10 @@ def orders(db: Session = Depends(get_db), user: User = Depends(get_current_user)
             company_id for (company_id,) in db.query(Enterprise.id)
             .join(EnterpriseMember, EnterpriseMember.enterprise_id == Enterprise.id)
             .filter(Enterprise.id.in_(company_ids), Enterprise.status.in_({"active", "suspended"}),
-                    EnterpriseMember.user_id == user.id, EnterpriseMember.status == "active",
+                    EnterpriseMember.user_id == user_id, EnterpriseMember.status == "active",
                     EnterpriseMember.role.in_({"owner", "admin"})).all()
         }
-    historical = _verified_personal_receipts(db, user.id, [
+    historical = _verified_personal_receipts(db, user_id, [
         item["order_no"] for item in items
         if item["enterprise_id"] is not None and item["enterprise_id"] not in manageable_ids
         and item["channel"] == "wallet" and item["product"] == "enterprise_create"
@@ -1005,6 +1009,12 @@ def orders(db: Session = Depends(get_db), user: User = Depends(get_current_user)
             item["detail_access"] = "personal_receipt"
         else:
             item["detail_access"] = "unavailable"
+
+
+@router.get("/orders")
+def orders(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    items = _order_list(db, BillingOrder.user_id == user.id)
+    _annotate_personal_order_access(db, user.id, items)
     return Resp(data=items)
 
 
@@ -1016,14 +1026,60 @@ def enterprise_orders(enterprise_id: int, db: Session = Depends(get_db),
     return Resp(data=_order_list(db, BillingOrder.enterprise_id == enterprise_id))
 
 
+def _order_rows(db: Session, scope, *, before_id: int | None = None, limit: int = 100):
+    query = (db.query(BillingOrder, BillingWalletSubscriptionDebit.amount_milli)
+             .outerjoin(BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebit.order_no == BillingOrder.order_no)
+             .filter(scope))
+    if before_id is not None:
+        query = query.filter(BillingOrder.id < before_id)
+    return query.order_by(BillingOrder.id.desc()).limit(limit).all()
+
+
+def _order_summary(order: BillingOrder, amount_milli: int | None) -> dict:
+    return {"order_no": order.order_no, "enterprise_id": order.enterprise_id, "product": order.product,
+            "amount_fen": order.amount_fen, "amount_milli": amount_milli, "quantity": order.quantity,
+            "channel": order.channel, "status": order.status, "payment_status": order.payment_status,
+            "created_at": order.created_at}
+
+
 def _order_list(db: Session, scope):
-    rows = (db.query(BillingOrder, BillingWalletSubscriptionDebit.amount_milli)
-            .outerjoin(BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebit.order_no == BillingOrder.order_no)
-            .filter(scope).order_by(BillingOrder.id.desc()).limit(100).all())
-    return [{"order_no": order.order_no, "enterprise_id": order.enterprise_id, "product": order.product,
-             "amount_fen": order.amount_fen, "amount_milli": amount_milli, "quantity": order.quantity,
-             "channel": order.channel, "status": order.status, "payment_status": order.payment_status,
-             "created_at": order.created_at} for order, amount_milli in rows]
+    return [_order_summary(order, amount_milli) for order, amount_milli in _order_rows(db, scope)]
+
+
+def _decimal_amounts(data: dict, *fields: str) -> dict:
+    for field in fields:
+        amount = data.get(field)
+        data[field] = str(amount) if amount is not None else None
+    return data
+
+
+@router.get("/order-history")
+def order_history(enterprise_id: int | None = Query(default=None, gt=0, le=2**63 - 1),
+                  before_id: int | None = Query(default=None, gt=0, le=2**63 - 1),
+                  limit: int = Query(default=20, ge=1, le=100),
+                  db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    user_id = int(user.id)
+    scope = BillingOrder.user_id == user_id if enterprise_id is None else BillingOrder.enterprise_id == enterprise_id
+    with _wallet_history_read(db, user, enterprise_id) as current:
+        rows = _order_rows(current, scope, before_id=before_id, limit=limit + 1)
+        page = rows[:limit]
+        items = [
+            {
+                **_decimal_amounts(
+                    _order_summary(order, amount_milli if order.channel == "wallet" else None),
+                    "amount_fen", "amount_milli",
+                ),
+                "id": str(order.id),
+                "detail_access": "order",
+            }
+            for order, amount_milli in page
+        ]
+        if enterprise_id is None:
+            _annotate_personal_order_access(current, user_id, items)
+    return Resp(data={
+        "items": items,
+        "next_before_id": str(page[-1][0].id) if len(rows) > limit else None,
+    })
 
 
 def _sales_ready(channel: str, db: Session, *, model_pricing_ready: bool | None = None) -> bool:
@@ -1266,29 +1322,70 @@ def _order_receipt_view(db: Session, order: BillingOrder) -> dict:
     return result
 
 
+@contextmanager
+def _wallet_order_read(db: Session, order_no: str, user: User, *, refund_access: bool = False):
+    """Authorize the current order scope before reading the receipt."""
+    user_id = int(user.id)
+    with enterprise_org_service._billing_authorization_session(db) as lookup:
+        scope = (lookup.query(BillingOrder.user_id, BillingOrder.enterprise_id, BillingOrder.channel)
+                 .filter_by(order_no=order_no).one_or_none())
+
+    allowed = scope is not None and scope.user_id == user_id
+    if scope is not None and scope.enterprise_id is not None:
+        try:
+            enterprise_org_service._company(db, scope.enterprise_id, lock=True, shared_lock=True)
+            enterprise_org_service.require_enterprise_admin(
+                db, scope.enterprise_id, user_id, lock=True, shared_member_lock=True,
+                require_billing_access=not (refund_access and scope.channel == "wallet"),
+            )
+            allowed = True
+        except (ForbiddenError, NotFoundError):
+            allowed = False
+
+    # Read order and refund evidence in a fresh snapshot. Match the authorized
+    # scope since an enterprise purchase can acquire its company at settlement.
+    with _wallet_history_read(db, user, None) as current:
+        order = None
+        if allowed and scope is not None:
+            order = current.query(BillingOrder).filter_by(
+                order_no=order_no, user_id=scope.user_id,
+                enterprise_id=scope.enterprise_id, channel=scope.channel,
+            ).first()
+        yield current, order
+
+
+def _personal_order_receipt_data(db: Session, user_id: int, order_no: str) -> dict:
+    receipt = _verified_personal_receipts(db, user_id, [order_no]).get(order_no)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="支付订单不存在")
+    data = {
+        "order_no": receipt.order_no, "product": "enterprise_create", "quantity": receipt.quantity,
+        "channel": "wallet", "status": receipt.status, "payment_status": receipt.status,
+        "amount_fen": 0, "amount_milli": receipt.amount_milli,
+        "created_at": receipt.created_at, "paid_at": receipt.paid_at,
+        "starts_at": receipt.starts_at, "ends_at": receipt.ends_at,
+        "detail_access": "personal_receipt",
+    }
+    if receipt.status == "refunded":
+        data.update(refund_no=receipt.refund_no, refunded_at=receipt.completed_at,
+                    refunded_milli=receipt.amount_milli)
+    return data
+
+
+OrderAmountFormat = Annotated[Literal["decimal_string"] | None, Query()]
+
+
 @router.get("/orders/{order_no}")
-def order_detail(order_no: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    try:
-        order = _accessible_order(db, order_no, user)
-    except HTTPException as exc:
-        if exc.status_code != 404:
-            raise
-        receipt = _verified_personal_receipts(db, user.id, [order_no]).get(order_no)
-        if receipt is None:
-            raise
-        data = {
-            "order_no": receipt.order_no, "product": "enterprise_create", "quantity": receipt.quantity,
-            "channel": "wallet", "status": receipt.status, "payment_status": receipt.status,
-            "amount_fen": 0, "amount_milli": receipt.amount_milli,
-            "created_at": receipt.created_at, "paid_at": receipt.paid_at,
-            "starts_at": receipt.starts_at, "ends_at": receipt.ends_at,
-            "detail_access": "personal_receipt",
-        }
-        if receipt.status == "refunded":
-            data.update(refund_no=receipt.refund_no, refunded_at=receipt.completed_at,
-                        refunded_milli=receipt.amount_milli)
-        return Resp(data=data)
-    return Resp(data=_order_receipt_view(db, order))
+def order_detail(order_no: str, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+                 amount_format: OrderAmountFormat = None):
+    with _wallet_order_read(db, order_no, user) as (current, order):
+        if order is None:
+            data = _personal_order_receipt_data(current, int(user.id), order_no)
+        else:
+            data = _order_receipt_view(current, order)
+        if amount_format == "decimal_string":
+            _decimal_amounts(data, "amount_fen", "amount_milli", "refunded_milli")
+    return Resp(data=data)
 
 
 def _accessible_order(db: Session, order_no: str, user: User, *, refund_access: bool = False) -> BillingOrder:
@@ -1410,10 +1507,16 @@ def request_order_refund(order_no: str, payload: RefundRequest, db: Session = De
 
 
 @router.get("/orders/{order_no}/refunds")
-def get_order_refund(order_no: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    order = _accessible_order(db, order_no, user, refund_access=True)
-    refund = db.query(BillingRefund).filter_by(order_no=order.order_no).first()
-    return Resp(data=_order_refund_view(db, refund) if refund else None)
+def get_order_refund(order_no: str, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+                     amount_format: OrderAmountFormat = None):
+    with _wallet_order_read(db, order_no, user, refund_access=True) as (current, order):
+        if order is None:
+            raise HTTPException(status_code=404, detail="支付订单不存在")
+        refund = current.query(BillingRefund).filter_by(order_no=order.order_no).first()
+        data = _order_refund_view(current, refund) if refund is not None else None
+        if data is not None and amount_format == "decimal_string":
+            _decimal_amounts(data, "amount_fen", "amount_milli")
+    return Resp(data=data)
 
 
 def _statement_batch_view(batch: BillingStatementBatch) -> dict:

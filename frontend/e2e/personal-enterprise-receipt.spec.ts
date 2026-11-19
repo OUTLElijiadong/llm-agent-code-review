@@ -6,11 +6,11 @@ for (const status of ['paid', 'refunded'] as const) {
     const unavailableNo = 'fixture-enterprise-wallet-renewal'
     const personalReceipt = {
       order_no: orderNo, product: 'enterprise_create', channel: 'wallet', status, payment_status: status,
-      detail_access: 'personal_receipt', quantity: 1, amount_fen: 0, amount_milli: 17_250_000,
+      detail_access: 'personal_receipt', quantity: 1, amount_fen: '0', amount_milli: '17250000',
       created_at: '2026-11-19T00:00:00Z', paid_at: '2026-11-19T00:00:08Z',
       starts_at: '2026-11-19T00:00:08Z', ends_at: '2026-12-19T00:00:08Z',
       ...(status === 'refunded' ? {
-        refund_no: 'fixture-refund-reference', refunded_milli: 17_250_000, refunded_at: '2026-11-19T02:00:00Z',
+        refund_no: 'fixture-refund-reference', refunded_milli: '17250000', refunded_at: '2026-11-19T02:00:00Z',
       } : {}),
     }
     const details: string[] = []
@@ -18,7 +18,7 @@ for (const status of ['paid', 'refunded'] as const) {
     await page.addInitScript(() => localStorage.setItem('review_token', 'personal-receipt-fixture'))
     await page.route('**/api/**', async route => {
       const request = route.request()
-      const { pathname } = new URL(request.url())
+      const { pathname, searchParams } = new URL(request.url())
       if (!pathname.startsWith('/api/')) return route.continue()
       let data: unknown = []
       if (pathname === '/api/auth/me') data = { id: 7, username: '个人付款人', role: 'user', status: 1 }
@@ -32,13 +32,15 @@ for (const status of ['paid', 'refunded'] as const) {
         }
       } else if (pathname === '/api/billing/wallet') data = { available_milli: 100_000 }
       else if (pathname === '/api/billing/entitlement') data = { reviewer: false, enforcement_enabled: true }
-      else if (pathname === '/api/billing/orders') {
-        data = [
-          { ...personalReceipt, enterprise_id: 59 },
-          { ...personalReceipt, order_no: unavailableNo, product: 'enterprise_renew', enterprise_id: 59, detail_access: 'unavailable' },
-        ]
+      else if (pathname === '/api/billing/order-history') {
+        data = { items: [
+          { ...personalReceipt, id: '42', enterprise_id: 59 },
+          { ...personalReceipt, id: '41', order_no: unavailableNo, product: 'enterprise_renew',
+            enterprise_id: 59, detail_access: 'unavailable' },
+        ], next_before_id: null }
       } else if (pathname === `/api/billing/orders/${orderNo}` && request.method() === 'GET') {
         details.push(pathname)
+        expect(searchParams.get('amount_format')).toBe('decimal_string')
         expect(request.headers().authorization).toBe('Bearer personal-receipt-fixture')
         data = personalReceipt
       } else if (pathname.startsWith('/api/billing/orders/')) {
@@ -115,6 +117,7 @@ test('赠送积分记录在窄屏保留金额和分页精度，关闭后隔离�
       }
     } else if (pathname.endsWith('/wallet')) data = { available_milli: 100_000 }
     else if (pathname === '/api/billing/entitlement') data = { reviewer: false, enforcement_enabled: true }
+    else if (pathname === '/api/billing/order-history') data = { items: [], next_before_id: null }
     else if (pathname === grantsPath) {
       expect(request.headers().authorization).toBe('Bearer ' + token)
       const enterprise = searchParams.get('enterprise_id')
@@ -204,4 +207,89 @@ test('赠送积分记录在窄屏保留金额和分页精度，关闭后隔离�
   } finally {
     releaseOldPage()
   }
+})
+
+test('钱包可在窄屏打开第 101 笔订单并精确显示扣款', async ({ page }) => {
+  test.setTimeout(60_000)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const token = 'wallet-order-history-fixture'
+  const orders = Array.from({ length: 101 }, (_, index) => ({
+    id: String(9007199254741101n - BigInt(index)),
+    order_no: 'history-' + String(index + 1).padStart(3, '0'),
+    detail_access: 'personal_receipt',
+    product: 'enterprise_create',
+    quantity: 1,
+    status: 'paid',
+    payment_status: 'paid',
+    channel: 'wallet',
+    amount_fen: '0',
+    amount_milli: index === 100 ? '9007199254740993' : '17250000',
+    created_at: '2026-11-19T00:00:00Z',
+    paid_at: '2026-11-19T00:00:08Z',
+  }))
+  const cursors: Array<string | null> = []
+  const fetchedReceipts: string[] = []
+  const writes: string[] = []
+  await page.addInitScript(value => localStorage.setItem('review_token', value), token)
+  await page.route('**/api/**', async route => {
+    const request = route.request()
+    const { pathname, searchParams } = new URL(request.url())
+    if (!pathname.startsWith('/api/')) return route.fallback()
+    if (request.method() !== 'GET') {
+      writes.push(request.method() + ' ' + pathname)
+      return route.fulfill({ status: 405, json: { code: 40500, message: '模拟接口只读', data: null } })
+    }
+    let data: unknown = []
+    if (pathname === '/api/auth/me') data = { id: 7, username: '钱包验收', role: 'user', status: 1 }
+    else if (pathname.endsWith('/roles')) data = [{ id: 2, code: 'user' }]
+    else if (pathname.endsWith('/data-scope')) data = { scope: 'all' }
+    else if (pathname === '/api/billing/pricing') data = {
+      currency: 'CNY', pricing_version: 'fixture', credit_pack: { credits: 1000, price_fen: 400 },
+      reviewer_month: { credits: 5000, price_fen: 4900 }, enterprise_seat_month: { credits: 5000, price_fen: 6900 },
+      channels: { alipay: false, wechat: false }, sales_enabled: false,
+    }
+    else if (pathname === '/api/billing/wallet') data = { available_milli: 100_000 }
+    else if (pathname === '/api/billing/entitlement') data = { reviewer: false, enforcement_enabled: true }
+    else if (pathname === '/api/billing/order-history') {
+      expect(request.headers().authorization).toBe('Bearer ' + token)
+      expect(searchParams.get('enterprise_id')).toBeNull()
+      expect(searchParams.get('limit')).toBe('20')
+      const cursor = searchParams.get('before_id')
+      cursors.push(cursor)
+      const offset = cursor ? orders.findIndex(order => order.id === cursor) + 1 : 0
+      if (cursor) expect(offset).toBeGreaterThan(0)
+      const items = orders.slice(offset, offset + 20)
+      data = { items, next_before_id: offset + items.length < orders.length ? items.at(-1)?.id : null }
+    } else if (pathname === '/api/billing/orders/history-101') {
+      expect(request.headers().authorization).toBe('Bearer ' + token)
+      expect(searchParams.get('amount_format')).toBe('decimal_string')
+      fetchedReceipts.push(pathname)
+      data = orders.at(-1)
+    }
+    await route.fulfill({ json: { code: 0, message: 'ok', data } })
+  })
+
+  await page.goto('/billing')
+  await expect(page.getByRole('heading', { name: '我的订单' })).toBeVisible()
+  await expect(page.getByText('history-020', { exact: true })).toBeVisible({ timeout: 7_000 })
+  await expect(page.getByText('history-101', { exact: true })).toHaveCount(0)
+  const more = page.getByRole('button', { name: '加载更早订单', exact: true })
+  for (const end of [40, 60, 80, 100, 101]) {
+    await more.press('Enter')
+    await expect(page.getByText('history-' + String(end).padStart(3, '0'), { exact: true })).toBeVisible()
+  }
+  await expect(more).toHaveCount(0)
+  await expect(page.getByText('history-001', { exact: true })).toHaveCount(1)
+  const detailButton = page.getByRole('row').filter({ hasText: 'history-101' }).getByRole('button', { name: '查看收据' })
+  await expect(detailButton).toBeFocused()
+  await detailButton.press('Enter')
+  const receipt = page.getByRole('dialog', { name: '付款收据' })
+  await expect(receipt.getByText('history-101', { exact: true })).toBeVisible()
+  await expect(receipt.locator('dl > div').filter({ hasText: '积分扣款' }).locator('dd')).toHaveText('9,007,199,254,740.993 积分')
+  await page.keyboard.press('Escape')
+  await expect(receipt).toBeHidden()
+  await expect(detailButton).toBeFocused()
+  expect(cursors).toEqual([null, ...[19, 39, 59, 79, 99].map(index => orders[index].id)])
+  expect(fetchedReceipts).toEqual(['/api/billing/orders/history-101'])
+  expect(writes).toEqual([])
 })

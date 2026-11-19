@@ -5,13 +5,20 @@ from fastapi import HTTPException
 
 from app.api.v1 import billing
 from app.models.audit_log import AuditLog
+from app.core.dependencies import get_current_user
 from app.core.exceptions import ForbiddenError
+from app.core.security import create_access_token
 from app.models.billing_ledger import BillingCreditBatch, BillingOrder, BillingPaymentEvent, BillingRefund
 from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebit
 from app.models.rbac import Role, UserRole
 from app.models.user import User
 from app.services import billing_ledger_service as ledger
 from app.services import billing_platform_overview_service as overview
+
+
+def _authenticated_actor(db, actor):
+    token = create_access_token(actor.id, actor.role, actor.token_version or 0)
+    return get_current_user(authorization="Bearer " + token, db=db)
 
 
 def test_wallet_topup_quote_retry_and_receipt_without_cash_channel(db, monkeypatch):
@@ -46,7 +53,8 @@ def test_wallet_topup_quote_retry_and_receipt_without_cash_channel(db, monkeypat
     assert summary["wallet"]["paid_count"] == 1
     assert summary["wallet"]["wallet_charge_milli"] == receipt["amount_milli"]
 
-    order = billing.order_detail(receipt["order_no"], db=db, user=customer).data
+    authenticated_customer = _authenticated_actor(db, customer)
+    order = billing.order_detail(receipt["order_no"], db=db, user=authenticated_customer).data
     history = billing.orders(db=db, user=customer).data
     assert order["amount_milli"] == history[0]["amount_milli"] == quote["amount_milli"]
     assert (order["channel"], order["amount_fen"], order["payment_code_url"]) == ("wallet", 0, None)
@@ -56,7 +64,7 @@ def test_wallet_topup_quote_retry_and_receipt_without_cash_channel(db, monkeypat
     assert (pending["status"], pending["channel"], pending["amount_milli"]) == (
         "manual_review", "wallet", receipt["amount_milli"],
     )
-    assert billing.get_order_refund(receipt["order_no"], db=db, user=customer).data == pending
+    assert billing.get_order_refund(receipt["order_no"], db=db, user=authenticated_customer).data == pending
 
     consent = billing.WalletRenewalInput(enabled=True, quantity=1, max_amount_milli=quote["amount_milli"])
     assert not billing.wallet_subscription_renewal(enterprise_id=None, db=db, user=customer).data["enabled"]
@@ -114,8 +122,13 @@ def test_wallet_refund_api_requires_independent_review_and_returns_points_once(d
     returned = db.query(BillingCreditBatch).filter_by(kind="wallet_refund").one()
     assert returned.wallet_id == wallet.id and returned.issued_milli == receipt["amount_milli"]
     assert ledger.available_milli(db, wallet.id) == 20_000_000
-    assert billing.get_order_refund(receipt["order_no"], db=db, user=buyer).data == approved
-    assert billing.order_detail(receipt["order_no"], db=db, user=buyer).data["status"] == "refunded"
+    authenticated_buyer = _authenticated_actor(db, buyer)
+    assert billing.get_order_refund(receipt["order_no"], db=db, user=authenticated_buyer).data == approved
+    assert billing.order_detail(receipt["order_no"], db=db, user=authenticated_buyer).data["status"] == "refunded"
+    exact = billing.get_order_refund(
+        receipt["order_no"], db=db, user=authenticated_buyer, amount_format="decimal_string",
+    ).data
+    assert exact == {**approved, "amount_fen": "0", "amount_milli": str(receipt["amount_milli"])}
     assert db.query(BillingPaymentEvent).count() == 0
     db.refresh(buyer)
     assert buyer.role == "user"

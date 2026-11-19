@@ -13,6 +13,8 @@ from app.api.v1 import billing, enterprise_org
 from app.core.config import settings
 from app.core.database import Base, get_db
 from app.core.dependencies import get_current_user
+from app.core.exceptions import AuthError, ForbiddenError
+from app.core.security import create_access_token
 from app.models.billing_ledger import (
     BillingCreditBatch, BillingOrder, BillingPaymentEvent, BillingRefund, BillingSubscriptionPeriod,
 )
@@ -21,6 +23,11 @@ from app.models.enterprise_org import Enterprise, EnterpriseMember
 from app.models.rbac import Role, UserRole
 from app.models.user import User
 from app.services import billing_checkout_service, billing_ledger_service, billing_rate_catalog_service
+
+
+def _authenticated_actor(db, actor):
+    token = create_access_token(actor.id, actor.role, actor.token_version or 0)
+    return get_current_user(authorization="Bearer " + token, db=db)
 
 
 def _enable_fake_sales(monkeypatch, tmp_path: Path):
@@ -148,8 +155,10 @@ def test_checkout_uses_server_price_reuses_order_and_returns_own_code_only(db, m
     assert first["payment_status"] == "ready"
     assert first["payment_code_url"] == "https://qr.alipay.com/test"
     assert calls == [first["order_no"]]
+    owner = _authenticated_actor(db, user)
+    assert billing.order_detail(first["order_no"], db=db, user=owner).data["payment_code_url"] == first["payment_code_url"]
     with pytest.raises(HTTPException) as error:
-        billing.order_detail(first["order_no"], db=db, user=outsider)
+        billing.order_detail(first["order_no"], db=db, user=_authenticated_actor(db, outsider))
     assert error.value.status_code == 404
 
 
@@ -283,9 +292,8 @@ def test_enterprise_order_history_is_company_scoped_and_usable_by_admin(db):
 
     assert {row["order_no"] for row in rows} == {"company-created-order", "admin-recharge-order"}
     assert all(row["enterprise_id"] == company.id for row in rows)
-    detail = billing.order_detail("company-created-order", db=db, user=admin).data
+    detail = billing.order_detail("company-created-order", db=db, user=_authenticated_actor(db, admin)).data
     assert detail["enterprise_id"] == company.id
-    from app.core.exceptions import ForbiddenError
 
     with pytest.raises(ForbiddenError):
         billing.enterprise_orders(company.id, db=db, user=employee)
@@ -309,7 +317,10 @@ def order_http():
 
     def test_user(x_actor: int = Header()):
         with session_factory() as session:
-            return session.get(User, x_actor)
+            actor = session.get(User, x_actor)
+            if actor is None:
+                raise HTTPException(status_code=401, detail="缺少测试账号")
+            return _authenticated_actor(session, actor)
 
     app.dependency_overrides[get_db] = test_db
     app.dependency_overrides[get_current_user] = test_user
@@ -524,6 +535,16 @@ def test_former_owner_can_read_verified_refunded_wallet_receipt_without_refund_a
         "refund_no": approved["refund_no"], "refunded_at": approved["completed_at"],
         "refunded_milli": first["amount_milli"],
     }
+    exact_order = client.get(detail_url + "?amount_format=decimal_string", headers=payer_headers)
+    assert exact_order.json()["data"] == {
+        **response.json()["data"], "amount_fen": "0", "amount_milli": str(first["amount_milli"]),
+        "refunded_milli": str(first["amount_milli"]),
+    }
+    refund_url = detail_url + "/refunds"
+    raw_refund = client.get(refund_url, headers=successor_headers).json()["data"]
+    exact_refund = client.get(refund_url + "?amount_format=decimal_string", headers=successor_headers).json()["data"]
+    assert exact_refund == {**raw_refund, "amount_fen": "0", "amount_milli": str(first["amount_milli"])}
+    assert client.get(refund_url + "?amount_format=decimal_string", headers=payer_headers).status_code == 404
     assert detail_access() == "personal_receipt"
     assert client.post(detail_url + "/refresh", headers=payer_headers).status_code == 404
     assert client.post(detail_url + "/cancel", headers=payer_headers).status_code == 404
@@ -968,3 +989,68 @@ def test_manual_review_in_flight_refund_reconciles_all_provider_states_after_led
         assert batch.refund_reserved_milli == batch.remaining_milli
     else:
         assert order.status == "paid" and batch.refund_reserved_milli == 0
+
+
+
+@pytest.mark.parametrize(("session_state", "code"), [
+    ("missing", 40101),
+    ("expired", 40101),
+    ("rotated", 40102),
+])
+def test_order_and_refund_reads_require_current_login(db, session_state, code):
+    actor = User(username="receipt-session-" + session_state, password="fixture", role="user", status=1,
+                 token_version=3)
+    db.add(actor)
+    db.flush()
+    order = BillingOrder(
+        order_no="session-receipt", user_id=actor.id, product="personal_credits", amount_fen=400,
+        quantity=1, channel="alipay", status="paid", payment_status="paid",
+    )
+    db.add(order)
+    db.commit()
+    if session_state != "missing":
+        actor = _authenticated_actor(db, actor)
+    if session_state == "expired":
+        actor._authenticated_token_expires_at = int(datetime.now(timezone.utc).timestamp()) - 1
+    elif session_state == "rotated":
+        actor.token_version += 1
+        db.commit()
+
+    for read in (billing.order_detail, billing.get_order_refund):
+        with pytest.raises(AuthError) as rejected:
+            read(order.order_no, db=db, user=actor)
+        assert rejected.value.http_status == 401 and rejected.value.code == code
+
+
+def test_order_and_refund_opt_in_preserves_exact_cash_and_unknown_credits(order_http):
+    db, client = order_http
+    actor = User(username="exact-cash", password="fixture", role="user", status=1)
+    db.add(actor)
+    db.flush()
+    large_fen = 9_007_199_254_740_993
+    order = BillingOrder(
+        order_no="precise-cash-receipt", user_id=actor.id, product="personal_credits", amount_fen=large_fen,
+        quantity=1, channel="alipay", status="paid", payment_status="paid",
+    )
+    db.add(order)
+    db.commit()
+    headers = {"x-actor": str(actor.id)}
+    order_url = f"/billing/orders/{order.order_no}"
+    refund_url = order_url + "/refunds"
+    params = {"amount_format": "decimal_string"}
+    raw = client.get(order_url, headers=headers).json()["data"]
+    assert raw["amount_fen"] == large_fen and "amount_milli" not in raw and "refunded_milli" not in raw
+    exact = client.get(order_url, headers=headers, params=params).json()["data"]
+    assert exact == {**raw, "amount_fen": str(large_fen), "amount_milli": None, "refunded_milli": None}
+    assert client.get(refund_url, headers=headers, params=params).json()["data"] is None
+    assert client.get(order_url, headers=headers, params={"amount_format": "foo"}).status_code == 422
+
+    db.add(BillingRefund(
+        order_no=order.order_no, refund_no="precise-cash-return", amount_fen=large_fen,
+        reason="隔离测试", status="manual_review", requested_by=actor.id,
+    ))
+    db.commit()
+    raw_refund = client.get(refund_url, headers=headers).json()["data"]
+    assert raw_refund["amount_fen"] == large_fen and raw_refund["amount_milli"] is None
+    exact_refund = client.get(refund_url, headers=headers, params=params).json()["data"]
+    assert exact_refund == {**raw_refund, "amount_fen": str(large_fen)}

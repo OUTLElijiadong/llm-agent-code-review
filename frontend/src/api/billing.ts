@@ -48,6 +48,21 @@ export type BillingOrderView = Omit<BillingOrder, 'channel'> & {
   ends_at?: string | null
 }
 
+export type BillingOrderDecimal = Omit<BillingOrderView, 'amount_fen' | 'amount_milli' | 'refunded_milli'> & {
+  amount_fen: string | null
+  amount_milli?: string | null
+  refunded_milli?: string | null
+}
+
+export interface BillingOrderHistoryPage {
+  items: (Omit<BillingOrderDecimal, 'refunded_milli'> & {
+    id: string
+    amount_milli: string | null
+    detail_access: NonNullable<BillingOrderView['detail_access']>
+  })[]
+  next_before_id: string | null
+}
+
 export interface BillingRefund {
   id?: number
   order_no: string
@@ -65,6 +80,11 @@ export interface BillingRefund {
   updated_at: string
   completed_at?: string | null
   product?: BillingOrder['product']
+}
+
+export type BillingRefundDecimal = Omit<BillingRefund, 'amount_fen' | 'amount_milli'> & {
+  amount_fen: string | null
+  amount_milli?: string | null
 }
 
 export interface BillingStatementBatch {
@@ -438,6 +458,26 @@ export function getBillingOrder(orderNo: string, token?: string | null) {
     token === undefined ? undefined : { authTokenSnapshot: token })
 }
 
+export async function getBillingOrderHistory(
+  enterpriseId: number | null, beforeId: string | null, token: string | null, signal: AbortSignal,
+) {
+  const response = await http.get<Resp<BillingOrderHistoryPage>>('/billing/order-history', {
+    authTokenSnapshot: token, signal, timeout: 15_000,
+    silentStatuses: [403, 404, 408, 429, 500, 502, 503, 504], silentTransportError: true,
+    params: { enterprise_id: enterpriseId ?? undefined, before_id: beforeId ?? undefined, limit: 20 },
+  })
+  const page = response.data.data
+  if (!page || !Array.isArray(page.items)) throw new Error('未收到订单记录')
+  return page
+}
+
+const decimalAmountParams = { amount_format: 'decimal_string' } as const
+
+export function getBillingOrderDecimal(orderNo: string, token: string | null) {
+  return get<BillingOrderDecimal>('/billing/orders/' + encodeURIComponent(orderNo), decimalAmountParams,
+    [40300, 40301, 40303, 40400], true, { authTokenSnapshot: token })
+}
+
 async function postCashBillingOrder(url: string, authTokenSnapshot: string | null, input?: object) {
   const response = await http.post<Resp<BillingOrder>>(url, input, {
     authTokenSnapshot,
@@ -476,15 +516,25 @@ export async function requestBillingRefund(orderNo: string, reason: string, auth
   return requireRefundRecord(response.data.data)
 }
 
-function requireRefundRecord(refund: BillingRefund | null) {
+function requireRefundRecord<T extends BillingRefund | BillingRefundDecimal>(refund: T | null) {
   if (!refund?.refund_no || !refund.status) throw new Error('退款回执缺少状态或单号')
   return refund
 }
 
-export async function getBillingRefund(orderNo: string, authTokenSnapshot: string | null) {
-  const result = await http.get<Resp<BillingRefund>>(
+export function getBillingRefund(orderNo: string, authTokenSnapshot: string | null) {
+  return readBillingRefund<BillingRefund>(orderNo, authTokenSnapshot)
+}
+
+export function getBillingRefundDecimal(orderNo: string, authTokenSnapshot: string | null) {
+  return readBillingRefund<BillingRefundDecimal>(orderNo, authTokenSnapshot, decimalAmountParams)
+}
+
+async function readBillingRefund<T extends BillingRefund | BillingRefundDecimal>(
+  orderNo: string, authTokenSnapshot: string | null, params?: typeof decimalAmountParams,
+) {
+  const result = await http.get<Resp<T>>(
     `/billing/orders/${encodeURIComponent(orderNo)}/refunds`, {
-      authTokenSnapshot, timeout: 15_000, silentTransportError: true,
+      authTokenSnapshot, ...(params ? { params } : {}), timeout: 15_000, silentTransportError: true,
       silentStatuses: [403, 404, 408, 429, 500, 502, 503, 504],
     },
   )

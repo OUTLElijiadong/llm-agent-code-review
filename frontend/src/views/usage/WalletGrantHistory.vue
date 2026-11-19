@@ -6,7 +6,7 @@
       <tbody>
         <tr v-for="item in items" :key="item.id">
           <td><time :datetime="item.created_at">{{ formatServerTime(item.created_at, 'datetime') }}</time></td>
-          <td>{{ formatPoints(item.amount_milli) }}</td>
+          <td>{{ formatBillingCredits(item.amount_milli) ?? '—' }}</td>
         </tr>
       </tbody>
     </table>
@@ -25,6 +25,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { getWalletGrantHistory, type WalletGrantRecord } from '@/api/billingWallet'
+import { formatBillingCredits } from '@/utils/billingAmounts'
 import { billingErrorCode } from '@/utils/billingErrorCode'
 import { formatServerTime } from '@/utils/serverTime'
 
@@ -38,15 +39,6 @@ const items = ref<WalletGrantRecord[]>([])
 const cursor = ref<string | null>(null)
 const state = ref<'loading' | 'ready' | 'failed' | 'denied'>('loading')
 let pending: AbortController | null = null
-const wholeCredits = new Intl.NumberFormat('zh-CN')
-
-function formatPoints(raw: string): string {
-  const value = BigInt(raw)
-  const fraction = (value % 1000n).toString().padStart(3, '0').replace(/0+$/, '')
-  const whole = wholeCredits.format(value / 1000n)
-  return fraction ? whole + '.' + fraction : whole
-}
-
 async function load(beforeId: string | null) {
   if (pending || !props.scope.isCurrent() || state.value === 'denied') return
   const request = new AbortController()

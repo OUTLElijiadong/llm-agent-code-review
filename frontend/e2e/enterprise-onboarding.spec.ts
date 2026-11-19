@@ -52,8 +52,11 @@ test('普通用户从企业空态用余额开通并进入回执对应企业', as
       purchased = true
       data = receipt
     } else if (pathname.endsWith('/refunds')) data = null
-    else if (pathname === '/api/billing/orders') data = purchased ? [receipt] : []
-    else if (pathname === `/api/billing/orders/${orderNo}`) data = receipt
+    else if (pathname === '/api/billing/order-history') data = {
+      items: purchased ? [{ ...receipt, id: '45', amount_fen: '0', amount_milli: '500000' }] : [],
+      next_before_id: null,
+    }
+    else if (pathname === `/api/billing/orders/${orderNo}`) data = { ...receipt, amount_fen: '0', amount_milli: '500000' }
     else if (pathname.endsWith('/conversations')) data = { items: [], assistant_available: false }
     if (/^\/api\/enterprises\/\d+\/(groups|directory|conversations)$/.test(pathname)) businessRequests.push(pathname)
     await route.fulfill({ json: { code: 0, message: 'ok', data } })

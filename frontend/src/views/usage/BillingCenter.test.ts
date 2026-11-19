@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mock = vi.hoisted(() => ({
   pricing: vi.fn(), wallet: vi.fn(), entitlement: vi.fn(), orders: vi.fn(), companyWallet: vi.fn(),
-  enterpriseOrders: vi.fn(),
+  enterpriseOrders: vi.fn(), orderHistory: vi.fn(),
   createOrder: vi.fn(), refreshOrder: vi.fn(), cancelOrder: vi.fn(), getOrder: vi.fn(),
   getRefund: vi.fn(), requestRefund: vi.fn(), listEnterprises: vi.fn(), qr: vi.fn(),
   walletQuote: vi.fn(), walletPurchase: vi.fn(), getRenewal: vi.fn(), saveRenewal: vi.fn(),
@@ -13,7 +13,8 @@ const account = vi.hoisted(() => ({ profile: { id: 1 }, token: null as string | 
 vi.mock('@/api/billing', () => ({
   getBillingPricing: mock.pricing, getBillingWallet: mock.wallet, getBillingEntitlement: mock.entitlement,
   getBillingOrders: mock.orders, getEnterpriseBillingWallet: mock.companyWallet,
-  getEnterpriseBillingOrders: mock.enterpriseOrders,
+  getEnterpriseBillingOrders: mock.enterpriseOrders, getBillingOrderHistory: mock.orderHistory,
+  getBillingOrderDecimal: mock.getOrder, getBillingRefundDecimal: mock.getRefund,
   createBillingOrder: mock.createOrder, refreshBillingOrder: mock.refreshOrder,
   cancelBillingOrder: mock.cancelOrder, getBillingOrder: mock.getOrder,
   getBillingRefund: mock.getRefund, requestBillingRefund: mock.requestRefund,
@@ -44,8 +45,9 @@ import BillingCenter from './BillingCenter.vue'
 import { useUserStore } from '@/stores/user'
 import { useRoute } from 'vue-router'
 
-function mountBillingCenter() {
+function mountBillingCenter(attachTo?: HTMLElement) {
   return mount(BillingCenter, {
+    attachTo,
     global: {
       stubs: {
         RouterLink: {
@@ -85,6 +87,10 @@ beforeEach(() => {
   mock.orders.mockResolvedValue([])
   mock.companyWallet.mockResolvedValue({ available_milli: 2_500_000 })
   mock.enterpriseOrders.mockResolvedValue([])
+  mock.orderHistory.mockImplementation(async (id: number | null, _cursor: string | null, token: string | null) => ({
+    items: await (id === null ? mock.orders(token) : mock.enterpriseOrders(id, token)),
+    next_before_id: null,
+  }))
   mock.listEnterprises.mockResolvedValue([])
   mock.qr.mockResolvedValue('data:image/png;base64,qr')
   mock.getRefund.mockResolvedValue(null)
@@ -676,6 +682,7 @@ describe('计费中心', () => {
       payment_expires_at: '2026-11-02T00:00:00', created_at: '2026-11-01T00:00:00',
     }
     mock.createOrder.mockResolvedValue(order)
+    mock.orders.mockResolvedValue([order])
     mock.getOrder.mockResolvedValue(order)
     mock.refreshOrder.mockResolvedValue({
       order_no: 'pr_personal_1', product: 'personal_credits', amount_fen: 400, quantity: 1,
@@ -708,7 +715,8 @@ describe('计费中心', () => {
     expect(dialog().text()).toContain('订单详情加载失败')
     expect(dialog().find('[href^="alipay://"]').exists()).toBe(false)
     await dialog().findAll('button').find(button => button.text() === '关闭')!.trigger('click')
-    await wrapper.findAll('button').find(button => button.text() === '继续支付')!.trigger('click')
+    expect(wrapper.find('.order-resume').exists()).toBe(false)
+    await wrapper.get('.orders-panel tbody button').trigger('click')
     await flushPromises()
     expect(mock.getOrder).toHaveBeenCalledWith(order.order_no, null)
     expect(mock.createOrder).toHaveBeenCalledTimes(1)
@@ -1630,6 +1638,153 @@ describe('积分余额支付与续费授权', () => {
       expect(mock.saveRenewal).toHaveBeenCalledTimes(1)
       expect(dialog.get<HTMLInputElement>('input[type="checkbox"]').element.checked).toBe(true)
       expect(dialog.get<HTMLInputElement>('input[inputmode="decimal"]').element.value).toBe('200')
+    } finally { wrapper.unmount() }
+  })
+
+  it('个人订单按精确游标加载，页面去重，刷新恢复首批金额与历史详情以服务端为准', async () => {
+    const id = '9007199254741003'
+    const first = {
+      id, order_no: 'first', product: 'reviewer_month', channel: 'wallet', status: 'refunded', payment_status: 'refunded',
+      quantity: 1, amount_fen: '0', amount_milli: '9007199254740993', created_at: '2026-11-19T12:00:00Z',
+      detail_access: 'personal_receipt',
+    }
+    const older = {
+      ...first, id: '9007199254741002', order_no: 'older', channel: 'alipay', amount_fen: '9007199254740993',
+      amount_milli: null, detail_access: 'order',
+    }
+    mock.orderHistory.mockResolvedValueOnce({ items: [first], next_before_id: id })
+      .mockResolvedValueOnce({ items: [first, older], next_before_id: null })
+      .mockResolvedValueOnce({ items: [first], next_before_id: id })
+    mock.getOrder.mockResolvedValue({ ...first, amount_milli: '9007199254740994', refunded_milli: '9007199254740994',
+      refund_no: 'confirmed-refund', refunded_at: '2026-11-19T13:00:00Z' })
+    const wrapper = mountBillingCenter()
+    const panel = () => wrapper.get('.orders-panel')
+    const button = (label: string) => panel().findAll('button').find(item => item.text() === label)!
+    try {
+      await flushPromises()
+      expect(panel().get('tbody tr').text()).toContain('9,007,199,254,740.993 积分')
+      const originalRow = panel().get('tbody tr').element
+      await button('加载更早订单').trigger('click')
+      await flushPromises()
+      expect(mock.orderHistory.mock.calls.map(args => args.slice(0, 3))).toEqual([[null, null, null], [null, id, null]])
+      expect(panel().findAll('tbody tr')).toHaveLength(2)
+      expect(panel().get('tbody tr').element).toBe(originalRow)
+      expect(panel().text()).toContain('¥90071992547409.93')
+      expect(button('加载更早订单')).toBeUndefined()
+      await button('查看收据').trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('.payment-dialog-stub')
+      expect(dialog.text()).toContain('积分扣款9,007,199,254,740.994 积分')
+      expect(dialog.text()).toContain('已退积分9,007,199,254,740.994 积分')
+      expect(mock.getRefund).not.toHaveBeenCalled()
+      await button('刷新订单').trigger('click')
+      await flushPromises()
+      expect(mock.orderHistory.mock.lastCall?.slice(0, 3)).toEqual([null, null, null])
+      expect(panel().findAll('tbody tr')).toHaveLength(1)
+      expect(panel().get('tbody tr').element).toBe(originalRow)
+    } finally { wrapper.unmount() }
+  })
+
+  it.each([401, 403])('切换企业与账号丢弃旧翻页，订单访问被拒时清除记录（%s）', async status => {
+    useRoute().query.scope = 'enterprise'
+    mock.listEnterprises.mockResolvedValue([
+      { id: 10, name: '甲公司', role: 'owner', status: 'active' },
+      { id: 20, name: '乙公司', role: 'admin', status: 'active' },
+    ])
+    const order = (name: string) => ({
+      id: '421', order_no: name, product: 'enterprise_renew', channel: 'wallet', status: 'paid', payment_status: 'paid',
+      amount_fen: '0', amount_milli: '321000', created_at: '2026-11-19T00:00:00Z',
+    })
+    let finishOld!: (page: unknown) => void
+    let finishOldPersonal!: (page: unknown) => void
+    let rejectEnterprise = false
+    mock.orderHistory.mockImplementation(async (id: number | null, cursor: string | null) => {
+      if (id === 10 && cursor) return new Promise(resolve => { finishOld = resolve })
+      if (id === null && cursor) return new Promise(resolve => { finishOldPersonal = resolve })
+      if (id === 20 && rejectEnterprise) throw { response: { status } }
+      const name = id === 10 ? '甲公司新单' : id === 20 ? '乙公司新单'
+        : useUserStore().profile!.id === 1 ? '旧账号订单' : '新账号订单'
+      return { items: [order(name)], next_before_id: '421' }
+    })
+    const wrapper = mountBillingCenter()
+    const panel = (label: string) => wrapper.findAll('.orders-panel').find(node => node.get('h2').text() === label)!
+    const click = async (panelName: string, buttonName: string) => {
+      await panel(panelName).findAll('button').find(item => item.text() === buttonName)!.trigger('click')
+      await flushPromises()
+    }
+    try {
+      await flushPromises()
+      await click('甲公司 企业订单', '加载更早订单')
+      await wrapper.get('select').setValue('20')
+      await flushPromises()
+      finishOld({ items: [order('甲公司迟到旧单')], next_before_id: null })
+      await flushPromises()
+      expect(panel('乙公司 企业订单').text()).toContain('乙公司新单')
+      expect(wrapper.text()).not.toContain('甲公司迟到旧单')
+
+      rejectEnterprise = true
+      await click('乙公司 企业订单', '加载更早订单')
+      expect(panel('乙公司 企业订单').text()).not.toContain('乙公司新单')
+      expect(panel('乙公司 企业订单').text()).not.toContain('加载更早订单')
+
+      await click('我的订单', '加载更早订单')
+      useUserStore().profile!.id = 2
+      await flushPromises()
+      finishOldPersonal({ items: [order('旧账号迟到结果')], next_before_id: null })
+      await flushPromises()
+      expect(panel('我的订单').text()).toContain('新账号订单')
+      expect(panel('我的订单').text()).not.toMatch(/旧账号订单|旧账号迟到结果/)
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['order', 'refresh'])('末页只将分页焦点移到当前面板的操作（%s）', async destination => {
+    const row = (id: string, detailAccess: string) => ({
+      id, order_no: 'focus-order-' + id, channel: 'wallet', product: 'reviewer_month', amount_fen: '0',
+      amount_milli: '500000', status: 'paid', payment_status: 'paid', detail_access: detailAccess,
+      created_at: '2026-11-18T00:00:00Z',
+    })
+    let finish!: (result: unknown) => void
+    mock.orderHistory.mockResolvedValueOnce({ items: [row('25', 'order')], next_before_id: '25' })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountBillingCenter(document.body)
+    try {
+      await flushPromises()
+      const panel = wrapper.get('.orders-panel')
+      const load = panel.get<HTMLButtonElement>('.orders-more')
+      load.element.focus()
+      await load.trigger('click')
+      expect(document.activeElement).toBe(load.element)
+      finish({
+        items: [row('24', 'unavailable'), row('23', destination === 'order' ? 'personal_receipt' : 'unavailable')],
+        next_before_id: null,
+      })
+      await flushPromises()
+      const next = destination === 'order' ? panel.get('tbody tr:last-child button') : panel.get('.section-head button')
+      expect(document.activeElement).toBe(next.element)
+      expect(panel.find('.orders-more').exists()).toBe(false)
+      expect(mock.getOrder).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('订单详情权限失效后清空可继续操作的旧订单，保留独立已授权的订单列表', async () => {
+    const order = { order_no: 'revoked-current-order', channel: 'wallet', product: 'reviewer_month',
+      amount_fen: '0', amount_milli: '500000', status: 'paid', payment_status: 'paid', detail_access: 'order',
+      created_at: '2026-11-18T00:00:00Z' }
+    mock.orders.mockResolvedValue([order])
+    mock.getOrder.mockResolvedValueOnce(order).mockRejectedValueOnce({ response: { status: 403 } })
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      await wrapper.get('.orders-panel tbody button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.order-resume').text()).toContain('已支付')
+      const dialog = wrapper.get('.payment-dialog-stub')
+      await dialog.findAll('button').find(button => button.text() === '刷新订单状态')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.order-resume').exists()).toBe(false)
+      expect(dialog.get('[role="alert"]').text()).toBe('订单详情加载失败。')
+      expect(dialog.find('form').exists()).toBe(false)
+      expect(wrapper.get('.orders-panel tbody').text()).toContain('revoked-current-order')
     } finally { wrapper.unmount() }
   })
 

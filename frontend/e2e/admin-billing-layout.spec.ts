@@ -17,6 +17,7 @@ async function mockApi(page: Page, salesEnabled = false, role: 'admin' | 'super_
     }
     else if (path === '/api/billing/wallet') data = { available_milli: 1000000 }
     else if (path === '/api/billing/entitlement') data = { reviewer: false, enforcement_enabled: true }
+    else if (path === '/api/billing/order-history') data = { items: [], next_before_id: null }
     await route.fulfill({ json: { code: 0, message: 'ok', data } })
   })
 }
@@ -99,6 +100,12 @@ for (const width of [1440, 390]) {
     let order: BillingOrder | undefined
     const actions: string[] = []
     const orderNo = 'pr_layout_fixture'
+    await page.route(url => url.pathname === '/api/billing/order-history', route => route.fulfill({
+      json: { code: 0, message: 'ok', data: {
+        items: order ? [{ ...order, id: '45', amount_fen: String(order.amount_fen), amount_milli: null }] : [],
+        next_before_id: null,
+      } },
+    }))
     await page.route('**/api/billing/orders**', async route => {
       const request = route.request()
       const path = new URL(request.url()).pathname
@@ -122,7 +129,8 @@ for (const width of [1440, 390]) {
         actions.push('resume')
       }
       const data = path.endsWith('/refunds') ? null : path === '/api/billing/orders' && request.method() === 'GET'
-        ? (order ? [order] : []) : order
+        ? (order ? [order] : []) : order && path.endsWith(orderNo)
+          ? { ...order, amount_fen: String(order.amount_fen), amount_milli: null } : order
       await route.fulfill({ json: { code: 0, message: 'ok', data } })
     })
 
@@ -223,11 +231,11 @@ test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => 
       last_attempt: { status: 'paid', at: '2026-11-19T00:00:00Z', order_no: orderNo, order_status: 'paid' },
     } } })
   })
-  await page.route('**/api/billing/orders/' + orderNo, route => route.fulfill({
+  await page.route(url => url.pathname === '/api/billing/orders/' + orderNo, route => route.fulfill({
     json: { code: 0, message: 'ok', data: {
       order_no: orderNo, product: 'enterprise_renew', quantity: 3, enterprise_id: enterpriseId,
-      channel: 'wallet', status: 'paid', payment_status: 'paid', amount_milli: 51_750_000,
-      amount_fen: 0, created_at: '2026-11-19T00:00:00Z',
+      channel: 'wallet', status: 'paid', payment_status: 'paid', amount_milli: '51750000',
+      amount_fen: '0', created_at: '2026-11-19T00:00:00Z',
     } },
   }))
   await page.goto('/billing?scope=enterprise&enterprise_id=' + enterpriseId)

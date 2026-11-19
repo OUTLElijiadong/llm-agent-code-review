@@ -170,26 +170,29 @@
         </div>
       </section>
 
-      <section v-if="purchaseScope === 'enterprise' && selectedEnterprise && !enterpriseListError" class="card orders-panel" :aria-busy="loadingEnterpriseOrders">
+      <section v-if="purchaseScope === 'enterprise' && selectedEnterprise && !enterpriseListError"
+        class="card orders-panel" aria-labelledby="enterprise-order-heading" :aria-busy="enterpriseHistory.loading">
         <div class="section-head">
-          <h2>{{ selectedEnterprise.name }} 企业订单</h2>
-          <button type="button" :disabled="loadingEnterpriseOrders" @click="refreshEnterpriseOrders">
-            {{ loadingEnterpriseOrders ? '正在刷新…' : '刷新企业订单' }}
+          <h2 id="enterprise-order-heading">{{ selectedEnterprise.name }} 企业订单</h2>
+          <button type="button" :disabled="enterpriseHistory.loading" @click="refreshEnterpriseOrders()">
+            刷新企业订单
           </button>
         </div>
-        <p v-if="enterpriseOrderError" class="error-note" role="alert">{{ enterpriseOrderError }}</p>
-        <p v-if="loadingEnterpriseOrders && !enterpriseOrders.length" role="status">正在加载企业账单…</p>
-        <p v-else-if="enterpriseOrders.length === 0" class="muted">该企业暂无已记录订单。</p>
-        <div v-else class="table-wrap">
+        <p v-if="enterpriseHistory.error" class="error-note" role="alert">{{ enterpriseHistory.error }}</p>
+        <p v-if="enterpriseHistory.loading && !enterpriseHistory.items.length" role="status">正在加载企业账单…</p>
+        <p v-else-if="!enterpriseHistory.items.length && !enterpriseHistory.error" class="muted">该企业暂无已记录订单。</p>
+        <div v-if="enterpriseHistory.items.length" class="table-wrap">
           <table>
             <thead><tr><th>订单号</th><th>商品</th><th>金额</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
-            <tbody><tr v-for="order in enterpriseOrders" :key="order.order_no">
+            <tbody><tr v-for="order in enterpriseHistory.items" :key="order.order_no">
               <td>{{ order.order_no }}</td><td>{{ productName(order.product) }}</td><td>{{ orderAmount(order) }}</td>
               <td>{{ orderStatus(order) }}</td><td>{{ dateTime(order.created_at) }}</td>
               <td><button type="button" @click="selectOrder(order)">查看</button></td>
             </tr></tbody>
           </table>
         </div>
+        <button v-if="enterpriseHistory.cursor" class="orders-more" type="button"
+          :aria-disabled="enterpriseHistory.loading" @click="loadEarlierOrders(enterpriseHistory, selectedEnterprise.id, $event)">加载更早订单</button>
       </section>
 
       <section v-if="activeOrder && canUseOrderActions(activeOrder)" class="card order-resume" aria-label="当前订单">
@@ -202,15 +205,18 @@
         </button>
       </section>
 
-      <section class="card orders-panel" :aria-busy="loadingOrders">
-        <div class="section-head"><h2>我的订单</h2><button type="button" :disabled="loadingOrders" @click="() => loadOrders()">刷新订单</button></div>
-        <p v-if="personalOrdersError" class="error-note" role="alert">{{ personalOrdersError }}</p>
-        <p v-if="loadingOrders && !orders.length" role="status">正在加载订单…</p>
-        <p v-else-if="!orders.length && !personalOrdersError" class="muted">暂无由当前账号创建的订单。</p>
-        <div v-if="orders.length" class="table-wrap">
+      <section class="card orders-panel" aria-labelledby="personal-order-heading" :aria-busy="personalHistory.loading">
+        <div class="section-head">
+          <h2 id="personal-order-heading">我的订单</h2>
+          <button type="button" :disabled="personalHistory.loading" @click="loadOrders()">刷新订单</button>
+        </div>
+        <p v-if="personalHistory.error" class="error-note" role="alert">{{ personalHistory.error }}</p>
+        <p v-if="personalHistory.loading && !personalHistory.items.length" role="status">正在加载订单…</p>
+        <p v-else-if="!personalHistory.items.length && !personalHistory.error" class="muted">暂无由当前账号创建的订单。</p>
+        <div v-if="personalHistory.items.length" class="table-wrap">
           <table>
             <thead><tr><th>订单号</th><th>商品</th><th>金额</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
-            <tbody><tr v-for="order in orders" :key="order.order_no">
+            <tbody><tr v-for="order in personalHistory.items" :key="order.order_no">
               <td>{{ order.order_no }}</td><td>{{ productName(order.product) }}</td><td>{{ orderAmount(order) }}</td>
               <td>{{ orderStatus(order) }}</td><td>{{ dateTime(order.created_at) }}</td>
               <td>
@@ -220,6 +226,8 @@
             </tr></tbody>
           </table>
         </div>
+        <button v-if="personalHistory.cursor" class="orders-more" type="button"
+          :aria-disabled="personalHistory.loading" @click="loadEarlierOrders(personalHistory, null, $event)">加载更早订单</button>
       </section>
     </template>
 
@@ -322,7 +330,7 @@
             <dt>付款时间</dt><dd>{{ subscriptionDateTime(shownOrder.paid_at) }}</dd>
           </div>
           <template v-if="refundReceipt">
-            <div><dt>已退积分</dt><dd>{{ number(refundReceipt.amountMilli / 1000) }} 积分</dd></div>
+            <div><dt>已退积分</dt><dd>{{ refundReceipt.points }} 积分</dd></div>
             <div><dt>退款完成时间</dt><dd>{{ subscriptionDateTime(refundReceipt.completedAt) }}</dd></div>
             <div><dt>退款单号</dt><dd>{{ refundReceipt.refundNo }}</dd></div>
           </template>
@@ -404,16 +412,16 @@
 
 <script setup lang="ts">
 import QRCode from 'qrcode'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { listMyEnterprises, type Enterprise } from '@/api/enterprise'
 import {
-  cancelBillingOrder, createBillingOrder, getBillingEntitlement, getBillingOrder, getBillingOrders,
-  getBillingPricing, getBillingRefund, getBillingWallet, getEnterpriseBillingOrders,
-  getEnterpriseBillingWallet, refreshBillingOrder, requestBillingRefund,
-  type BillingOrder, type BillingOrderView, type BillingPricing, type BillingRefund,
+  cancelBillingOrder, createBillingOrder, getBillingEntitlement, getBillingOrderDecimal, getBillingOrderHistory,
+  getBillingPricing, getBillingRefundDecimal, getBillingWallet, getEnterpriseBillingWallet, refreshBillingOrder, requestBillingRefund,
+  type BillingOrder, type BillingOrderDecimal, type BillingOrderHistoryPage, type BillingOrderView, type BillingPricing,
+  type BillingRefund, type BillingRefundDecimal,
 } from '@/api/billing'
 import {
   buyWalletSubscription, getWalletAutoRenewal, quoteWalletSubscription, updateWalletAutoRenewal,
@@ -422,12 +430,24 @@ import {
 } from '@/api/billingWallet'
 import { getToken } from '@/utils/token'
 import { billingErrorCode } from '@/utils/billingErrorCode'
+import { formatBillingCash, formatBillingCredits } from '@/utils/billingAmounts'
 import WalletGrantHistory from './WalletGrantHistory.vue'
 
 type WalletPurchaseAttempt = Pick<WalletSubscriptionPurchase,
   'client_request_id' | 'expected_pricing_version' | 'expected_amount_milli'>
 
-type DisplayOrder = BillingOrderView
+type DisplayOrder = BillingOrderView | BillingOrderDecimal
+
+type OrderHistoryState = {
+  items: BillingOrderHistoryPage['items']
+  cursor: string | null
+  loading: boolean
+  error: string
+  pending: AbortController | null
+}
+function createOrderHistory() {
+  return reactive<OrderHistoryState>({ items: [], cursor: null, loading: false, error: '', pending: null })
+}
 
 const route = useRoute()
 const user = useUserStore()
@@ -438,17 +458,13 @@ const wallet = ref<{ available_milli: number } | null>(null)
 const entitlement = ref<{ reviewer: boolean; enforcement_enabled: boolean } | null>(null)
 const enterprises = ref<Enterprise[]>([])
 const enterpriseWallet = ref<{ available_milli: number } | null>(null)
-const orders = ref<DisplayOrder[]>([])
-const enterpriseOrders = ref<DisplayOrder[]>([])
-const loadingEnterpriseOrders = ref(false)
-const enterpriseOrderError = ref('')
+const personalHistory = createOrderHistory()
+const enterpriseHistory = createOrderHistory()
 const activeOrder = ref<DisplayOrder | null>(null)
-const activeRefund = ref<BillingRefund | null>()
+const activeRefund = ref<BillingRefund | BillingRefundDecimal | null>()
 const qrDataUrl = ref('')
 const qrError = ref(false)
 const loading = ref(false)
-const loadingOrders = ref(false)
-const personalOrdersError = ref('')
 const loadingEnterprises = ref(false)
 const enterpriseListError = ref('')
 const creating = ref(false)
@@ -558,8 +574,9 @@ const refundReceipt = computed(() => {
   const order = shownOrder.value
   if (!order || !isPersonalReceipt(order) || order.status !== 'refunded' || order.payment_status !== 'refunded') return null
   const { refunded_milli: amountMilli, refunded_at: completedAt, refund_no: refundNo } = order
-  if (typeof amountMilli !== 'number' || !Number.isSafeInteger(amountMilli) || amountMilli <= 0 || !completedAt || !refundNo) return null
-  return { amountMilli, completedAt, refundNo }
+  const points = formatBillingCredits(amountMilli)
+  if (!points || points === '0' || !completedAt || !refundNo) return null
+  return { points, completedAt, refundNo }
 })
 const confirmingCancellation = ref(false)
 const paymentChannel = ref<DisplayOrder['channel']>('alipay')
@@ -606,11 +623,9 @@ let generation = 0
 let pageGeneration = 0
 let walletQuoteGeneration = 0
 let orderGeneration = 0
-let ordersGeneration = 0
 let checkoutGeneration = 0
 let enterprisesGeneration = 0
 let enterpriseWalletGeneration = 0
-let enterpriseOrderGeneration = 0
 const pendingOrderKeys = new Map<string, string>()
 let pendingOrderStorageUnavailable = false
 const pendingWalletAttempts = new Map<string, WalletPurchaseAttempt>()
@@ -730,9 +745,11 @@ function canCancelOrder(order: DisplayOrder) {
 const number = (value: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 }).format(value)
 const money = (fen: number) => `¥${(fen / 100).toFixed(2)}`
 const points = (milli: number) => `${number(milli / 1000)} 积分`
-const orderAmount = (order: DisplayOrder) => order.channel === 'wallet'
-  ? (order.amount_milli == null ? '积分余额' : points(order.amount_milli))
-  : money(order.amount_fen)
+function orderAmount(order: DisplayOrder) {
+  if (order.channel !== 'wallet') return formatBillingCash(order.amount_fen) ?? '—'
+  const amount = formatBillingCredits(order.amount_milli)
+  return amount === null ? '—' : amount + ' 积分'
+}
 const dateTime = (value: string) => new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
 const subscriptionDateTime = (value: string) => dateTime(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`)
 const isEnterpriseSeatOrder = (product: BillingOrder['product']) => product === 'enterprise_create' || product === 'enterprise_renew'
@@ -817,38 +834,80 @@ function clearRequestId(input: Record<string, unknown>) {
   } catch { /* 页面内的请求记录仍可继续。 */ }
 }
 
-async function loadOrders(current = generation) {
-  const request = ++ordersGeneration, account = currentUserId.value, token = getToken()
-  const isCurrent = () => request === ordersGeneration && current === generation
-    && account === currentUserId.value && token === getToken()
-  loadingOrders.value = true; personalOrdersError.value = ''
-  try {
-    const result = await getBillingOrders(token)
-    if (isCurrent()) orders.value = result
-  } catch (error) {
-    if (isCurrent()) {
-      if (billingErrorCode(error) === 403) orders.value = []
-      personalOrdersError.value = '订单列表加载失败，请刷新订单重试。'
-    }
-  } finally { if (isCurrent()) loadingOrders.value = false }
+function resetOrderHistory(history: OrderHistoryState) {
+  history.pending?.abort()
+  history.pending = null
+  history.loading = false
+  history.items = []
+  history.cursor = null
+  history.error = ''
 }
-async function loadEnterpriseOrders(id: number, current = generation) {
-  const request = ++enterpriseOrderGeneration, account = currentUserId.value, token = getToken()
-  loadingEnterpriseOrders.value = true; enterpriseOrderError.value = ''
+
+function loadEarlierOrders(history: OrderHistoryState, enterpriseId: number | null, event: MouseEvent) {
+  const button = event.currentTarget
+  if (button instanceof HTMLButtonElement) void loadOrderHistory(history, enterpriseId, generation, button)
+}
+
+async function loadOrderHistory(
+  history: OrderHistoryState, enterpriseId: number | null, current: number, trigger?: HTMLButtonElement,
+) {
+  const account = currentUserId.value, token = getToken()
+  const scopeIsCurrent = () => current === generation && account === currentUserId.value && token === getToken()
+    && (enterpriseId === null || enterpriseId === selectedEnterpriseId.value)
+  if (!account || !scopeIsCurrent() || (trigger && (!history.cursor || history.pending))) return
+  const beforeId = trigger ? history.cursor : null
+  history.pending?.abort()
+  const pending = new AbortController()
+  history.pending = pending
+  history.loading = true
+  history.error = ''
+  const isCurrent = () => history.pending === pending && scopeIsCurrent()
   try {
-    const result = await getEnterpriseBillingOrders(id, token)
-    if (request === enterpriseOrderGeneration && current === generation && id === selectedEnterpriseId.value
-      && account === currentUserId.value && token === getToken()) enterpriseOrders.value = result
-  } catch (error) {
-    if (request === enterpriseOrderGeneration && current === generation && id === selectedEnterpriseId.value
-      && account === currentUserId.value && token === getToken()) {
-      if (billingErrorCode(error) === 403) enterpriseOrders.value = []
-      enterpriseOrderError.value = '企业订单加载失败，请检查企业权限后重试。'
+    const page = await getBillingOrderHistory(enterpriseId, beforeId, token, pending.signal)
+    if (!isCurrent()) return
+    const seen = new Set<string>()
+    const previousCount = history.items.length
+    const items = trigger ? [...history.items, ...page.items] : page.items
+    history.items = items.filter(item => {
+      if (seen.has(item.order_no)) return false
+      seen.add(item.order_no)
+      return true
+    })
+    history.cursor = page.next_before_id === beforeId ? null : page.next_before_id
+    if (trigger && !history.cursor && document.activeElement === trigger) {
+      const panel = trigger.closest('.orders-panel')
+      history.loading = false
+      await nextTick()
+      if (!isCurrent() || !panel?.isConnected || document.activeElement !== document.body) return
+      const nextAction = Array.from(panel.querySelectorAll('tbody tr')).slice(previousCount)
+        .map(row => row.querySelector<HTMLButtonElement>('button')).find(Boolean)
+        ?? panel.querySelector<HTMLButtonElement>('.section-head button')
+      nextAction?.focus({ preventScroll: true })
     }
+  } catch (error) {
+    if (!isCurrent()) return
+    const code = billingErrorCode(error)
+    if (code === 401 || code === 403 || code === 404) {
+      history.items = []
+      history.cursor = null
+    }
+    history.error = enterpriseId === null ? '订单列表加载失败，请刷新订单重试。' : '企业订单加载失败，请检查企业权限后重试。'
   } finally {
-    if (request === enterpriseOrderGeneration && current === generation) loadingEnterpriseOrders.value = false
+    if (history.pending === pending) {
+      history.pending = null
+      history.loading = false
+    }
   }
 }
+
+function loadOrders(current = generation) {
+  return loadOrderHistory(personalHistory, null, current)
+}
+
+function loadEnterpriseOrders(id: number, current = generation) {
+  return loadOrderHistory(enterpriseHistory, id, current)
+}
+
 function refreshEnterpriseOrders() {
   if (selectedEnterpriseId.value) void loadEnterpriseOrders(selectedEnterpriseId.value)
 }
@@ -1366,6 +1425,13 @@ async function confirmCheckout() {
     if (checkout === checkoutGeneration) checkingPrice.value = false
   }
 }
+function clearActiveOrder() {
+  activeOrder.value = null
+  activeRefund.value = undefined
+  qrDataUrl.value = ''
+  qrError.value = false
+}
+
 async function setActiveOrder(order: DisplayOrder, orderRequest: number) {
   const current = generation, account = currentUserId.value, token = getToken()
   let nextQr = '', nextQrError = false
@@ -1378,7 +1444,7 @@ async function setActiveOrder(order: DisplayOrder, orderRequest: number) {
   activeRefund.value = undefined
   activeOrder.value = order; qrDataUrl.value = nextQr; qrError.value = nextQrError; orderError.value = ''
   if (hasRefundStatus(order)) {
-    const refund = await getBillingRefund(order.order_no, token).catch(() => undefined)
+    const refund = await getBillingRefundDecimal(order.order_no, token).catch(() => undefined)
     if (current === generation && account === currentUserId.value && token === getToken()
       && orderRequest === orderGeneration && activeOrder.value?.order_no === order.order_no) activeRefund.value = refund
   }
@@ -1407,10 +1473,11 @@ async function selectOrder(
   const isOpen = () => scope.isCurrent() && current === orderGeneration && paymentDialog.value?.kind === 'order'
     && paymentDialog.value.orderNo === selection.orderNo
   try {
-    const order = await getBillingOrder(receipt.order_no, scope.token)
+    const order = await getBillingOrderDecimal(receipt.order_no, scope.token)
     if (!isOpen()) return
     if (order.order_no !== receipt.order_no) throw new Error('order number mismatch')
     if (order.detail_access === 'unavailable') {
+      if (activeOrder.value?.order_no === selection.orderNo) clearActiveOrder()
       paymentDialog.value = { ...selection, loaded: false, renewalSource: source && { enterpriseId: source.enterpriseId } }
       orderError.value = '该订单暂不可查看。'
       return
@@ -1429,6 +1496,7 @@ async function selectOrder(
     if (isOpen()) {
       const code = billingErrorCode(error)
       const denied = code === 401 || code === 403 || code === 404
+      if (denied && activeOrder.value?.order_no === selection.orderNo) clearActiveOrder()
       paymentDialog.value = { ...selection, loaded: false,
         renewalSource: source && denied ? { enterpriseId: source.enterpriseId } : source }
       orderError.value = selection.receiptHint ? '付款收据加载失败。' : '订单详情加载失败。'
@@ -1583,8 +1651,7 @@ watch(selectedEnterpriseId, async id => {
   const request = ++enterpriseWalletGeneration, current = generation
   const account = currentUserId.value, token = getToken()
   enterpriseWallet.value = null
-  enterpriseOrderGeneration++
-  enterpriseOrders.value = []; enterpriseOrderError.value = ''; loadingEnterpriseOrders.value = false
+  resetOrderHistory(enterpriseHistory)
   const dialog = paymentDialog.value
   const dialogEnterprise = dialog?.kind === 'checkout' ? dialog.intent.enterprise_id
     : renewalOrderSource.value?.enterpriseId ?? dialog?.enterpriseId
@@ -1600,12 +1667,7 @@ watch(selectedEnterpriseId, async id => {
     creating.value = false
     closePaymentDialog()
   }
-  if (staleOrder) {
-    activeOrder.value = null
-    activeRefund.value = undefined
-    qrDataUrl.value = ''
-    qrError.value = false
-  }
+  if (staleOrder) clearActiveOrder()
   if (!id) { enterpriseWallet.value = null; return }
   const result = await getEnterpriseBillingWallet(id).catch(() => null)
   if (request === enterpriseWalletGeneration && current === generation && id === selectedEnterpriseId.value
@@ -1614,13 +1676,14 @@ watch(selectedEnterpriseId, async id => {
     && account === currentUserId.value && token === getToken()) await loadEnterpriseOrders(id, current)
 }, { flush: 'sync' })
 watch([currentUserId, () => user.token], () => {
-  generation++; orderGeneration++; enterpriseWalletGeneration++; enterpriseOrderGeneration++
-  loadingEnterprises.value = false; enterpriseListError.value = ''; personalOrdersError.value = ''
+  generation++; orderGeneration++; enterpriseWalletGeneration++
+  resetOrderHistory(personalHistory)
+  resetOrderHistory(enterpriseHistory)
+  loadingEnterprises.value = false; enterpriseListError.value = ''
   pricing.value = null; wallet.value = null; entitlement.value = null; enterprises.value = []; enterpriseWallet.value = null
-  orders.value = []; enterpriseOrders.value = []; activeOrder.value = null; activeRefund.value = undefined; qrDataUrl.value = ''
-  loadingEnterpriseOrders.value = false; enterpriseOrderError.value = ''
+  clearActiveOrder()
   pricingError.value = ''; walletReadFailed.value = false; entitlementReadFailed.value = false
-  orderError.value = ''; loading.value = false; loadingPricing.value = false; loadingOrders.value = false; creating.value = false
+  orderError.value = ''; loading.value = false; loadingPricing.value = false; creating.value = false
   orderLoading.value = false
   enterpriseLinkUnavailable.value = false
   pendingEnterpriseLink = linkedEnterpriseId.value
@@ -1633,7 +1696,12 @@ watch([currentUserId, () => user.token], () => {
   if (currentUserId.value) void load()
 }, { flush: 'sync' })
 onMounted(() => { if (currentUserId.value) void load() })
-onBeforeUnmount(() => { generation++; orderGeneration++; enterpriseOrderGeneration++; resetCheckout() })
+onBeforeUnmount(() => {
+  generation++; orderGeneration++
+  resetOrderHistory(personalHistory)
+  resetOrderHistory(enterpriseHistory)
+  resetCheckout()
+})
 </script>
 
 <style scoped>
@@ -1761,6 +1829,8 @@ dd { margin: 0; text-align: end; overflow-wrap: anywhere; color: var(--el-text-c
 .order-actions { justify-content: flex-start; flex-wrap: wrap; }
 .order-actions a { color: var(--el-color-primary); }
 .order-resume, .orders-panel { margin-top: 16px; }
+.orders-more { margin-top: 12px; }
+.orders-more[aria-disabled="true"] { opacity: 0.65; cursor: wait; }
 .order-resume .muted, .order-resume p { margin: 0; }
 .order-resume p { margin-top: 4px; }
 .qr-area { display: grid; justify-items: center; gap: 8px; margin: 16px 0; }

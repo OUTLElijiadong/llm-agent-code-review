@@ -25,10 +25,15 @@ test('在钱包弹窗重新查询退款前不显示申请表', async ({ page }) 
       }
     } else if (pathname === '/api/billing/wallet') data = { available_milli: 100_000 }
     else if (pathname === '/api/billing/entitlement') data = { reviewer: true, enforcement_enabled: true }
-    else if (pathname === '/api/billing/orders') data = [order]
-    else if (pathname === `/api/billing/orders/${orderNo}`) data = order
+    else if (pathname === '/api/billing/order-history') data = {
+      items: [{ ...order, id: '45', amount_fen: '0', amount_milli: '12250000' }], next_before_id: null,
+    }
+    else if (pathname === `/api/billing/orders/${orderNo}`) data = { ...order, amount_fen: '0', amount_milli: '12250000' }
     else if (pathname.startsWith('/api/billing/orders/')) {
       attempts.push(`${request.method()} ${pathname}`)
+      if (request.method() === 'GET') {
+        expect(new URL(request.url()).searchParams.get('amount_format')).toBe('decimal_string')
+      }
       expect(request.headers().authorization).toBe('Bearer refund-read-fixture')
       if (attempts.length === 1) {
         await route.fulfill({ status: 202, json: { code: 0, message: 'accepted', data: null } })

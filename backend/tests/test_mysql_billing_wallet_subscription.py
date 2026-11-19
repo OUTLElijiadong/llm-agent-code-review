@@ -746,3 +746,237 @@ def test_mysql_wallet_grants_history(fresh_chain, verified_model_catalog):
             call("GET", path, "owner", expected=403)
             with pytest.raises(ForbiddenError):
                 billing.wallet_grants(enterprise_id=None, before_id=None, limit=20, db=stale, user=user)
+
+
+def test_mysql_wallet_order_history_recovers_order_101_and_preserves_scope(fresh_chain, verified_model_catalog):
+    from fastapi import Depends, Header
+
+    from app.core.dependencies import get_current_user
+
+    sessions = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
+    key = f"history-{uuid4().hex[:12]}"
+    with sessions.begin() as db:
+        people = {name: User(username=f"{key}-{name}", password="fixture", role="user", status=1)
+                  for name in ("buyer", "successor", "outsider")}
+        db.add_all(people.values())
+        db.flush()
+        actors = {name: user.id for name, user in people.items()}
+        wallet = ledger.get_or_create_wallet(db, "user", actors["buyer"])
+        ledger.grant(db, wallet_id=wallet.id, grant_key=f"{key}-fund",
+                     kind="purchase", amount_milli=50_000_000)
+        other = Enterprise(name=f"{key}-other", owner_id=actors["outsider"], seat_limit=1, status="active")
+        db.add(other)
+        db.flush()
+        other_id = other.id
+        db.add(EnterpriseMember(enterprise_id=other_id, user_id=actors["outsider"], role="owner", status="active"))
+
+    def headers(role):
+        with sessions() as db:
+            actor = db.get(User, actors[role])
+            token = create_access_token(actor.id, actor.role, token_version=actor.token_version or 0)
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_db():
+        with sessions() as db:
+            yield db
+
+    path = "/api/billing/order-history"
+    large_fen = 9_007_199_254_740_993
+    first_page = f"{path}?limit=100"
+
+    with closing(TestClient(app)) as client, patch.dict(app.dependency_overrides, {get_db: test_db}):
+        def call(method, url, role, payload=None, expected=200):
+            response = client.request(method, url, headers=headers(role), json=payload)
+            assert response.status_code == expected, (method, url, role, response.status_code, response.text[:350])
+            return response.json().get("data")
+
+        product = {"product": "enterprise_create", "quantity": 2, "enterprise_name": f"{key}-company"}
+        quote = call("POST", "/api/billing/wallet/subscriptions/quote", "buyer", product)
+        first = call("POST", "/api/billing/wallet/subscriptions/purchase", "buyer", {
+            **product, "client_request_id": f"{key}-first", "expected_pricing_version": quote["pricing_version"],
+            "expected_amount_milli": quote["amount_milli"],
+        })
+        company_id = first["enterprise_id"]
+        original_no = first["order_no"]
+        company_path = f"{path}?enterprise_id={company_id}"
+        company_first_page = f"{company_path}&limit=100"
+        assert call("GET", path, "outsider") == {"items": [], "next_before_id": None}
+
+        def add_cancelled_orders(count, offset):
+            with sessions.begin() as db:
+                db.add_all([
+                    BillingOrder(
+                        order_no=f"{key}-{i}", user_id=actors["buyer"], enterprise_id=company_id,
+                        product="enterprise_renew", amount_fen=large_fen, quantity=1,
+                        channel="alipay", status="cancelled", payment_status="cancelled",
+                    ) for i in range(offset, offset + count)
+                ])
+
+        add_cancelled_orders(100, 0)
+        with sessions.begin() as db:
+            db.add(EnterpriseMember(
+                enterprise_id=company_id, user_id=actors["successor"], role="member", status="active",
+            ))
+            db.add(BillingOrder(
+                order_no=f"{key}-not-visible", user_id=actors["outsider"], enterprise_id=other_id,
+                product="enterprise_credits", amount_fen=large_fen, quantity=1,
+                channel="wechat", status="created", payment_status="not_started",
+            ))
+
+        page = call("GET", first_page, "buyer")
+        company_page = call("GET", company_first_page, "buyer")
+        assert len(page["items"]) == len(company_page["items"]) == 100
+        assert original_no not in {row["order_no"] for row in page["items"]}
+        assert [row["id"] for row in page["items"]] == [row["id"] for row in company_page["items"]]
+        assert all(isinstance(row["id"], str) and row["amount_fen"] == str(large_fen)
+                   and row["amount_milli"] is None and row["detail_access"] == "order" for row in page["items"])
+        assert page["next_before_id"] == page["items"][-1]["id"]
+        assert company_page["next_before_id"] == page["next_before_id"]
+        old = call("GET", "/api/billing/orders", "buyer")
+        assert isinstance(old, list) and len(old) == 100
+        assert all(row["amount_fen"] == large_fen and "id" not in row for row in old)
+        old_company = call("GET", f"/api/billing/enterprises/{company_id}/orders", "buyer")
+        assert len(old_company) == 100 and "detail_access" not in old_company[0]
+        call("GET", company_path, "successor", expected=403)
+        call("GET", company_path, "outsider", expected=403)
+        call("GET", f"{path}?enterprise_id={other_id}", "buyer", expected=403)
+        for params in ("?limit=0", "?limit=101", "?before_id=0", "?before_id=9223372036854775808"):
+            call("GET", path + params, "buyer", expected=400)
+
+        add_cancelled_orders(1, 100)
+        next_page = f'{path}?limit=100&before_id={page["next_before_id"]}'
+        next_company = f'{company_first_page}&before_id={company_page["next_before_id"]}'
+        original = call("GET", next_page, "buyer")
+        assert original["next_before_id"] is None
+        assert [row["order_no"] for row in original["items"]] == [original_no]
+        assert call("GET", next_company, "buyer") == original
+        assert call("GET", first_page, "buyer")["items"][0]["order_no"] == f"{key}-100"
+
+        transferred = call("POST", f"/api/enterprises/{company_id}/owner-transfer", "buyer",
+                           {"user_id": actors["successor"]})
+        assert transferred["owner_id"] == actors["successor"]
+
+        def membership_revoked_after_authentication(authorization: str = Header(), db=Depends(get_db)):
+            actor = get_current_user(authorization, db)
+            with sessions.begin() as writer:
+                member = writer.query(EnterpriseMember).filter_by(
+                    enterprise_id=company_id, user_id=actor.id,
+                ).one()
+                member.status = "removed"
+            return actor
+
+        buyer_request_headers = headers("buyer")
+        with patch.dict(app.dependency_overrides, {get_current_user: membership_revoked_after_authentication}):
+            assert client.get(next_company, headers=buyer_request_headers).status_code == 403
+
+        history_row, = call("GET", next_page, "buyer")["items"]
+        assert history_row["order_no"] == original_no
+        assert history_row["detail_access"] == "personal_receipt"
+        assert history_row["amount_milli"] == str(first["amount_milli"])
+        detail_path = f"/api/billing/orders/{original_no}"
+        exact = call("GET", detail_path + "?amount_format=decimal_string", "buyer")
+        assert exact["detail_access"] == "personal_receipt" and "enterprise_id" not in exact
+        assert exact["amount_fen"] == "0" and exact["amount_milli"] == history_row["amount_milli"]
+        assert exact["refunded_milli"] is None
+        call("GET", detail_path + "/refunds?amount_format=decimal_string", "buyer", expected=404)
+        call("GET", detail_path + "?amount_format=decimal_string", "outsider", expected=404)
+        assert call("GET", next_company, "successor")["items"][0]["detail_access"] == "order"
+
+
+def test_mysql_order_detail_rechecks_company_and_session_after_old_snapshot(fresh_chain):
+    from contextlib import contextmanager
+
+    from app.api.v1 import billing
+    from app.models.billing_ledger import BillingRefund
+    from app.services import enterprise_org_service as org
+
+    sessions = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
+    key = f"detail-acl-{uuid4().hex[:10]}"
+    with sessions.begin() as db:
+        payer = User(username=f"{key}-payer", password="fixture", role="user", status=1)
+        manager = User(username=f"{key}-manager", password="fixture", role="user", status=1)
+        db.add_all([payer, manager])
+        db.flush()
+        company = Enterprise(name=key, owner_id=payer.id, seat_limit=2, status="active")
+        db.add(company)
+        db.flush()
+        payer_id, manager_id, company_id = payer.id, manager.id, company.id
+        db.add_all([
+            EnterpriseMember(enterprise_id=company_id, user_id=payer_id, role="owner", status="active"),
+            EnterpriseMember(enterprise_id=company_id, user_id=manager_id, role="admin", status="active"),
+            BillingOrder(
+                order_no=key, user_id=payer_id, enterprise_id=company_id, product="enterprise_credits",
+                quantity=1, channel="alipay", amount_fen=650, status="paid", payment_status="paid",
+                payment_code_url="https://payment-fixture.invalid/manager-must-not-read",
+            ),
+            BillingRefund(
+                order_no=key, refund_no=f"{key}-refund", amount_fen=650, status="manual_review",
+                reason="不应发给已撤权的管理者", requested_by=payer_id,
+            ),
+        ])
+
+    def test_db():
+        with sessions() as db:
+            yield db
+
+    def headers():
+        with sessions() as db:
+            actor = db.get(User, manager_id)
+            token = create_access_token(actor.id, actor.role, token_version=actor.token_version or 0)
+        return {"Authorization": f"Bearer {token}"}
+
+    order = f"/api/billing/orders/{key}"
+    paths = (order, order + "?amount_format=decimal_string",
+             order + "/refunds", order + "/refunds?amount_format=decimal_string")
+    original = org._billing_authorization_session
+    observed = {}
+    with closing(TestClient(app)) as client, patch.dict(app.dependency_overrides, {get_db: test_db}):
+        for target in paths:
+            assert client.get(target, headers=headers()).status_code == 200
+
+        for change in ("membership", "token"):
+            for target in paths:
+                snapshot_taken = Event()
+                change_committed = Event()
+
+                @contextmanager
+                def pause_after_first_snapshot(db, billing_db=None):
+                    with original(db, billing_db) as current:
+                        if not snapshot_taken.is_set():
+                            current.query(Enterprise.id).filter_by(id=company_id).one()
+                            snapshot_taken.set()
+                            assert change_committed.wait(timeout=8), "current read must follow the committed change"
+                        yield current
+
+                def change_permissions():
+                    assert snapshot_taken.wait(timeout=8), "request never reached the old read snapshot"
+                    with sessions.begin() as writer:
+                        writer.execute(text("SET SESSION innodb_lock_wait_timeout = 4"))
+                        if change == "membership":
+                            writer.query(Enterprise).filter_by(id=company_id).with_for_update().one()
+                            member = writer.query(EnterpriseMember).filter_by(
+                                enterprise_id=company_id, user_id=manager_id,
+                            ).with_for_update().one()
+                            member.role = "member"
+                        else:
+                            account = writer.query(User).filter_by(id=manager_id).with_for_update().one()
+                            account.token_version = (account.token_version or 0) + 1
+                    change_committed.set()
+
+                auth = headers()
+                with ThreadPoolExecutor(max_workers=1) as work:
+                    writer = work.submit(change_permissions)
+                    with patch.object(org, "_billing_authorization_session", pause_after_first_snapshot):
+                        response = client.get(target, headers=auth)
+                    writer.result(timeout=10)
+                observed[(change, target)] = response.status_code
+                if change == "membership":
+                    with sessions.begin() as db:
+                        db.query(EnterpriseMember).filter_by(
+                            enterprise_id=company_id, user_id=manager_id,
+                        ).one().role = "admin"
+
+        assert observed == {
+            (change, target): 404 if change == "membership" else 401
+            for change in ("membership", "token") for target in paths
+        }
