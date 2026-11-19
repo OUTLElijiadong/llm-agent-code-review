@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-test('选择历史成员，刷新时保留原企业用量布局', async ({ page }) => {
+test('刷新保留后续页选中的历史成员和原企业用量布局', async ({ page }) => {
   const usagePath = '/api/billing/enterprises/10/usage'
   const day = {
     date: '2026-11-19', input_tokens: 10, output_tokens: 5, reported_calls: 1, unknown_calls: 0,
@@ -32,12 +32,16 @@ test('选择历史成员，刷新时保留原企业用量布局', async ({ page 
       data = { period: '2026-11', timezone: 'Asia/Shanghai', items: [] }
     } else if (pathname === usagePath) {
       const member = searchParams.get('member_id')
-      received.push(member ?? 'all')
-      if (refreshed && member === '44') await refreshResponse
+      const after = searchParams.get('history_after')
+      received.push(`${member ?? 'all'}:${after}`)
+      if (refreshed && member === '44' && after === '0') await refreshResponse
       data = {
         timezone: 'UTC', scope_note: '测试统计',
         items: [{ ...day, input_tokens: member === '44' ? (refreshed ? 15 : 10) : 25 }],
-        historical_members: { items: [{ user_id: 44 }], next_after: null },
+        historical_members: after === '33'
+          ? { items: [{ user_id: 44 }], next_after: null }
+          : { items: [{ user_id: 33 }], next_after: 33,
+              selected_user_id: member === '44' ? 44 : null },
       }
     }
     await route.fulfill({ json: { code: 0, message: 'ok', data } })
@@ -46,9 +50,12 @@ test('选择历史成员，刷新时保留原企业用量布局', async ({ page 
   await page.goto('/enterprise?enterprise_id=10')
   await page.getByRole('button', { name: '企业用量' }).click()
   const usage = page.locator('section.usage')
+  await expect(usage.getByText(/已移出成员.*33/)).toHaveCount(1)
+  const more = usage.locator('[data-action="more-usage-history"]')
+  await more.click()
   await expect(usage.getByText(/已移出成员.*44/)).toHaveCount(1)
   await usage.getByLabel('成员', { exact: true }).selectOption('44')
-  await expect.poll(() => received.at(-1)).toBe('44')
+  await expect.poll(() => received.at(-1)).toBe('44:0')
   const chart = usage.getByRole('img', { name: /每日已记录 Token 趋势/ })
   await expect(chart).toBeVisible()
   await expect(usage.locator('.summary strong').first()).toHaveText('15')
@@ -65,4 +72,8 @@ test('选择历史成员，刷新时保留原企业用量布局', async ({ page 
   }
   await expect(usage.locator('.summary strong').first()).toHaveText('20')
   await expect(usage.getByLabel('成员', { exact: true })).toHaveValue('44')
+  await more.click()
+  await expect.poll(() => received.at(-1)).toBe('44:33')
+  await expect(usage.getByText(/已移出成员.*44/)).toHaveCount(1)
+  await expect(more).toHaveCount(0)
 })

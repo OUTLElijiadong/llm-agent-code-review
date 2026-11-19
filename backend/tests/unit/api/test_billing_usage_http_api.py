@@ -165,7 +165,13 @@ def test_enterprise_history_candidates_scope_cursor_and_revocation(monkeypatch):
             assert group_history.status_code == 200
             assert group_history.json()["data"]["historical_members"] == {
                 "items": [{"user_id": users["moved"].id}, {"user_id": users["left"].id}], "next_after": None,
+                "selected_user_id": users["left"].id,
             }
+            for name in ("current", "other", "pending", "outsider", "old"):
+                selected = client.get(base, headers=headers("leader"), params={
+                    "days": 7, "group_id": group.id, "history_after": 0, "member_id": users[name].id,
+                }).json()["data"]["historical_members"]
+                assert selected["selected_user_id"] is None
             assert client.get(base, headers=headers("leader"), params={"history_after": 0}).status_code == 403
             assert client.get(base, headers=headers("current"), params={"group_id": group.id, "history_after": 0}).status_code == 403
             assert client.get(base, headers=headers("outsider"), params={"group_id": group.id, "history_after": 0}).status_code == 403
@@ -175,6 +181,23 @@ def test_enterprise_history_candidates_scope_cursor_and_revocation(monkeypatch):
             for uid in range(10001, 10029):
                 add_bill(f"hist-cursor-{uid}", uid)
             db.commit()
+            initial = client.get(base, headers=headers("owner"),
+                params={"days": 7, "history_after": 0}).json()["data"]["historical_members"]
+            later_selected = client.get(base, headers=headers("owner"),
+                params={"days": 7, "history_after": 0, "member_id": 10028}).json()["data"]["historical_members"]
+            assert {key: later_selected[key] for key in ("items", "next_after")} == initial
+            assert {"user_id": 10028} not in initial["items"]
+            assert later_selected["selected_user_id"] == 10028
+            missing_later = client.get(base, headers=headers("owner"),
+                params={"days": 7, "history_after": 0, "member_id": 10029}).json()["data"]["historical_members"]
+            assert missing_later["selected_user_id"] is None
+            for member_id in (0, -1):
+                unselected = client.get(base, headers=headers("owner"),
+                    params={"days": 7, "history_after": 0, "member_id": member_id}).json()["data"]["historical_members"]
+                assert "selected_user_id" not in unselected
+            paged_selected = client.get(base, headers=headers("owner"),
+                params={"days": 7, "history_after": 10000, "member_id": 10028}).json()["data"]["historical_members"]
+            assert "selected_user_id" not in paged_selected
             page1 = client.get(base, headers=headers("owner"),
                 params={"days": 7, "history_after": 10000}).json()["data"]["historical_members"]
             assert page1["items"] == [{"user_id": uid} for uid in range(10001, 10026)]
@@ -199,7 +222,7 @@ def test_enterprise_history_candidates_scope_cursor_and_revocation(monkeypatch):
             with monkeypatch.context() as patched:
                 patched.setattr(billing_api, "_historical_usage_members", demote_during_read)
                 assert client.get(base, headers=headers("leader"),
-                    params={"group_id": group.id, "history_after": 0}).status_code == 403
+                    params={"group_id": group.id, "history_after": 0, "member_id": 10028}).status_code == 403
 
             db.query(EnterpriseGroupMember).filter_by(group_id=group.id, user_id=users["leader"].id).update({"role": "member"})
             db.commit()
@@ -239,3 +262,32 @@ def test_history_utc_boundaries_unbilled_and_unattributed_group(db):
     assert _historical_usage_members(db, 1, 9, days=1, today=date(2026, 1, 2), after=0) == {
         "items": [{"user_id": 21}], "next_after": None,
     }
+    for uid in (20, 22, 23, 24, 25, 26):
+        result = _historical_usage_members(db, 1, 9, days=1, today=date(2026, 1, 2),
+                                           after=0, selected_user_id=uid)
+        assert result["selected_user_id"] is None
+
+    from sqlalchemy import event
+    db.add_all([row(f"page-check-{uid}", uid) for uid in range(100, 126)])
+    db.commit()
+    statements = []
+    def capture_query(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+    event.listen(db.get_bind(), "before_cursor_execute", capture_query)
+    try:
+        first_page = _historical_usage_members(db, 1, 9, days=1, today=date(2026, 1, 2),
+                                               after=0, selected_user_id=21)
+        assert first_page["selected_user_id"] == 21
+        assert len(statements) == 1
+        statements.clear()
+        absent_before_tail = _historical_usage_members(db, 1, 9, days=1, today=date(2026, 1, 2),
+                                                       after=0, selected_user_id=22)
+        assert absent_before_tail["selected_user_id"] is None
+        assert len(statements) == 1
+        statements.clear()
+        later_page = _historical_usage_members(db, 1, 9, days=1, today=date(2026, 1, 2),
+                                               after=0, selected_user_id=125)
+        assert later_page["selected_user_id"] == 125
+        assert len(statements) == 2
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", capture_query)

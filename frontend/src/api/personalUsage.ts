@@ -81,6 +81,7 @@ export interface EnterpriseUsageDay {
 export interface EnterpriseUsageHistory {
   items: Array<{ user_id: number }>
   next_after: number | null
+  selected_user_id?: number | null
 }
 
 export interface EnterpriseUsageTrend {

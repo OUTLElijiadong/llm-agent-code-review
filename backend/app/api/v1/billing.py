@@ -792,7 +792,8 @@ def personal_usage(days: int = Query(default=30, ge=1, le=366), db: Session = De
 
 
 def _historical_usage_members(db: Session, enterprise_id: int, group_id: int | None,
-                              *, days: int, today: date, after: int) -> dict:
+                              *, days: int, today: date, after: int,
+                              selected_user_id: int | None = None) -> dict:
     """Discover historical members from final billed usage, never from group history alone."""
     from app.models.enterprise_org import EnterpriseGroupMember, EnterpriseMember
 
@@ -825,8 +826,14 @@ def _historical_usage_members(db: Session, enterprise_id: int, group_id: int | N
     if group_id is not None:
         query = query.filter(BillingReservation.group_id == group_id)
     ids = [int(row[0]) for row in query.distinct().order_by(BillingReservation.user_id).limit(26).all()]
-    return {"items": [{"user_id": user_id} for user_id in ids[:25]],
-            "next_after": ids[24] if len(ids) > 25 else None}
+    result = {"items": [{"user_id": user_id} for user_id in ids[:25]],
+              "next_after": ids[24] if len(ids) > 25 else None}
+    if after == 0 and selected_user_id is not None and selected_user_id > 0:
+        selected = selected_user_id in ids[:25]
+        if not selected and len(ids) > 25 and selected_user_id > ids[24]:
+            selected = query.filter(BillingReservation.user_id == selected_user_id).first() is not None
+        result["selected_user_id"] = selected_user_id if selected else None
+    return result
 
 
 @router.get("/enterprises/{enterprise_id}/usage")
@@ -852,6 +859,7 @@ def enterprise_usage(enterprise_id: int, days: int = Query(default=30, ge=1, le=
     data = _usage_trend(db, filters, days, today=today)
     data["historical_members"] = _historical_usage_members(
         db, enterprise_id, group_id, days=days, today=today, after=history_after,
+        selected_user_id=member_id,
     )
     # The caller may have lost the enterprise/group role during either read.
     authorize()

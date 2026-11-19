@@ -630,9 +630,55 @@ describe('企业 Token 用量', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('手动刷新用同窗首批替换已分页候选并恢复失效的历史筛选', async () => {
+  it('同窗刷新保留已确认的第二页历史成员，后续分页使用首批游标且不重复', async () => {
     const first = { ...result, historical_members: { items: [{ user_id: 20 }], next_after: 20 } }
-    const empty = { ...result, historical_members: { items: [], next_after: null } }
+    const selected = { ...first, historical_members: { ...first.historical_members, selected_user_id: 35 } }
+    mock.get.mockResolvedValueOnce(first).mockResolvedValueOnce({ ...result,
+      historical_members: { items: [{ user_id: 35 }], next_after: 35 },
+    }).mockResolvedValueOnce(selected)
+
+    const wrapper = mount(EnterpriseUsage, { props: { enterpriseId: 10, role: 'owner', groups, directory } })
+    try {
+      await flushPromises()
+      const more = () => wrapper.get('[data-action="more-usage-history"]')
+      const members = () => wrapper.get<HTMLSelectElement>('#usage-member')
+      const history = () => members().get('optgroup').findAll('option').map(option => option.element.value)
+      await more().trigger('click')
+      await flushPromises()
+      await members().setValue('35')
+      await flushPromises()
+      const chart = wrapper.get('.chart').element
+      mock.dispose.mockClear()
+
+      mock.get.mockResolvedValueOnce({ ...selected, items: [{ ...result.items[0], input_tokens: 20 }] })
+      await wrapper.get('[data-action="refresh-usage"]').trigger('click')
+      await flushPromises()
+      expect(members().element.value).toBe('35')
+      expect(history()).toEqual(['20', '35'])
+      expect(mock.get.mock.calls).toHaveLength(4)
+      expect(mock.get).toHaveBeenLastCalledWith(10, 30, undefined, 35, 'session-a', 0)
+      expect(wrapper.get('.chart').element).toBe(chart)
+      expect(wrapper.get('.summary').text()).toContain('24')
+
+      mock.get.mockResolvedValueOnce({ ...result,
+        historical_members: { items: [{ user_id: 28 }, { user_id: 35 }], next_after: null },
+      })
+      await more().trigger('click')
+      await flushPromises()
+      expect(mock.get).toHaveBeenLastCalledWith(10, 30, undefined, 35, 'session-a', 20)
+      expect(history()).toEqual(['20', '28', '35'])
+      expect(members().element.value).toBe('35')
+      expect(wrapper.find('[data-action="more-usage-history"]').exists()).toBe(false)
+      expect(wrapper.get('.chart').element).toBe(chart)
+      expect(mock.dispose).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it.each([undefined, null, 999])('首批未确认所选历史成员（%s）时回读全部用量', async selectedUserId => {
+    const first = { ...result, historical_members: { items: [{ user_id: 20 }], next_after: 20 } }
+    const empty = { ...result, historical_members: { items: [], next_after: null,
+      ...(selectedUserId === undefined ? {} : { selected_user_id: selectedUserId }),
+    } }
     mock.get.mockResolvedValueOnce(first).mockResolvedValueOnce({ ...result,
       historical_members: { items: [{ user_id: 35 }], next_after: 35 },
     }).mockResolvedValueOnce(first)

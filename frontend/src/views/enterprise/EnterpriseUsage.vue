@@ -235,8 +235,8 @@ function clearDeniedUsage() {
 async function load(historyAfter = 0, refreshHistory = false) {
   const current = ++generation
   const token = getToken()
-  const enterpriseId = props.enterpriseId, group = groupId.value, period = days.value
-  const scope = `${enterpriseId}:${props.role}:${group}:${period}`
+  const enterpriseId = props.enterpriseId, role = props.role, group = groupId.value, period = days.value
+  const scope = `${enterpriseId}:${role}:${group}:${period}`
   const accountChanged = lastUsageToken !== undefined && token !== lastUsageToken
   const scopeChanged = accountChanged || scope !== lastUsageScope
   if (scopeChanged || !validScope.value) {
@@ -256,7 +256,9 @@ async function load(historyAfter = 0, refreshHistory = false) {
 
   const selectedMember = memberId.value
   const selectedHistorical = historicalUsageMembers.value.includes(selectedMember)
-  const isCurrent = () => current === generation && token === getToken()
+  const isCurrent = () => current === generation && token === getToken() && validScope.value
+    && enterpriseId === props.enterpriseId && role === props.role && group === groupId.value
+    && period === days.value && selectedMember === memberId.value
   const read = (after: number) => getEnterpriseUsage(
     enterpriseId, period, group || undefined, selectedMember || undefined, token, after,
   )
@@ -275,7 +277,11 @@ async function load(historyAfter = 0, refreshHistory = false) {
     if (replaceHistory) clearHistory()
     const history = result.historical_members
     if (history && (replaceHistory || historyAfter)) {
-      historyIds.value = [...new Set([...historyIds.value, ...history.items.map(item => item.user_id)])]
+      const pageIds = history.items.map(item => item.user_id)
+      if (historyAfter === 0 && selectedMember > 0 && history.selected_user_id === selectedMember) {
+        pageIds.push(selectedMember)
+      }
+      historyIds.value = [...new Set([...historyIds.value, ...pageIds])].sort((a, b) => a - b)
       historyNextAfter.value = history.next_after
       historyWindow = nextWindow
     }
