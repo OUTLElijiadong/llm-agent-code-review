@@ -22,7 +22,7 @@ const mock = vi.hoisted(() => ({
   deleteEnterprisePost: vi.fn(), replyEnterprisePost: vi.fn(), deleteEnterpriseReply: vi.fn(),
   createEnterpriseAnnouncement: vi.fn(), updateEnterpriseAnnouncement: vi.fn(), deleteEnterpriseAnnouncement: vi.fn(),
 }))
-const account = vi.hoisted(() => ({ profile: { id: 1 } }))
+const account = vi.hoisted(() => ({ profile: { id: 1 }, hasPermission: () => true }))
 const workspaceState = vi.hoisted(() => ({
   activeSpace: 'enterprise',
   activeEnterpriseId: null as number | null,
@@ -504,6 +504,25 @@ describe('企业沟通', () => {
     expect(wrapper.text()).not.toContain('旧企业内容')
     wrapper.unmount()
   })
+  it('普通企业成员可打开企业项目，组件收到当前公司及账号', async () => {
+    mock.listMyEnterprises.mockResolvedValue([{ id: 10, name: '甲公司', role: 'member', status: 'active' }])
+    const projectStub = defineComponent({
+      props: { enterpriseId: Number, currentUserId: Number },
+      setup(props) {
+        return () => h('div', { 'data-test': 'enterprise-projects' }, `${props.enterpriseId}:${props.currentUserId}`)
+      },
+    })
+    const wrapper = mount(EnterpriseCommunication, { global: { stubs: { EnterpriseProjects: projectStub } } })
+    try {
+      await flushPromises()
+      await wrapper.findAll('.workspace-tabs button').find(item => item.text() === '企业项目')!.trigger('click')
+      expect(wrapper.get('[data-test="enterprise-projects"]').text()).toBe('10:1')
+      expect(wrapper.text()).not.toContain('组织管理')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('普通企业成员可进入远测申请与审批页，但不获得组织管理入口', async () => {
     mock.listMyEnterprises.mockResolvedValue([{ id: 10, name: '甲公司', role: 'member', status: 'active' }])
     mock.listEnterpriseProjects.mockResolvedValue([{

@@ -59,6 +59,8 @@ export interface EnterpriseAssistantBillingContext {
   enabled: boolean
 }
 
+export type EnterpriseProjectGrantRole = 'viewer' | 'reviewer' | 'editor'
+
 export interface EnterpriseProjectSummary {
   project_id: number
   project_name: string
@@ -66,8 +68,24 @@ export interface EnterpriseProjectSummary {
   enterprise_id: number
   group_id: number
   group_name: string
-  role: 'admin' | 'leader' | 'editor' | 'reviewer' | 'viewer'
+  role: 'admin' | 'leader' | EnterpriseProjectGrantRole
+  can_manage?: boolean
 }
+
+export interface EnterpriseOwnedProjectCandidate {
+  project_id: number
+  project_name: string
+}
+
+export interface EnterpriseProjectGrantCandidate {
+  user_id: number
+  display_name: string
+  role: EnterpriseProjectGrantRole | null
+  is_group_member: boolean
+}
+
+type EnterpriseProjectPageQuery = { keyword?: string; limit?: number; offset?: number }
+type EnterpriseProjectPage<T> = { items: T[]; total: number }
 
 export interface EnterpriseRemoteApproval {
   id: number
@@ -189,8 +207,35 @@ export const acceptEnterpriseInvitation = (token: string) =>
 export const listEnterpriseGroups = (enterpriseId: number, token?: string | null) =>
   token === undefined ? get<EnterpriseGroup[]>(`/enterprises/${enterpriseId}/groups`)
     : get<EnterpriseGroup[]>(`/enterprises/${enterpriseId}/groups`, undefined, undefined, false, { authTokenSnapshot: token })
-export const listEnterpriseProjects = (enterpriseId: number) =>
-  get<EnterpriseProjectSummary[]>(`/enterprises/${enterpriseId}/projects`, undefined, [40300, 40301, 40303, 40400], true)
+export const listEnterpriseProjects = (enterpriseId: number, token?: string | null) =>
+  get<EnterpriseProjectSummary[]>(`/enterprises/${enterpriseId}/projects`, undefined, [40300, 40301, 40303, 40400], true,
+    token === undefined ? undefined : { authTokenSnapshot: token })
+export const listEnterpriseOwnedProjectCandidates = (
+  enterpriseId: number, query: EnterpriseProjectPageQuery, token: string | null,
+) => get<EnterpriseProjectPage<EnterpriseOwnedProjectCandidate>>(
+  `/enterprises/${enterpriseId}/projects/owned-candidates`, query, [40200, 40300, 40301, 40303, 40400], true,
+  { authTokenSnapshot: token },
+)
+export const bindEnterpriseProject = (
+  enterpriseId: number, input: { project_id: number; group_id: number }, token: string | null,
+) => post<Pick<EnterpriseProjectSummary, 'project_id' | 'group_id'>>(
+  `/enterprises/${enterpriseId}/projects`, input, undefined, [40200, 40300, 40301, 40303, 40400, 40901], true,
+  { authTokenSnapshot: token },
+)
+export const listEnterpriseProjectGrants = (
+  enterpriseId: number, projectId: number, query: EnterpriseProjectPageQuery, token: string | null,
+) => get<EnterpriseProjectPage<EnterpriseProjectGrantCandidate>>(
+  `/enterprises/${enterpriseId}/projects/${projectId}/grants`, query, [40200, 40300, 40301, 40303, 40400], true,
+  { authTokenSnapshot: token },
+)
+export const setEnterpriseProjectGrant = (
+  enterpriseId: number, projectId: number, userId: number, role: EnterpriseProjectGrantRole, token: string | null,
+) => put<{ project_id: number; user_id: number; role: EnterpriseProjectGrantRole; status: string }>(
+  `/enterprises/${enterpriseId}/projects/${projectId}/grants/${userId}`, { role }, { authTokenSnapshot: token },
+)
+export const revokeEnterpriseProjectGrant = (
+  enterpriseId: number, projectId: number, userId: number, token: string | null,
+) => del<null>(`/enterprises/${enterpriseId}/projects/${projectId}/grants/${userId}`, { authTokenSnapshot: token })
 export const listEnterpriseRemoteApprovals = (enterpriseId: number, limit = 20, offset = 0) =>
   get<{ items: EnterpriseRemoteApproval[]; total: number }>(
     `/enterprises/${enterpriseId}/remote-test-requests`, { limit, offset }, [40300, 40301, 40303, 40400], true,

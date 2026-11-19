@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -10,9 +11,11 @@ from app.models.enterprise_org import (
     Enterprise,
     EnterpriseAuditEvent,
     EnterpriseGroupMember,
+    EnterpriseMember,
 )
 from app.models.enterprise_project import EnterpriseProject, EnterpriseProjectGrant
 from app.models.project import Project
+from app.models.user import User
 from app.services.enterprise_org_service import (
     require_enterprise_member,
     require_group_member,
@@ -21,6 +24,67 @@ from app.services.enterprise_project_policy import require_enterprise_project_ac
 
 _PROJECT_GRANT_ROLES = frozenset({"viewer", "reviewer", "editor"})
 _HIDDEN_PROJECT_STATUSES = ("deleted", "quarantined")
+
+
+def list_owned_candidates(db: Session, enterprise_id: int, actor_id: int, *,
+                          keyword: str = "", limit: int = 30, offset: int = 0) -> dict:
+    """Only the actor's unbound projects can be offered for a scope transition."""
+    require_enterprise_member(db, enterprise_id, actor_id)
+    binding = db.query(EnterpriseProject.id).filter(EnterpriseProject.project_id == Project.id).exists()
+    query = db.query(Project.id, Project.project_name).filter(
+        Project.user_id == actor_id,
+        Project.status.notin_(_HIDDEN_PROJECT_STATUSES),
+        ~binding,
+    )
+    if keyword.strip():
+        query = query.filter(Project.project_name.contains(keyword.strip(), autoescape=True))
+    total = query.count()
+    rows = query.order_by(Project.id.desc()).offset(offset).limit(limit).all()
+    return {"items": [{"project_id": row.id, "project_name": row.project_name} for row in rows], "total": total}
+
+
+def list_project_grant_candidates(db: Session, enterprise_id: int, project_id: int, actor_id: int, *,
+                                  keyword: str = "", limit: int = 30, offset: int = 0) -> dict:
+    """Return only members this actor can manage for this project."""
+    actor_role = require_enterprise_project_access(db, enterprise_id, project_id, actor_id, "manage")
+    binding = db.query(EnterpriseProject).filter_by(
+        enterprise_id=enterprise_id, project_id=project_id, status="active",
+    ).first()
+    if binding is None:
+        raise NotFoundError("企业项目不存在")
+    display_name = func.coalesce(func.nullif(User.nickname, ""), User.username)
+    query = (
+        db.query(User.id, display_name.label("display_name"), EnterpriseProjectGrant.role,
+                 EnterpriseGroupMember.id.label("group_member_id"))
+        .join(EnterpriseMember, EnterpriseMember.user_id == User.id)
+        .outerjoin(EnterpriseGroupMember, and_(
+            EnterpriseGroupMember.enterprise_id == enterprise_id,
+            EnterpriseGroupMember.group_id == binding.group_id,
+            EnterpriseGroupMember.user_id == User.id,
+            EnterpriseGroupMember.status == "active",
+        ))
+        .outerjoin(EnterpriseProjectGrant, and_(
+            EnterpriseProjectGrant.enterprise_id == enterprise_id,
+            EnterpriseProjectGrant.project_id == project_id,
+            EnterpriseProjectGrant.user_id == User.id,
+            EnterpriseProjectGrant.status == "active",
+            EnterpriseProjectGrant.role.in_(_PROJECT_GRANT_ROLES),
+        ))
+        .filter(EnterpriseMember.enterprise_id == enterprise_id, EnterpriseMember.status == "active",
+                EnterpriseMember.role == "member", User.status == 1)
+    )
+    if actor_role == "leader":
+        query = query.filter(EnterpriseGroupMember.role == "member")
+    else:
+        # Responsibility-group leaders inherit management independently of explicit grants.
+        query = query.filter(or_(EnterpriseGroupMember.id.is_(None), EnterpriseGroupMember.role != "leader"))
+    if keyword.strip():
+        query = query.filter(display_name.contains(keyword.strip(), autoescape=True))
+    total = query.count()
+    rows = query.order_by(User.id).offset(offset).limit(limit).all()
+    return {"items": [{"user_id": row.id, "display_name": row.display_name,
+                       "role": row.role, "is_group_member": row.group_member_id is not None}
+                      for row in rows], "total": total}
 
 
 def _lock_active_enterprise(db: Session, enterprise_id: int) -> Enterprise:

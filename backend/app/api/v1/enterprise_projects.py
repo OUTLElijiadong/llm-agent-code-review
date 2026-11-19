@@ -24,6 +24,20 @@ class ProjectGrantIn(StrictInputModel):
     role: Literal["viewer", "reviewer", "editor"]
 
 
+@router.get("/owned-candidates", response_model=Resp[dict])
+def owned_candidates(
+    enterprise_id: int,
+    keyword: str = Query(default="", max_length=120),
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return Resp(data=service.list_owned_candidates(
+        db, enterprise_id, int(user.id), keyword=keyword, limit=limit, offset=offset,
+    ))
+
+
 @router.get("", response_model=Resp[list[dict]])
 def list_projects(
     enterprise_id: int,
@@ -47,6 +61,21 @@ def bind_owned_project(
         payload.project_id,
         group_id=payload.group_id,
         actor_id=int(user.id),
+    ))
+
+
+@router.get("/{project_id}/grants", response_model=Resp[dict])
+def list_project_grants(
+    enterprise_id: int,
+    project_id: int,
+    keyword: str = Query(default="", max_length=120),
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return Resp(data=service.list_project_grant_candidates(
+        db, enterprise_id, project_id, int(user.id), keyword=keyword, limit=limit, offset=offset,
     ))
 
 

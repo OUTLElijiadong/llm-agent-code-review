@@ -37,6 +37,7 @@
         <button type="button" :aria-pressed="activeSection === 'announcement'" @click="switchSection('announcement')">企业公告</button>
         <button type="button" :aria-pressed="activeSection === 'knowledge'" @click="switchSection('knowledge')">企业知识库</button>
         <button type="button" :aria-pressed="activeSection === 'assets'" @click="switchSection('assets')">Agent 与 Skill</button>
+        <button type="button" :aria-pressed="activeSection === 'projects'" @click="switchSection('projects')">企业项目</button>
         <button type="button" :aria-pressed="activeSection === 'remote-tests'" @click="switchSection('remote-tests')">远测申请与审批</button>
         <button v-if="canManageCompany" type="button" :aria-pressed="activeSection === 'assistant-approvals'" @click="switchSection('assistant-approvals')">小菱审批</button>
         <button v-if="canManageGroups" type="button" :aria-pressed="activeSection === 'management'" @click="switchSection('management')">组织管理</button>
@@ -215,6 +216,10 @@
       <EnterpriseAssistantApprovals v-if="activeSection === 'assistant-approvals' && companyId && canManageCompany"
         :key="`${companyId}:${currentUserId}:assistant-approvals`" :enterprise-id="companyId"
         @open-conversation="openAssistantApprovalConversation" />
+      <EnterpriseProjects v-if="activeSection === 'projects' && companyId && currentUserId"
+        :key="`${companyId}:${currentUserId}:projects`" :enterprise-id="companyId" :current-user-id="currentUserId"
+        :groups="groups" :can-open-project="user.hasPermission('project:view')"
+        @access-lost="clearEnterpriseAccess" />
       <EnterpriseRemoteTests v-if="activeSection === 'remote-tests' && companyId && currentUserId"
         :key="`${companyId}:${currentUserId}:remote-tests`" :enterprise-id="companyId" :current-user-id="currentUserId"
         :role="currentCompanyRole" :groups="groups" @access-lost="clearEnterpriseAccess" />
@@ -255,6 +260,7 @@ import EnterpriseUsage from './EnterpriseUsage.vue'
 import EnterpriseKnowledge from './EnterpriseKnowledge.vue'
 import EnterpriseAssets from './EnterpriseAssets.vue'
 import EnterpriseAssistantApprovals from './EnterpriseAssistantApprovals.vue'
+import EnterpriseProjects from './EnterpriseProjects.vue'
 import EnterpriseRemoteTests from './EnterpriseRemoteTests.vue'
 import FloatingChatResizeHandles from '@/components/ai/FloatingChatResizeHandles.vue'
 import { useFloatingChatPosition } from '@/composables/useFloatingChatPosition'
@@ -267,7 +273,7 @@ const route = useRoute()
 const user = useUserStore()
 const workspace = useWorkspaceStore()
 const currentUserId = computed(() => user.profile?.id)
-type Section = 'chat' | 'forum' | 'announcement' | 'knowledge' | 'assets' | 'management' | 'usage' | 'assistant-approvals' | 'remote-tests'
+type Section = 'chat' | 'forum' | 'announcement' | 'knowledge' | 'assets' | 'management' | 'usage' | 'assistant-approvals' | 'projects' | 'remote-tests'
 const activeSection = ref<Section>('chat')
 const proactiveSettingsOpen = ref(false)
 const assetsRef = ref<{ mayLeave: () => boolean } | null>(null)

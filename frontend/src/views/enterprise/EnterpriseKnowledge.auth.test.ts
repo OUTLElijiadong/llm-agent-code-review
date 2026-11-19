@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 
 const mocks = vi.hoisted(() => ({
   listMyEnterprises: vi.fn(), listEnterpriseGroups: vi.fn(), listEnterpriseDirectory: vi.fn(),
@@ -50,7 +51,16 @@ describe('企业知识登录状态', () => {
   it('同账号令牌切换时旧知识正文迟到不会显示在新会话', async () => {
     let resolveOld!: (value: unknown) => void
     mocks.getEnterpriseKnowledge.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
-    const wrapper = mount(EnterpriseCommunication); await flushPromises()
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/enterprise', component: EnterpriseCommunication },
+        { path: '/billing', name: 'BillingCenter', component: { render: () => null } },
+      ],
+    })
+    await router.push('/enterprise')
+    const wrapper = mount(EnterpriseCommunication, { global: { plugins: [router] } })
+    await flushPromises()
     await wrapper.findAll('button').find(button => button.text() === '企业知识库')!.trigger('click'); await flushPromises()
     await wrapper.findAll('button').find(button => button.text() === '旧条目')!.trigger('click')
     localStorage.setItem('review_token', 'new-token')

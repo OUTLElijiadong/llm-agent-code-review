@@ -108,6 +108,7 @@ _ENTERPRISE_SECTIONS = {
     "announcement": "企业公告",
     "knowledge": "企业知识库",
     "assets": "Agent 与 Skill",
+    "projects": "企业项目",
     "remote-tests": "远测申请与审批",
     "assistant-approvals": "小菱审批",
     "management": "组织管理",

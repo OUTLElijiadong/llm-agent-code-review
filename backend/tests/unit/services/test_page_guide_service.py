@@ -163,7 +163,7 @@ def test_workspace_context_identifies_specific_page_and_enterprise_section(surfa
     assert "项目管理" in current_page_context_block(surface, path="/projects/123")
     assert "发起审查" in current_page_context_block(surface, path="/reviews/start")
     for section, name in (("chat", "聊天"), ("knowledge", "企业知识库"),
-                          ("management", "组织管理"), ("usage", "企业用量")):
+                          ("projects", "企业项目"), ("management", "组织管理"), ("usage", "企业用量")):
         assert f"企业空间 / {name}" in current_page_context_block(
             surface, path="/enterprise", section=section,
         )
