@@ -233,3 +233,8 @@
 - 复用企业钱包整链，在一次性 MySQL 空库运行 1 项通过。使用合成资金和对齐的测试时钟，退款成功后通过现有 API 精确读回 80,000 积分、3 席、3 名活跃成员、原期宽限状态、原期结束时间、下一期席位及开始时间为空。再次调度无重复扣款。日志 `/var/tmp/prism-mysql-refund-readback-775c1fa6/mysql-lifecycle.log`。
 
 - 同一候选另用真实 Orca 48.1 键盘 Shift+H 测试主动导航。约 1.1 秒读回时先自动播报一次读取完成。用户按键后，读屏准确读出「上次自动续费 · 超过授权上限，未扣款」三级标题。Esc 返回入口，只有一次合成读取。日志 `/var/tmp/prism-orca-493.lsMssB/out-bill497heading-renew48/`。
+
+## 4.9.7 发布复验
+
+- 2026-11-20 07:29:19（UTC+8）发布完成，提交 `3104b604ab705f3e62a859fca2dd6c611b283e02`。双域健康、就绪、镜像、后端 APP_RELEASE 和发布账本一致。独立恢复 186 张表，迁移 head 为 `126_project_enterprise_binding`。备份 SHA-256 校验通过。上一版备份和旧镜像标签已清理，只保留本版一份 SQL 备份。
+- 两域提供的 `BillingCenter-B1uNko1C.js` 与运行镜像逐字节相同，SHA-256 为 `7b54c7dd99ac2189c7a4ca498aba92b349a64dc602e37b6c61e12a52f827734e`。同一正式资源的断网 Orca 48.1 快读首开与重开各播报一次历史，慢读先提示读取完成一次，按 Shift+H 后读到历史标题一次。精确证据为 `/var/tmp/prism-orca-493.lsMssB/497-live-reader.json`。未使用线上账号和真实资金。

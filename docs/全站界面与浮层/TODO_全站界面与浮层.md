@@ -3,6 +3,5 @@
 - 官网真账号操作由用户暂停，剩余实际身份、论坛三项、企业开通及资金动作需要在允许后核验。支付宝沙箱联调沿用当前暂缓决定。
 - macOS、Windows、Android、iOS 和 iPadOS 的安装包构建及各平台真机还需对应构建与签名环境。Linux 原型的站外支付和链接由普通浏览器处理，实际登录与支付待验收。
 - 隔离接口回归与逐页业务结果继续按实际覆盖记录。应用端安装资源、身份拒绝矩阵和数据库主链的证据各自保留。
-- Windows 原生包需要可用的 Windows 构建机，或安装 MSVC SDK、LLD 和 NSIS 的独立 Linux 构建器。Android 缺已配置的 SDK、NDK 和 Gradle。macOS、iPhone 与 iPad 需完整 Xcode 构建环境，正式分发按渠道签名。
-- Orca 43.1 和 48.1 的续费首开与重开均已在 4.9.6 最终候选播报。查单返回、保存后焦点已有 Chromium 键盘证据。VoiceOver、NVDA、其他平台鼠标聚焦行为及这些状态的语音结果另待验收。
-- 最终候选在 Orca 48.1 的键盘切换中实际完整播报钱包和现金金额，各入队一次。续费窗口约 35 毫秒读回时同时播报对话框上下文与状态区，仍待去重。后续验证快慢读回、查单返回、有效键盘焦点和其他读屏器。
+- Windows 原生包仍缺 Windows 构建机或配齐 MSVC SDK、LLD 和 NSIS 的独立 Linux 构建器。Android 缺已配置的 SDK、NDK 和 Gradle。本机 Apple Silicon 的 Command Line Tools 与 macOS SDK 已通过桌面接口预检，桌面包仍需 Rust 和 Tauri CLI 及本机构建授权。iPhone 与 iPad 缺完整 Xcode 和模拟器。正式分发按渠道配置签名。 [Tauri 平台前置条件](https://v2.tauri.app/start/prerequisites/)
+- 4.9.7 候选在 Orca 48.1 验证快、中、慢读及减少动效，在 Orca 43.1 补验慢读。正式资源已抽验快读及慢读后的标题导航。查单返回和保存焦点已有 Chromium 键盘证据。VoiceOver、NVDA 和其他平台指针焦点待验收。
