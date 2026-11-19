@@ -96,25 +96,13 @@
                   @click="handleDownloadSource"
                 >下载源码</el-button>
                 <el-button
-                  v-if="canUpload && project.source_mode !== 'audit_archive'"
-                  size="small"
-                  @click="handleUploadFile"
-                >上传文件</el-button>
-                <el-button
-                  v-if="canUpload && project.source_mode !== 'audit_archive'"
+                  v-if="canChooseUpload"
                   type="primary"
                   size="small"
-                  @click="handleUploadFolder"
-                >上传文件夹</el-button>
-                <el-button
-                  v-if="canUpload && project.file_count === 0 && project.source_mode !== 'audit_archive'"
-                  type="warning"
-                  plain
-                  size="small"
-                  :icon="Lock"
-                  :loading="uploadingAudit"
-                  @click="handleUploadAuditArchive"
-                >上传审计包</el-button>
+                  :loading="uploading || uploadingAudit"
+                  aria-haspopup="dialog"
+                  @click="uploadDialogVisible = true"
+                >上传</el-button>
               </div>
             </div>
             <div v-if="project.source_archive" class="source-archive-band">
@@ -219,12 +207,17 @@
                 </el-button>
               </div>
             </div>
+            <div v-if="memberReadFailed" class="member-read-status">
+              <span role="status">成员读取失败</span>
+              <el-button size="small" :loading="memberLoading" @click="fetchMembers">重试成员</el-button>
+            </div>
             <el-table
+              v-if="!memberReadFailed || members.length > 0"
               v-loading="memberLoading"
               :data="members"
               border
               stripe
-              empty-text="暂无成员"
+              :empty-text="memberLoading ? '正在读取成员…' : '暂无成员'"
             >
               <el-table-column label="用户名" min-width="140">
                 <template #default="{ row }">
@@ -305,6 +298,14 @@
       @change="onAuditArchiveSelected"
     />
 
+    <PrismOptionsDialog v-model="uploadDialogVisible" title="上传源码">
+      <div class="project-upload-options">
+        <el-button :disabled="!canChooseUpload" @click="openUploadPicker('file')">上传文件</el-button>
+        <el-button :disabled="!canChooseUpload" @click="openUploadPicker('folder')">上传文件夹</el-button>
+        <el-button v-if="canUploadArchive" @click="openUploadPicker('archive')">上传审计包</el-button>
+      </div>
+    </PrismOptionsDialog>
+
     <!-- 添加成员对话框 -->
     <el-dialog
       v-model="addMemberVisible"
@@ -354,11 +355,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { goBack } from '@/utils/navigation'
 import { scoreKindOf } from '@/constants/scoreKind'
 import { useUserStore } from '@/stores/user'
+import { getToken } from '@/utils/token'
 
 import { Download, Lock, MagicStick, Plus } from '@element-plus/icons-vue'
 import { formatServerTime } from '@/utils/serverTime'
@@ -387,6 +389,7 @@ import type {
 } from '@/types/projectMember'
 import CodeFileList from '@/views/code/CodeFileList.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import AiPromptModal from '@/components/issue/AiPromptModal.vue'
 import SecurityScanModal from '@/components/security/SecurityScanModal.vue'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
@@ -401,7 +404,9 @@ const canViewFiles = computed(() => canViewProject.value && userStore.hasPermiss
 // can_update/can_delete 来自服务端项目角色校验；动作权限与资源权限必须同时满足。
 const resourceReady = computed(() => !!project.value && !loading.value && !loadError.value)
 const canUpload = computed(() => canViewProject.value && resourceReady.value && !!project.value?.can_update && userStore.hasPermission('file:upload'))
-const canManageMembers = computed(() => canViewProject.value && resourceReady.value && !!project.value?.can_update && userStore.hasPermission('project:member:manage'))
+const canChooseUpload = computed(() => canUpload.value && project.value?.source_mode !== 'audit_archive')
+const canUploadArchive = computed(() => canChooseUpload.value && project.value?.file_count === 0)
+const canManageMembers = computed(() => !memberReadFailed.value && canViewProject.value && resourceReady.value && !!project.value?.can_update && userStore.hasPermission('project:member:manage'))
 const canDeleteRevision = computed(() => canViewProject.value && resourceReady.value && !!project.value?.can_delete && userStore.hasPermission('project:delete'))
 const canDownloadSource = computed(() => canViewProject.value && !!project.value && userStore.hasPermission('file:download'))
 const canScan = computed(() => canViewProject.value && resourceReady.value && project.value?.can_execute === true && userStore.hasPermission('security:scan'))
@@ -413,7 +418,14 @@ const projectId = Number(route.params.id)
 const loading = ref(false)
 const loadError = ref('')
 let detailRequestVersion = 0
+let projectScopeVersion = 0
 let disposed = false
+
+function captureProjectScope(): () => boolean {
+  const version = projectScopeVersion
+  const token = getToken()
+  return () => !disposed && canViewProject.value && projectScopeVersion === version && getToken() === token
+}
 const project = ref<ProjectDetailOut | null>(null)
 const fileListKey = ref(0)
 const aiPromptVisible = ref(false)
@@ -422,6 +434,10 @@ const persistedAuditResult = ref<SecurityScanOut | null>(null)
 const fileInputRef = ref<HTMLInputElement>()
 const folderInputRef = ref<HTMLInputElement>()
 const auditArchiveInputRef = ref<HTMLInputElement>()
+type UploadKind = 'file' | 'folder' | 'archive'
+const uploadInputs = { file: fileInputRef, folder: folderInputRef, archive: auditArchiveInputRef }
+const uploadDialogVisible = ref(false)
+let pendingUploadPicker: { kind: UploadKind; isCurrent: () => boolean } | null = null
 const uploading = ref(false)
 const uploadingAudit = ref(false)
 const downloadingSource = ref(false)
@@ -472,6 +488,15 @@ const activeTab = ref<'info' | 'files' | 'tasks' | 'members'>('info')
 // ── 成员管理状态 ──
 const members = ref<ProjectMemberOut[]>([])
 const memberLoading = ref(false)
+const memberReadFailed = ref(false)
+let membersRequestVersion = 0
+
+function clearMembers(): void {
+  membersRequestVersion++
+  members.value = []
+  memberLoading.value = false
+  memberReadFailed.value = false
+}
 const addMemberVisible = ref(false)
 const addSubmitting = ref(false)
 const memberCandidateLoading = ref(false)
@@ -537,17 +562,21 @@ async function removeRevision(row: { id: number; revision_no: number }): Promise
 async function fetchDetail(): Promise<void> {
   if (!canViewProject.value) return
   const version = ++detailRequestVersion
+  const isSameScope = captureProjectScope()
+  const isCurrent = () => version === detailRequestVersion && isSameScope()
   loading.value = true
   try {
     const result = await getProjectDetail(projectId)
-    if (version !== detailRequestVersion || disposed) return
+    if (!isCurrent()) return
+    const recovering = !project.value && !!loadError.value
     project.value = result
     loadError.value = ''
+    if (recovering && !memberLoading.value) void fetchMembers()
   } catch (error: unknown) {
-    if (version !== detailRequestVersion || disposed) return
+    if (!isCurrent()) return
     if (mustDiscardReadSnapshot(error)) {
       project.value = null
-      members.value = []
+      clearMembers()
       aiPromptVisible.value = false
       securityScanVisible.value = false
       addMemberVisible.value = false
@@ -556,16 +585,18 @@ async function fetchDetail(): Promise<void> {
       ? `项目详情刷新失败（${readableError(error)}）；保留上次成功的只读快照，重新读取成功后恢复写操作。`
       : `项目详情读取失败（${readableError(error)}），请重试读取或返回项目列表核对。`
   } finally {
-    if (version === detailRequestVersion && !disposed) loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 
 async function openSecurityScan(): Promise<void> {
   if (!canScan.value) return
+  const isCurrent = captureProjectScope()
   persistedAuditResult.value = null
   if (userStore.hasPermission('security:view') && project.value?.source_archive) {
     try {
       const stored = await getAuditSourceArchiveResult(projectId)
+      if (!isCurrent()) return
       persistedAuditResult.value = stored?.result
         ? {
             ...stored.result,
@@ -577,7 +608,7 @@ async function openSecurityScan(): Promise<void> {
       /* 权限或网络错误已由 http 拦截器提示；仍允许用户打开重新扫描。 */
     }
   }
-  if (canScan.value) securityScanVisible.value = true
+  if (isCurrent() && canScan.value) securityScanVisible.value = true
 }
 
 async function handleDownloadSource(): Promise<void> {
@@ -601,19 +632,25 @@ async function handleDownloadSource(): Promise<void> {
   }
 }
 
-function handleUploadFile(): void {
-  if (!canUpload.value) return
-  fileInputRef.value?.click()
+function uploadAllowed(kind: UploadKind): boolean {
+  return kind === 'archive' ? canUploadArchive.value : canChooseUpload.value
 }
 
-function handleUploadFolder(): void {
-  if (!canUpload.value) return
-  folderInputRef.value?.click()
+function openUploadPicker(kind: UploadKind): void {
+  const input = uploadInputs[kind].value
+  if (!uploadDialogVisible.value || !input || !uploadAllowed(kind) || uploading.value || uploadingAudit.value) return
+  pendingUploadPicker = { kind, isCurrent: captureProjectScope() }
+  uploadDialogVisible.value = false
+  input.click()
 }
 
-function handleUploadAuditArchive(): void {
-  if (!canUpload.value) return
-  auditArchiveInputRef.value?.click()
+function takeUploadPicker(kind: UploadKind, input: HTMLInputElement): (() => boolean) | undefined {
+  const picker = pendingUploadPicker
+  if (picker?.kind === kind && input === uploadInputs[kind].value) {
+    pendingUploadPicker = null
+    if (picker.isCurrent() && uploadAllowed(kind)) return picker.isCurrent
+  }
+  input.value = ''
 }
 
 function openAiPrompt(): void {
@@ -650,11 +687,10 @@ const VALID_EXTS_DETAIL = new Set([
 ])
 
 async function onFileSelected(e: Event): Promise<void> {
-  if (!canUpload.value) return
   const input = e.target as HTMLInputElement
+  const isCurrent = takeUploadPicker('file', input)
   const fileList = input.files
-  if (!fileList || fileList.length === 0) return
-  if (uploading.value) return
+  if (!isCurrent || !fileList?.length || uploading.value) return
   uploading.value = true
 
   const files: File[] = []
@@ -670,6 +706,7 @@ async function onFileSelected(e: Event): Promise<void> {
       formData.append('file', files[0])
       formData.append('project_id', String(projectId))
       const uploaded = await upload(formData)
+      if (!isCurrent()) return
       if (uploaded.quarantined) {
         ElMessage.warning(`检测到恶意内容,源码包已隔离(仅限沙箱内审计/测试/部署)`)
       } else if (isArchiveFile(files[0].name)) {
@@ -692,6 +729,7 @@ async function onFileSelected(e: Event): Promise<void> {
       }
       // 压缩包逐个上传(后端自动解压)
       for (const af of archiveFiles) {
+        if (!isCurrent() || !canChooseUpload.value) return
         try {
           const formData = new FormData()
           formData.append('file', af)
@@ -702,6 +740,7 @@ async function onFileSelected(e: Event): Promise<void> {
           failCount += 1
         }
       }
+      if (!isCurrent()) return
       if (successCount > 0) {
         ElMessage.success(`成功上传 ${successCount} 个文件(含压缩包自动解压)`)
       }
@@ -715,16 +754,15 @@ async function onFileSelected(e: Event): Promise<void> {
     /* handled by interceptor */
   } finally {
     input.value = ''
-    uploading.value = false
+    if (isCurrent()) uploading.value = false
   }
 }
 
 async function onFolderSelected(e: Event): Promise<void> {
-  if (!canUpload.value) return
   const input = e.target as HTMLInputElement
+  const isCurrent = takeUploadPicker('folder', input)
   const fileList = input.files
-  if (!fileList || fileList.length === 0) return
-  if (uploading.value) return
+  if (!isCurrent || !fileList?.length || uploading.value) return
   uploading.value = true
 
   const files: File[] = []
@@ -738,6 +776,7 @@ async function onFolderSelected(e: Event): Promise<void> {
     if (files.length > 0) {
       ElMessage.info(`正在上传 ${files.length} 个文件...`)
       const result = await uploadFolder(projectId, files)
+      if (!isCurrent()) return
       if (result.success_count > 0) {
         ElMessage.success(`成功上传 ${result.success_count} 个文件`)
       }
@@ -753,15 +792,15 @@ async function onFolderSelected(e: Event): Promise<void> {
     /* handled by interceptor */
   } finally {
     input.value = ''
-    uploading.value = false
+    if (isCurrent()) uploading.value = false
   }
 }
 
 async function onAuditArchiveSelected(e: Event): Promise<void> {
-  if (!canUpload.value) return
   const input = e.target as HTMLInputElement
+  const isCurrent = takeUploadPicker('archive', input)
   const file = input.files?.[0]
-  if (!file || uploadingAudit.value) return
+  if (!isCurrent || !file || uploadingAudit.value) return
   if (!isArchiveFile(file.name)) {
     ElMessage.warning('请选择受支持的源码归档')
     input.value = ''
@@ -771,6 +810,7 @@ async function onAuditArchiveSelected(e: Event): Promise<void> {
   ElMessage.info('正在执行整包结构校验与全成员 YARA 扫描')
   try {
     const result = await uploadAuditSourceArchive(projectId, file)
+    if (!isCurrent()) return
     if (result.malware_status === 'clean') {
       ElMessage.success(`审计包已接收，覆盖 ${result.file_count} 个文件`)
     } else {
@@ -781,7 +821,7 @@ async function onAuditArchiveSelected(e: Event): Promise<void> {
     /* http 拦截器已提示错误 */
   } finally {
     input.value = ''
-    uploadingAudit.value = false
+    if (isCurrent()) uploadingAudit.value = false
   }
 }
 
@@ -824,13 +864,21 @@ async function handleDeleteProject(): Promise<void> {
  */
 async function fetchMembers(): Promise<void> {
   if (!canViewProject.value) return
+  const version = ++membersRequestVersion
+  const isSameScope = captureProjectScope()
+  const isCurrent = () => version === membersRequestVersion && isSameScope()
   memberLoading.value = true
   try {
-    members.value = await listProjectMembers(projectId)
-  } catch {
-    /* 错误已由 http 拦截器提示 */
+    const rows = await listProjectMembers(projectId)
+    if (!isCurrent()) return
+    members.value = rows
+    memberReadFailed.value = false
+  } catch (error) {
+    if (!isCurrent()) return
+    if (mustDiscardReadSnapshot(error)) members.value = []
+    memberReadFailed.value = true
   } finally {
-    memberLoading.value = false
+    if (isCurrent()) memberLoading.value = false
   }
 }
 
@@ -891,19 +939,21 @@ async function submitAddMember(): Promise<void> {
     ElMessage.warning('请先搜索并选择一个用户')
     return
   }
+  const isCurrent = captureProjectScope()
   addSubmitting.value = true
   try {
     await addProjectMember(projectId, {
       user_id: addForm.value.user_id,
       role_in_project: addForm.value.role_in_project,
     })
+    if (!isCurrent()) return
     ElMessage.success('成员添加成功')
     addMemberVisible.value = false
     fetchMembers()
   } catch {
     /* 错误已由 http 拦截器提示 */
   } finally {
-    addSubmitting.value = false
+    if (isCurrent()) addSubmitting.value = false
   }
 }
 
@@ -914,8 +964,10 @@ async function submitAddMember(): Promise<void> {
  */
 async function handleChangeRole(userId: number, newRole: ProjectRole): Promise<void> {
   if (!canManageMembers.value) return
+  const isCurrent = captureProjectScope()
   try {
     await updateProjectMemberRole(projectId, userId, { role_in_project: newRole })
+    if (!isCurrent()) return
     ElMessage.success('角色已更新')
     fetchMembers()
   } catch {
@@ -929,6 +981,7 @@ async function handleChangeRole(userId: number, newRole: ProjectRole): Promise<v
  */
 async function handleRemoveMember(row: ProjectMemberOut): Promise<void> {
   if (!canManageMembers.value) return
+  const isCurrent = captureProjectScope()
   try {
     await ElMessageBox.confirm(
       `确定要将用户「${row.username}」移出项目吗？`,
@@ -939,8 +992,9 @@ async function handleRemoveMember(row: ProjectMemberOut): Promise<void> {
     return /* 用户取消 */
   }
   try {
-    if (!canManageMembers.value) return
+    if (!isCurrent() || !canManageMembers.value) return
     await removeProjectMember(projectId, row.user_id)
+    if (!isCurrent()) return
     ElMessage.success('成员已移除')
     fetchMembers()
   } catch {
@@ -956,6 +1010,37 @@ function onAgentTaskComplete(): void {
     void fetchMembers()
   }, 600)
 }
+
+watch(canChooseUpload, (allowed) => {
+  if (allowed) return
+  uploadDialogVisible.value = false
+  pendingUploadPicker = null
+}, { flush: 'sync' })
+
+watch([() => userStore.token, () => userStore.profile?.id, canViewProject], () => {
+  projectScopeVersion++
+  detailRequestVersion++
+  project.value = null
+  loading.value = false
+  loadError.value = ''
+  clearMembers()
+  uploadDialogVisible.value = false
+  pendingUploadPicker = null
+  uploading.value = false
+  uploadingAudit.value = false
+  aiPromptVisible.value = false
+  securityScanVisible.value = false
+  persistedAuditResult.value = null
+  addMemberVisible.value = false
+  addSubmitting.value = false
+  resetAddForm()
+  const isCurrent = captureProjectScope()
+  void nextTick(() => {
+    if (!isCurrent() || !userStore.isLoggedIn) return
+    void fetchDetail()
+    void fetchMembers()
+  })
+}, { flush: 'sync' })
 
 onMounted(() => {
   fetchDetail()
@@ -978,6 +1063,22 @@ onBeforeUnmount(() => {
 .project-description { line-height: 1.8; overflow-wrap: anywhere; }
 .project-metadata { margin-top: 24px; padding: 18px; border-radius: 12px; background: var(--el-fill-color-light); summary { cursor: pointer; } dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 16px; } dt { color: var(--el-text-color-secondary); } dd { margin: 6px 0 0; overflow-wrap: anywhere; } }
 .recent-task-card { > div, p, footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; } footer { color: var(--el-text-color-secondary); font-size: 12px; } }
+
+.project-upload-options {
+  display: grid;
+  gap: 8px;
+
+  .el-button + .el-button { margin-inline-start: 0; }
+}
+
+.member-read-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  color: var(--el-text-color-secondary);
+}
 
 .project-detail {
   padding: 24px;

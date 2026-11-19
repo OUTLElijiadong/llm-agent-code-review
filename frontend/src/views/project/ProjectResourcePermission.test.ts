@@ -40,6 +40,12 @@ function render(component: object) {
 }
 function buttons(label: string) { return wrapper.findAll('button').filter(item => item.text() === label) }
 function button(label: string) { const found = buttons(label)[0]; if (!found) throw Error(`缺少按钮 ${label}`); return found }
+function uploadChoice(label: string) {
+  const options = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.project-upload-options button'))
+  const found = options.find(item => item.textContent?.trim() === label)
+  if (!found) throw Error('缺少上传方式 ' + label)
+  return found
+}
 // 页面和 Element Plus 按钮/表格/对话框真实挂载；只隔离网络与 Monaco/模型模态框。
 function handlers() { return wrapper.vm as unknown as Record<string, (...args: never[]) => Promise<void>> }
 beforeEach(() => {
@@ -167,7 +173,7 @@ describe('项目详情资源角色与 RBAC 求交', () => {
   it('reviewer 隐藏全部写入口，保留合法下载和 AI 修复手册，直接调用写 handler 无效', async () => {
     projectApi.getProjectDetail.mockResolvedValue(project(false))
     render(ProjectDetail); await flushPromises()
-    for (const label of ['上传文件', '上传文件夹', '上传审计包', '添加成员', '移除', '🛡 安全审计']) expect(buttons(label)).toHaveLength(0)
+    for (const label of ['上传', '上传文件', '上传文件夹', '上传审计包', '添加成员', '移除', '🛡 安全审计']) expect(buttons(label)).toHaveLength(0)
     expect(wrapper.find('#pane-members .el-select').exists()).toBe(false)
     await button('下载源码').trigger('click'); await flushPromises()
     expect(projectApi.downloadProjectSource).toHaveBeenCalledExactlyOnceWith(162)
@@ -188,7 +194,8 @@ describe('项目详情资源角色与 RBAC 求交', () => {
 
   it('owner 具备对应权限时真实按钮能上传、添加成员、修改角色和移除', async () => {
     render(ProjectDetail); await flushPromises()
-    expect(buttons('上传文件')).toHaveLength(1)
+    expect(buttons('上传')).toHaveLength(1)
+    expect(buttons('上传文件')).toHaveLength(0)
     await wrapper.get('#tab-members').trigger('click')
     await button('添加成员').trigger('click'); await flushPromises()
     await handlers().searchMemberCandidates('candidate' as never)
@@ -207,7 +214,14 @@ describe('项目详情资源角色与 RBAC 求交', () => {
     expect(membersApi.updateProjectMemberRole).toHaveBeenCalledExactlyOnceWith(162, 104, { role_in_project: 'owner' })
     await button('移除').trigger('click'); await flushPromises()
     expect(membersApi.removeProjectMember).toHaveBeenCalledExactlyOnceWith(162, 104)
+    await wrapper.get('#tab-files').trigger('click')
     const input = wrapper.findAll('input[type=file]')[0]
+    const picker = vi.spyOn(input.element as HTMLInputElement, 'click').mockImplementation(() => {})
+    await button('上传').trigger('click')
+    expect(document.body.querySelector('.project-upload-options')?.textContent).not.toContain('上传审计包')
+    uploadChoice('上传文件').click()
+    expect(picker).toHaveBeenCalledOnce()
+    expect(fileApi.upload).not.toHaveBeenCalled()
     Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['print(1)'], 'qa.py')] })
     await input.trigger('change'); await flushPromises()
     expect(fileApi.upload).toHaveBeenCalledOnce()
@@ -217,7 +231,7 @@ describe('项目详情资源角色与 RBAC 求交', () => {
     useUserStore().permissions = new Set(['project:view', 'file:view'])
     projectApi.getProjectDetail.mockResolvedValue({ ...project(true), source_revisions: [{ id: 7, revision_no: 1, repaired_files: ['qa.py'] }] })
     render(ProjectDetail); await flushPromises()
-    for (const label of ['上传文件', '上传文件夹', '添加成员', '移除', '下载源码', '删除']) expect(buttons(label)).toHaveLength(0)
+    for (const label of ['上传', '上传文件', '上传文件夹', '添加成员', '移除', '下载源码', '删除']) expect(buttons(label)).toHaveLength(0)
     await handlers().handleDownloadSource(); await handlers().removeRevision({ id: 7, revision_no: 1 } as never)
     expect(projectApi.downloadProjectSource).not.toHaveBeenCalled(); expect(confirm).not.toHaveBeenCalled()
   })
@@ -230,7 +244,8 @@ describe('项目详情资源角色与 RBAC 求交', () => {
     const inputs = wrapper.findAll('input[type=file]')
     for (const [index, label, filename] of [[1, '上传文件夹', 'qa.py'], [2, '上传审计包', 'qa.zip']] as const) {
       const picker = vi.spyOn(inputs[index].element as HTMLInputElement, 'click').mockImplementation(() => {})
-      await button(label).trigger('click')
+      await button('上传').trigger('click')
+      uploadChoice(label).click()
       expect(picker).toHaveBeenCalledOnce()
       Object.defineProperty(inputs[index].element, 'files', { configurable: true, value: [new File(['qa'], filename)] })
       await inputs[index].trigger('change'); await flushPromises()
@@ -239,6 +254,83 @@ describe('项目详情资源角色与 RBAC 求交', () => {
     expect(projectApi.uploadAuditSourceArchive).toHaveBeenCalledExactlyOnceWith(162, expect.any(File))
     await button('删除').trigger('click'); await flushPromises()
     expect(projectApi.deleteSourceRevision).toHaveBeenCalledExactlyOnceWith(162, 7)
+  })
+
+  it('项目成员首次读取失败显示重试，仅空响应显示暂无成员', async () => {
+    membersApi.listProjectMembers.mockRejectedValueOnce(new Error('暂时不可用')).mockResolvedValue([])
+    render(ProjectDetail); await flushPromises()
+    await wrapper.get('#tab-members').trigger('click')
+    expect(wrapper.text()).toContain('成员读取失败')
+    expect(wrapper.text()).not.toContain('暂无成员')
+    await button('重试成员').trigger('click'); await flushPromises()
+    expect(membersApi.listProjectMembers.mock.calls).toEqual([[162], [162]])
+    expect(wrapper.text()).toContain('暂无成员')
+    expect(buttons('重试成员')).toHaveLength(0)
+  })
+
+  it('详情权限重新验证成功后重读失效的成员列表', async () => {
+    let resolveFirstMembers!: (value: typeof reviewer[]) => void
+    projectApi.getProjectDetail.mockRejectedValueOnce({ response: { status: 403 } })
+    membersApi.listProjectMembers
+      .mockReturnValueOnce(new Promise(resolve => { resolveFirstMembers = resolve }))
+      .mockResolvedValue([{ ...reviewer, username: '重新验证后的项目成员' }])
+    render(ProjectDetail); await flushPromises()
+    resolveFirstMembers([{ ...reviewer, username: '已失效的旧成员' }]); await flushPromises()
+    await button('重试读取').trigger('click'); await flushPromises()
+    await wrapper.get('#tab-members').trigger('click')
+    expect(membersApi.listProjectMembers.mock.calls).toEqual([[162], [162]])
+    expect(wrapper.text()).toContain('重新验证后的项目成员')
+    expect(wrapper.text()).not.toContain('已失效的旧成员')
+  })
+
+  it('成员列表拒绝迟到的旧账号快照', async () => {
+    const user = useUserStore()
+    user.token = 'owner-session'
+    user.profile = { id: 103 } as never
+    let resolveOldMembers!: (value: typeof reviewer[]) => void
+    membersApi.listProjectMembers
+      .mockReturnValueOnce(new Promise(resolve => { resolveOldMembers = resolve }))
+      .mockResolvedValue([{ ...reviewer, username: '当前账号成员' }])
+    render(ProjectDetail); await flushPromises()
+    await wrapper.get('#tab-members').trigger('click')
+    user.token = 'new-account-session'
+    user.profile = { id: 106 } as never
+    await flushPromises()
+    expect(wrapper.text()).toContain('当前账号成员')
+    resolveOldMembers([{ ...reviewer, username: '旧账号成员' }])
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('旧账号成员')
+  })
+
+  it('打开上传选择器后切换账号不提交旧选择', async () => {
+    const user = useUserStore()
+    user.token = 'owner-session'
+    user.profile = { id: 103 } as never
+    render(ProjectDetail); await flushPromises()
+    await wrapper.get('#tab-files').trigger('click')
+    const input = wrapper.get<HTMLInputElement>('input[type=file]')
+    const picker = vi.spyOn(input.element, 'click').mockImplementation(() => {})
+    await button('上传').trigger('click')
+    uploadChoice('上传文件').click(); await flushPromises()
+    expect(picker).toHaveBeenCalledOnce()
+    user.token = 'new-account-session'
+    user.profile = { id: 106 } as never
+    await flushPromises()
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['print(1)'], 'qa.py')] })
+    await input.trigger('change'); await flushPromises()
+    expect(fileApi.upload).not.toHaveBeenCalled()
+  })
+
+  it('上传浮层在写权限撤销时失效', async () => {
+    render(ProjectDetail); await flushPromises()
+    await wrapper.get('#tab-files').trigger('click')
+    const picker = vi.spyOn(wrapper.get<HTMLInputElement>('input[type=file]').element, 'click').mockImplementation(() => {})
+    await button('上传').trigger('click')
+    const choice = uploadChoice('上传文件')
+    useUserStore().permissions.delete('file:upload')
+    choice.click(); await flushPromises()
+    expect(wrapper.findComponent({ name: 'PrismOptionsDialog' }).props('modelValue')).toBe(false)
+    expect(picker).not.toHaveBeenCalled()
   })
 
   it('确认框打开期间撤销成员权限，确认后不再发送删除请求', async () => {
