@@ -78,15 +78,21 @@ export interface EnterpriseUsageDay {
   search_not_billable_calls: number
   fetch_not_billable_calls: number
 }
+export interface EnterpriseUsageHistory {
+  items: Array<{ user_id: number }>
+  next_after: number | null
+}
+
 export interface EnterpriseUsageTrend {
   timezone: string
   items: EnterpriseUsageDay[]
   scope_note: string
+  historical_members?: EnterpriseUsageHistory
 }
 export function getEnterpriseUsage(enterpriseId: number, days: number, groupId?: number, memberId?: number,
-                                   token?: string | null) {
+                                   token?: string | null, historyAfter?: number) {
   return get<EnterpriseUsageTrend>(`/billing/enterprises/${enterpriseId}/usage`,
-    { days, group_id: groupId, member_id: memberId }, [40300, 40301, 40303, 40400], false,
+    { days, group_id: groupId, member_id: memberId, history_after: historyAfter }, [40300, 40301, 40303, 40400], false,
     token === undefined ? undefined : { authTokenSnapshot: token })
 }
 

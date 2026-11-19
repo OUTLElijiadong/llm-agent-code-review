@@ -373,6 +373,28 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
         assert not probe(tmp_path)
 
 
+def test_enterprise_history_and_prior_renewal_use_one_reviewed_profile(tmp_path, monkeypatch):
+    _copy_reviewed_reader(tmp_path)
+    assert probe(tmp_path)
+    original = reader_gate.module_digest
+    billing = tmp_path / "api/v1/billing.py"
+    checkout = tmp_path / "services/billing_checkout_service.py"
+
+    def prior_billing(path):
+        return reader_gate.REVIEWED_ENTERPRISE_RENEWAL_PROFILE["api/v1/billing.py"] if path == billing else original(path)
+
+    monkeypatch.setattr(reader_gate, "module_digest", prior_billing)
+    assert reader_gate.wallet_reader(tmp_path) == "supported_refunds"
+    assert probe(tmp_path)
+
+    def mixed_checkout(path):
+        return _enterprise_436_digests()["services/billing_checkout_service.py"] if path == checkout else original(path)
+
+    monkeypatch.setattr(reader_gate, "module_digest", mixed_checkout)
+    assert reader_gate.wallet_reader(tmp_path) == "incompatible"
+    assert not probe(tmp_path)
+
+
 def _legacy_4153_entry_and_handlers(root):
     """Build the reviewed old AST without requiring Git history in CI."""
     main = ast.parse((root / 'main.py').read_text(encoding='utf-8'))

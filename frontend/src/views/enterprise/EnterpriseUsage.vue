@@ -1,6 +1,6 @@
 <template>
-  <section class="usage">
-    <div class="heading"><h2>企业 Token 用量</h2><button data-action="refresh-usage" :disabled="loading || !validScope" @click="refreshUsage">刷新</button></div>
+  <section class="usage" :aria-busy="loading || quotaLoading">
+    <div class="heading"><h2>企业 Token 用量</h2><button data-action="refresh-usage" type="button" :disabled="loading || !validScope" @click="refreshUsage">刷新</button></div>
     <div class="filters">
       <span class="field"><label for="usage-group">统计范围</label>
       <select id="usage-group" v-model.number="groupId">
@@ -9,8 +9,14 @@
       </select></span>
       <span class="field"><label for="usage-member">成员</label>
       <select id="usage-member" v-model.number="memberId"><option :value="0">全部成员</option>
-        <option v-for="member in usageMembers" :key="member.user_id" :value="member.user_id">{{ member.display_name }}</option></select></span>
+        <option v-for="member in usageMembers" :key="member.user_id" :value="member.user_id">{{ member.display_name }}</option>
+        <optgroup v-if="historicalUsageMembers.length" label="历史成员">
+          <option v-for="id in historicalUsageMembers" :key="id" :value="id">{{ groupId ? '已移组成员' : '已移出成员' }} #{{ id }}</option>
+        </optgroup>
+      </select></span>
       <button v-if="directoryHasMore" type="button" @click="emit('load-more-members')">加载更多成员</button>
+      <button v-if="historyNextAfter !== null" type="button" data-action="more-usage-history" :disabled="loading"
+        @click="loadMoreHistory">加载更多历史成员</button>
       <span class="field"><label for="usage-period">时间</label><select id="usage-period" v-model.number="days"><option :value="7">最近 7 天</option><option :value="30">最近 30 天</option><option :value="90">最近 90 天</option></select></span>
     </div>
     <section class="quota" aria-labelledby="quota-heading">
@@ -44,7 +50,7 @@
         <button type="submit" :disabled="savingLimit || !canSaveLimit">{{ savingLimit ? '保存中…' : '保存额度' }}</button>
       </form>
       <p v-if="validScope && !quotaLoading && !quotaError && !limits.length" class="muted">该月份尚未设置企业、小组或成员额度。</p>
-      <p v-if="quotaLoading" role="status">正在加载月度额度…</p>
+      <p v-if="quotaLoading && !limits.length" role="status">正在加载月度额度…</p>
       <div v-if="limits.length" class="table-wrap"><table><thead><tr><th>范围</th><th>已用</th><th>预占</th><th>上限</th><th>剩余</th></tr></thead>
         <tbody><tr v-for="limit in limits" :key="`${limit.scope}:${limit.group_id || 0}:${limit.member_id || 0}`">
           <td>{{ limitTitle(limit) }}</td><td>{{ credits(limit.used_milli) }}</td><td>{{ credits(limit.reserved_milli) }}</td>
@@ -52,9 +58,9 @@
         </tr></tbody></table></div>
     </section>
     <p v-if="!validScope" class="notice">暂无可查看的小组。</p>
-    <p v-if="loading" role="status">正在加载用量…</p>
+    <p v-if="loading && !usage" role="status">正在加载用量…</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <template v-if="usage && !loading">
+    <template v-if="usage">
       <p class="usage-period">已计量调用 · UTC</p>
       <div class="summary"><span>已记录合计：<strong>{{ number(totals.input + totals.output) }}</strong></span>
         <span>模型扣费积分：<strong>{{ credits(totals.modelChargedMilli) }}</strong></span>
@@ -113,6 +119,13 @@ const chartElement = ref<HTMLElement | null>(null)
 let chart: echarts.EChartsType | null = null
 let observer: ResizeObserver | null = null
 let generation = 0
+let lastUsageScope = ''
+let lastUsageToken: ReturnType<typeof getToken> | undefined
+let lastUsageMember = 0
+let displayedUsageMember = 0
+const historyIds = ref<number[]>([])
+const historyNextAfter = ref<number | null>(null)
+let historyWindow: string | null = null
 const number = (n: number) => n.toLocaleString('zh-CN')
 const credits = (milli: number) => (milli / 1000).toLocaleString('zh-CN', { maximumFractionDigits: 3 })
 function currentShanghaiPeriod() {
@@ -154,6 +167,10 @@ const usageMembers = computed(() => {
     display_name: props.directory.find(person => person.user_id === item.user_id)?.display_name || `成员 ${item.user_id}`,
   }))
 })
+const historicalUsageMembers = computed(() => {
+  const activeIds = new Set(usageMembers.value.map(member => member.user_id))
+  return historyIds.value.filter(id => !activeIds.has(id))
+})
 const canSaveLimit = computed(() => (quotaScope.value !== 'member' || quotaMemberId.value > 0)
   && (quotaScope.value !== 'group' || quotaGroupId.value > 0))
 const totals = computed(() => (usage.value?.items || []).reduce((sum, item) => ({
@@ -181,34 +198,132 @@ const totals = computed(() => (usage.value?.items || []).reduce((sum, item) => (
   fetchSuccessCalls: 0, fetchChargedMilli: 0, fetchUnknownCalls: 0, fetchUnknownMilli: 0,
   fetchPendingCalls: 0, fetchPendingMilli: 0, fetchNotBillableCalls: 0, toolUsageReportedCalls: 0 }))
 
-async function load() {
+function clearUsage() {
+  observer?.disconnect()
+  observer = null
+  chart?.dispose()
+  chart = null
+  usage.value = null
+}
+
+function clearHistory() {
+  historyIds.value = []
+  historyNextAfter.value = null
+  historyWindow = null
+}
+
+function usageWindow({ items }: EnterpriseUsageTrend) {
+  return `${items[0]?.date ?? ''}:${items[items.length - 1]?.date ?? ''}`
+}
+
+function accessDenied(cause: unknown) {
+  const code = typeof cause === 'object' && cause !== null && 'code' in cause ? Number(cause.code) : 0
+  return (code >= 40300 && code < 40500) || code === 403 || code === 404
+}
+
+function clearDeniedUsage() {
+  ++generation
+  ++usageMemberGeneration
+  loading.value = false
+  usageGroupMembers.value = []
+  clearUsage()
+  clearHistory()
+  error.value = '当前范围的权限已变化。'
+  emit('access-lost')
+}
+
+async function load(historyAfter = 0, refreshHistory = false) {
   const current = ++generation
   const token = getToken()
-  observer?.disconnect(); observer = null; chart?.dispose(); chart = null
-  usage.value = null; error.value = ''
+  const enterpriseId = props.enterpriseId, group = groupId.value, period = days.value
+  const scope = `${enterpriseId}:${props.role}:${group}:${period}`
+  const accountChanged = lastUsageToken !== undefined && token !== lastUsageToken
+  const scopeChanged = accountChanged || scope !== lastUsageScope
+  if (scopeChanged || !validScope.value) {
+    clearHistory()
+    historyAfter = 0
+  }
+  if (scopeChanged || memberId.value !== lastUsageMember || !validScope.value) clearUsage()
+  lastUsageScope = scope
+  lastUsageToken = token
+  error.value = ''
+  if (accountChanged && memberId.value) {
+    memberId.value = 0
+    return
+  }
+  lastUsageMember = memberId.value
   if (!validScope.value) { loading.value = false; return }
+
+  const selectedMember = memberId.value
+  const selectedHistorical = historicalUsageMembers.value.includes(selectedMember)
+  const isCurrent = () => current === generation && token === getToken()
+  const read = (after: number) => getEnterpriseUsage(
+    enterpriseId, period, group || undefined, selectedMember || undefined, token, after,
+  )
   loading.value = true
   try {
-    const result = await getEnterpriseUsage(props.enterpriseId, days.value, groupId.value || undefined, memberId.value || undefined, token)
-    if (current !== generation || token !== getToken()) return
-    usage.value = result; loading.value = false
+    let result = await read(historyAfter)
+    if (!isCurrent()) return
+    if (historyAfter && usageWindow(result) !== historyWindow) {
+      clearHistory()
+      historyAfter = 0
+      result = await read(0)
+      if (!isCurrent()) return
+    }
+    const nextWindow = usageWindow(result)
+    const replaceHistory = refreshHistory || nextWindow !== historyWindow
+    if (replaceHistory) clearHistory()
+    const history = result.historical_members
+    if (history && (replaceHistory || historyAfter)) {
+      historyIds.value = [...new Set([...historyIds.value, ...history.items.map(item => item.user_id)])]
+      historyNextAfter.value = history.next_after
+      historyWindow = nextWindow
+    }
+    if (replaceHistory && selectedHistorical && !historyIds.value.includes(selectedMember)
+      && !usageMembers.value.some(member => member.user_id === selectedMember)) {
+      // Retain the chart while the member watcher reloads the unfiltered totals.
+      lastUsageMember = 0
+      memberId.value = 0
+      return
+    }
+    usage.value = result
+    displayedUsageMember = selectedMember
     await nextTick()
-    if (current !== generation || token !== getToken() || !chartElement.value) return
-    chart = echarts.init(chartElement.value)
+    if (!isCurrent() || !chartElement.value) return
+    if (!chart) {
+      chart = echarts.init(chartElement.value)
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(() => chart?.resize())
+        observer.observe(chartElement.value)
+      }
+    }
     chart.setOption({ grid: { left: 58, right: 20, top: 28, bottom: 42 }, tooltip: { trigger: 'axis' },
       xAxis: { type: 'category', data: result.items.map(item => item.date.slice(5)), boundaryGap: false },
       yAxis: { type: 'value', minInterval: 1 }, series: [{ type: 'line', smooth: true,
         data: result.items.map(item => item.reported_calls ? item.input_tokens + item.output_tokens
           : (item.unknown_calls || item.pending_calls ? null : 0)) }] })
-    if (typeof ResizeObserver !== 'undefined') { observer = new ResizeObserver(() => chart?.resize()); observer.observe(chartElement.value) }
   } catch (cause) {
-    if (current !== generation || token !== getToken()) return
-    const code = typeof cause === 'object' && cause !== null && 'code' in cause ? Number(cause.code) : 0
-    if ((code >= 40300 && code < 40500) || code === 403 || code === 404) {
-      error.value = '当前范围的权限已变化。'; emit('access-lost')
-    } else error.value = '用量加载失败，请重试。'
-  } finally { if (current === generation) loading.value = false }
+    if (!isCurrent()) return
+    if (accessDenied(cause)) clearDeniedUsage()
+    else {
+      if (displayedUsageMember !== selectedMember) clearUsage()
+      error.value = historyAfter ? '历史成员加载失败，请重试。' : '用量加载失败，请重试。'
+    }
+  } finally {
+    if (current === generation) {
+      if (token !== getToken()) {
+        clearUsage()
+        clearHistory()
+      }
+      loading.value = false
+    }
+  }
 }
+
+function loadMoreHistory() {
+  if (historyNextAfter.value !== null && !loading.value) void load(historyNextAfter.value)
+}
+
 function syncQuotaPeriods(): boolean {
   const period = currentShanghaiPeriod()
   if (period !== currentPeriod.value) currentPeriod.value = period
@@ -220,18 +335,22 @@ function syncQuotaPeriods(): boolean {
 }
 function refreshUsage() {
   const previousPeriod = quotaPeriod.value
+  const sameAccount = lastUsageToken === getToken()
   syncQuotaPeriods()
-  void load()
+  void load(0, true)
   // A period change triggers the existing quota watcher. Otherwise refresh it
   // explicitly, including after a failed request, without issuing two reads.
-  if (quotaPeriod.value === previousPeriod) void loadLimits()
-  void loadUsageGroupMembers()
+  if (quotaPeriod.value === previousPeriod) void loadLimits(sameAccount)
+  void loadUsageGroupMembers(sameAccount)
 }
-async function loadLimits() {
+async function loadLimits(keepVisible = false) {
   const current = ++quotaGeneration
   const token = getToken()
-  limits.value = []; quotaError.value = ''; quotaStatus.value = ''
-  groupMembers.value = []
+  if (!keepVisible) {
+    limits.value = []
+    groupMembers.value = []
+  }
+  quotaError.value = ''; quotaStatus.value = ''
   if (!validScope.value) { quotaLoading.value = false; return }
   quotaLoading.value = true
   try {
@@ -244,8 +363,9 @@ async function loadLimits() {
     groupMembers.value = members
   } catch (cause) {
     if (current !== quotaGeneration || token !== getToken()) return
-    const code = typeof cause === 'object' && cause !== null && 'code' in cause ? Number(cause.code) : 0
-    if ((code >= 40300 && code < 40500) || code === 403 || code === 404) {
+    if (accessDenied(cause)) {
+      limits.value = []
+      groupMembers.value = []
       quotaError.value = '当前范围的权限已变化。'; emit('access-lost')
     } else quotaError.value = '月度额度加载失败，请重试。'
   } finally { if (current === quotaGeneration) quotaLoading.value = false }
@@ -304,18 +424,17 @@ function limitTitle(limit: EnterpriseMonthlyLimit) {
   const member = props.directory.find(person => person.user_id === limit.member_id)
   return member?.display_name || `成员 ${limit.member_id}`
 }
-async function loadUsageGroupMembers() {
+async function loadUsageGroupMembers(keepVisible = false) {
   const current = ++usageMemberGeneration
   const token = getToken()
-  usageGroupMembers.value = []
+  if (!keepVisible) usageGroupMembers.value = []
   if (!validScope.value || !groupId.value) return
   try {
     const members = await listEnterpriseGroupMembers(props.enterpriseId, groupId.value, token)
     if (current === usageMemberGeneration && token === getToken()) usageGroupMembers.value = members
   } catch (cause) {
     if (current !== usageMemberGeneration || token !== getToken()) return
-    const code = typeof cause === 'object' && cause !== null && 'code' in cause ? Number(cause.code) : 0
-    if ((code >= 40300 && code < 40500) || code === 403 || code === 404) emit('access-lost')
+    if (accessDenied(cause)) clearDeniedUsage()
     else error.value = '小组成员加载失败，请重试。'
   }
 }
@@ -323,7 +442,6 @@ watch([() => props.enterpriseId, () => props.role, managedGroups], () => {
   if (!isAdmin.value && !managedGroups.value.some(group => group.id === groupId.value)) groupId.value = managedGroups.value[0]?.id || 0
   if (isAdmin.value && groupId.value && !managedGroups.value.some(group => group.id === groupId.value)) groupId.value = 0
 }, { immediate: true, flush: 'sync' })
-watch([() => props.enterpriseId, groupId, memberId, days, validScope], () => { void load() }, { immediate: true })
 watch([() => props.enterpriseId, () => props.role, quotaPeriod, quotaGroupId, validScope], () => { void loadLimits() }, { immediate: true })
 watch(quotaGroupId, () => { quotaMemberId.value = 0 })
 watch([() => props.enterpriseId, () => props.role, managedGroups], ([enterpriseId, role], previous) => {
@@ -348,6 +466,10 @@ watch([() => props.enterpriseId, () => props.role, groupId, validScope], () => {
   memberId.value = 0
   void loadUsageGroupMembers()
 }, { immediate: true })
+watch(days, () => {
+  if (historicalUsageMembers.value.includes(memberId.value)) memberId.value = 0
+}, { flush: 'sync' })
+watch([() => props.enterpriseId, () => props.role, groupId, memberId, days, validScope], () => { void load() }, { immediate: true })
 watch(quotaScope, value => { if (value !== 'member') quotaMemberId.value = 0 })
 onMounted(() => {
   window.addEventListener('focus', syncQuotaPeriods)
@@ -356,7 +478,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('focus', syncQuotaPeriods)
   document.removeEventListener('visibilitychange', syncQuotaPeriods)
-  ++generation; ++quotaGeneration; ++usageMemberGeneration; observer?.disconnect(); chart?.dispose()
+  ++generation; ++quotaGeneration; ++usageMemberGeneration; clearUsage()
 })
 </script>
 

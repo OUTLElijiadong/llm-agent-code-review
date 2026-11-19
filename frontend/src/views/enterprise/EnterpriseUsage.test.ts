@@ -320,7 +320,7 @@ describe('企业 Token 用量', () => {
   it('所有查询和保存均携带发起时认证快照', async () => {
     const wrapper = mount(EnterpriseUsage, { props: { enterpriseId: 10, role: 'member', groups, directory } })
     await flushPromises()
-    expect(mock.get).toHaveBeenCalledWith(10, 30, 3, undefined, 'session-a')
+    expect(mock.get).toHaveBeenCalledWith(10, 30, 3, undefined, 'session-a', 0)
     expect(mock.getLimits).toHaveBeenCalledWith(10, expect.any(String), 3, 'session-a')
     expect(mock.groupMembers).toHaveBeenCalledWith(10, 3, 'session-a')
     await wrapper.get('#quota-credits').setValue('10')
@@ -400,7 +400,7 @@ describe('企业 Token 用量', () => {
   it('管理员可以选择企业、小组和成员，保留未知用量提示', async () => {
     const wrapper = mount(EnterpriseUsage, { props: { enterpriseId: 10, role: 'owner', groups, directory, directoryHasMore: true } })
     await flushPromises()
-    expect(mock.get).toHaveBeenCalledWith(10, 30, undefined, undefined, 'session-a')
+    expect(mock.get).toHaveBeenCalledWith(10, 30, undefined, undefined, 'session-a', 0)
     expect(wrapper.text()).toContain('14')
     expect(wrapper.text()).toContain('仅统计已接入商业计量的调用')
     expect(wrapper.text()).toContain('独立 Search 成功 / 扣费')
@@ -425,7 +425,7 @@ describe('企业 Token 用量', () => {
     await wrapper.get('#usage-group').setValue('3'); await flushPromises()
     expect(wrapper.get('#usage-member').findAll('option').map(option => option.element.value)).toEqual(['0', '1'])
     await wrapper.get('#usage-member').setValue('1'); await flushPromises()
-    expect(mock.get).toHaveBeenLastCalledWith(10, 30, 3, 1, 'session-a')
+    expect(mock.get).toHaveBeenLastCalledWith(10, 30, 3, 1, 'session-a', 0)
     wrapper.unmount()
   })
 
@@ -434,12 +434,12 @@ describe('企业 Token 用量', () => {
     mock.get.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve })).mockResolvedValue(result)
     const wrapper = mount(EnterpriseUsage, { props: { enterpriseId: 10, role: 'member', groups, directory } })
     await flushPromises()
-    expect(mock.get).toHaveBeenCalledWith(10, 30, 3, undefined, 'session-a')
+    expect(mock.get).toHaveBeenCalledWith(10, 30, 3, undefined, 'session-a', 0)
     await wrapper.setProps({ enterpriseId: 20, groups: [{ ...groups[0], id: 4, enterprise_id: 20 }] })
     await flushPromises()
     resolveOld({ ...result, items: [{ ...result.items[0], input_tokens: 999999 }] }); await flushPromises()
     expect(wrapper.text()).not.toContain('999,999')
-    expect(mock.get).toHaveBeenLastCalledWith(20, 30, 4, undefined, 'session-a')
+    expect(mock.get).toHaveBeenLastCalledWith(20, 30, 4, undefined, 'session-a', 0)
     wrapper.unmount()
   })
 
@@ -570,6 +570,191 @@ describe('企业 Token 用量', () => {
     expect(wrapper.get('[role="status"]').text()).toContain('研发的额度已保存')
     expect(wrapper.get('[role="status"]').text()).toContain(originalPeriod)
     wrapper.unmount()
+  })
+
+  it('历史成员分页、筛选与当前成员去重，且不进入额度设置', async () => {
+    const firstPage = { items: [{ user_id: 1 }, { user_id: 12 }], next_after: 12 }
+    mock.get.mockResolvedValueOnce({ ...result, historical_members: firstPage })
+      .mockResolvedValueOnce({ ...result, historical_members: { items: [{ user_id: 12 }, { user_id: 15 }], next_after: null } })
+      .mockResolvedValue({ ...result, historical_members: firstPage })
+    const wrapper = mount(EnterpriseUsage, {
+      props: { enterpriseId: 10, role: 'owner', groups, directory },
+    })
+    try {
+      await flushPromises()
+      const members = () => wrapper.get<HTMLSelectElement>('#usage-member')
+      expect(mock.get).toHaveBeenLastCalledWith(10, 30, undefined, undefined, 'session-a', 0)
+      expect(members().get('optgroup').findAll('option').map(option => option.text())).toEqual(['已移出成员 #12'])
+      await wrapper.get('[data-action="more-usage-history"]').trigger('click')
+      await flushPromises()
+      expect(mock.get).toHaveBeenLastCalledWith(10, 30, undefined, undefined, 'session-a', 12)
+      expect(members().get('optgroup').findAll('option').map(option => option.text()))
+        .toEqual(['已移出成员 #12', '已移出成员 #15'])
+      expect(wrapper.find('[data-action="more-usage-history"]').exists()).toBe(false)
+      await members().setValue('15')
+      await flushPromises()
+      expect(mock.get).toHaveBeenLastCalledWith(10, 30, undefined, 15, 'session-a', 0)
+      expect(members().element.value).toBe('15')
+      expect(members().text()).toContain('已移出成员 #12')
+      await wrapper.get('#quota-scope').setValue('member')
+      expect(wrapper.get('#quota-member').findAll('option').map(option => option.element.value)).toEqual(['0', '1', '9'])
+    } finally { wrapper.unmount() }
+  })
+
+  it('历史追加请求跨 UTC 窗口后以新窗口的首批替换旧候选和游标', async () => {
+    const nextWindow = { ...result, items: [{ ...result.items[0], date: '2026-11-01' }] }
+    mock.get.mockResolvedValueOnce({ ...result,
+      historical_members: { items: [{ user_id: 20 }], next_after: 20 },
+    }).mockResolvedValueOnce({ ...nextWindow,
+      historical_members: { items: [{ user_id: 45 }], next_after: 45 },
+    }).mockResolvedValueOnce({ ...nextWindow,
+      historical_members: { items: [{ user_id: 30 }], next_after: 30 },
+    }).mockResolvedValueOnce({ ...nextWindow,
+      historical_members: { items: [{ user_id: 45 }], next_after: null },
+    })
+    const wrapper = mount(EnterpriseUsage, { props: { enterpriseId: 10, role: 'owner', groups, directory } })
+    try {
+      await flushPromises()
+      const chart = wrapper.get('.chart').element
+      const more = () => wrapper.get('[data-action="more-usage-history"]')
+      const history = () => wrapper.get('#usage-member optgroup').findAll('option').map(item => item.element.value)
+      await more().trigger('click')
+      await flushPromises()
+      expect(mock.get.mock.calls.map(call => call[5])).toEqual([0, 20, 0])
+      expect(history()).toEqual(['30'])
+      expect(wrapper.get('.chart').element).toBe(chart)
+      await more().trigger('click')
+      await flushPromises()
+      expect(mock.get).toHaveBeenLastCalledWith(10, 30, undefined, undefined, 'session-a', 30)
+      expect(history()).toEqual(['30', '45'])
+    } finally { wrapper.unmount() }
+  })
+
+  it('手动刷新用同窗首批替换已分页候选并恢复失效的历史筛选', async () => {
+    const first = { ...result, historical_members: { items: [{ user_id: 20 }], next_after: 20 } }
+    const empty = { ...result, historical_members: { items: [], next_after: null } }
+    mock.get.mockResolvedValueOnce(first).mockResolvedValueOnce({ ...result,
+      historical_members: { items: [{ user_id: 35 }], next_after: 35 },
+    }).mockResolvedValueOnce(first)
+    const wrapper = mount(EnterpriseUsage, { props: { enterpriseId: 10, role: 'owner', groups, directory } })
+    try {
+      await flushPromises()
+      await wrapper.get('[data-action="more-usage-history"]').trigger('click')
+      await flushPromises()
+      const members = () => wrapper.get<HTMLSelectElement>('#usage-member')
+      await members().setValue('35')
+      await flushPromises()
+      expect(members().element.value).toBe('35')
+      expect(wrapper.find('[data-action="more-usage-history"]').exists()).toBe(true)
+      const chart = wrapper.get('.chart').element
+      let finishRefresh!: (value: unknown) => void
+      mock.get.mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve })).mockResolvedValueOnce(empty)
+      await wrapper.get('[data-action="refresh-usage"]').trigger('click')
+      expect(wrapper.get('.chart').element).toBe(chart)
+      finishRefresh(empty)
+      await flushPromises()
+      expect(mock.get.mock.calls.slice(-2).map(call => [call[3], call[5]])).toEqual([[35, 0], [undefined, 0]])
+      expect(members().element.value).toBe('0')
+      expect(members().find('optgroup').exists()).toBe(false)
+      expect(wrapper.find('[data-action="more-usage-history"]').exists()).toBe(false)
+      expect(wrapper.get('.chart').element).toBe(chart)
+    } finally { wrapper.unmount() }
+  })
+
+  it('切换小组和天数时清空旧历史与图表，拒绝后也清空缓存', async () => {
+    const secondGroup = { ...groups[0], id: 4, name: '测试' }
+    mock.get.mockResolvedValueOnce({ ...result, historical_members: { items: [{ user_id: 20 }], next_after: null } })
+    const wrapper = mount(EnterpriseUsage, {
+      props: { enterpriseId: 10, role: 'member', groups: [...groups, secondGroup], directory },
+    })
+    try {
+      await flushPromises()
+      const members = () => wrapper.get('#usage-member')
+      expect(members().text()).toContain('已移组成员 #20')
+      await members().setValue('20')
+      await flushPromises()
+      let finish!: (value: unknown) => void
+      mock.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      await wrapper.get('#usage-group').setValue('4')
+      await flushPromises()
+      expect(members().text()).not.toContain('已移组成员 #20')
+      expect(wrapper.find('.chart').exists()).toBe(false)
+      expect(mock.get).toHaveBeenLastCalledWith(10, 30, 4, undefined, 'session-a', 0)
+      finish({ ...result, historical_members: { items: [{ user_id: 21 }], next_after: 21 } })
+      await flushPromises()
+      expect(members().text()).toContain('已移组成员 #21')
+
+      mock.get.mockResolvedValueOnce({ ...result, historical_members: { items: [{ user_id: 22 }], next_after: 22 } })
+      await wrapper.get('#usage-period').setValue('7')
+      await flushPromises()
+      expect(members().text()).not.toContain('已移组成员 #21')
+      expect(members().text()).toContain('已移组成员 #22')
+      mock.get.mockRejectedValueOnce({ code: 40300 })
+      await wrapper.get('[data-action="more-usage-history"]').trigger('click')
+      await flushPromises()
+      expect(members().text()).not.toContain('已移组成员 #22')
+      expect(wrapper.find('.chart').exists()).toBe(false)
+      expect(wrapper.emitted('access-lost')).toHaveLength(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('同一范围手动刷新期间保持额度、展开状态和图表实例', async () => {
+    const limit = { scope: 'enterprise', group_id: null, member_id: null,
+      used_milli: 2000, reserved_milli: 0, limit_milli: 19000, remaining_milli: 17000 }
+    mock.getLimits.mockResolvedValueOnce({ items: [limit] })
+    const wrapper = mount(EnterpriseUsage, {
+      props: { enterpriseId: 10, role: 'owner', groups, directory },
+    })
+    try {
+      await flushPromises()
+      mock.dispose.mockClear()
+      const chart = wrapper.get('.chart').element
+      const details = wrapper.get<HTMLDetailsElement>('details.usage-details').element
+      details.open = true
+      let finishUsage!: (value: unknown) => void
+      let finishLimits!: (value: unknown) => void
+      mock.get.mockReturnValueOnce(new Promise(resolve => { finishUsage = resolve }))
+      mock.getLimits.mockReturnValueOnce(new Promise(resolve => { finishLimits = resolve }))
+      await wrapper.get('[data-action="refresh-usage"]').trigger('click')
+      expect(wrapper.get('.chart').element).toBe(chart)
+      expect(wrapper.get('.quota table').text()).toContain('19')
+      expect(wrapper.get<HTMLDetailsElement>('details.usage-details').element).toBe(details)
+      expect(details.open).toBe(true)
+      expect(wrapper.get('.summary').text()).toContain('14')
+      expect(mock.dispose).not.toHaveBeenCalled()
+      finishUsage({ ...result, items: [{ ...result.items[0], input_tokens: 20 }] })
+      finishLimits({ items: [limit] })
+      await flushPromises()
+      expect(wrapper.get('.chart').element).toBe(chart)
+      expect(wrapper.get('.summary').text()).toContain('24')
+      expect(details.open).toBe(true)
+      expect(mock.dispose).not.toHaveBeenCalled()
+      expect(mock.setOption).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
+  })
+
+  it('当前小组目录先返回撤权时，迟到的用量不能恢复图表或历史成员', async () => {
+    const groupResult = { ...result, historical_members: { items: [{ user_id: 35 }], next_after: 35 } }
+    mock.get.mockResolvedValueOnce(groupResult)
+    const wrapper = mount(EnterpriseUsage, {
+      props: { enterpriseId: 10, role: 'member', groups, directory },
+    })
+    try {
+      await flushPromises()
+      expect(wrapper.get('#usage-member').text()).toContain('已移组成员 #35')
+      let finishUsage!: (value: unknown) => void
+      mock.get.mockReturnValueOnce(new Promise(resolve => { finishUsage = resolve }))
+      mock.groupMembers.mockResolvedValueOnce([{ user_id: 1, role: 'member' }]).mockRejectedValueOnce({ code: 40300 })
+      await wrapper.get('[data-action="refresh-usage"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.chart').exists()).toBe(false)
+      expect(wrapper.get('#usage-member').text()).not.toContain('已移组成员 #35')
+      finishUsage(groupResult)
+      await flushPromises()
+      expect(wrapper.find('.chart').exists()).toBe(false)
+      expect(wrapper.get('#usage-member').text()).not.toContain('已移组成员 #35')
+      expect(wrapper.emitted('access-lost')).toHaveLength(1)
+    } finally { wrapper.unmount() }
   })
 
   it('权限撤销时立即隐藏已有数据并通知父页面', async () => {

@@ -1,0 +1,68 @@
+import { expect, test } from '@playwright/test'
+
+test('选择历史成员，刷新时保留原企业用量布局', async ({ page }) => {
+  const usagePath = '/api/billing/enterprises/10/usage'
+  const day = {
+    date: '2026-11-19', input_tokens: 10, output_tokens: 5, reported_calls: 1, unknown_calls: 0,
+    pending_calls: 0, charged_milli: 30, server_tool_search_calls: 0, server_tool_fetch_calls: 0,
+    server_tool_usage_reported_calls: 0, search_success_calls: 0, search_charged_milli: 0,
+    search_unknown_calls: 0, search_unknown_milli: 0, search_pending_calls: 0, search_pending_milli: 0,
+    search_not_billable_calls: 0, fetch_success_calls: 0, fetch_charged_milli: 0, fetch_unknown_calls: 0,
+    fetch_unknown_milli: 0, fetch_pending_calls: 0, fetch_pending_milli: 0, fetch_not_billable_calls: 0,
+  }
+  const received: string[] = []
+  let refreshed = false
+  let releaseResponse = () => {}
+  const refreshResponse = new Promise<void>(resolve => { releaseResponse = resolve })
+  await page.addInitScript(() => localStorage.setItem('review_token', 'usage-history-fixture'))
+  await page.route('**/api/**', async route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    if (!pathname.startsWith('/api/')) return route.continue()
+    let data: unknown = []
+    if (pathname === '/api/auth/me') data = { id: 7, username: '项目管理员', role: 'user', status: 1 }
+    else if (pathname.endsWith('/roles')) data = [{ id: 2, code: 'user' }]
+    else if (pathname.endsWith('/data-scope')) data = { scope: 'all' }
+    else if (pathname === '/api/enterprises/mine') {
+      data = [{ id: 10, name: '测试企业', role: 'owner', status: 'active' }]
+    } else if (pathname.endsWith('/directory')) {
+      data = [{ user_id: 7, display_name: '企业所有者' }]
+    } else if (pathname.endsWith('/conversations')) {
+      data = { items: [], assistant_available: false }
+    } else if (pathname.endsWith('/limits')) {
+      data = { period: '2026-11', timezone: 'Asia/Shanghai', items: [] }
+    } else if (pathname === usagePath) {
+      const member = searchParams.get('member_id')
+      received.push(member ?? 'all')
+      if (refreshed && member === '44') await refreshResponse
+      data = {
+        timezone: 'UTC', scope_note: '测试统计',
+        items: [{ ...day, input_tokens: member === '44' ? (refreshed ? 15 : 10) : 25 }],
+        historical_members: { items: [{ user_id: 44 }], next_after: null },
+      }
+    }
+    await route.fulfill({ json: { code: 0, message: 'ok', data } })
+  })
+
+  await page.goto('/enterprise?enterprise_id=10')
+  await page.getByRole('button', { name: '企业用量' }).click()
+  const usage = page.locator('section.usage')
+  await expect(usage.getByText(/已移出成员.*44/)).toHaveCount(1)
+  await usage.getByLabel('成员', { exact: true }).selectOption('44')
+  await expect.poll(() => received.at(-1)).toBe('44')
+  const chart = usage.getByRole('img', { name: /每日已记录 Token 趋势/ })
+  await expect(chart).toBeVisible()
+  await expect(usage.locator('.summary strong').first()).toHaveText('15')
+  await usage.getByLabel('设置范围').selectOption('member')
+  await expect(usage.getByLabel('目标成员').locator('option[value="44"]')).toHaveCount(0)
+
+  refreshed = true
+  await usage.getByRole('button', { name: '刷新', exact: true }).click()
+  try {
+    await expect(chart).toBeVisible()
+    await expect(usage.locator('.summary strong').first()).toHaveText('15')
+  } finally {
+    releaseResponse()
+  }
+  await expect(usage.locator('.summary strong').first()).toHaveText('20')
+  await expect(usage.getByLabel('成员', { exact: true })).toHaveValue('44')
+})

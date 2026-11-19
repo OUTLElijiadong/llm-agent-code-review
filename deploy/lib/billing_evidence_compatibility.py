@@ -226,8 +226,20 @@ REVIEWED_ENTERPRISE_RENEWAL_PROFILE = {
 }
 
 
+# The 4.3.8 API adds a read-only, scoped view over historical billing records.
+REVIEWED_ENTERPRISE_HISTORY_PROFILE = {
+    **REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
+    'api/v1/billing.py': '7e33592bc49ce50f8ece95dbb1b0ffc8c7e487e133296b3b07a49869e9cc471a',
+}
+REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
+    REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
+    REVIEWED_ENTERPRISE_HISTORY_PROFILE,
+)
+
+
 def _renewal_profile_present(digests: dict[str, str]) -> bool:
-    return any(digests.get(path) == digest for path, digest in ENTERPRISE_RENEWAL_CHANGED_MODULES.items())
+    return (digests.get('api/v1/billing.py') == REVIEWED_ENTERPRISE_HISTORY_PROFILE['api/v1/billing.py']
+            or any(digests.get(path) == digest for path, digest in ENTERPRISE_RENEWAL_CHANGED_MODULES.items()))
 
 
 def module_digest(path: pathlib.Path) -> str:
@@ -252,8 +264,9 @@ def wallet_reader(root: pathlib.Path, digests: dict[str, str] | None = None) -> 
         paths = REVIEWED_ENTERPRISE_RENEWAL_PROFILE.keys()
         digests = {path: module_digest(root / path) for path in paths if (root / path).is_file()}
     if _renewal_profile_present(digests):
-        if all(digests.get(path) == digest for path, digest in REVIEWED_ENTERPRISE_RENEWAL_PROFILE.items()):
-            return "supported_refunds"
+        for profile in REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS:
+            if all(digests.get(path) == digest for path, digest in profile.items()):
+                return "supported_refunds"
         return "incompatible"
     if _wallet_refund_generation(root, digests):
         for profile in REVIEWED_WALLET_REFUND_GENERATIONS:

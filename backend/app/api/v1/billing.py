@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -664,9 +664,9 @@ def _payment_totals(db, filters, start, end):
     return {(str(row.day), row.owner_type): int(row.amount or 0) for row in rows}
 
 
-def _usage_trend(db, filters, days, *, fallback_user_id=None):
+def _usage_trend(db, filters, days, *, fallback_user_id=None, today=None):
     """UTC daily amounts; unknown usage is counted rather than fabricated as zero."""
-    today = datetime.now(timezone.utc).date()
+    today = today or datetime.now(timezone.utc).date()
     start_day = today - timedelta(days=days - 1)
     start = datetime.combine(start_day, datetime.min.time())
     end = datetime.combine(today + timedelta(days=1), datetime.min.time())
@@ -789,20 +789,71 @@ def personal_usage(days: int = Query(default=30, ge=1, le=366), db: Session = De
                                   fallback_user_id=user.id))
 
 
+def _historical_usage_members(db: Session, enterprise_id: int, group_id: int | None,
+                              *, days: int, today: date, after: int) -> dict:
+    """Discover historical members from final billed usage, never from group history alone."""
+    from app.models.enterprise_org import EnterpriseGroupMember, EnterpriseMember
+
+    active_company_member = db.query(EnterpriseMember.id).filter(
+        EnterpriseMember.enterprise_id == enterprise_id,
+        EnterpriseMember.user_id == BillingReservation.user_id,
+        EnterpriseMember.status == "active",
+    ).exists()
+    if group_id is None:
+        historical = ~active_company_member
+    else:
+        active_group_member = db.query(EnterpriseGroupMember.id).filter(
+            EnterpriseGroupMember.enterprise_id == enterprise_id,
+            EnterpriseGroupMember.group_id == group_id,
+            EnterpriseGroupMember.user_id == BillingReservation.user_id,
+            EnterpriseGroupMember.status == "active",
+        ).exists()
+        historical = or_(~active_company_member, ~active_group_member)
+    start = datetime.combine(today - timedelta(days=days - 1), datetime.min.time())
+    end = datetime.combine(today + timedelta(days=1), datetime.min.time())
+    query = db.query(BillingReservation.user_id).filter(
+        BillingReservation.enterprise_id == enterprise_id,
+        BillingReservation.status == "settled",
+        BillingReservation.actual_milli.is_not(None),
+        BillingReservation.user_id > after,
+        BillingReservation.created_at >= start,
+        BillingReservation.created_at < end,
+        historical,
+    )
+    if group_id is not None:
+        query = query.filter(BillingReservation.group_id == group_id)
+    ids = [int(row[0]) for row in query.distinct().order_by(BillingReservation.user_id).limit(26).all()]
+    return {"items": [{"user_id": user_id} for user_id in ids[:25]],
+            "next_after": ids[24] if len(ids) > 25 else None}
+
+
 @router.get("/enterprises/{enterprise_id}/usage")
 def enterprise_usage(enterprise_id: int, days: int = Query(default=30, ge=1, le=366),
                      group_id: int | None = None, member_id: int | None = None,
+                     history_after: Annotated[int | None, Query(ge=0, le=2**63 - 1)] = None,
                      db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    if group_id is None:
-        enterprise_org_service.require_enterprise_admin(db, enterprise_id, user.id)
-    else:
-        enterprise_org_service.require_group_manager(db, enterprise_id, group_id, user.id)
+    def authorize():
+        if group_id is None:
+            enterprise_org_service.require_enterprise_admin(db, enterprise_id, user.id)
+        else:
+            enterprise_org_service.require_group_manager(db, enterprise_id, group_id, user.id)
+
+    authorize()
     filters = [BillingReservation.enterprise_id == enterprise_id]
     if group_id is not None:
         filters.append(BillingReservation.group_id == group_id)
     if member_id is not None:
         filters.append(BillingReservation.user_id == member_id)
-    return Resp(data=_usage_trend(db, filters, days))
+    if history_after is None:
+        return Resp(data=_usage_trend(db, filters, days))
+    today = datetime.now(timezone.utc).date()
+    data = _usage_trend(db, filters, days, today=today)
+    data["historical_members"] = _historical_usage_members(
+        db, enterprise_id, group_id, days=days, today=today, after=history_after,
+    )
+    # The caller may have lost the enterprise/group role during either read.
+    authorize()
+    return Resp(data=data)
 
 
 @router.get("/enterprises/{enterprise_id}/limits")
