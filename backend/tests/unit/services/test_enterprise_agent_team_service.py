@@ -14,7 +14,9 @@ from app.api.v1.enterprise_agent_teams import router as enterprise_agent_teams_r
 from app.core.database import Base, get_db
 from app.core.dependencies import get_current_user
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
 from app.models.billing_ledger import (
+    BillingCreditBatch,
     BillingOrder,
     BillingPaymentEvent,
     BillingRefund,
@@ -22,6 +24,10 @@ from app.models.billing_ledger import (
     BillingSubscription,
     BillingSubscriptionPeriod,
     BillingWallet,
+)
+from app.models.billing_wallet_subscription import (
+    BillingWalletSubscriptionDebit,
+    BillingWalletSubscriptionDebitPart,
 )
 from app.models.enterprise_agent_team import (
     EnterpriseAgentTeam,
@@ -72,6 +78,10 @@ def teamdb():
             EnterpriseAgentTeamEvent.__table__,
             EnterpriseAgentTeamMember.__table__,
             EnterpriseAgentTeamTask.__table__,
+            BillingAdminEntitlementGrant.__table__,
+            BillingCreditBatch.__table__,
+            BillingWalletSubscriptionDebit.__table__,
+            BillingWalletSubscriptionDebitPart.__table__,
             BillingOrder.__table__,
             BillingPaymentEvent.__table__,
             BillingRefund.__table__,

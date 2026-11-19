@@ -12,6 +12,11 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.core.exceptions import ForbiddenError
+from app.models.billing_admin_entitlement import (
+    BillingAdminEntitlementGrant,
+    BillingGiftTokenAttempt,
+    BillingTokenQuotaUsage,
+)
 from app.models.billing_ledger import (
     BillingCreditBatch,
     BillingLimit,
@@ -27,6 +32,10 @@ from app.models.billing_ledger import (
     BillingSubscription,
     BillingSubscriptionPeriod,
     BillingWallet,
+)
+from app.models.billing_wallet_subscription import (
+    BillingWalletSubscriptionDebit,
+    BillingWalletSubscriptionDebitPart,
 )
 from app.models.enterprise_asset import EnterpriseAssistantAssetInvocation
 from app.models.enterprise_assistant_clarification import (
@@ -46,6 +55,7 @@ from app.models.enterprise_org import (
 )
 from app.models.user import User
 from app.services import enterprise_assistant_runtime_service as runtime
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 def test_enterprise_admin_cannot_self_approve_announcement(monkeypatch):
@@ -54,7 +64,9 @@ def test_enterprise_admin_cannot_self_approve_announcement(monkeypatch):
         User.__table__, Enterprise.__table__, EnterpriseMember.__table__, EnterpriseConversation.__table__,
         EnterpriseChatMessage.__table__, EnterpriseAssistantRun.__table__,
         EnterpriseAssistantRuntimeState.__table__, EnterpriseAssistantApproval.__table__,
-        EnterpriseAnnouncement.__table__,
+        EnterpriseAnnouncement.__table__, BillingAdminEntitlementGrant.__table__,
+        BillingWallet.__table__, BillingCreditBatch.__table__,
+        BillingWalletSubscriptionDebit.__table__, BillingWalletSubscriptionDebitPart.__table__,
         BillingOrder.__table__, BillingPaymentEvent.__table__, BillingRefund.__table__,
         BillingSubscription.__table__, BillingSubscriptionPeriod.__table__,
     ])
@@ -126,13 +138,12 @@ def test_announcement_tool_runs_through_admin_approval_and_replays_source_messag
         BillingLimit.__table__, BillingReservation.__table__, BillingReservationPart.__table__,
         BillingReservationLimit.__table__,
         BillingRateCatalog.__table__, BillingRateCatalogItem.__table__, BillingRateCatalogEvent.__table__,
+        BillingAdminEntitlementGrant.__table__, BillingTokenQuotaUsage.__table__, BillingGiftTokenAttempt.__table__,
     ])
     factory = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     with factory.begin() as db:
-        from app.services.billing_rate_catalog_service import seed_test_baseline
-
-        seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         db.add_all([
             User(id=1, username="公告所有者", password="x", role="user", status=1),
             User(id=2, username="公告发起人", password="x", role="user", status=1),

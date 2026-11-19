@@ -25,6 +25,7 @@ from app.models.enterprise_org import Enterprise
 from app.services import billing_runtime_gate
 from app.services import enterprise_assistant_runtime_service as runtime
 from app.services.deepseek_responses_runtime import ToolCall
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 def test_enterprise_agent_team_tools_expose_only_bounded_registered_agents():
@@ -454,9 +455,7 @@ def test_suspending_enterprise_blocks_next_model_attempt_before_reservation(monk
     )
     factory = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     with factory.begin() as db:
-        from app.services.billing_rate_catalog_service import seed_test_baseline
-
-        seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         db.add(
             Enterprise(
                 id=10,
@@ -576,9 +575,7 @@ def test_group_leader_retry_is_revalidated_before_each_billing_reservation(monke
         created_by=30,
     )
     with factory.begin() as db:
-        from app.services.billing_rate_catalog_service import seed_test_baseline
-
-        seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         db.add(
             Enterprise(
                 id=10,

@@ -37,8 +37,9 @@ _TEST_PROVIDER_IDENTITY = BillingProviderIdentity(
 )
 
 
-def reserve(db, **kwargs):
-    return _reserve(db, provider_identity=_TEST_PROVIDER_IDENTITY, **kwargs)
+def reserve(db, *, now, **kwargs):
+    kwargs.setdefault("clock", lambda: now)
+    return _reserve(db, now=now, provider_identity=_TEST_PROVIDER_IDENTITY, **kwargs)
 
 
 def _wallet(db, kind, owner, amount, key, *, expiry=None):

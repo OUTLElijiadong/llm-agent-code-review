@@ -1417,7 +1417,7 @@ def test_manual_subscription_refund_rejects_full_refund_after_settled_usage(db, 
     db.commit()
     wallet = get_or_create_wallet(db, "user", buyer.id)
     reserve_for_test(db, request_key="reviewer-partly-used-call", model_name="deepseek-flash", user_id=buyer.id,
-                     max_milli=2_000, personal_wallet_id=wallet.id, now=NOW)
+                     max_milli=2_000, personal_wallet_id=wallet.id, now=NOW, clock=lambda: NOW)
     settle(db, request_key="reviewer-partly-used-call", actual_milli=1_000,
            input_tokens=1_000, output_tokens=0, now=NOW)
     db.commit()
@@ -1478,7 +1478,7 @@ def test_manual_refund_approval_fails_closed_on_unsettled_or_inconsistent_ledger
     period = db.query(BillingSubscriptionPeriod).filter_by(order_no=order.order_no).one()
     wallet = get_or_create_wallet(db, "user", buyer.id)
     reserve_for_test(db, request_key="refund-pending-usage", model_name="deepseek-flash", user_id=buyer.id,
-                     max_milli=100, personal_wallet_id=wallet.id, now=NOW)
+                     max_milli=100, personal_wallet_id=wallet.id, now=NOW, clock=lambda: NOW)
     db.commit()
     refund = checkout.request_refund(db, order_no=order.order_no, requester_id=buyer.id, reason="有未结算用量")
     db.commit()

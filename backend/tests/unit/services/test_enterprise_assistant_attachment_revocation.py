@@ -24,6 +24,7 @@ from app.models.enterprise_org import Enterprise
 from app.services import billing_runtime_gate
 from app.services import enterprise_assistant_runtime_service as runtime
 from app.services.deepseek_responses_runtime import RunCheckpoint
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 @pytest.mark.parametrize("source", ["initial_context", "knowledge_tool_result"])
@@ -41,9 +42,7 @@ def test_revoked_attachment_reference_blocks_paid_provider_attempt(
     Base.metadata.create_all(engine, tables=tables)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     with factory.begin() as db:
-        from app.services.billing_rate_catalog_service import seed_test_baseline
-
-        seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         db.add(Enterprise(
             id=10, name="附件撤權企業", owner_id=2, seat_limit=3,
             status="active", paid_order_id="attachment-revocation-order",

@@ -76,13 +76,19 @@ def billing_context(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'runtime.sqlite'}")
     names = ("billing_wallet", "billing_credit_batch", "billing_limit", "billing_reservation",
              "billing_reservation_part", "billing_reservation_limit", "enterprise_assistant_run",
-             "billing_rate_catalog", "billing_rate_catalog_item", "billing_rate_catalog_event")
+             "billing_rate_catalog", "billing_rate_catalog_item", "billing_rate_catalog_event",
+             "billing_admin_entitlement_grant", "billing_token_quota_usage", "billing_gift_token_attempt")
     Base.metadata.create_all(engine, tables=[Base.metadata.tables[name] for name in names])
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     with Session.begin() as db:
         from app.services.billing_rate_catalog_service import seed_test_baseline
 
         seed_test_baseline(db)
+        # Runtime paths use the real clock, so append current synthetic evidence
+        # without changing the historical baseline or production freshness gate.
+        from tests.test_fresh_database_chain import seed_verified_model_catalog
+
+        seed_verified_model_catalog(db)
         wallet = get_or_create_wallet(db, "user", 22)
         grant(db, wallet_id=wallet.id, grant_key="runtime-fund", kind="purchase", amount_milli=1000)
         wallet_id = wallet.id

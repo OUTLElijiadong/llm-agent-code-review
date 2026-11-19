@@ -2,7 +2,7 @@
 
 import asyncio
 import hashlib
-from datetime import datetime, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -17,12 +17,12 @@ from app.models.billing_ledger import BillingReservation
 from app.models.enterprise_asset import EnterpriseAssistantAssetInvocation
 from app.models.enterprise_assistant_runtime import EnterpriseAssistantApproval, EnterpriseAssistantRuntimeState
 from app.models.enterprise_chat import EnterpriseAssistantRun, EnterpriseChatMessage
-from app.services import billing_ledger_service, billing_rate_catalog_service
 from app.services import billing_reservation_reconciliation_service as reconciliation
 from app.services import enterprise_assistant_runtime_service as runtime
 from app.services.billing_ledger_service import available_milli, get_or_create_wallet, grant
 from app.services.billing_runtime_gate import begin_attempt, finish_attempt, unknown_attempt
 from app.services.deepseek_responses_runtime import PendingAction, RunCheckpoint, RuntimeResult, ToolCall
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 def _runtime_db():
@@ -38,9 +38,7 @@ def _runtime_db():
         status="running",
     )
     with factory.begin() as db:
-        from app.services.billing_rate_catalog_service import seed_test_baseline
-
-        seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         wallet = get_or_create_wallet(db, "enterprise", 10)
         grant(db, wallet_id=wallet.id, grant_key="checkpoint-test", kind="purchase", amount_milli=100_000)
         run = EnterpriseAssistantRun(
@@ -664,12 +662,6 @@ def test_external_tool_halt_is_nonrecoverable_and_service_rejects_retry_before_c
 def test_approved_not_sent_reconciliation_enables_only_explicit_fenced_retry(monkeypatch):
     engine, factory, wallet_id, run_id, state_id, _checkpoint = _runtime_db()
     try:
-        # Keep both pricing checks within the synthetic baseline's freshness window.
-        fixture_time = datetime(2026, 11, 6)
-        normalize_catalog_time = billing_rate_catalog_service._now
-        monkeypatch.setattr(billing_ledger_service, "_now", lambda: fixture_time)
-        monkeypatch.setattr(billing_rate_catalog_service, "_now",
-                            lambda value=None: normalize_catalog_time(value if value is not None else fixture_time))
         ticket = _model_attempt(
             factory, run_id=run_id, wallet_id=wallet_id, monkeypatch=monkeypatch, settle=False,
         )

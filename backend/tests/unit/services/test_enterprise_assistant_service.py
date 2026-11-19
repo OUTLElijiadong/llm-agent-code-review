@@ -12,6 +12,11 @@ from sqlalchemy.pool import StaticPool
 from app.core.config import settings
 from app.core.database import Base
 from app.core.exceptions import ForbiddenError, PaymentRequiredError, ServiceUnavailableError
+from app.models.billing_admin_entitlement import (
+    BillingAdminEntitlementGrant,
+    BillingGiftTokenAttempt,
+    BillingTokenQuotaUsage,
+)
 from app.models.billing_ledger import (
     BillingCreditBatch,
     BillingLimit,
@@ -28,12 +33,17 @@ from app.models.billing_ledger import (
     BillingSubscriptionPeriod,
     BillingWallet,
 )
+from app.models.billing_wallet_subscription import (
+    BillingWalletSubscriptionDebit,
+    BillingWalletSubscriptionDebitPart,
+)
 from app.models.enterprise_chat import EnterpriseAssistantRun, EnterpriseChatMessage, EnterpriseConversation
 from app.models.enterprise_knowledge import EnterpriseKnowledgeEntry
 from app.models.enterprise_org import Enterprise, EnterpriseGroup, EnterpriseGroupMember, EnterpriseMember
 from app.models.user import User
 from app.services import billing_ledger_service
 from app.services import enterprise_assistant_service as assistant
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 def test_enterprise_group_answer_uses_company_wallet_and_duplicate_is_idempotent(monkeypatch):
@@ -44,6 +54,9 @@ def test_enterprise_group_answer_uses_company_wallet_and_duplicate_is_idempotent
         EnterpriseAssistantRun.__table__, EnterpriseChatMessage.__table__, EnterpriseKnowledgeEntry.__table__,
         BillingWallet.__table__, BillingCreditBatch.__table__, BillingLimit.__table__,
         BillingReservation.__table__, BillingReservationPart.__table__, BillingReservationLimit.__table__,
+        BillingAdminEntitlementGrant.__table__, BillingGiftTokenAttempt.__table__, BillingTokenQuotaUsage.__table__,
+        BillingWalletSubscriptionDebit.__table__,
+        BillingWalletSubscriptionDebitPart.__table__,
         BillingOrder.__table__, BillingPaymentEvent.__table__, BillingSubscription.__table__,
         BillingRefund.__table__,
         BillingSubscriptionPeriod.__table__,
@@ -53,9 +66,7 @@ def test_enterprise_group_answer_uses_company_wallet_and_duplicate_is_idempotent
     factory = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     with factory.begin() as db:
-        from app.services.billing_rate_catalog_service import seed_test_baseline
-
-        seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         owner = User(id=1, username="owner", password="x", email="owner@example.com", role="user", status=1)
         employee = User(id=2, username="employee", password="x", email="employee@example.com", role="user", status=1)
         db.add_all([owner, employee])

@@ -157,7 +157,7 @@ def test_existing_reservation_settles_its_snapshot_after_sources_expire(db):
     grant(db, wallet_id=wallet.id, grant_key="stale-model-settle", kind="purchase", amount_milli=100_000)
     identity = BillingProviderIdentity("deepseek-official-v1", "deepseek", "api.deepseek.com", "system")
     reservation = reserve(db, request_key="stale-model-settle", model_name="deepseek-flash", user_id=874,
-                          max_milli=8_000, personal_wallet_id=wallet.id, provider_identity=identity, now=NOW)
+                          max_milli=8_000, personal_wallet_id=wallet.id, provider_identity=identity, now=NOW, clock=lambda: NOW)
     version = reservation.pricing_version
     stale_at = NOW + timedelta(days=40)
     with pytest.raises(catalog_service.RateCatalogError, match="来源.*过期"):

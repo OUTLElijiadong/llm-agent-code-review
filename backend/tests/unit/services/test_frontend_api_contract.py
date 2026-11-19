@@ -100,47 +100,59 @@ def _backend_http_routes() -> set[tuple[str, str]]:
     return routes
 
 
-def _frontend_http_calls() -> set[tuple[str, str, str]]:
-    """扫描前端 API 调用封装和直接业务调用。
+def _extract_frontend_calls_from_source(source: str, source_file: str) -> set[tuple[str, str, str]]:
+    """Parse supported literal/template/concatenated helper paths without crossing generic boundaries."""
+    constants = _extract_file_constants(source)
+    literal = r"`[^`]+`|'[^'\n]+'|\"[^\"\n]+\""
+    identifier = r"[A-Za-z_$][A-Za-z0-9_$]*"
+    # Balanced generic brackets prevent a dynamic POST argument from consuming a
+    # later GET call; allow nested type parameters and object type literals.
+    generic = r"[^<>]*"
+    for _ in range(4):
+        generic = rf"(?:[^<>]|<{generic}>)*"
+    argument = rf"(?:{literal}|encodeURIComponent\([^()]+\)|{identifier})"
+    call_start = rf"(?:<{generic}>)?\s*\(\s*(?P<first>{literal}|{identifier})"
+    concatenation = rf"(?P<more>(?:\s*\+\s*{argument})*)"
+    patterns = (
+        re.compile(rf"(?<!function\s)(?<!async\sfunction\s)\b(?P<method>get|post|put|del|download){call_start}{concatenation}", re.S),
+        re.compile(rf"\bhttpClient\.(?P<method>get|post|put|delete){call_start}{concatenation}", re.S),
+    )
+    piece_pattern = re.compile(rf"\s*\+\s*({argument})")
+    calls: set[tuple[str, str, str]] = set()
+    for pattern in patterns:
+        for match in pattern.finditer(source):
+            first = match.group('first')
+            if first.startswith(('\"', "'", '`')):
+                path = first[1:-1]
+            elif first in constants:
+                path = constants[first]
+            else:
+                # A dynamic URL variable cannot be inferred by this scanner.
+                continue
+            for piece in piece_pattern.findall(match.group('more')):
+                if piece.startswith(('\"', "'", '`')):
+                    path += piece[1:-1]
+                else:
+                    path += constants.get(piece, '{param}')
+            resolved = _resolve_template_variables(path.split('?', 1)[0], constants)
+            calls.add((HELPER_METHOD_MAP[match.group('method')], _normalize_path(resolved), source_file))
+    return calls
 
-    Returns:
-        set[tuple[str, str, str]]: 方法、归一化路径、来源文件集合。
-    """
+
+def _frontend_http_calls() -> set[tuple[str, str, str]]:
+    """扫描前端 API 调用封装和直接业务调用。"""
     src_root = _repo_root() / "frontend/src"
     files = [
         file_path
         for file_path in (src_root / "api").glob("*.ts")
         if not file_path.name.endswith(".test.ts")
-    ] + [
-        src_root / "components/ai/AgentChatDrawer.vue",
-    ]
-    patterns = [
-        re.compile(
-            r"(?<!function\s)(?<!async\sfunction\s)\b(get|post|put|del|download)"
-            r"(?:<[^;]*?>)?\s*\(\s*(`[^`]+`|'[^']+'|\"[^\"]+\")",
-            re.S,
-        ),
-        re.compile(
-            r"\bhttpClient\.(get|post|put|delete)\s*\(\s*(`[^`]+`|'[^']+'|\"[^\"]+\")",
-            re.S,
-        ),
-    ]
+    ] + [src_root / "components/ai/AgentChatDrawer.vue"]
     calls: set[tuple[str, str, str]] = set()
     for file_path in files:
         if file_path.name == "http.ts":
             continue
         source = file_path.read_text(encoding="utf-8")
-        # 提取文件级字符串常量(如 const BASE = '/rbac'),用于变量替换
-        constants = _extract_file_constants(source)
-        for pattern in patterns:
-            for match in pattern.finditer(source):
-                method = HELPER_METHOD_MAP[match.group(1)]
-                raw_path = match.group(2)[1:-1]
-                # 先把 ${BASE} 等变量替换为实际字符串值,再归一化动态参数
-                resolved_path = _resolve_template_variables(raw_path.split("?", 1)[0], constants)
-                path = _normalize_path(resolved_path)
-                source_file = str(file_path.relative_to(src_root))
-                calls.add((method, path, source_file))
+        calls.update(_extract_frontend_calls_from_source(source, str(file_path.relative_to(src_root))))
     return calls
 
 
@@ -186,3 +198,23 @@ def test_frontend_stream_endpoints_match_backend_routes():
     assert ("GET", "/agents/events") in _backend_http_routes()
     assert "/api/ws/discuss/" in discussion_stream
     assert any(getattr(route, "path", "") == "/api/ws/discuss/{session_id}" for route in app.routes)
+
+
+def test_frontend_helper_parser_preserves_method_and_concatenated_path():
+    source = """
+const BASE = '/example'
+post<Promise<{ data: string }>>(BASE + '/not-a-literal', payload)
+export function digest() {
+  return get<Promise<{ values: Array<string> }>>('/admin/secops/digest', query)
+}
+get<Order>('/billing/orders/' + encodeURIComponent(orderNo), query)
+get<Refund>('/billing/orders/' + encodeURIComponent(orderNo) + '/refunds', query)
+get('/unregistered-route')
+"""
+    calls = _extract_frontend_calls_from_source(source, 'fixture.ts')
+    assert ('GET', '/admin/secops/digest', 'fixture.ts') in calls
+    assert ('POST', '/admin/secops/digest', 'fixture.ts') not in calls
+    assert ('POST', '/example/not-a-literal', 'fixture.ts') in calls
+    assert ('GET', '/billing/orders/{param}', 'fixture.ts') in calls
+    assert ('GET', '/billing/orders/{param}/refunds', 'fixture.ts') in calls
+    assert ('GET', '/unregistered-route', 'fixture.ts') in calls

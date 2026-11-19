@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import event
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 from app.core.exceptions import ConflictError, ForbiddenError, ValidationError
 from app.models.billing_ledger import BillingCreditBatch, BillingLimit, BillingReservationLimit
@@ -28,6 +29,7 @@ def reserve(db, **kwargs):
 
 @pytest.fixture
 def org_scope(db):
+    seed_verified_model_catalog(db)
     users = {
         name: User(username=f"quota-{name}", password="x", role="user", status=1)
         for name in ("owner", "leader", "member", "second_leader", "outside")
@@ -209,8 +211,7 @@ def test_personal_fallback_with_zero_enterprise_funding_has_no_company_usage(org
                       enterprise_id=enterprise.id, group_id=group.id, allow_personal=True)
     db.commit()
     limit = db.query(BillingLimit).filter_by(enterprise_id=enterprise.id, group_id=None, user_id=None).one()
-    link = db.query(BillingReservationLimit).filter_by(reservation_id=pending.id, limit_id=limit.id).one()
-    assert link.reserved_milli == 0
+    assert db.query(BillingReservationLimit).filter_by(reservation_id=pending.id).count() == 0
     result = quotas.set_limit(db, enterprise.id, users["owner"].id, period=quotas.current_period(),
                               scope="enterprise", limit_credits=100)
     assert (result["used_milli"], result["reserved_milli"]) == (0, 0)
@@ -218,6 +219,9 @@ def test_personal_fallback_with_zero_enterprise_funding_has_no_company_usage(org
     db.commit()
     db.refresh(limit)
     assert (limit.used_milli, limit.reserved_milli) == (0, 0)
+    from app.services.billing_ledger_service import available_milli
+
+    assert available_milli(db, personal.id) == 70_000
 
 
 def test_corrupt_zero_company_limit_link_rejects_limit_save(org_scope):
@@ -232,8 +236,9 @@ def test_corrupt_zero_company_limit_link_rejects_limit_save(org_scope):
     pending = reserve(db, request_key="bad-link", model_name="deepseek-flash", user_id=users["member"].id,
                       max_milli=40_000, enterprise_wallet_id=company.id, personal_wallet_id=personal.id,
                       enterprise_id=enterprise.id, allow_personal=True)
-    link = db.query(BillingReservationLimit).filter_by(reservation_id=pending.id).one()
-    link.reserved_milli = 100
+    limit = db.query(BillingLimit).filter_by(enterprise_id=enterprise.id, group_id=None, user_id=None).one()
+    # 模拟旧数据中个人钱包预占错误挂到企业额度。
+    db.add(BillingReservationLimit(reservation_id=pending.id, limit_id=limit.id, reserved_milli=100))
     db.commit()
     with pytest.raises(ConflictError, match="额度预占明细无法核验"):
         quotas.set_limit(db, enterprise.id, users["owner"].id, period=quotas.current_period(),

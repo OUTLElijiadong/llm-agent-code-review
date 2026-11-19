@@ -36,7 +36,7 @@ def test_enterprise_migration_creates_declared_tables():
                 current_columns.difference_update({
                     "billing_suspended", "proactive_enabled", "proactive_monthly_credits",
                     "proactive_version", "proactive_day", "proactive_daily_count",
-                    "clarification_authority_version",
+                    "clarification_authority_version", "created_by_admin_grant_id",
                 })
             elif model is EnterpriseMember:
                 current_columns.difference_update({"billing_group_version", "clarification_authority_version"})

@@ -29,6 +29,7 @@ from app.services import review_service
 from app.services.ai_usage_context import usage_context
 from app.services.billing_ledger_service import get_or_create_wallet, grant
 from app.services.review_input_service import freeze_task_inputs
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 @pytest.fixture
@@ -332,6 +333,7 @@ def test_review_worker_scope_reaches_collaboration_child_and_charges_bound_walle
     enterprise_id = None
     group_id = None
     with rows.sessions.begin() as db:
+        seed_verified_model_catalog(db)
         personal_wallet = get_or_create_wallet(db, "user", rows.user.id)
         grant(db, wallet_id=personal_wallet.id, grant_key=f"review-personal-{payer}",
               kind="purchase", amount_milli=1_000_000)

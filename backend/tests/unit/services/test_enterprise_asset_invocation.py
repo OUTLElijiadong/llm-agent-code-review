@@ -12,6 +12,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
+from app.models.billing_admin_entitlement import (
+    BillingAdminEntitlementGrant,
+    BillingGiftTokenAttempt,
+    BillingTokenQuotaUsage,
+)
 from app.models.billing_ledger import (
     BillingCreditBatch,
     BillingLimit,
@@ -49,6 +54,7 @@ from app.services import billing_reservation_reconciliation_service as reconcili
 from app.services import enterprise_asset_service as assets
 from app.services import enterprise_assistant_runtime_service as runtime
 from app.services.deepseek_responses_runtime import ToolCall
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 @pytest.fixture
@@ -67,15 +73,14 @@ def asset_runtime(monkeypatch):
         BillingSubscription.__table__,
         BillingSubscriptionPeriod.__table__,
         BillingRateCatalog.__table__, BillingRateCatalogItem.__table__, BillingRateCatalogEvent.__table__,
+        BillingAdminEntitlementGrant.__table__, BillingTokenQuotaUsage.__table__, BillingGiftTokenAttempt.__table__,
     ]
     Base.metadata.create_all(engine, tables=tables)
     factory = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     snapshot = {"enterprise_id": 10, "conversation_id": 20, "initiator_user_id": 2, "messages": []}
     with factory.begin() as db:
-        from app.services.billing_rate_catalog_service import seed_test_baseline
-
-        seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         db.add_all([
             User(id=1, username="asset-owner", password="x", role="user", status=1),
             User(id=2, username="asset-member", password="x", role="user", status=1),

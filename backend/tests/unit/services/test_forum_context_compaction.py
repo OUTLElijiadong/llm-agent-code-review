@@ -8,6 +8,7 @@ import pytest
 from app.ai.deepseek_agent import DeepSeekOutputTruncatedError
 from app.ai.exceptions import AiServiceError
 from app.services import personalization_service
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 def _forum_dependencies(monkeypatch, *, response_fn, profile="", hits=None):
@@ -152,6 +153,7 @@ def test_commercial_forum_assist_reserves_and_settles_personal_wallet(db, monkey
     from app.services.billing_runtime_gate import metered_response_request
     from app.utils import api_resolver
 
+    seed_verified_model_catalog(db)
     wallet = billing_ledger_service.get_or_create_wallet(db, "user", 7)
     billing_ledger_service.grant(
         db, wallet_id=int(wallet.id), grant_key="forum-assist-test", kind="purchase", amount_milli=1_000_000,

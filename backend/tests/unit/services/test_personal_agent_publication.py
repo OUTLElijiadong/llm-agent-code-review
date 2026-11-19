@@ -18,6 +18,7 @@ from app.services import personal_agent_execution_service as execution
 from app.services import personal_agent_publication_service as publication
 from app.services import personal_agent_service
 from app.utils.api_resolver import ApiConfig
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 @pytest.fixture
@@ -37,6 +38,7 @@ def context(tmp_path, monkeypatch):
         db.add_all([UserRole(user_id=1, role_id=1), UserRole(user_id=2, role_id=2), UserRole(user_id=3, role_id=2)])
         db.add(SystemConfig(config_key="llm_provider", config_value='{"active":false}'))
         catalog.seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         wallet = ledger.get_or_create_wallet(db, "user", 3)
         ledger.grant(db, wallet_id=wallet.id, grant_key="caller-credit", kind="purchase", amount_milli=2_000_000)
     with factory() as db:

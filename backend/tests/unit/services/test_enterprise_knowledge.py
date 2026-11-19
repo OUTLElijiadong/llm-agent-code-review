@@ -12,8 +12,19 @@ from app.api.v1.enterprise_knowledge import router
 from app.core.database import Base, get_db
 from app.core.dependencies import get_current_user
 from app.core.exceptions import AppError, ConflictError, ForbiddenError, NotFoundError
+from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
 from app.models.billing_ledger import (
-    BillingOrder, BillingPaymentEvent, BillingRefund, BillingSubscription, BillingSubscriptionPeriod,
+    BillingCreditBatch,
+    BillingOrder,
+    BillingPaymentEvent,
+    BillingRefund,
+    BillingSubscription,
+    BillingSubscriptionPeriod,
+    BillingWallet,
+)
+from app.models.billing_wallet_subscription import (
+    BillingWalletSubscriptionDebit,
+    BillingWalletSubscriptionDebitPart,
 )
 from app.models.enterprise_knowledge import EnterpriseKnowledgeEntry
 from app.models.enterprise_org import Enterprise, EnterpriseAuditEvent, EnterpriseMember
@@ -32,6 +43,11 @@ def db():
             EnterpriseMember.__table__,
             EnterpriseAuditEvent.__table__,
             EnterpriseKnowledgeEntry.__table__,
+            BillingAdminEntitlementGrant.__table__,
+            BillingCreditBatch.__table__,
+            BillingWallet.__table__,
+            BillingWalletSubscriptionDebit.__table__,
+            BillingWalletSubscriptionDebitPart.__table__,
             BillingOrder.__table__,
             BillingPaymentEvent.__table__,
             BillingSubscription.__table__,

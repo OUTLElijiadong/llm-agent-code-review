@@ -22,10 +22,11 @@ def test_complete_real_app_including_hidden_endpoints_without_lifespan(monkeypat
 
     monkeypatch.setattr(app, "openapi", lambda: pytest.fail("OpenAPI cannot prove authorization"))
     plan = m.build_plan()
-    # 小菱安全中心 10 条 + 安全运营 9 条
-    assert len(plan["routes"]) == 557
+    # 钱包、企业项目、会话绑定等入口必须和实际的依赖图一起登记。
+    assert len(plan["routes"]) == 573
     assert len({row["endpoint"] for row in plan["routes"]}) == 61
     paths = {(row["method"], row["path"]) for row in plan["routes"]}
+    assert len(paths) == len(plan["routes"])
     assert {
         ("GET", "/api/enterprises/{enterprise_id}/conversations/proactive-settings"),
         ("PUT", "/api/enterprises/{enterprise_id}/conversations/proactive-settings"),
@@ -56,6 +57,15 @@ def test_complete_real_app_including_hidden_endpoints_without_lifespan(monkeypat
         ("PUT", "/api/billing/admin/refund-reviewers/{user_id}"),
         ("GET", "/api/billing/admin/refund-reviewers"),
         ("GET", "/api/billing/refund-reviews"),
+        ("GET", "/api/billing/wallet/grants"),
+        ("GET", "/api/billing/order-history"),
+        ("POST", "/api/billing/wallet/subscriptions/quote"),
+        ("POST", "/api/billing/wallet/subscriptions/purchase"),
+        ("GET", "/api/billing/wallet/subscriptions/auto-renewal"),
+        ("PUT", "/api/billing/wallet/subscriptions/auto-renewal"),
+        ("GET", "/api/billing/admin/overview"),
+        ("POST", "/api/billing/admin/wallet-topups"),
+        ("POST", "/api/admin/copilot-security/session-binding/reset"),
         ("GET", "/api/me/agent-runs"),
         ("POST", "/api/enterprise-asset-catalog/{publication_id}/runs"),
         ("GET", "/api/enterprise-asset-catalog/{publication_id}/runs/{run_id}"),
@@ -124,6 +134,8 @@ def test_complete_real_app_including_hidden_endpoints_without_lifespan(monkeypat
     } <= paths
     enterprise_scope_routes = {
         ("GET", "/api/enterprises/{enterprise_id}/projects"),
+        ("GET", "/api/enterprises/{enterprise_id}/projects/owned-candidates"),
+        ("GET", "/api/enterprises/{enterprise_id}/projects/{project_id}/grants"),
         ("GET", "/api/enterprises/{enterprise_id}/agent-teams"),
         ("GET", "/api/enterprises/{enterprise_id}/agent-teams/{team_id}"),
         ("GET", "/api/enterprises/{enterprise_id}/agent-teams/{team_id}/security-artifacts/{artifact_id}"),
@@ -181,8 +193,8 @@ def test_complete_real_app_including_hidden_endpoints_without_lifespan(monkeypat
     assert recovery[0]["anonymous"] == recovery[0]["no_permission"] == "ready"
     assert "app.core.dependencies.get_current_user" in recovery[0]["dependency_order"]
     assert not recovery[0]["unknown_dependencies"]
-    assert sum(row["anonymous"] == "ready" for row in plan["routes"]) == 540
-    assert sum(row["no_permission"] == "ready" for row in plan["routes"]) == 340
+    assert sum(row["anonymous"] == "ready" for row in plan["routes"]) == 556
+    assert sum(row["no_permission"] == "ready" for row in plan["routes"]) == 347
     public_forum = [row for row in plan["routes"] if row["endpoint"] == "app/api/v1/forum.py"]
     assert len(public_forum) == 10
     assert all(

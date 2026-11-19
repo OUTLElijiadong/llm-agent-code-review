@@ -18,12 +18,19 @@ from app.api.v1.enterprise_assets import platform_publication_router, publicatio
 from app.core.database import Base, get_db
 from app.core.dependencies import get_current_user
 from app.core.exceptions import AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.models.billing_admin_entitlement import BillingAdminEntitlementGrant
 from app.models.billing_ledger import (
+    BillingCreditBatch,
     BillingOrder,
     BillingPaymentEvent,
     BillingRefund,
     BillingSubscription,
     BillingSubscriptionPeriod,
+    BillingWallet,
+)
+from app.models.billing_wallet_subscription import (
+    BillingWalletSubscriptionDebit,
+    BillingWalletSubscriptionDebitPart,
 )
 from app.models.custom_agent import CustomAgent, CustomAgentRelease, CustomAgentVersion, CustomSkill
 from app.models.enterprise_asset import (
@@ -45,7 +52,9 @@ def assetdb():
     tables = [User, Enterprise, EnterpriseMember, EnterpriseAuditEvent, EnterpriseAssetDraft,
               EnterpriseAssetDraftVersion, EnterpriseAssetPublication, CustomAgent, CustomAgentVersion,
               CustomAgentRelease, CustomSkill, Role, UserRole,
-              BillingOrder, BillingPaymentEvent, BillingSubscription, BillingSubscriptionPeriod]
+              BillingOrder, BillingPaymentEvent, BillingSubscription, BillingSubscriptionPeriod,
+              BillingAdminEntitlementGrant, BillingWallet, BillingCreditBatch,
+              BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebitPart]
     tables.append(BillingRefund)
     Base.metadata.create_all(engine, tables=[model.__table__ for model in tables])
     db = sessionmaker(bind=engine, expire_on_commit=False)()

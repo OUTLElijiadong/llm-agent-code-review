@@ -17,6 +17,7 @@ from app.services import enterprise_assistant_proactive_service as proactive
 from app.services import enterprise_chat_service as chat
 from app.services.deepseek_responses_runtime import ToolCall
 from app.services.enterprise_assistant_runtime_service import EnterpriseAssistantToolExecutor
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 @pytest.fixture
@@ -126,6 +127,7 @@ def test_closed_feature_test_mode_parent_model_uses_default_group_limit(db, monk
     from app.services.billing_rate_catalog_service import seed_test_baseline
 
     seed_test_baseline(db)
+    seed_verified_model_catalog(db)
     member = db.query(EnterpriseMember).filter_by(enterprise_id=10, user_id=2).one()
     member.default_group_id = 100
     member.billing_group_version = 7
@@ -351,6 +353,7 @@ def test_proactive_provider_is_metered_once_and_cannot_run_tools(db, monkeypatch
     from app.services.billing_rate_catalog_service import seed_test_baseline
 
     seed_test_baseline(db)
+    seed_verified_model_catalog(db)
     monkeypatch.setattr(proactive.settings, "billing_commercial_metering_ready", True)
     proactive.set_policy(db, 10, 1, enabled=True, monthly_credits=100, expected_version=0, expected_token_version=0)
     wallet = db.query(runtime.BillingWallet).filter_by(owner_type="enterprise", owner_id=10).one()

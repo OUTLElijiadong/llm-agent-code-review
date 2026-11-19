@@ -16,6 +16,7 @@ from app.services.billing_ledger_service import (
     resolve_billing_provider_identity,
 )
 from app.services.billing_metered_call import metered_call as _metered_call
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 _TEST_PROVIDER_IDENTITY = resolve_billing_provider_identity(
     provider_name="deepseek", base_url="https://api.deepseek.com/v1",
@@ -33,13 +34,15 @@ def wallet_factory(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'meter.sqlite'}")
     tables = ("billing_wallet", "billing_credit_batch", "billing_limit", "billing_reservation",
               "billing_reservation_part", "billing_reservation_limit", "billing_rate_catalog",
-              "billing_rate_catalog_item", "billing_rate_catalog_event")
+              "billing_rate_catalog_item", "billing_rate_catalog_event", "billing_admin_entitlement_grant",
+              "billing_token_quota_usage", "billing_gift_token_attempt")
     Base.metadata.create_all(engine, tables=[Base.metadata.tables[name] for name in tables])
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     with Session.begin() as db:
         from app.services.billing_rate_catalog_service import seed_test_baseline
 
         seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         wallet = get_or_create_wallet(db, "user", 10)
         grant(db, wallet_id=wallet.id, grant_key="initial", kind="purchase", amount_milli=1000)
         wallet_id = wallet.id

@@ -8,11 +8,13 @@ from app.models.enterprise_org import Enterprise, EnterpriseMember
 from app.models.user import User
 from app.services import billing_ledger_service as ledger
 from app.services import billing_quota_service as quota
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 PROVIDER = ledger.BillingProviderIdentity("deepseek-official-v1", "deepseek", "api.deepseek.com", "system")
 
 
 def _historical_reservation(db):
+    seed_verified_model_catalog(db)
     owner = User(username="quota-corruption-owner", password="x", role="user", status=1)
     db.add(owner)
     db.flush()

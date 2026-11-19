@@ -11,6 +11,7 @@ from app.services import billing_ledger_service as ledger, billing_metered_call,
 from app.services import enterprise_agent_team_dispatcher as dispatcher
 from app.services import enterprise_agent_team_runtime_service as runtime
 from app.services import enterprise_agent_team_service as team_service
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 @pytest.mark.parametrize('expiry', ['before-reserve', 'before-send', 'after-first-call'])
@@ -20,6 +21,7 @@ def test_registered_team_deadline_blocks_new_call(runtime_factory, monkeypatch, 
     capabilities = {'agent_code': 'code_reviewer', 'execution_mode': 'model_only', 'tools': [], 'external_effects': False}
     monkeypatch.setattr(team_service, '_contract_snapshot', lambda _code: (None, capabilities))
     with factory.begin() as db:
+        seed_verified_model_catalog(db)
         member = db.get(EnterpriseAgentTeamMember, 500)
         member.address = 'agent:code_reviewer'
         member.snapshot_sha256 = runtime._digest(capabilities)

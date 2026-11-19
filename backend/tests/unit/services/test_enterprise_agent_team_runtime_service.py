@@ -39,6 +39,7 @@ from app.models.user import User
 from app.services import billing_ledger_service as ledger
 from app.services import enterprise_agent_team_dispatcher
 from app.services import enterprise_agent_team_runtime_service as runtime
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 _PLAN_BUDGET = {
     "allowed_models": ["deepseek-flash"],
@@ -201,6 +202,13 @@ def runtime_factory(monkeypatch):
         )
     yield factory, now
     engine.dispose()
+
+
+@pytest.fixture
+def verified_runtime_rates(runtime_factory):
+    factory, _ = runtime_factory
+    with factory.begin() as db:
+        seed_verified_model_catalog(db)
 
 
 def _seed_verified_enterprise_period(db, *, started_at, ends_at, order_no):
@@ -891,6 +899,7 @@ def test_team_deadline_blocks_new_provider_call_but_preserves_finalization(runti
         assert db.get(EnterpriseAgentTeamTask, 600).status == "running"
 
 
+@pytest.mark.usefixtures("verified_runtime_rates")
 def test_team_deadline_final_send_fence_releases_unsent_reservation(runtime_factory, monkeypatch):
     from app.services.billing_metered_call import MeteredRequestNotSent
 
@@ -1376,6 +1385,7 @@ def test_project_scoped_artifact_commit_can_finish_after_paid_period_expires(run
         assert db.query(BillingReservation).one().status == "settled"
 
 
+@pytest.mark.usefixtures("verified_runtime_rates")
 def test_expired_real_subscription_does_not_block_sent_call_settlement_or_completion(runtime_factory, monkeypatch):
     """After a verified paid period expires, sent work may settle; new work stays gated."""
     import json
@@ -1840,6 +1850,7 @@ def test_high_risk_plan_stops_if_approver_loses_current_admin_role(runtime_facto
         runtime.claim_task(factory, enterprise_id=10, task_id=600, now=now)
 
 
+@pytest.mark.usefixtures("verified_runtime_rates")
 def test_enterprise_metered_call_never_uses_personal_wallet(runtime_factory):
     factory, now = runtime_factory
     claim = runtime.claim_task(factory, enterprise_id=10, task_id=600, now=now)
@@ -1930,6 +1941,7 @@ def test_enterprise_metered_call_never_uses_personal_wallet(runtime_factory):
 
 
 @pytest.mark.parametrize("outcome", ["transport_unknown", "usage_unknown"])
+@pytest.mark.usefixtures("verified_runtime_rates")
 def test_team_unknown_outcome_is_committed_before_guard_releases_and_blocks_next_send(runtime_factory, outcome):
     import httpx
 
@@ -2058,6 +2070,7 @@ def test_team_reconciliation_holds_new_model_calls_for_active_lease(
         assert reservations[0].status == reservation_status
 
 
+@pytest.mark.usefixtures("verified_runtime_rates")
 def test_company_team_bills_frozen_default_group_without_changing_chat_scope(runtime_factory, monkeypatch):
     from app.services import enterprise_assistant_runtime_service as assistant_runtime
 
@@ -2106,6 +2119,7 @@ def test_company_team_bills_frozen_default_group_without_changing_chat_scope(run
         assert db.get(EnterpriseAssistantRun, 200).group_id is None
 
 
+@pytest.mark.usefixtures("verified_runtime_rates")
 def test_company_team_default_group_aba_after_reservation_is_released_before_send(runtime_factory, monkeypatch):
     from app.services import enterprise_assistant_runtime_service as assistant_runtime
     from app.services import enterprise_org_service
@@ -2182,6 +2196,7 @@ def test_company_team_default_group_aba_after_reservation_is_released_before_sen
         assert any(event.event_type == "billing.not_sent" for event in db.query(EnterpriseAgentTeamEvent).all())
 
 
+@pytest.mark.usefixtures("verified_runtime_rates")
 def test_enterprise_team_budget_rejects_before_provider_send(runtime_factory):
     factory, now = runtime_factory
     claim = runtime.claim_task(factory, enterprise_id=10, task_id=600, now=now)
@@ -2356,6 +2371,7 @@ def test_cancelled_team_cannot_resume_after_reconciliation(runtime_factory):
         assert db.get(EnterpriseAgentTeamTask, 600).status == "cancelled"
 
 
+@pytest.mark.usefixtures("verified_runtime_rates")
 def test_cancel_after_reservation_before_send_releases_hold_and_blocks_provider(runtime_factory, monkeypatch):
     factory, now = runtime_factory
     claim = runtime.claim_task(factory, enterprise_id=10, task_id=600, now=now)
@@ -2568,6 +2584,7 @@ def test_dispatcher_marks_only_unbilled_executor_failure_retryable(runtime_facto
     ],
     ids=["settled-usage", "missing-usage-is-frozen"],
 )
+@pytest.mark.usefixtures("verified_runtime_rates")
 def test_registered_agent_dispatcher_bills_through_enterprise_wallet(
     runtime_factory, monkeypatch, provider_usage, reservation_status, task_status, dispatcher_stats,
 ):
@@ -2673,6 +2690,7 @@ def test_registered_agent_dispatcher_bills_through_enterprise_wallet(
         (0, 3, 10_000, True, 1, ["settled"], "completed", None, None),
     ],
 )
+@pytest.mark.usefixtures("verified_runtime_rates")
 def test_registered_agent_budget_rejection_is_terminal_and_never_replayed(
     runtime_factory,
     monkeypatch,
