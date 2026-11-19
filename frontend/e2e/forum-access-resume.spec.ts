@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import type { ForumPostDetail } from '../src/api/forum'
 
 type DirectoryStatus = 'personal' | 'enterprise' | 'unavailable'
 type ForumFixture = {
@@ -242,4 +243,135 @@ test('个人账户从论坛列表进入详情、编辑和发帖入口', async ({
   await expect(page.getByRole('heading', { name: '发布新帖' })).toBeVisible()
   await expect(page.getByRole('textbox', { name: '帖子正文' })).toHaveValue('')
   expect(fixture.actions.every(action => action === 'POST /api/forum/posts/7/views')).toBe(true)
+})
+
+
+test('个人账户发帖和编辑遇到 503 后保留草稿，重试成功后读回帖子及回复', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installForumApi(page, newFixture())
+
+  type PostFields = Pick<ForumPostDetail, 'title' | 'category' | 'content'>
+  const posts = new Map<number, ForumPostDetail>([[fixturePost.id, { ...fixturePost, replies: [] }]])
+  const createAttempts: PostFields[] = []
+  const editAttempts: PostFields[] = []
+  const replies: { content: string }[] = []
+  const detailReads: number[] = []
+  const endpoint = '/api/forum/posts'
+
+  await page.route(/\/api\/forum\/posts(?:[/?]|$)/, async route => {
+    const request = route.request()
+    const method = request.method()
+    const pathname = new URL(request.url()).pathname
+    const ok = (data: unknown) => route.fulfill({ json: { code: 0, message: 'ok', data } })
+    const unavailable = (message: string) => route.fulfill({ status: 503, json: { code: 50300, message } })
+
+    if (pathname === endpoint && method === 'GET') {
+      return ok({ items: Array.from(posts.values()), total: posts.size })
+    }
+    if (pathname === endpoint && method === 'POST') {
+      const body = request.postDataJSON() as PostFields
+      createAttempts.push(body)
+      if (createAttempts.length === 1) return unavailable('发布服务暂不可用')
+
+      const id = 9
+      posts.set(id, { ...fixturePost, ...body, id, detail_route: '/forum/9', view_count: 0, replies: [] })
+      return ok({ id })
+    }
+
+    const match = pathname.match(/^\/api\/forum\/posts\/(\d+)(?:\/(views|replies))?$/)
+    if (!match) return route.fallback()
+    const post = posts.get(Number(match[1]))
+    if (!post) return route.fallback()
+
+    if (!match[2] && method === 'GET') {
+      detailReads.push(post.id)
+      return ok(post)
+    }
+    if (!match[2] && method === 'PUT' && post.id === fixturePost.id) {
+      const body = request.postDataJSON() as PostFields
+      editAttempts.push(body)
+      if (editAttempts.length === 1) return unavailable('保存服务暂不可用')
+
+      Object.assign(post, body)
+      return ok(post)
+    }
+    if (match[2] === 'views' && method === 'POST') return ok(post)
+    if (match[2] === 'replies' && method === 'POST' && post.id === fixturePost.id) {
+      const body = request.postDataJSON() as { content: string }
+      replies.push(body)
+      const id = 10
+      post.replies.push({
+        ...body, id, post_id: post.id, user_id: fixturePost.user_id,
+        author_name: fixturePost.author_name, create_time: fixturePost.create_time,
+      })
+      post.reply_count = post.replies.length
+      return ok({ id })
+    }
+    return route.fallback()
+  })
+
+  const waitForDetail = async (id: number): Promise<ForumPostDetail> => {
+    const response = await page.waitForResponse(response =>
+      response.request().method() === 'GET'
+      && new URL(response.url()).pathname === endpoint + '/' + id
+      && response.ok(),
+    )
+    return (await response.json()).data
+  }
+  const title = page.getByRole('textbox', { name: '帖子标题' })
+  const content = page.getByRole('textbox', { name: '帖子正文' })
+  const error = page.getByRole('alert').filter({ hasText: '当前草稿已保留' })
+
+  await page.goto('/forum/new')
+  const newDraft = { title: '隔离环境新帖', content: '发布前保留的新帖草稿', category: 'qa' }
+  await title.fill(newDraft.title)
+  await content.fill(newDraft.content)
+  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await expect(error).toContainText('发布服务暂不可用')
+  await expect(page).toHaveURL(/\/forum\/new$/)
+  await expect(title).toHaveValue(newDraft.title)
+  await expect(content).toHaveValue(newDraft.content)
+  expect(createAttempts).toEqual([newDraft])
+
+  const createdDetail = waitForDetail(9)
+  await page.getByRole('button', { name: '重试发布', exact: true }).click()
+  await expect(page).toHaveURL(/\/forum\/9$/)
+  await expect(page.getByText(newDraft.content, { exact: true })).toBeVisible()
+  expect(await createdDetail).toMatchObject({ id: 9, ...newDraft })
+  expect(createAttempts).toEqual([newDraft, newDraft])
+
+  await page.getByRole('button', { name: '返回论坛' }).click()
+  await page.getByRole('link', { name: /已打开的公开帖子/ }).click()
+  await expect(page).toHaveURL(/\/forum\/7$/)
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  await expect(title).toHaveValue(fixturePost.title)
+  await expect(content).toHaveValue(fixturePost.content)
+  const readsBeforeSave = detailReads.length
+  const editedDraft = { title: '修改后的旧帖标题', content: '保存前保留的编辑草稿', category: 'qa' }
+  await title.fill(editedDraft.title)
+  await content.fill(editedDraft.content)
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(error).toContainText('保存服务暂不可用')
+  await expect(page).toHaveURL(/\/forum\/7\/edit$/)
+  await expect(title).toHaveValue(editedDraft.title)
+  await expect(content).toHaveValue(editedDraft.content)
+  expect(editAttempts).toEqual([editedDraft])
+  expect(detailReads).toHaveLength(readsBeforeSave)
+
+  const updatedDetail = waitForDetail(fixturePost.id)
+  await page.getByRole('button', { name: '重试保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/forum\/7$/)
+  await expect(page.getByText(editedDraft.content, { exact: true })).toBeVisible()
+  expect(await updatedDetail).toMatchObject({ id: fixturePost.id, ...editedDraft })
+  expect(editAttempts).toEqual([editedDraft, editedDraft])
+
+  const replyText = '回复成功后从帖子详情读回'
+  const reply = page.getByRole('textbox', { name: '回复内容' })
+  await reply.fill(replyText)
+  const repliedDetail = waitForDetail(fixturePost.id)
+  await page.getByRole('button', { name: '发表回复', exact: true }).click()
+  await expect(page.getByText(replyText, { exact: true })).toBeVisible()
+  await expect(reply).toHaveValue('')
+  expect((await repliedDetail).replies).toMatchObject([{ content: replyText }])
+  expect(replies).toEqual([{ content: replyText }])
 })
