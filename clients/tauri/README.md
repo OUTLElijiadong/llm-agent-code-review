@@ -12,7 +12,7 @@ clients/tauri/build-linux.sh "$(mktemp -d)"
 
 ## 试用范围
 
-- 窗口内可在 `https://www.lijiadong.cn` 的站内路由导航。原型拒绝弹出窗口，跨站支付和外链暂用普通浏览器。站内登录使用客户端自己的 WebView 数据，首次打开需登录。
+- 窗口内可在 `https://www.lijiadong.cn` 的站内路由导航。原型拒绝弹出窗口，跨站支付和外链暂用普通浏览器。支付页面的复制操作遇到剪贴板限制时，可在原订单弹窗手动复制链接。站内登录使用客户端自己的 WebView 数据，首次打开需登录。
 - 壳没有原生插件、远程能力授权和本机 HTTP 服务。网页调用站点原有 HTTPS API。
 - Linux 构建使用 Debian 12 的 WebKitGTK 4.1。Windows 与 macOS 可复用桌面壳源码，生成可分发包仍需对应图标、工具链和签名验收。Android、iOS 与 iPadOS 先使用同一站点的 Web App 路径。Tauri 的新窗口处理在移动端暂不可用，移动壳需单独核对系统行为。
 
