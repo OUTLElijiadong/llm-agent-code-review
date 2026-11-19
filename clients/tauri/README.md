@@ -15,3 +15,16 @@ clients/tauri/build-linux.sh "$(mktemp -d)"
 - 窗口内可在 `https://www.lijiadong.cn` 的站内路由导航。原型拒绝弹出窗口，跨站支付和外链暂用普通浏览器。站内登录使用客户端自己的 WebView 数据，首次打开需登录。
 - 壳没有原生插件、远程能力授权和本机 HTTP 服务。网页调用站点原有 HTTPS API。
 - Linux 构建使用 Debian 12 的 WebKitGTK 4.1。Windows 与 macOS 可复用桌面壳源码，生成可分发包仍需对应图标、工具链和签名验收。Android、iOS 与 iPadOS 先使用同一站点的 Web App 路径。Tauri 的新窗口处理在移动端暂不可用，移动壳需单独核对系统行为。
+
+## 安装 Web App
+
+| 系统 | 入口 |
+| --- | --- |
+| macOS | Safari 访问官网，使用「文件 → 添加到程序坞」 |
+| Windows、Linux | 支持 Web App 安装的 Chromium 浏览器，使用浏览器菜单安装网站 |
+| Android | Chrome 访问官网，使用「添加到主屏幕」或「安装」 |
+| iPhone、iPad | Safari 的分享菜单中选择「添加到主屏幕」 |
+
+优先从 `https://www.lijiadong.cn` 安装。登录状态按系统客户端保存，业务数据会同步到同一个 Prism 服务。账号会话策略依然适用。
+
+[Chrome 官网安装说明](https://web.dev/articles/install-criteria) · [Safari Web App](https://developer.apple.com/videos/play/wwdc2023/10120/)

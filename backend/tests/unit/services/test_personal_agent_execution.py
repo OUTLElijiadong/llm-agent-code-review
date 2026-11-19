@@ -15,11 +15,11 @@ from app.models.personal_agent import PersonalAgent, PersonalAgentRun
 from app.models.system_config import SystemConfig
 from app.models.user import User
 from app.services import billing_ledger_service as ledger
-from app.services import billing_rate_catalog_service as catalog
 from app.services import billing_reservation_reconciliation_service as reconciliation
 from app.services import personal_agent_execution_service as execution
 from app.services import personal_agent_service
 from app.utils.api_resolver import ApiConfig
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def context(tmp_path, monkeypatch):
                     User(id=2, username="other", password="x", role="user", status=1)])
         db.flush()
         db.add(SystemConfig(config_key="llm_provider", config_value='{"active":false}'))
-        catalog.seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         wallet = ledger.get_or_create_wallet(db, "user", 1)
         ledger.grant(db, wallet_id=wallet.id, grant_key="personal-execution-credit", kind="purchase",
                      amount_milli=2_000_000)

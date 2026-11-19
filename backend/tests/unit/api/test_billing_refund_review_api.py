@@ -67,7 +67,12 @@ def test_refund_review_is_separate_from_other_financial_authorities(monkeypatch)
     decision = {"decision": "approve", "reason": "复核通过"}
     with TestClient(app) as client:
         assert client.get("/api/billing/refund-reviews", headers=headers(ungranted)).status_code == 403
-        assert client.post(decision_url, headers=headers(owner), json=decision).status_code == 403
+        no_confirmation = client.post(decision_url, headers=headers(owner), json=decision)
+        assert no_confirmation.status_code == 409
+        assert "确认钱包退款审核" in no_confirmation.json()["detail"]
+        assert client.post(decision_url, headers=headers(owner), json={
+            **decision, "confirm_wallet_review": True,
+        }).status_code == 403
         assert client.post("/api/billing/admin/refunds/not-a-refund/decision", headers=headers(ungranted),
                            json=decision).status_code == 403
         assert client.put(f"/api/billing/admin/refund-reviewers/{reviewer.id}", headers=headers(reviewer),

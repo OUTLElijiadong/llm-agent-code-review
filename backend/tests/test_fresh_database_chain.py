@@ -196,28 +196,35 @@ def verified_model_catalog(fresh_chain):
     from app.services import billing_rate_catalog_service as catalog
 
     sessions = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    decision_at = now - timedelta(hours=2)
-    checked_at = decision_at - timedelta(minutes=1)
     with sessions.begin() as db:
         historical = db.query(BillingRateCatalog).order_by(BillingRateCatalog.id).first()
         assert historical.model_cny_source_url is None
         assert historical.model_cny_source_checked_at is None
         with pytest.raises(catalog.RateCatalogError, match="来源未完整核验"):
             catalog.rate_snapshot(db, "deepseek-flash")
-        draft = catalog.create_draft(
-            db, actor_id=9_099_001, effective_at=now - timedelta(hours=1),
-            source_url="https://api-docs.deepseek.com/quick_start/pricing/",
-            source_checked_at=checked_at,
-            model_cny_source_url="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
-            model_cny_source_checked_at=checked_at,
-            fx_source_url="https://www.boc.cn/sourcedb/whpj/index.html",
-            fx_source_checked_at=checked_at, fx_cny_per_usd_scaled=67_168,
-            change_note="隔离 MySQL 的合成模型费率，不代表真实核价。",
-            items=catalog.baseline_items(), now=decision_at,
-        )
-        catalog.approve_draft(db, catalog_id=draft.id, actor_id=9_099_002, now=decision_at)
-        return draft.version_key
+        return seed_verified_model_catalog(db)
+
+
+def seed_verified_model_catalog(db: Session) -> str:
+    """Append an approved synthetic rate with current evidence to a test database."""
+    from app.services import billing_rate_catalog_service as catalog
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    decision_at = now - timedelta(hours=2)
+    checked_at = decision_at - timedelta(minutes=1)
+    draft = catalog.create_draft(
+        db, actor_id=9_099_001, effective_at=now - timedelta(hours=1),
+        source_url="https://api-docs.deepseek.com/quick_start/pricing/",
+        source_checked_at=checked_at,
+        model_cny_source_url="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+        model_cny_source_checked_at=checked_at,
+        fx_source_url="https://www.boc.cn/sourcedb/whpj/index.html",
+        fx_source_checked_at=checked_at, fx_cny_per_usd_scaled=67_168,
+        change_note="隔离测试的合成模型费率，不代表真实核价。",
+        items=catalog.baseline_items(), now=decision_at,
+    )
+    catalog.approve_draft(db, catalog_id=draft.id, actor_id=9_099_002, now=decision_at)
+    return draft.version_key
 
 
 def _script_heads() -> list[str]:

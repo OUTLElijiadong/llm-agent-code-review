@@ -52,6 +52,7 @@ ADMIN_PAGE_LABELS: dict[str, tuple[str, str]] = {
     "/support": ("支持中心", "处理用户反馈、支持工单并跟踪回复状态"),
     "/forum": ("开发者论坛", "查看、管理和置顶社区讨论"),
     "/admin/billing-refunds": ("计费与退款", "查看订单、退款申请及支付状态"),
+    "/admin/billing-entitlements": ("历史会员赠予", "查看平台历史会员赠予记录"),
     "/admin/billing-statements": ("渠道账单对账", "核对渠道账单与本地订单记录"),
     "/admin/billing-reservations": ("模型账本对账", "查看模型预占、用量证据与核对状态"),
     "/admin/billing-reviews": ("账本待复核", "查看待双人复核的模型与工具账单"),
@@ -79,6 +80,7 @@ USER_NAVIGATION_ONLY_LABELS: dict[str, tuple[str, str]] = {
 
 ADMIN_NAVIGATION_ONLY_ROUTES = (
     "/admin/billing-refunds",
+    "/admin/billing-entitlements",
     "/admin/billing-statements",
     "/admin/billing-reservations",
     "/admin/billing-reviews",

@@ -81,7 +81,7 @@ def route_inventory():
     # 新增企业本人会话计费预览；由服务层校验会话与企业成员权限。
     # 微信资金账单新增四条超管接口，写入时还会重验原 JWT 与当前角色。
     # 澄清 GET、decision、resume 三条接口均有当前用户依赖，资源权限由服务层按会话成员和权限等级复核。
-    assert len(rows) == 562, "完整路由基线变化，需逐项复核后显式更新矩阵"
+    assert len(rows) == 573, "完整路由基线变化，需逐项复核后显式更新矩阵"
     return rows
 
 
@@ -91,11 +91,11 @@ GUARDED_ROUTES = [row for row in AUTHENTICATED_ROUTES if row["guards"]]
 
 
 def test_route_inventory_is_complete_and_studio_guard_is_included():
-    assert len(ROUTES) == 562
-    assert len({(row["method"], row["path"]) for row in ROUTES}) == 562
+    assert len(ROUTES) == 573
+    assert len({(row["method"], row["path"]) for row in ROUTES}) == 573
     assert len({row["source"] for row in ROUTES}) == 61
-    assert len(AUTHENTICATED_ROUTES) == 546
-    assert len(GUARDED_ROUTES) == 345
+    assert len(AUTHENTICATED_ROUTES) == 557
+    assert len(GUARDED_ROUTES) == 348
     funds = [row for row in ROUTES if row['source'].endswith('/api/v1/wechat_fund_admin.py')]
     assert {(row['method'], row['path']) for row in funds} == {
         ('POST', '/api/billing/admin/fund-statements/import'),
@@ -120,6 +120,18 @@ def test_route_inventory_is_complete_and_studio_guard_is_included():
     assert len(catalog) == 1
     assert catalog[0]["guards"] == ["security:view"]
     expected_new_routes = {
+        # 钱包的企业范围由业务层校验当前管理员资格。
+        ("GET", "/api/billing/wallet/grants"): [],
+        ("GET", "/api/billing/order-history"): [],
+        ("POST", "/api/billing/wallet/subscriptions/quote"): [],
+        ("POST", "/api/billing/wallet/subscriptions/purchase"): [],
+        ("GET", "/api/billing/wallet/subscriptions/auto-renewal"): [],
+        ("PUT", "/api/billing/wallet/subscriptions/auto-renewal"): [],
+        ("GET", "/api/billing/admin/overview"): ["require_super_admin"],
+        ("POST", "/api/billing/admin/wallet-topups"): ["require_super_admin"],
+        ("GET", "/api/enterprises/{enterprise_id}/projects/owned-candidates"): [],
+        ("GET", "/api/enterprises/{enterprise_id}/projects/{project_id}/grants"): [],
+        ("POST", "/api/admin/copilot-security/session-binding/reset"): ["require_super_admin"],
         # 平台管理员赠予会员与企业席位；具体目标和写操作仅允许超级管理员。
         ("GET", "/api/billing/entitlement"): [],
         ("GET", "/api/billing/admin/entitlement-grants"): ["require_super_admin"],
@@ -839,6 +851,67 @@ def test_project_owner_cannot_manage_members_without_explicit_rbac(matrix_env, m
         db.commit()
 
 
+def test_enterprise_wallet_routes_require_current_company_admin(matrix_env):
+    from app.models.billing_ledger import BillingOrder, BillingWallet
+    from app.models.enterprise_org import Enterprise, EnterpriseMember
+
+    db = matrix_env["db"]
+    users = {
+        account: User(username=f"matrix-wallet-{account}", password="x", role="user", status=1)
+        for account in ("owner", "member", "outsider")
+    }
+    db.add_all(users.values())
+    db.flush()
+    env = {
+        **matrix_env,
+        "tokens": {account: create_access_token(user.id, user.role) for account, user in users.items()},
+    }
+    company = Enterprise(
+        name="钱包权限矩阵企业", owner_id=users["owner"].id, seat_limit=2,
+        status="active", paid_order_id="matrix-wallet-scope",
+    )
+    db.add(company)
+    db.flush()
+    company_id = company.id
+    db.add_all([
+        EnterpriseMember(enterprise_id=company_id, user_id=users["owner"].id, role="owner", status="active"),
+        EnterpriseMember(enterprise_id=company_id, user_id=users["member"].id, role="member", status="active"),
+    ])
+    db.commit()
+
+    subscriptions = "/api/billing/wallet/subscriptions"
+    renewal = f"{subscriptions}/auto-renewal"
+    reads = {
+        "/api/billing/wallet/grants": {"items": [], "next_before_id": None},
+        "/api/billing/order-history": {"items": [], "next_before_id": None},
+        renewal: {"enabled": False, "quantity": None, "max_amount_milli": None, "last_attempt": None},
+    }
+    quote = {"product": "enterprise_renew", "quantity": 2, "enterprise_id": company_id}
+    for path, expected in reads.items():
+        url = f"{path}?enterprise_id={company_id}"
+        response = _request(env, "owner", "GET", url)
+        assert response.status_code == 200, response.text
+        assert response.json()["data"] == expected
+        for account in ("member", "outsider"):
+            assert _request(env, account, "GET", url).status_code == 403
+
+    for account in ("member", "outsider"):
+        response = _request(env, account, "POST", f"{subscriptions}/quote", json=quote)
+        assert response.status_code == 403, response.text
+        response = _request(env, account, "POST", f"{subscriptions}/purchase", json={
+            **quote, "client_request_id": f"matrix-wallet-{account}",
+            "expected_pricing_version": "matrix-wallet", "expected_amount_milli": 34_500_000,
+        })
+        assert response.status_code == 403, response.text
+        response = _request(env, account, "PUT", renewal, json={
+            "enterprise_id": company_id, "enabled": True, "quantity": 2, "max_amount_milli": 34_500_000,
+        })
+        assert response.status_code == 403, response.text
+
+    assert db.query(BillingOrder).filter_by(enterprise_id=company_id).count() == 0
+    assert db.query(BillingWallet).filter_by(owner_type="enterprise", owner_id=company_id).count() == 0
+
+
 def test_enterprise_billing_context_real_jwt_scope_and_revocation(matrix_env):
     """The preview never grants execution or reveals a third party's direct chat."""
     from app.models.enterprise_chat import EnterpriseConversation
@@ -862,8 +935,11 @@ def test_enterprise_billing_context_real_jwt_scope_and_revocation(matrix_env):
     response = _request(matrix_env, "member_a", "GET", path)
     assert response.status_code == 200
     assert response.json()["data"] == {
-        "status": "group", "group_id": 601, "group_name": "预览测试组", "enabled": False,
+        "status": "group", "group_id": 601, "group_name": "预览测试组", "enabled": True,
     }
+    messages = _request(matrix_env, "member_a", "GET", "/api/enterprises/501/conversations/701/messages")
+    assert messages.status_code == 200, messages.text
+    assert messages.json()["data"]["assistant_available"] is False
     assert _request(matrix_env, "owner_b", "GET", path).status_code == 403
     assert _request(matrix_env, "anonymous", "GET", path).status_code == 401
     assert _request(matrix_env, "member_a", "GET", path.replace("501", "502")).status_code in {403, 404}

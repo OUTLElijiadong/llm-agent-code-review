@@ -16,6 +16,7 @@ from app.services import billing_ledger_service as ledger
 from app.services import billing_rate_catalog_service as catalog
 from app.services import personal_agent_execution_service as execution
 from app.utils.api_resolver import ApiConfig
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 def test_real_api_runs_once_and_only_owner_can_recover_result(tmp_path, monkeypatch):
@@ -27,7 +28,7 @@ def test_real_api_runs_once_and_only_owner_can_recover_result(tmp_path, monkeypa
                     User(id=2, username="other", password="x", role="user", status=1, token_version=0)])
         db.flush()
         db.add(SystemConfig(config_key="llm_provider", config_value='{"active":false}'))
-        catalog.seed_test_baseline(db)
+        seed_verified_model_catalog(db)
         wallet = ledger.get_or_create_wallet(db, "user", 1)
         ledger.grant(db, wallet_id=wallet.id, grant_key="api-credit", kind="purchase", amount_milli=2_000_000)
     monkeypatch.setattr(execution.settings, "billing_commercial_metering_ready", True)
@@ -79,7 +80,7 @@ def test_execution_availability_requires_config_and_current_rates(tmp_path, monk
     with factory.begin() as db:
         db.add(User(id=1, username="owner", password="x", role="user", status=1))
         db.flush()
-        catalog.seed_test_baseline(db)
+        seed_verified_model_catalog(db)
     monkeypatch.setattr(execution.settings, "billing_commercial_metering_ready", True)
     monkeypatch.setattr(execution, "resolve_api_config", lambda _db: ApiConfig(
         api_key="sk-test", base_url="https://api.deepseek.com", model="deepseek-flash", source="system",

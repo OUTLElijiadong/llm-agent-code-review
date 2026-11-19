@@ -270,6 +270,7 @@ describe('AdminOverview 真实状态与分区反馈', () => {
 
   it('没有任何可确认的每日 Token 值时不把日均和峰值伪装成零', async () => {
     const trend = tokenTrend()
+    trend.total_tokens = null
     trend.daily = trend.daily.map((item) => ({ ...item, tokens: null, known_calls: 0, unknown_calls: 1 }))
     trend.unknown_calls = trend.daily.length
     mocks.getTokenUsageTrend.mockResolvedValue(trend)
@@ -277,6 +278,8 @@ describe('AdminOverview 真实状态与分区反馈', () => {
     await flushPromises()
 
     const section = card(wrapper, '每日 Token 用量')
+    expect(section.findAll('.token-kpi strong')[0].text()).toBe('未知')
+    expect(section.find('.token-chart').attributes('aria-label')).toContain('累计用量未知')
     expect(section.findAll('.token-kpi strong')[1].text()).toBe('未知')
     expect(section.findAll('.token-kpi strong')[2].text()).toBe('未知')
     expect(tokenOption()?.series[0].data).toEqual([null, null])
@@ -880,5 +883,39 @@ describe('Agent 汇总与实时事件先后顺序', () => {
     onEvent({ type: 'progress', agent: 'review_agent', message: '撤权后事件', timestamp: '2026-09-06T00:02:00Z' } as AgentEvent)
     await nextTick()
     expect(section.text()).not.toContain('撤权后事件')
+  })
+})
+
+describe('平台 Token 用量响应结构异常', () => {
+  it('首屏收到数组时显示本区错误，其他管理内容仍可用并能重试', async () => {
+    mocks.getTokenUsageTrend.mockResolvedValueOnce([])
+    const wrapper = mountPage(); await flushPromises()
+    const section = card(wrapper, '每日 Token 用量')
+    expect(section.get('[role="alert"]').text()).toContain('用量数据格式异常')
+    expect(section.find('.token-usage-content').exists()).toBe(false)
+    expect(card(wrapper, '安全态势').text()).toContain('23')
+    await section.get('.retry-button').trigger('click'); await flushPromises()
+    expect(section.find('[role="alert"]').exists()).toBe(false)
+    expect(section.find('.token-usage-content').exists()).toBe(true)
+  })
+  it.each([
+    ['null 响应', null],
+    ['非数组 daily', { ...tokenTrend(), daily: {} }],
+    ['空日期项', { ...tokenTrend(), daily: [null] }],
+    ['日期格式类型错误', { ...tokenTrend(), daily: [{ ...tokenTrend().daily[0], date: 42 }] }],
+    ['缺少平台成本', { ...tokenTrend(), platform_cost: null }],
+    ['平台成本明细非数组', { ...tokenTrend(), platform_cost: { ...tokenTrend().platform_cost, daily: null } }],
+    ['平台成本明细坏记录', { ...tokenTrend(), platform_cost: { ...tokenTrend().platform_cost, calls: 1, daily: [null] } }],
+  ])('刷新遇到%s时保留可信快照和可重试入口', async (_label, response) => {
+    const wrapper = mountPage(); await flushPromises()
+    const section = card(wrapper, '每日 Token 用量')
+    expect(section.text()).toContain('1,250')
+    mocks.getTokenUsageTrend.mockResolvedValueOnce(response)
+    await section.get('.retry-button').trigger('click'); await flushPromises()
+    expect(section.get('[role="alert"]').text()).toContain('用量数据格式异常')
+    expect(section.text()).toContain('上次成功数据已过期')
+    expect(section.text()).toContain('1,250')
+    expect(section.get('.retry-button').attributes('disabled')).toBeUndefined()
+    expect(card(wrapper, '安全态势').text()).toContain('23')
   })
 })

@@ -83,9 +83,9 @@ for (const width of [390, 320]) {
   })
 }
 
-test('审批列表在 375px 触屏手势下可横向滚动到操作列', async ({ browser }) => {
+test('审批列表在 375px 触屏手势下可横向滚动到操作列', async ({ browser, baseURL }) => {
   const context = await browser.newContext({
-    baseURL: 'http://127.0.0.1:5173',
+    baseURL,
     viewport: { width: 375, height: 844 },
     isMobile: true,
     hasTouch: true,

@@ -200,6 +200,15 @@ def test_every_guided_page_has_server_mapped_context_without_capability_grants(s
 
 
 
+def test_legacy_entitlements_history_is_a_read_only_admin_page_hint() -> None:
+    path = "/admin/billing-entitlements"
+    assert path in ADMIN_NAVIGATION_ONLY_ROUTES
+    assert path not in ADMIN_PAGE_ROUTES
+    assert path not in user_guide_block()
+    assert current_page_context_block("user", path=path) == ""
+    assert f"页面：历史会员赠予（{path}）" in current_page_context_block("admin", path=path)
+
+
 @pytest.mark.parametrize("surface", ["user", "admin"])
 def test_wallet_current_page_context_identifies_scope(surface):
     personal = current_page_context_block(surface, path="/billing", section="personal")

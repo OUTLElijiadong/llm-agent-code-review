@@ -123,7 +123,7 @@
         <div class="token-kpis" :class="{ 'is-entering': playTokenEntrance }">
           <div class="token-kpi token-kpi-primary">
             <span class="token-kpi-label">已记录 Token</span>
-            <strong>{{ formatTokens(animatedTotalTokens) }}</strong>
+            <strong>{{ tokenUsage.total_tokens === null ? '未知' : formatTokens(animatedTotalTokens) }}</strong>
             <span class="token-kpi-foot">近 {{ tokenUsage.days }} 天累计</span>
           </div>
           <div class="token-kpi">
@@ -427,7 +427,12 @@ const animatedPeakTokenCount = useCountUp(peakTokenCount, 650, true)
 const animatedLatestTokenCount = useCountUp(latestTokenCount, 650, true)
 const tokenChartSummary = computed(() => {
   if (!tokenUsage.value) return '每日 Token 用量趋势，尚无数据'
-  return `近 ${tokenUsage.value.days} 天每日 Token 用量，已记录 ${formatTokens(tokenUsage.value.total_tokens)} 个 Token，${tokenUsage.value.unknown_calls ? `另有 ${tokenUsage.value.unknown_calls} 次调用用量未知` : '用量记录完整'}`
+  const total = tokenUsage.value.total_tokens
+  const totalLabel = total === null ? '累计用量未知' : `已记录 ${formatTokens(total)} 个 Token`
+  const completeness = tokenUsage.value.unknown_calls
+    ? `另有 ${tokenUsage.value.unknown_calls} 次调用用量未知`
+    : total === null ? '' : '用量记录完整'
+  return [`近 ${tokenUsage.value.days} 天每日 Token 用量`, totalLabel, completeness].filter(Boolean).join('，')
 })
 const liveStatusText = computed(() => ({
   connecting: '正在连接', connected: '实时连接', reconnecting: '重连中', closed: '已断开',
@@ -765,13 +770,28 @@ async function loadAgents(manual = true): Promise<void> {
   }
 }
 
+function isValidTokenUsage(value: unknown): value is TokenUsageTrend {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const usage = value as TokenUsageTrend
+  const finite = (item: unknown): item is number => typeof item === 'number' && Number.isFinite(item)
+  const nullable = (item: unknown) => item === null || finite(item)
+  if (!finite(usage.days) || !nullable(usage.total_tokens) || !finite(usage.unknown_calls)
+    || !Array.isArray(usage.daily) || !usage.daily.every((day) => day && typeof day.date === 'string'
+      && nullable(day.tokens) && finite(day.calls) && finite(day.unknown_calls))) return false
+  const cost = usage.platform_cost
+  return Boolean(cost && typeof cost === 'object' && !Array.isArray(cost)
+    && typeof cost.start_date === 'string' && typeof cost.end_date === 'string'
+    && finite(cost.calls) && nullable(cost.total_tokens) && finite(cost.actual_cost_cny_micros)
+    && finite(cost.unknown_calls) && finite(cost.pending_calls)
+    && Array.isArray(cost.daily) && cost.daily.every((day) => day && typeof day.date === 'string'
+      && nullable(day.tokens) && finite(day.calls) && finite(day.unknown_calls)
+      && finite(day.pending_calls) && finite(day.actual_cost_cny_micros)))
+}
+
 async function loadTokenUsage(manual = true): Promise<void> {
   if (!canViewServer.value) return
   const accepted = await loadSection(tokenUsageState, () => getTokenUsageTrend(tokenUsageDays.value), (value) => {
-    if (!value) {
-      clearTokenUsage()
-      return false
-    }
+    if (!isValidTokenUsage(value)) throw new Error('用量数据格式异常，请重试')
     playTokenEntrance.value = !tokenUsage.value || (manual && tokenUsage.value.days !== value.days)
     tokenUsage.value = value
     if (selectedTokenDayDate.value && !value.daily.some((item) => item.date === selectedTokenDayDate.value)) {

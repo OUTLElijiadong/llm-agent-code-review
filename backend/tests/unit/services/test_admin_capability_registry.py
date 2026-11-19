@@ -29,6 +29,7 @@ FRONTEND_API_CAPABILITY = {
     "copilotSecurity:updateCopilotSecurityPolicy": "copilot_security.policy.update",
     "copilotSecurity:applyCopilotSecurityPreset": "copilot_security.preset.apply",
     "copilotSecurity:toggleCopilotSecurityKillSwitch": "copilot_security.kill_switch.set",
+    "copilotSecurity:resetCopilotSecuritySessionBinding": "copilot_security.session_binding.reset",
     "copilotSecurity:scanCopilotSecurityText": "copilot_security.scan",
     "copilotSecurity:listCopilotSecurityEvents": "copilot_security.events.list",
     "copilotSecurity:getSecOpsDigest": "secops.threat_digest",
@@ -229,7 +230,8 @@ def test_all_registered_capabilities_bind_existing_openapi_operations() -> None:
     # 固定角色模型移除新建角色与页面未使用的逐用户角色查询能力。
     # 小菱安全中心新增 10 条（读 7 + 写/停机 3），基线 145 → 155。
     # 小菱安全运营新增 8 条，基线 155 → 163。
-    assert len(ADMIN_CAPABILITIES) == 163
+    # 会话绑定重置沿用已有的超管权限与高风险约束，基线 163 → 164。
+    assert len(ADMIN_CAPABILITIES) == 164
     assert len(CAPABILITY_BY_CODE) == len(ADMIN_CAPABILITIES)
     for spec in ADMIN_CAPABILITIES:
         contract = operation_contract(spec, openapi)
@@ -243,6 +245,8 @@ def test_every_api_function_imported_by_admin_views_maps_to_a_capability() -> No
     imported = _admin_view_api_imports()
     assert imported == set(FRONTEND_API_CAPABILITY)
     assert CAPABILITY_BY_CODE["security_center.decoy.apply"].risk == "critical"
+    reset = CAPABILITY_BY_CODE["copilot_security.session_binding.reset"]
+    assert (reset.risk, reset.permission) == ("critical", "super_admin")
     for api_function, capability in FRONTEND_API_CAPABILITY.items():
         assert capability in CAPABILITY_BY_CODE, api_function
 
