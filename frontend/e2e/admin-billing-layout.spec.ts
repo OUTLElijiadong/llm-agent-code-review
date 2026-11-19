@@ -243,6 +243,9 @@ test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => 
   const modal = page.getByRole('dialog', { name: '自动续费', exact: true })
   const seats = modal.getByRole('spinbutton', { name: '每期续费席位' })
   const limit = modal.getByRole('textbox', { name: '每期扣款上限（积分）' })
+  await expect(modal).not.toHaveAttribute('aria-describedby')
+  const status = modal.getByRole('status')
+  await expect(status).toHaveText('上次自动续费 · 已扣款')
   await expect(seats).toHaveValue('3')
   await seats.fill('4')
   await limit.fill('72000.5')
@@ -263,6 +266,7 @@ test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => 
   await expect(modal.getByRole('region', { name: '自动续费设置' })).toBeFocused()
   await expect(seats).toHaveValue('4')
   await expect(limit).toHaveValue('72000.5')
+  await expect(status).toHaveText('上次自动续费 · 已扣款')
   expect(reads).toBe(3)
 })
 

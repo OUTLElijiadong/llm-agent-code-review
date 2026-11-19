@@ -288,7 +288,9 @@
       :show-close="!creating && !savingRenewal && !renewalOrderSource"
       :before-close="beforePaymentDialogClose"
     >
-      <p class="billing-dialog-status" role="status" aria-atomic="true">{{ paymentDialogStatus }}</p>
+      <p v-payment-dialog-description="paymentDialog?.kind" class="billing-dialog-status" role="status" aria-atomic="true">
+        {{ paymentDialogStatus }}
+      </p>
       <WalletGrantHistory v-if="grantHistoryDialog" :enterprise-id="grantHistoryDialog.enterpriseId"
         :account-name="grantHistoryDialog.accountName" :scope="grantHistoryDialog.scope" />
       <template v-else-if="checkoutIntent">
@@ -415,7 +417,7 @@
         </form>
         <p v-if="refundNeedsRead && !orderLoading && !orderError" class="error-note" role="alert">退款状态暂不可用。</p>
         <div v-if="canUseOrderActions(shownOrder) && activeRefund" class="refund-status">
-          <strong ref="refundResult" tabindex="-1">退款状态 {{ refundStatus(activeRefund.status) }}</strong>
+          <strong>退款状态 {{ refundStatus(activeRefund.status) }}</strong>
           <p>{{ activeRefund.review_note || activeRefund.reason }}</p>
         </div>
       </section>
@@ -440,7 +442,7 @@
             <button v-if="renewalOrderSource" ref="renewalReturnButton" type="button" @click="returnToRenewalSettings">
               返回续费设置
             </button>
-            <button v-else type="button" @click="closePaymentDialog">关闭</button>
+            <button v-else ref="orderCloseButton" type="button" @click="closePaymentDialog">关闭</button>
             <button
               v-if="shownOrder && canUseOrderActions(shownOrder)"
               ref="orderRefreshButton"
@@ -463,7 +465,7 @@
 
 <script setup lang="ts">
 import QRCode from 'qrcode'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type DirectiveBinding } from 'vue'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -560,6 +562,24 @@ type PaymentDialog =
   | { kind: 'renewal'; enterpriseId: number | null; draft?: RenewalDraft }
   | { kind: 'grant-history'; enterpriseId: number | null; accountName: string; scope: ReturnType<typeof capturePaymentScope> }
 
+// ElDialog assigns its entire body as the description of the dialog. Keep
+// the structured order and renewal content available through normal navigation.
+function syncPaymentDialogDescription(region: HTMLElement, { value }: DirectiveBinding<PaymentDialog['kind'] | undefined>) {
+  if (!value) return
+  const dialog = region.closest('[role="dialog"]')
+  if (!dialog) return
+  if (value === 'renewal' || value === 'order') {
+    dialog.removeAttribute('aria-describedby')
+  } else if (!dialog.hasAttribute('aria-describedby') && region.parentElement?.id) {
+    dialog.setAttribute('aria-describedby', region.parentElement.id)
+  }
+}
+
+const vPaymentDialogDescription = {
+  mounted: syncPaymentDialogDescription,
+  updated: syncPaymentDialogDescription,
+}
+
 const paymentDialog = ref<PaymentDialog | null>(null)
 const paymentDialogVisible = computed({
   get: () => paymentDialog.value !== null,
@@ -618,7 +638,7 @@ const checkoutPricingVersion = ref<string | null>(null)
 const checkingPrice = ref(false)
 const refundReason = ref('')
 const refundForm = ref<HTMLFormElement | null>(null)
-const refundResult = ref<HTMLElement | null>(null)
+const orderCloseButton = ref<HTMLButtonElement | null>(null)
 const orderRefreshButton = ref<HTMLButtonElement | null>(null)
 const walletQuote = ref<WalletSubscriptionQuote | null>(null)
 const walletAttempt = ref<WalletPurchaseAttempt | null>(null)
@@ -981,7 +1001,8 @@ const paymentDialogStatus = computed(() => {
   if (checkoutIntent.value) {
     if (checkingPrice.value) return '正在核对价格…'
     if (creating.value) return paymentChannel.value === 'wallet' ? '正在核对支付…' : '正在创建订单…'
-    if (walletQuoting.value) return '正在核对积分报价…'
+    // The visible quote feedback already displays the interim state.
+    if (walletQuoting.value) return ''
     if (pricingError.value || walletError.value || orderError.value) return ''
     if (paymentChannel.value === 'wallet' && walletBalanceInsufficient.value) return '积分余额不足。'
     // The opening dialog summary already includes the initial cash amount.
@@ -989,9 +1010,10 @@ const paymentDialogStatus = computed(() => {
     return `${checkoutTotalLabel.value} ${checkoutTotal.value}`
   }
   if (renewalDialog.value) {
-    if (loadingRenewal.value) return '正在读取授权…'
+    if (loadingRenewal.value) return ''
     if (savingRenewal.value) return '正在保存续费设置…'
     if (renewalSaved.value) return renewalSettings.value?.enabled ? '已授权自动续费。' : '已关闭自动续费。'
+    if (!renewalError.value && shownRenewalAttempt.value) return `上次自动续费 · ${renewalAttemptLabel.value}`
     return ''
   }
   if (paymentDialog.value?.kind !== 'order') return ''
@@ -1948,6 +1970,11 @@ async function submitRefund() {
   try {
     const result = await requestBillingRefund(order.order_no, reason, token)
     if (!isCurrent()) return
+    if (refundForm.value?.contains(document.activeElement)) {
+      // Move focus before removing the form, leaving the result to the status region.
+      const close = renewalReturnButton.value ?? orderCloseButton.value
+      close?.focus()
+    }
     activeRefund.value = result
     refundReason.value = ''
   } catch (error) {
@@ -1964,8 +1991,7 @@ async function submitRefund() {
         void nextTick(() => {
           if (!isCurrent() || shownOrder.value?.order_no !== order.order_no || refundForm.value) return
           if (document.activeElement !== document.body && document.activeElement !== focused) return
-          if (activeRefund.value) refundResult.value?.focus()
-          else orderRefreshButton.value?.focus()
+          orderRefreshButton.value?.focus()
         })
       }
     }

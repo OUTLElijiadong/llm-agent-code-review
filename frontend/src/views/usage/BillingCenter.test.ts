@@ -942,9 +942,10 @@ describe('计费中心', () => {
   })
 
   it.each([
-    [true, '退款状态 待审核'],
-    [false, '重新查询退款状态'],
-  ])('退款等待保留表单及焦点，结束后落到可用反馈（成功=%s）', async (success, expectedFocus) => {
+    [true, false, '关闭'],
+    [true, true, '关闭'],
+    [false, false, '重新查询退款状态'],
+  ])('退款等待保留表单，结束后保留或移交焦点（成功=%s，移开=%s）', async (success, moveFocus, expectedFocus) => {
     const order = { order_no: 'accessible-refund', product: 'reviewer_month', channel: 'wallet',
       amount_milli: 500_000, quantity: 1, status: 'paid', payment_status: 'paid', created_at: '2026-11-18T00:00:00Z' }
     mock.orders.mockResolvedValue([order])
@@ -975,12 +976,19 @@ describe('计费中心', () => {
       await form.trigger('submit')
       expect(mock.requestRefund).toHaveBeenCalledOnce()
 
+      const close = dialog.findAll('button').find(button => button.text() === '关闭')!
+      if (moveFocus) close.element.focus()
       finish()
       await flushPromises()
       expect(live().element).toBe(originalLive)
+      if (moveFocus) expect(document.activeElement).toBe(close.element)
       expect(document.activeElement?.textContent?.trim()).toBe(expectedFocus)
-      if (success) expect(live().text()).toBe('退款状态 待审核')
-      else expect(dialog.get('[role="alert"]').text()).toContain('退款申请未确认')
+      if (success) {
+        expect(dialog.get('.refund-status strong').text()).toBe('退款状态 待审核')
+        expect(live().text()).toBe('退款状态 待审核')
+      } else {
+        expect(dialog.get('[role="alert"]').text()).toContain('退款申请未确认')
+      }
     } finally { wrapper.unmount() }
   })
 
@@ -1956,6 +1964,7 @@ describe('积分余额支付与续费授权', () => {
       const result = dialog.get('[aria-label="上次自动续费"]')
       expect(result.text()).toContain(label)
       expect(result.get('time').attributes('datetime')).toBe('2026-11-19T00:00:00Z')
+      expect(dialog.get('[role="status"][aria-atomic="true"]').text()).toBe(`上次自动续费 · ${label}`)
       if (orderNo) {
         mock.getOrder.mockResolvedValueOnce({ order_no: orderNo, channel: 'wallet', product: 'reviewer_month',
           amount_fen: 4900, amount_milli: 12_250_000, status: orderStatus, created_at: '2026-11-19T00:00:00Z' })
