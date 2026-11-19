@@ -311,7 +311,8 @@
             class="payment-choice"
             :class="{ 'is-selected': paymentChannel === option.value }"
           >
-            <input v-model="paymentChannel" type="radio" name="payment-channel" :value="option.value" :disabled="creating" />
+            <input v-model="paymentChannel" type="radio" name="payment-channel" :value="option.value"
+              :disabled="creating" @change="checkoutChannelChanged = true" />
             <span>{{ option.label }}</span>
           </label>
         </div>
@@ -612,6 +613,7 @@ const refundReceipt = computed(() => {
 })
 const confirmingCancellation = ref(false)
 const paymentChannel = ref<DisplayOrder['channel']>('alipay')
+const checkoutChannelChanged = ref(false)
 const checkoutPricingVersion = ref<string | null>(null)
 const checkingPrice = ref(false)
 const refundReason = ref('')
@@ -982,6 +984,8 @@ const paymentDialogStatus = computed(() => {
     if (walletQuoting.value) return '正在核对积分报价…'
     if (pricingError.value || walletError.value || orderError.value) return ''
     if (paymentChannel.value === 'wallet' && walletBalanceInsufficient.value) return '积分余额不足。'
+    // The opening dialog summary already includes the initial cash amount.
+    if (paymentChannel.value !== 'wallet' && !checkoutChannelChanged.value) return ''
     return `${checkoutTotalLabel.value} ${checkoutTotal.value}`
   }
   if (renewalDialog.value) {
@@ -1684,6 +1688,7 @@ function createEnterpriseOrder() {
 function resetCheckout() {
   checkoutGeneration++
   checkoutPricingVersion.value = null
+  checkoutChannelChanged.value = false
   checkingPrice.value = false
   confirmingCancellation.value = false
   resetWalletQuote()

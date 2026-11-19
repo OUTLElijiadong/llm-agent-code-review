@@ -915,7 +915,8 @@ describe('计费中心', () => {
       const dialog = wrapper.get('.payment-dialog-stub')
       const live = () => dialog.get('[role="status"][aria-atomic="true"]')
       const originalLive = live().element
-      expect(live().text()).toBe('应付金额 49.00 元')
+      expect(dialog.get('.checkout-total').text()).toContain('49.00 元')
+      expect(live().text()).toBe('')
 
       await dialog.get('input[value="wallet"]').setValue(true)
       await flushPromises()
@@ -923,6 +924,7 @@ describe('计费中心', () => {
       expect(live().text()).toBe('应付积分 500 积分')
 
       await dialog.get('input[value="alipay"]').setValue(true)
+      expect(live().text()).toBe('应付金额 49.00 元')
       await dialog.findAll('button').find(button => button.text() === '确认并创建订单')!.trigger('click')
       expect(live().text()).toBe('正在核对价格…')
       finishPrice(pricing(true))
