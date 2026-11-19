@@ -212,6 +212,58 @@ describe('个人 Token 用量', () => {
     wrapper.unmount()
   })
 
+  it('统计时间在浮层内编辑，取消不读取，应用只读一次对应时段', async () => {
+    mocks.fetch.mockResolvedValue({
+      timezone: 'UTC', platform_cost: emptyPlatformCost, days: 30, start_date: '2026-10-01', end_date: '2026-10-31',
+      total_tokens: 0, input_tokens: 0, output_tokens: 0, component_unknown_calls: 0, known_calls: 0, unknown_calls: 0, daily: [],
+    })
+    const wrapper = mount(PersonalTokenUsage, { global: { stubs: {
+      PrismOptionsDialog: { props: ['modelValue'], template: '<section v-if="modelValue"><slot/><slot name="footer"/></section>' },
+      ElButton: { props: ['disabled'], template: '<button type="button" :disabled="disabled"><slot/></button>' },
+    } } })
+    await flushPromises()
+    const open = wrapper.get('[aria-haspopup="dialog"]')
+    const action = (text: string) => wrapper.findAll('button').find(button => button.text() === text)!
+    await open.trigger('click')
+    await wrapper.get('input[value="7"]').setValue(true)
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+    expect(mocks.billingFetch).toHaveBeenCalledTimes(1)
+    await action('取消').trigger('click')
+    expect(open.text()).toContain('30')
+    await open.trigger('click')
+    expect((wrapper.get('input[value="30"]').element as HTMLInputElement).checked).toBe(true)
+    await wrapper.get('input[value="90"]').setValue(true)
+    await action('应用').trigger('click'); await flushPromises()
+    expect(mocks.fetch.mock.calls).toEqual([[30, 'session-a'], [90, 'session-a']])
+    expect(mocks.billingFetch.mock.calls).toEqual([[30, 'session-a'], [90, 'session-a']])
+    expect(open.text()).toContain('90')
+    wrapper.unmount()
+  })
+
+  it('刷新确认没有平台承担记录时回到调用日志，失败时保留上次数据', async () => {
+    const usage = {
+      timezone: 'UTC', days: 30, start_date: '2026-10-01', end_date: '2026-10-31',
+      total_tokens: 0, input_tokens: 0, output_tokens: 0, component_unknown_calls: 0,
+      known_calls: 0, unknown_calls: 0, daily: [],
+    }
+    mocks.fetch
+      .mockResolvedValueOnce({ ...usage, platform_cost: { ...emptyPlatformCost, calls: 1 } })
+      .mockRejectedValueOnce(new Error('网络暂不可用'))
+      .mockResolvedValueOnce({ ...usage, platform_cost: emptyPlatformCost })
+    const wrapper = mount(PersonalTokenUsage, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-view="platform"]').trigger('click')
+    const refresh = wrapper.findAll('button').find(button => button.text() === '刷新')!
+    await refresh.trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-view="platform"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('#usage-platform-view').isVisible()).toBe(true)
+    await refresh.trigger('click'); await flushPromises()
+    expect(wrapper.find('[data-view="platform"]').exists()).toBe(false)
+    expect(wrapper.get('[data-view="logs"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('#usage-log-view').isVisible()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('认证会话失效时清除已显示的旧账号用量', async () => {
     mocks.fetch.mockResolvedValue({
       timezone: 'UTC', platform_cost: emptyPlatformCost, days: 30, start_date: '2026-10-31', end_date: '2026-10-31',

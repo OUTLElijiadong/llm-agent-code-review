@@ -5,15 +5,28 @@
         <h1>我的 Token 用量</h1>
       </div>
       <div class="controls">
-        <label for="usage-days">统计时间</label>
-        <select id="usage-days" v-model.number="days" @change="loadUsage">
-          <option :value="7">最近 7 天</option>
-          <option :value="30">最近 30 天</option>
-          <option :value="90">最近 90 天</option>
-        </select>
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          :aria-label="`更改统计时间，最近 ${days} 天`"
+          :disabled="loading"
+          @click="openPeriod"
+        >最近 {{ days }} 天</button>
         <button type="button" :disabled="loading" @click="loadUsage">刷新</button>
       </div>
     </header>
+    <PrismOptionsDialog v-model="periodVisible" title="统计时间">
+      <div role="radiogroup" aria-label="统计时间" class="usage-periods">
+        <label v-for="period in usagePeriods" :key="period">
+          <input v-model="draftDays" :value="period" type="radio" name="usage-days" />
+          最近 {{ period }} 天
+        </label>
+      </div>
+      <template #footer>
+        <ElButton @click="periodVisible = false">取消</ElButton>
+        <ElButton type="primary" :disabled="draftDays === days" @click="applyPeriod">应用</ElButton>
+      </template>
+    </PrismOptionsDialog>
     <nav class="usage-views" aria-label="用量视图">
       <button type="button" data-view="logs" :aria-pressed="view === 'logs'" aria-controls="usage-log-view" @click="selectView('logs')">调用日志</button>
       <button type="button" data-view="billing" :aria-pressed="view === 'billing'" aria-controls="usage-billing-view" @click="selectView('billing')">计费</button>
@@ -126,14 +139,30 @@ import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import { ElButton } from 'element-plus/es/components/button/index'
 import PlatformCostUsagePanel from '@/components/usage/PlatformCostUsagePanel.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { getPersonalBillingUsage, getPersonalTokenUsage } from '@/api/personalUsage'
 import type { PersonalBillingUsageTrend, PersonalTokenUsageTrend } from '@/api/personalUsage'
 import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
+const usagePeriods = [7, 30, 90] as const
 const days = ref(30)
+const periodVisible = ref(false)
+const draftDays = ref(days.value)
+function openPeriod() {
+  draftDays.value = days.value
+  periodVisible.value = true
+}
+function applyPeriod() {
+  if (!periodVisible.value) return
+  periodVisible.value = false
+  if (draftDays.value === days.value) return
+  days.value = draftDays.value
+  void loadUsage()
+}
 const usage = ref<PersonalTokenUsageTrend | null>(null)
 const billingUsage = ref<PersonalBillingUsageTrend | null>(null)
 const loading = ref(false)
@@ -202,8 +231,12 @@ async function loadUsage() {
     chart?.dispose(); chart = null; billingChart?.dispose(); billingChart = null
     return
   }
-  if (logs.status === 'fulfilled') usage.value = logs.value
-  else error.value = true
+  if (logs.status === 'fulfilled') {
+    usage.value = logs.value
+    if (view.value === 'platform' && !logs.value.platform_cost.calls) view.value = 'logs'
+  } else {
+    error.value = true
+  }
   if (ledger.status === 'fulfilled') billingUsage.value = ledger.value
   else billingError.value = true
   await nextTick()
@@ -269,6 +302,8 @@ watch([chartElement, billingChartElement], ([logsElement, ledgerElement], _previ
 
 function clearForExpiredSession() {
   generation++
+  periodVisible.value = false
+  if (view.value === 'platform') view.value = 'logs'
   usage.value = null; billingUsage.value = null; loading.value = false; error.value = false; billingError.value = false
   chart?.dispose(); chart = null; billingChart?.dispose(); billingChart = null
 }
@@ -304,7 +339,10 @@ h1 { margin: 0; font-size: 24px; } h2 { margin: 0 0 14px; font-size: 16px; }
 .billing-details summary { cursor:pointer; font-size:13px; font-weight:600; }
 .billing-details summary:focus-visible, .usage-views button:focus-visible { outline:2px solid #7379ec; outline-offset:3px; }
 .controls label { white-space: nowrap; font-size: 13px; }
-select, button { border: 1px solid #d9ddeb; background: #fff; border-radius: 8px; color: inherit; padding: 8px 12px; }
+.usage-periods { display: grid; gap: 6px; }
+.usage-periods label { display: flex; align-items: center; gap: 10px; min-height: 40px; cursor: pointer; }
+.usage-periods input { accent-color: var(--el-color-primary); }
+button { border: 1px solid #d9ddeb; background: #fff; border-radius: 8px; color: inherit; padding: 8px 12px; }
 button { cursor: pointer; } button:disabled { opacity: .6; cursor: wait; }
 .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 24px 0 14px; }
 .summary section, .card { background: #fff; border: 1px solid #e9eaf3; border-radius: 14px; padding: 20px; }
