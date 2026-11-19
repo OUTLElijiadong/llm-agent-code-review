@@ -9,7 +9,8 @@ const groupRoom = {
   participant_low_id: null, participant_high_id: null, create_time: null,
 }
 
-async function installApi(context: BrowserContext, page: Page): Promise<void> {
+async function installApi(context: BrowserContext, page: Page,
+                          options: { groupAssistantAvailable?: boolean } = {}): Promise<void> {
   await context.addInitScript(() => localStorage.setItem('review_token', 'enterprise-floating-chat-fixture'))
   await page.route('**/api/**', async (route) => {
     const request = route.request()
@@ -34,7 +35,7 @@ async function installApi(context: BrowserContext, page: Page): Promise<void> {
       }
     } else if (pathname === '/api/enterprises/mine') {
       data = [{ id: 10, name: '悬浮窗验收企业', status: 'active', role: 'member',
-        default_group_id: null, subscription_status: 'active' }]
+        default_group_id: 22, subscription_status: 'active' }]
     } else if (pathname === '/api/enterprises/10/groups') {
       data = [{ id: 22, enterprise_id: 10, name: '研发组', status: 'active', my_role: 'leader' }]
     } else if (pathname === '/api/enterprises/10/directory') {
@@ -42,13 +43,13 @@ async function installApi(context: BrowserContext, page: Page): Promise<void> {
     } else if (pathname === '/api/enterprises/10/conversations' && method === 'GET') {
       data = { items: [companyRoom], assistant_available: false }
     } else if (pathname === '/api/enterprises/10/conversations' && method === 'POST') {
-      data = groupRoom
+      data = request.postDataJSON().kind === 'company' ? companyRoom : groupRoom
     } else if (pathname === '/api/enterprises/10/conversations/20/messages') {
       data = {
         items: [{ id: 1, conversation_id: 20, sender_id: 2, sender_type: 'human',
           client_message_id: 'floating-fixture-message', content: '只显示在当前小组会话的消息',
           create_time: '2026-11-07T08:00:00Z' }],
-        assistant_available: false,
+        assistant_available: options.groupAssistantAvailable === true,
       }
     } else if (pathname === '/api/enterprises/10/conversations/20/assistant-runs') {
       data = { items: [], assistant_mode: 'enterprise_agent_runtime' }
@@ -137,6 +138,96 @@ test('桌面悬浮群聊跨企业功能页保留消息且可以收回', async ({
   await chat.getByRole('button', { name: '收回聊天窗口' }).click()
   await expect(page.locator('.chat-pane.is-floating')).toHaveCount(0)
   expect(errors).toEqual([])
+})
+
+test('跨会话等待发送回执后，返回公司群可按原消息恢复小菱', async ({ page }) => {
+  const companyPath = '/api/enterprises/10/conversations/9'
+  const question = '@小菱 请概括本周会议安排'
+  const answer = '本周会议安排已整理。'
+  const original = {
+    id: 73, conversation_id: companyRoom.id, sender_id: 1, sender_type: 'human',
+    content: question, create_time: '2026-11-07T08:01:00Z',
+  }
+  let storedMessage: (typeof original & { client_message_id: string }) | null = null
+  let releaseReceipt!: () => void
+  const delayedReceipt = new Promise<void>(resolve => { releaseReceipt = resolve })
+  const posts: Array<{ pathname: string, body: unknown }> = []
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url())
+    if (request.method() === 'POST' && /\/conversations\/\d+\/(messages|assistant-runs)$/.test(pathname)) {
+      posts.push({ pathname, body: request.postDataJSON() })
+    }
+  })
+
+  await installApi(page.context(), page, { groupAssistantAvailable: true })
+  await page.route('**/api/enterprises/10/conversations/9/**', async (route) => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    const method = request.method()
+    let data: unknown
+    if (pathname === companyPath + '/messages' && method === 'POST') {
+      const message = { ...original, client_message_id: request.postDataJSON().client_message_id }
+      storedMessage = message
+      await delayedReceipt
+      data = { message, assistant_available: true }
+    } else if (pathname === companyPath + '/messages' && method === 'GET') {
+      data = { items: storedMessage ? [storedMessage] : [], assistant_available: true }
+    } else if (pathname === companyPath + '/assistant-billing-context' && method === 'GET') {
+      data = { enabled: true, status: 'group', group_id: 22, group_name: '研发组' }
+    } else if (pathname === companyPath + '/assistant-runs' && method === 'GET') {
+      data = { items: [], assistant_mode: 'enterprise_agent_runtime' }
+    } else if (pathname === companyPath + '/assistant-runs' && method === 'POST') {
+      data = { assistant_mode: 'enterprise_agent_runtime', run_id: 'mention-browser-fixture',
+        status: 'completed', initiator_user_id: 1, source_message_id: original.id, pending: null,
+        message: { ...original, id: 74, sender_id: null, sender_type: 'assistant',
+          client_message_id: 'mention-browser-fixture-reply', content: answer },
+      }
+    } else {
+      return route.fallback()
+    }
+    await route.fulfill({ json: { code: 0, message: 'ok', data } })
+  })
+
+  const quickRooms = page.locator('.conversation-quick-actions')
+  const company = page.getByRole('region', { name: '公司群会话' })
+  const group = page.getByRole('region', { name: '研发组会话' })
+  const recover = { name: '检查后重试小菱', exact: true } as const
+  try {
+    await page.goto('/enterprise')
+    await quickRooms.getByRole('button', { name: '公司群', exact: true }).click()
+    await company.getByRole('textbox', { name: '消息内容' }).fill(question)
+    const sentRequest = page.waitForRequest(request =>
+      new URL(request.url()).pathname === companyPath + '/messages' && request.method() === 'POST',
+    )
+    await company.getByRole('button', { name: '发送', exact: true }).click()
+    const send = await sentRequest
+
+    await quickRooms.getByRole('button', { name: '研发组', exact: true }).click()
+    await expect(group.getByText('只显示在当前小组会话的消息')).toBeVisible()
+    await expect(group.locator('.composer-footer')).toContainText('@小菱')
+    const receipt = page.waitForResponse(response => response.request() === send)
+    releaseReceipt()
+    expect((await receipt).ok()).toBe(true)
+    await expect(group.getByRole('button', recover)).toHaveCount(0)
+    await expect(group.getByText(question, { exact: true })).toHaveCount(0)
+
+    await quickRooms.getByRole('button', { name: '公司群', exact: true }).click()
+    await expect(company.getByText(question, { exact: true })).toBeVisible()
+    await expect(company.getByRole('button', recover)).toBeEnabled()
+    const messagePost = { pathname: companyPath + '/messages',
+      body: { content: question, client_message_id: expect.any(String) } }
+    expect(posts).toEqual([messagePost])
+
+    await company.getByRole('button', recover).click()
+    await expect(company.getByText(answer, { exact: true })).toBeVisible()
+    await expect(company.getByRole('button', recover)).toHaveCount(0)
+    expect(posts).toEqual([
+      messagePost,
+      { pathname: companyPath + '/assistant-runs', body: { source_message_id: original.id } },
+    ])
+  } finally {
+    releaseReceipt()
+  }
 })
 
 test('手机竖屏触控可打开并收起全屏小组聊天', async ({ browser, baseURL }) => {

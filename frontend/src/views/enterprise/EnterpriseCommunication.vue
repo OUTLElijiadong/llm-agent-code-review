@@ -386,6 +386,7 @@ let clarificationGeneration = 0
 let resourcesStale = false
 let workspaceGeneration = 0
 let companyGeneration = 0
+const groupAccessRevisions = new Map<number, number>()
 let companiesGeneration = 0
 let roomGeneration = 0
 let assistantAvailabilitySequence = 0
@@ -627,7 +628,10 @@ function acceptAssistantRun(run: EnterpriseAssistantRun, enterpriseId: number, c
   } else {
     clearAssistantClarification()
   }
-  if (run.recoverable && run.source_message_id) {
+  const pendingSource = loadAssistantRecovery(accountId, enterpriseId, conversationId)
+  if (pendingSource && run.source_message_id && pendingSource !== run.source_message_id) {
+    assistantRetry.value = { enterpriseId, conversationId, sourceMessageId: pendingSource, accountId, token }
+  } else if (run.recoverable && run.source_message_id) {
     assistantRetry.value = { enterpriseId, conversationId, sourceMessageId: run.source_message_id, accountId, token }
     saveAssistantRecovery(accountId, enterpriseId, conversationId, run.source_message_id)
   } else {
@@ -695,13 +699,14 @@ async function restoreAssistantRun(enterpriseId: number, conversationId: number,
   try {
     const result = await listEnterpriseAssistantRuns(enterpriseId, conversationId, token)
     if (!isCurrent() || assistantRun.value !== previousRun || assistantRetry.value !== previousRetry) return
-    const active = result.items[0]
+    const sourceMessageId = loadAssistantRecovery(accountId, enterpriseId, conversationId)
+    const active = (sourceMessageId ? result.items.find(run => run.source_message_id === sourceMessageId) : undefined)
+      ?? result.items[0]
     if (active) {
       acceptAssistantRun(active, enterpriseId, conversationId, accountId, token)
       chatError.value = ''
       return
     }
-    const sourceMessageId = loadAssistantRecovery(accountId, enterpriseId, conversationId)
     if (sourceMessageId) {
       assistantRetry.value = { enterpriseId, conversationId, sourceMessageId, accountId, token }
       chatError.value = '发现一条未确认的小菱请求。'
@@ -844,26 +849,32 @@ async function refreshWorkspaceResources(id: number, current: number, includeCon
       if (currentCompanies.length) await chooseCompany(currentCompanies[0].id)
       return
     }
-    const previouslyAccessibleGroups = new Set(groups.value.filter(group => group.my_role).map(group => group.id))
-    if ([...previouslyAccessibleGroups].some(groupId => !groupData.some(group => group.id === groupId && group.my_role))) {
+    const permittedGroupIds = new Set(groupData.filter(group => Boolean(group.my_role)).map(group => group.id))
+    const revokedGroupIds = new Set(groups.value.filter(group => group.my_role && !permittedGroupIds.has(group.id))
+      .map(group => group.id))
+    if (revokedGroupIds.size) {
       ++openGeneration
+      for (const groupId of revokedGroupIds) {
+        groupAccessRevisions.set(groupId, (groupAccessRevisions.get(groupId) ?? 0) + 1)
+      }
+      if (accountId) {
+        for (const room of rooms.value) {
+          if (room.kind === 'group' && room.group_id !== null && revokedGroupIds.has(room.group_id)) {
+            clearAssistantRecovery(accountId, id, room.id)
+          }
+        }
+      }
     }
     const room = selectedRoom.value
-    const permittedGroupIds = new Set(groupData.filter(group => Boolean(group.my_role)).map(group => group.id))
     groups.value = groupData; directory.value = people; directoryHasMore.value = people.length === 100
     if (currentUserId.value && companyId.value) pruneGroupDrafts(currentUserId.value, companyId.value, permittedGroupIds)
-    const refreshedRooms = conversations
-      ? conversations.items.filter(item => item.kind !== 'group'
-        || (item.group_id != null && permittedGroupIds.has(item.group_id)))
-      : rooms.value.filter(item => item.kind !== 'group'
-        || (item.group_id != null && permittedGroupIds.has(item.group_id)))
-    if (room && !refreshedRooms.some(item => item.id === room.id)) refreshedRooms.push(room)
+    const canReadRoom = (item: EnterpriseConversation) => item.kind !== 'group'
+      || (item.group_id !== null && permittedGroupIds.has(item.group_id))
+    const refreshedRooms = (conversations?.items ?? rooms.value).filter(canReadRoom)
+    if (room && canReadRoom(room) && !refreshedRooms.some(item => item.id === room.id)) refreshedRooms.push(room)
     rooms.value = refreshedRooms
-    if (room?.kind === 'group' && !groupData.some(group => group.id === room.group_id && group.my_role)) {
+    if (room && !canReadRoom(room)) {
       closeChatWindow(false)
-      if (currentUserId.value && companyId.value) {
-        clearAssistantRecovery(currentUserId.value, companyId.value, room.id)
-      }
       clearRoomAssistant()
       ++openGeneration; ++roomGeneration; roomId.value = null; messages.value = []; draft.value = ''; roomVerified.value = false
       hasMore.value = false; fetchedCursor = 0; oldestCursor = 0; messagesInitialized = false
@@ -1357,11 +1368,20 @@ async function cancelAssistant() {
     }
   }
 }
+function showSentMessage(message: EnterpriseMessage, sentContent: string) {
+  if (!messages.value.some(item => item.id === message.id)) {
+    messages.value.push(message)
+    messages.value.sort((left, right) => left.id - right.id)
+  }
+  if (draft.value.trim() === sentContent) draft.value = ''
+}
 async function send() {
   const enterpriseId = companyId.value, conversationId = roomId.value, content = draft.value.trim(), current = roomGeneration
   const accountId = currentUserId.value
   if (!accountId || !enterpriseId || !conversationId || !content || !roomVerified.value || sending.value) return
-  const auth = authGeneration
+  const auth = authGeneration, company = companyGeneration
+  const groupId = selectedRoom.value?.kind === 'group' ? selectedRoom.value.group_id : null
+  const groupRevision = groupId === null ? undefined : groupAccessRevisions.get(groupId)
   const token = getToken()
   const isCurrent = () => assistantRequestIsCurrent(auth, accountId, token, current, enterpriseId, conversationId)
   const roomKey = `${accountId}:${enterpriseId}:${conversationId}`
@@ -1373,17 +1393,30 @@ async function send() {
     const availability = ++assistantAvailabilitySequence
     const result = await sendEnterpriseMessage(enterpriseId, conversationId, content, request.id, token)
     clearPendingMessage(request.key)
-    if (auth === authGeneration && currentUserId.value === accountId && token === getToken()
-      && roomDrafts.get(roomKey)?.content.trim() === content) roomDrafts.delete(roomKey)
-    if (!isCurrent()) return
+    const sameAccount = auth === authGeneration && currentUserId.value === accountId && token === getToken()
+    const sameGroupAccess = groupId === null || groupRevision === groupAccessRevisions.get(groupId)
+    if (sameAccount && sameGroupAccess && roomDrafts.get(roomKey)?.content.trim() === content) roomDrafts.delete(roomKey)
+    const mentioned = content.includes('@小菱')
+    if (!isCurrent()) {
+      const source = result.message
+      if (!sameAccount || company !== companyGeneration || companyId.value !== enterpriseId || !sameGroupAccess
+        || !rooms.value.some(room => room.id === conversationId)
+        || source.sender_id !== accountId || source.conversation_id !== conversationId
+        || !Number.isSafeInteger(source.id) || source.id <= 0) return
+      const returnedToRoom = roomVerified.value && roomId.value === conversationId
+      if (returnedToRoom) showSentMessage(source, content)
+      if (mentioned) {
+        // 聊天已确认写入，重新验证原会话后才可恢复小菱。
+        saveAssistantRecovery(accountId, enterpriseId, conversationId, source.id)
+        if (returnedToRoom) await restoreAssistantRun(enterpriseId, conversationId, accountId, token, roomGeneration)
+      }
+      return
+    }
     const available = result.assistant_available === true
     updateAssistantAvailability(availability, available)
-    if (!messages.value.some(item => item.id === result.message.id)) messages.value.push(result.message)
-    if (draft.value.trim() === content) draft.value = ''
-    await nextTick()
-    if (!isCurrent()) return
-    scrollToBottom()
-    if (!content.includes('@小菱')) return
+    showSentMessage(result.message, content)
+    void nextTick(() => { if (isCurrent()) scrollToBottom() })
+    if (!mentioned) return
     if (!available || !assistantAvailable.value) {
       assistantRetry.value = { enterpriseId, conversationId, sourceMessageId: result.message.id, accountId, token }
       saveAssistantRecovery(accountId, enterpriseId, conversationId, result.message.id)
@@ -1416,6 +1449,7 @@ watch([currentUserId, () => user.token], ([current, token], [previous, previousT
     || chatPanelRef.value?.contains(active))
   ++authGeneration
   ++companyGeneration; ++roomGeneration; ++openGeneration
+  groupAccessRevisions.clear()
   companies.value = []; companyId.value = null; roomId.value = null
   rooms.value = []; groups.value = []; directory.value = []; messages.value = []; draft.value = ''; roomVerified.value = false
   roomDrafts.clear()

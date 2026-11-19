@@ -21,13 +21,14 @@ from app.models.billing_ledger import (
     BillingLimit,
     BillingOrder,
     BillingPaymentEvent,
+    BillingRateCatalog,
     BillingReservation,
     BillingSubscription,
     BillingSubscriptionPeriod,
     BillingWallet,
 )
 from app.models.enterprise_assistant_runtime import EnterpriseAssistantRuntimeState
-from app.models.enterprise_chat import EnterpriseAssistantRun
+from app.models.enterprise_chat import EnterpriseAssistantRun, EnterpriseChatMessage
 from app.models.enterprise_org import Enterprise, EnterpriseGroup, EnterpriseGroupMember, EnterpriseMember
 from app.models.user import User
 from app.services import billing_ledger_service as ledger
@@ -56,6 +57,21 @@ class EnterprisePaidTextE2ETest(unittest.TestCase):
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         with self.factory.begin() as db:
             seed_test_baseline(db)
+            # The metadata-only seed is dated 2026-10-20; refresh the isolated
+            # synthetic price evidence so this test does not expire with the calendar.
+            from app.services import billing_rate_catalog_service as rates
+            catalog = db.query(BillingRateCatalog).one()
+            checked = now - timedelta(minutes=1)
+            catalog.source_checked_at = checked
+            catalog.model_cny_source_checked_at = checked
+            catalog.fx_source_checked_at = checked
+            catalog.source_sha256 = rates._source_facts_digest(
+                source_url=catalog.source_url, source_checked_at=checked,
+                model_cny_source_url=catalog.model_cny_source_url, model_cny_source_checked_at=checked,
+                fx_source_url=catalog.fx_source_url, fx_source_checked_at=checked,
+                fx=catalog.fx_cny_per_usd_scaled, price_fen=catalog.credit_pack_price_fen,
+                credits=catalog.credit_pack_credits, items=rates.baseline_items(),
+            )
             db.add_all([
                 User(id=101, username="e2e-owner", password="fixture", role="user", status=1),
                 User(id=102, username="e2e-member", password="fixture", role="user", status=1),
@@ -263,6 +279,96 @@ class EnterprisePaidTextE2ETest(unittest.TestCase):
         run_id = self.assert_completed(103, room_id, room_path, start_path, request_body, 101)
         self.assert_ledger(run_id, user_id=103, charged_group=None, room_group=None, version=1,
                            trigger_kind="manual_text")
+
+    def test_same_employee_pair_private_chat_isolated_across_enterprises(self):
+        self.add_ungrouped_limit()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        with self.factory.begin() as db:
+            order_no = "fixture-second-enterprise-paid"
+            db.add(Enterprise(id=152, name="第二隔离企业", owner_id=104, seat_limit=5, status="active",
+                              paid_order_id=order_no))
+            db.add_all([
+                EnterpriseMember(enterprise_id=152, user_id=104, role="owner", status="active"),
+                EnterpriseMember(enterprise_id=152, user_id=102, role="member", status="active"),
+                EnterpriseMember(enterprise_id=152, user_id=103, role="member", status="active"),
+                BillingOrder(order_no=order_no, user_id=104, enterprise_id=152, product="enterprise",
+                             amount_fen=6900, quantity=1, channel="alipay", status="paid"),
+            ])
+            db.flush()
+            db.add(BillingPaymentEvent(channel="alipay", trade_id="fixture-second-trade", order_no=order_no,
+                                       amount_fen=6900))
+            subscription = BillingSubscription(owner_type="enterprise", owner_id=152, product="enterprise",
+                                               anchor_at=now, last_end_at=now + timedelta(days=30), next_offset=1)
+            wallet = BillingWallet(owner_type="enterprise", owner_id=152)
+            db.add_all([subscription, wallet]); db.flush()
+            second_wallet_id = wallet.id
+            db.add(BillingSubscriptionPeriod(subscription_id=subscription.id, order_no=order_no,
+                                             starts_at=now - timedelta(days=1), ends_at=now + timedelta(days=30),
+                                             credit_milli=self.initial_milli, seats=5, granted_at=now))
+            db.add(BillingCreditBatch(wallet_id=wallet.id, grant_key="fixture-second-enterprise-credit",
+                                      kind="purchase", issued_milli=self.initial_milli,
+                                      remaining_milli=self.initial_milli, reserved_milli=0,
+                                      refund_reserved_milli=0))
+            db.add(BillingLimit(limit_key="fixture:second-company-limit", enterprise_id=152, group_id=None,
+                                category="normal", period_start=now - timedelta(days=1),
+                                period_end=now + timedelta(days=30), limit_milli=self.initial_milli,
+                                used_milli=0, reserved_milli=0))
+
+        room_a, path_a = self.open_room(103, "direct", other_user_id=102)
+        scope_b = "/api/enterprises/152/conversations"
+        room_b = self.data(self.request(103, "POST", scope_b, json={"kind": "direct", "other_user_id": 102}))["id"]
+        path_b = f"{scope_b}/{room_b}"
+        self.assertNotEqual(room_a, room_b)
+        marker_a, marker_b = "甲私聊专属会议背景", "乙私聊专属会议背景"
+        for path, marker in ((path_a, marker_a), (path_b, marker_b)):
+            self.data(self.request(103, "POST", f"{path}/messages", json={
+                "client_message_id": "background", "content": marker,
+            }))
+        question_a = self.send_question(103, path_a)
+        question_b = self.send_question(103, path_b)
+        source_a = question_a["message"]["id"]
+        source_b = question_b["message"]["id"]
+        self.assertNotEqual(source_a, source_b)
+        start_a, start_b = f"{path_a}/assistant-runs", f"{path_b}/assistant-runs"
+        wrong_scope = self.request(103, "POST", start_a, json={"source_message_id": source_b})
+        self.assertIn(wrong_scope.status_code, (403, 404), wrong_scope.text)
+        self.assert_no_run()
+        started = self.data(self.request(103, "POST", start_a, json={"source_message_id": source_a}))
+        result = self.data(self.request(103, "GET", f"{start_a}/{started['run_id']}"))
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(result["message"]["conversation_id"], room_a)
+        self.assertEqual(result["message"]["content"], self.answer)
+        wrong_run = self.request(103, "GET", f"{start_b}/{started['run_id']}")
+        self.assertIn(wrong_run.status_code, (403, 404), wrong_run.text)
+        self.assertEqual(self.request(104, "GET", f"{path_a}/messages").status_code, 403)
+        self.assertEqual(self.request(104, "GET", f"{path_b}/messages").status_code, 403)
+        self.assertEqual(len(self.provider_payloads), 1)
+        provider_input = json.dumps(self.provider_payloads[0], ensure_ascii=False)
+        self.assertIn(marker_a, provider_input)
+        self.assertNotIn(marker_b, provider_input)
+        self.assertNotIn(self.answer, [row["content"] for row in self.data(
+            self.request(103, "GET", f"{path_b}/messages"))["items"]])
+        with self.factory() as db:
+            run = db.query(EnterpriseAssistantRun).one()
+            self.assertEqual((run.enterprise_id, run.conversation_id, run.source_message_id, run.initiator_user_id),
+                             (151, room_a, source_a, 103))
+            self.assertEqual(run.status, "completed")
+            reservation = db.query(BillingReservation).one()
+            self.assertEqual((reservation.enterprise_id, reservation.enterprise_wallet_id, reservation.user_id,
+                              reservation.group_id, reservation.status),
+                             (151, self.company_wallet_id, 103, None, "settled"))
+            self.assertTrue(reservation.request_key.startswith(f"enterprise-assistant:{started['run_id']}:"))
+            self.assertGreater(reservation.actual_milli, 0)
+            self.assertEqual(ledger.available_milli(db, self.company_wallet_id),
+                             self.initial_milli - reservation.actual_milli)
+            self.assertEqual(ledger.available_milli(db, second_wallet_id), self.initial_milli)
+            self.assertEqual(ledger.available_milli(db, self.personal_wallets[103]), self.initial_milli)
+            second_limit = db.query(BillingLimit).filter_by(enterprise_id=152).one()
+            self.assertEqual((second_limit.used_milli, second_limit.reserved_milli), (0, 0))
+            source = db.get(EnterpriseChatMessage, source_a)
+            self.assertEqual((source.enterprise_id, source.conversation_id, source.sender_id), (151, room_a, 103))
+            self.assertEqual(db.query(EnterpriseAssistantRun).filter_by(enterprise_id=152).count(), 0)
+            self.assertEqual(db.query(BillingReservation).filter_by(enterprise_id=152).count(), 0)
 
     def test_grouped_company_author_without_default_is_rejected_before_persistence(self):
         _, room_path = self.open_room(102, "company")

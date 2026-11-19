@@ -1693,6 +1693,111 @@ describe('企业沟通', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { returnEarly: false, olderRun: false },
+    { returnEarly: true, olderRun: false },
+    { returnEarly: true, olderRun: true },
+  ])('切换会话后的 @小菱 只在原会话恢复（先返回 $returnEarly，已有旧运行 $olderRun）', async ({ returnEarly, olderRun }) => {
+    let confirmSend!: (value: unknown) => void
+    let stored = false
+    const sent = { id: 44, conversation_id: 9, sender_id: 1, sender_type: 'human', content: '@小菱 总结讨论' }
+    mock.sendEnterpriseMessage.mockReturnValueOnce(new Promise(resolve => { confirmSend = resolve }))
+    mock.listEnterpriseGroups.mockResolvedValue([{ id: 22, enterprise_id: 10, name: '研发组', status: 'active', my_role: 'member' }])
+    mock.openEnterpriseConversation.mockImplementation(async (id, input) => ({
+      id: input.kind === 'company' ? 9 : 20, enterprise_id: id, kind: input.kind, group_id: input.group_id ?? null,
+    }))
+    mock.getEnterpriseMessages.mockImplementation(async (_enterprise, room) => ({
+      items: stored && room === 9 ? [sent] : [], assistant_available: true,
+    }))
+    mock.listEnterpriseAssistantRuns.mockImplementation(async (_enterprise, room) => ({
+      items: olderRun && room === 9
+        ? [{ run_id: 'earlier-run', source_message_id: 21, status: 'waiting_input', recoverable: false }]
+        : [],
+      assistant_mode: 'enterprise_agent_runtime',
+    }))
+    mock.requestEnterpriseAssistant.mockResolvedValue({
+      run_id: 'restored-from-44', source_message_id: 44, status: 'queued', recoverable: false,
+    })
+    const wrapper = mount(EnterpriseCommunication)
+    const openChat = async (label: string) => {
+      await wrapper.findAll('button').find(item => item.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+    const recoveryButton = () => wrapper.findAll('button').find(item => item.text() === '检查后重试小菱')
+    try {
+      await flushPromises()
+      await openChat('公司群')
+      await wrapper.get('#message-content').setValue(sent.content)
+      await wrapper.get('.composer').trigger('submit')
+      await vi.waitFor(() => expect(mock.sendEnterpriseMessage).toHaveBeenCalledTimes(1))
+      await openChat('研发组')
+      expect(recoveryButton()).toBeUndefined()
+      if (returnEarly) await openChat('公司群')
+      stored = true
+      confirmSend({ message: sent, assistant_available: true })
+      await flushPromises()
+      expect(mock.requestEnterpriseAssistant).not.toHaveBeenCalled()
+      if (!returnEarly) {
+        expect(recoveryButton()).toBeUndefined()
+        expect(wrapper.text()).not.toContain(sent.content)
+        await openChat('公司群')
+      }
+      expect((wrapper.get('#message-content').element as HTMLTextAreaElement).value).toBe('')
+      expect(wrapper.text()).toContain(sent.content)
+      expect(sessionStorage.getItem('prism:assistant-recovery:1:10:9')).toBe('44')
+      expect(recoveryButton()).toBeDefined()
+      await recoveryButton()!.trigger('click')
+      await flushPromises()
+      expect(mock.requestEnterpriseAssistant).toHaveBeenCalledExactlyOnceWith(10, 9, 44, null)
+      expect(mock.sendEnterpriseMessage).toHaveBeenCalledTimes(1)
+      expect(recoveryButton()).toBeUndefined()
+    } finally { wrapper.unmount() }
+  })
+
+  it.each([false, true])('撤销小组权限后忽略迟到的 @小菱 回执（先恢复成员资格：%s）', async (rejoined) => {
+    let confirmSend!: (value: unknown) => void
+    let member = true
+    const source = { id: 70, conversation_id: 20, sender_id: 1, sender_type: 'human', content: '@小菱 整理会议' }
+    const subgroup = { id: 22, enterprise_id: 10, name: '研发组', status: 'active', my_role: 'member' }
+    mock.listEnterpriseGroups.mockImplementation(async () => member ? [subgroup] : [])
+    mock.openEnterpriseConversation.mockImplementation(async (id, input) => ({
+      id: input.kind === 'company' ? 9 : 20, enterprise_id: id, kind: input.kind, group_id: input.group_id ?? null,
+    }))
+    mock.getEnterpriseMessages.mockResolvedValue({ items: [], assistant_available: true })
+    mock.sendEnterpriseMessage.mockReturnValueOnce(new Promise(resolve => { confirmSend = resolve }))
+    const wrapper = mount(EnterpriseCommunication)
+    const click = async (label: string) => {
+      await wrapper.findAll('button').find(item => item.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+    try {
+      await flushPromises()
+      await click('研发组')
+      await wrapper.get('#message-content').setValue(source.content)
+      await wrapper.get('.composer').trigger('submit')
+      await vi.waitFor(() => expect(mock.sendEnterpriseMessage).toHaveBeenCalledTimes(1))
+      member = false
+      await click('刷新企业')
+      expect(wrapper.find('#message-content').exists()).toBe(false)
+      if (rejoined) {
+        member = true
+        await click('刷新企业')
+        await click('研发组')
+        await wrapper.get('#message-content').setValue(source.content)
+        await click('公司群')
+      }
+      confirmSend({ message: source, assistant_available: true })
+      await flushPromises()
+      expect(sessionStorage.getItem('prism:assistant-recovery:1:10:20')).toBeNull()
+      expect(wrapper.text()).not.toContain('检查后重试小菱')
+      expect(mock.requestEnterpriseAssistant).not.toHaveBeenCalled()
+      if (rejoined) {
+        await click('研发组')
+        expect((wrapper.get('#message-content').element as HTMLTextAreaElement).value).toBe(source.content)
+      }
+    } finally { wrapper.unmount() }
+  })
+
   it('重复选择当前会话会重新检查访问并保留输入', async () => {
     const wrapper = mount(EnterpriseCommunication)
     await flushPromises()
@@ -1946,7 +2051,7 @@ describe('企业沟通', () => {
     const wrapper = mount(EnterpriseCommunication)
     await flushPromises()
     await wrapper.findAll('button').find(item => item.text() === '公司群')!.trigger('click'); await flushPromises()
-    await wrapper.get('#message-content').setValue('旧账号消息')
+    await wrapper.get('#message-content').setValue('@小菱 旧账号消息')
     await wrapper.get('.composer').trigger('submit')
     await vi.waitFor(() => expect(mock.sendEnterpriseMessage).toHaveBeenCalledTimes(1))
 
@@ -1956,12 +2061,15 @@ describe('企业沟通', () => {
     expect(wrapper.text()).toContain('小菱暂不可用')
 
     resolveOldSend({
-      message: { id: 70, conversation_id: 9, sender_id: 1, content: '旧账号消息' },
+      message: { id: 70, conversation_id: 9, sender_id: 1, content: '@小菱 旧账号消息' },
       assistant_available: true,
     })
     await flushPromises()
     expect(wrapper.text()).toContain('小菱暂不可用')
-    expect(wrapper.text()).not.toContain('旧账号消息')
+    expect(wrapper.text()).not.toContain('@小菱 旧账号消息')
+    expect(sessionStorage.getItem('prism:assistant-recovery:1:10:9')).toBeNull()
+    expect(sessionStorage.getItem('prism:assistant-recovery:2:20:9')).toBeNull()
+    expect(mock.requestEnterpriseAssistant).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

@@ -488,3 +488,7 @@ Sentinel 专用 MySQL 取消、租约重领与报告撤权双顺序竞态矩阵�
 ## 2026-11-09 企业授权共享锁复验
 
 已将只读角色快照的企业行锁改为共享当前读；组织变更、成员撤权、停用和退款仍需排他锁并等待受保护操作完成，独立成员的团队授权读不再互相排队。原 `test_live_team_authorization_does_not_serialize_independent_members` 严格 xfail 已转为正常断言；一次性 MySQL 8.0.45/head119 七文件组合 **58 passed、0 failed**，其中包含真实本地 HTTP 收包/取消、账本 unknown、退款写竞争、独立成员并行和基于 `billing_group.validate` 的旧计费归属快照 A→B→A 拒绝。ABA 用例未调用 provider。此历史阶段后，Search/Fetch 已由 6 项 MySQL 用例覆盖工具预占后的 A→B→A；本轮又由持久化父运行/真实资产 executor 和真实团队计费发送守卫补齐资产、团队边界。供应商、生产负载和生产验收未做。
+
+## 4.4.6
+
+生产缺企业样本，仍需真实角色核对公司群、小组群、员工私聊和付费模型账本。跨企业私聊已补隔离 HTTP 验收。支付宝沙箱按本人决定暂缓，真实渠道继续等待商户接入。
