@@ -12,7 +12,7 @@
 
 - Web App 与普通网页共用 Prism 的 HTTPS 站点、账号、权限及后端数据。安装清单和图标由同源站点提供。
 - Tauri 原型使用固定 Prism HTTPS 地址和单一前端，内置 WebServer 留待需要本机处理的场景。
-- Linux x86_64 包 `Prism_0.1.0_amd64.deb` 已在隔离 Debian 12 实际安装。包为 2,547,088 字节，桌面项、图标、可执行文件与依赖核对通过。SHA-256 为 `9ebf3f9d36581a87fcf6be355f67525af96716320ebe57068bd7d799a7f18407`。
+- Linux x86_64 包 `Prism_0.1.0_amd64.deb` 已在隔离 Debian 12 实际安装。包为 2,550,652 字节，桌面项、图标、可执行文件与依赖核对通过。SHA-256 为 `62c70acbb8cbbd9f85c2d9b10ed22058b0860ee53e45d049eb151e911539e318`。
 - 六个平台的 Web App 入口和原生打包范围见 [Tauri 原型和 Web App 指南](../../clients/tauri/README.md)。实际发布及测试结果见 [验收记录](ACCEPTANCE_全站界面与浮层.md)。
 
 ## 项目绑定并发收口
@@ -23,4 +23,4 @@
 
 估价、结算和收据提供明确的货币或积分单位。结算、续费及退款在现有浮层内提供可读状态。退款待处理时表单保留，回执成功后到待审核状态，结果未知则到查询入口。独立浏览器验收覆盖这两个分支。
 
-同一 Rust 库提供布局运行入口和 HTTPS 导航校验。Linux 新制品已经离线构建并安装验证。Android、iPhone 和 iPad 还需在对应工具链编译及验收，Windows 和 macOS 原生包也待环境。
+桌面与移动共用 Rust 启动入口及 HTTPS 导航校验。Linux 新制品已经离线构建并安装验证。Android、iPhone 和 iPad 还需在对应工具链编译及验收，Windows 和 macOS 原生包也待环境。
