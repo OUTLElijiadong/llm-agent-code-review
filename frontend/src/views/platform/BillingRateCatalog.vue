@@ -143,8 +143,7 @@
           <div class="actions"><button v-if="catalog.created_by !== currentUserId" type="button" class="danger" :disabled="busy || !decisionNotes[catalog.id]?.trim()" @click="decide(catalog, 'reject')">拒绝草稿</button><button v-if="catalog.created_by !== currentUserId" type="button" class="primary" :disabled="busy || !canApprove(catalog.effective_at)" @click="decide(catalog, 'approve')">批准计划费率</button></div>
         </div>
         <div v-else-if="catalog.status === 'approved' && isFuture(catalog)" class="decision-box">
-          <label class="field decision-note"><span>取消申请原因</span><input v-model.trim="decisionNotes[catalog.id]" :data-cancel-note="catalog.id" maxlength="500" :disabled="busy" /></label>
-          <button class="danger" type="button" :data-cancel-request="catalog.id" :disabled="busy || !decisionNotes[catalog.id]?.trim()" @click="requestCancellation(catalog)">申请取消</button>
+          <RouterLink to="/admin/billing-rate-reviews">前往费率复核</RouterLink>
         </div>
         <section class="events" :aria-label="`版本 ${catalog.id} 的审批事件`"><h4>审计事件</h4><ol><li v-for="(event, index) in catalog.events" :key="`${catalog.id}-${index}`"><strong>{{ eventLabel(event.action) }}</strong><time>{{ dateTime(event.created_at) }}</time><span>管理员 #{{ event.actor_id ?? '迁移' }} · {{ event.note }}</span></li></ol></section>
       </article>
@@ -160,7 +159,7 @@ import { getToken } from '@/utils/token'
 import { formatServerTime, serverTimeMs } from '@/utils/serverTime'
 import { billingRateApprovalDeadline, useBillingRateApprovalWindow } from '@/composables/useBillingRateApprovalWindow'
 import {
-  approveBillingRateCatalog, createBillingRateCatalog, proposeBillingRateCancellation,
+  approveBillingRateCatalog, createBillingRateCatalog,
   getBillingPricing, listBillingRateCatalogs, rejectBillingRateCatalog,
   type BillingPricing, type BillingRateCatalog, type BillingRateCatalogItem,
 } from '@/api/billing'
@@ -383,20 +382,6 @@ async function decide(catalog: BillingRateCatalog, action: 'approve' | 'reject')
   } finally {
     if (token === getToken() && userId === currentUserId.value) busy.value = false
   }
-}
-
-async function requestCancellation(catalog: BillingRateCatalog) {
-  const token = getToken(), userId = currentUserId.value, note = decisionNotes[catalog.id]?.trim()
-  if (!token || !userId || !note || busy.value) return
-  busy.value = true; error.value = ''; notice.value = ''
-  try {
-    await proposeBillingRateCancellation(catalog.id, note, token)
-    if (token !== getToken() || userId !== currentUserId.value) return
-    decisionNotes[catalog.id] = ''
-    notice.value = '申请已提交，等待另一位费率复核人决定。'
-  } catch (cause) {
-    if (token === getToken() && userId === currentUserId.value) error.value = errorMessage(cause)
-  } finally { if (token === getToken() && userId === currentUserId.value) busy.value = false }
 }
 
 watch([() => user.profile?.id, () => user.token], () => {

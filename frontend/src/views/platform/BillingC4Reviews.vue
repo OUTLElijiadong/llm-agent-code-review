@@ -19,10 +19,11 @@ const message = ref('')
 const offset = ref(0)
 const hasMore = ref(false)
 const PAGE_SIZE = 50
-let generation = 0
+let scope = 0
+let requestId = 0
 
 function current(sequence: number, account: number, token: string | null): boolean {
-  return sequence === generation && account === userId.value && token === getToken()
+  return sequence === scope && account === userId.value && token === getToken()
 }
 function isForbidden(cause: unknown): boolean {
   const code = cause && typeof cause === 'object' && 'code' in cause ? Number(cause.code) : 0
@@ -35,61 +36,70 @@ function clear(): void {
 function fail(cause: unknown, fallback: string): void {
   if (isForbidden(cause)) {
     rows.value = []; selected.value = null; note.value = ''; denied.value = true; hasMore.value = false
+    offset.value = 0; message.value = ''
     error.value = '当前账号尚无复核权限，请联系平台最高管理员。'
   } else error.value = fallback
 }
-async function load(): Promise<void> {
-  const sequence = ++generation, account = userId.value, token = getToken()
+async function load(pageOffset = offset.value): Promise<void> {
+  const sequence = scope, account = userId.value, token = getToken()
   if (!account || !token) return
+  const request = ++requestId
+  const isCurrent = () => current(sequence, account, token) && request === requestId
   loading.value = true; error.value = ''; denied.value = false
   try {
-    const page = await listBillingC4Reviews(PAGE_SIZE, offset.value, token)
-    if (!current(sequence, account, token)) return
-    rows.value = page.items; hasMore.value = page.items.length === PAGE_SIZE
+    const page = await listBillingC4Reviews(PAGE_SIZE, pageOffset, token)
+    if (!isCurrent()) return
+    rows.value = page.items; hasMore.value = page.items.length === PAGE_SIZE; offset.value = pageOffset
     selected.value = null; note.value = ''
   } catch (cause) {
-    if (current(sequence, account, token)) fail(cause, '待复核列表加载失败，请重试。')
-  } finally { if (current(sequence, account, token)) loading.value = false }
+    if (isCurrent()) fail(cause, '待复核列表加载失败，请重试。')
+  } finally { if (isCurrent()) loading.value = false }
 }
 async function open(id: number): Promise<void> {
-  const sequence = ++generation, account = userId.value, token = getToken()
-  if (!account || !token || busy.value) return
+  const sequence = scope, account = userId.value, token = getToken()
+  if (!account || !token || loading.value || busy.value) return
+  const request = ++requestId
+  const isCurrent = () => current(sequence, account, token) && request === requestId
   selected.value = null; note.value = ''; error.value = ''; message.value = ''; loading.value = true
   try {
     const result = await getBillingC4Review(id, token)
-    if (current(sequence, account, token)) selected.value = result
+    if (isCurrent()) selected.value = result
   } catch (cause) {
-    if (current(sequence, account, token)) fail(cause, '该提案已处理或无法读取，请刷新列表。')
-  } finally { if (current(sequence, account, token)) loading.value = false }
+    if (isCurrent()) fail(cause, '该提案已处理或无法读取，请刷新列表。')
+  } finally { if (isCurrent()) loading.value = false }
 }
 async function decide(decision: 'approve' | 'reject'): Promise<void> {
   const row = selected.value, reason = note.value.trim(), account = userId.value, token = getToken()
-  if (!row || !reason || busy.value || row.proposal.actor_id === account) return
+  if (!row || !reason || !account || !token || loading.value || busy.value || row.proposal.actor_id === account) return
   if (decision === 'approve' && !window.confirm('批准后将按提案执行账本变更，确定继续吗？')) return
-  const sequence = generation
+  const sequence = scope
   busy.value = true; error.value = ''; message.value = ''
   try {
     await decideBillingReservationReconciliation(row.reservation.id, decision, reason, token)
     if (!current(sequence, account, token)) return
+    rows.value = rows.value.filter(item => item.reservation.id !== row.reservation.id)
+    selected.value = null; note.value = ''
+    message.value = decision === 'approve' ? '复核已批准。' : '提案已拒绝。'
     await load()
-    if (account === userId.value && token === getToken()) message.value = decision === 'approve' ? '复核已批准。' : '提案已拒绝。'
   } catch (cause) {
     if (current(sequence, account, token)) fail(cause, '复核未完成，请刷新并核对当前状态。')
-  } finally { if (account === userId.value && token === getToken()) busy.value = false }
+  } finally { if (current(sequence, account, token)) busy.value = false }
+}
+function refresh(): void {
+  if (!loading.value && !busy.value) void load()
 }
 function page(step: -1 | 1): void {
-  offset.value = Math.max(0, offset.value + step * PAGE_SIZE)
-  void load()
+  if (!loading.value && !busy.value) void load(Math.max(0, offset.value + step * PAGE_SIZE))
 }
 onMounted(() => { void load() })
-watch([userId, () => user.token], () => { ++generation; clear(); if (userId.value) void load() }, { flush: 'sync' })
-onBeforeUnmount(() => { ++generation })
+watch([userId, () => user.token], () => { ++scope; clear(); if (userId.value) void load() }, { flush: 'sync' })
+onBeforeUnmount(() => { ++scope })
 </script>
 
 <template>
   <BillingReviewQueue
     title="账本待复核" empty="暂无待复核提案。" :has-items="rows.length > 0"
-    :loading="loading" :busy="busy" :message="message" :error="error" @refresh="load"
+    :loading="loading" :busy="busy" :message="message" :error="error" @refresh="refresh"
   >
     <div v-if="!denied && (rows.length || offset)" class="review-layout" :class="{ 'has-detail': selected }">
       <section aria-label="待复核提案">
@@ -125,10 +135,10 @@ onBeforeUnmount(() => { ++generation })
         <p v-if="selected.proposal.actor_id === userId" role="status">不能复核自己的提案。</p>
         <template v-else>
           <label for="c4-review-note">复核说明</label>
-          <textarea id="c4-review-note" v-model="note" maxlength="500" rows="3" :disabled="busy" />
+          <textarea id="c4-review-note" v-model="note" maxlength="500" rows="3" :disabled="loading || busy" />
           <div class="actions">
-            <button type="button" :disabled="busy || !note.trim()" @click="decide('reject')">拒绝</button>
-            <button type="button" data-action="approve" :disabled="busy || !note.trim()" @click="decide('approve')">批准并执行</button>
+            <button type="button" :disabled="loading || busy || !note.trim()" @click="decide('reject')">拒绝</button>
+            <button type="button" data-action="approve" :disabled="loading || busy || !note.trim()" @click="decide('approve')">批准并执行</button>
           </div>
         </template>
       </section>

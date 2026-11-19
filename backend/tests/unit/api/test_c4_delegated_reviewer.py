@@ -332,3 +332,68 @@ def test_rate_cancel_proposal_idempotency_and_expiry_leave_catalog_unchanged(sys
     assert result.status_code == 200 and result.json()["data"]["status"] == "expired"
     db.refresh(draft)
     assert draft.status == "approved"
+
+
+def test_rate_review_future_candidates_are_scoped_and_proposable(system, monkeypatch):
+    from app.api.v1 import billing as billing_api
+    from app.models.billing_ledger import BillingRateCatalog
+
+    client, db, users, _ = system
+    owner, reviewer, other_admin, member = users
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.replace(tzinfo=tz)
+
+    monkeypatch.setattr(billing_api, "datetime", FixedDateTime)
+
+    def catalog(number, status, offset):
+        effective = now + timedelta(seconds=offset)
+        return BillingRateCatalog(
+            version_key=f"{number:064x}", status=status, effective_at=effective,
+            approved_effective_at=effective if status == "approved" else None,
+            source_url="https://example.test/source", source_checked_at=now,
+            fx_source_url="https://example.test/fx", fx_source_checked_at=now,
+            source_sha256=f"{number + 100:064x}", fx_cny_per_usd_scaled=70000,
+            credit_pack_price_fen=100, credit_pack_credits=100, change_note="测试",
+        )
+
+    eligible = catalog(1001, "approved", 3600)
+    next_eligible = catalog(1002, "approved", 7200)
+    at_boundary = catalog(1003, "approved", 0)
+    expired = catalog(1004, "approved", -1)
+    canceled = catalog(1005, "canceled", 10800)
+    rejected = catalog(1006, "rejected", 14400)
+    db.add_all([eligible, next_eligible, at_boundary, expired, canceled, rejected])
+    db.commit()
+    path = "/api/billing/rate-reviews"
+    root = _headers(owner)
+    assert client.get(path, headers=_headers(reviewer)).status_code == 403
+    assert client.get(path, headers=_headers(other_admin)).status_code == 403
+    assert client.get(path, headers=_headers(member)).status_code == 403
+    grant = f"/api/billing/admin/rate-reviewers/{reviewer.id}"
+    assert client.put(grant, headers=root, json={"active": True, "reason": "委任费率复核"}).status_code == 200
+    response = client.get(path, headers=_headers(reviewer))
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert all(row["status"] == "draft" for row in data["items"])
+    assert data["future_items"] == [
+        {"id": eligible.id, "effective_at": eligible.effective_at.isoformat() + "Z", "version_key": eligible.version_key},
+        {"id": next_eligible.id, "effective_at": next_eligible.effective_at.isoformat() + "Z", "version_key": next_eligible.version_key},
+    ]
+    proposal_url = f"/api/billing/rate-catalogs/{eligible.id}/cancel-requests"
+    proposal = client.post(proposal_url, headers=_headers(reviewer), json={"note": "测试取消原因"})
+    assert proposal.status_code == 200
+    request_id = proposal.json()["data"]["id"]
+    assert [row["id"] for row in client.get(path, headers=_headers(reviewer)).json()["data"]["future_items"]] == [next_eligible.id]
+    decision_url = f"/api/billing/rate-cancel-requests/{request_id}/decision"
+    assert client.post(decision_url, headers=_headers(reviewer),
+                       json={"decision": "approve", "note": "自审"}).status_code == 409
+    assert client.post(decision_url, headers=root,
+                       json={"decision": "reject", "note": "复核拒绝"}).status_code == 200
+    assert [row["id"] for row in client.get(path, headers=_headers(reviewer)).json()["data"]["future_items"]] == [eligible.id, next_eligible.id]
+    assert client.put(grant, headers=root, json={"active": False, "reason": "撤销委任"}).status_code == 200
+    assert client.get(path, headers=_headers(reviewer)).status_code == 403
+    assert client.post(proposal_url, headers=_headers(reviewer), json={"note": "撤权后申请"}).status_code == 403

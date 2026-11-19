@@ -60,6 +60,91 @@ describe('委任的账本复核', () => {
     wrapper.unmount()
   })
 
+  it('分页复核成功后立即移除待办，刷新失败仍保留回执和其他待办', async () => {
+    const other = { ...pending, reservation: { ...pending.reservation, id: 56 } }
+    let rejectRefresh!: (reason: Error) => void
+    api.list.mockResolvedValueOnce({ items: Array.from({ length: 50 }, (_, i) => ({
+      ...pending, reservation: { ...pending.reservation, id: 100 + i },
+    })) }).mockResolvedValueOnce({ items: [pending, other] })
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectRefresh = reject }))
+      .mockResolvedValueOnce({ items: [other] })
+    const wrapper = mount(BillingC4Reviews)
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '下一页')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-review="5"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('#c4-review-note').setValue('已独立核对')
+      await wrapper.findAll('button').find(button => button.text() === '拒绝')!.trigger('click')
+      await flushPromises()
+      expect(api.decide).toHaveBeenCalledWith(5, 'reject', '已独立核对', 'session-a')
+      expect(api.list).toHaveBeenLastCalledWith(50, 50, 'session-a')
+      expect(wrapper.find('[data-review="5"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="提案详情"]').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toBe('提案已拒绝。')
+
+      rejectRefresh(new Error('network'))
+      await flushPromises()
+      expect(wrapper.get('[role="status"]').text()).toBe('提案已拒绝。')
+      expect(wrapper.get('[role="alert"]').text()).toContain('待复核列表加载失败')
+      expect(wrapper.find('[data-review="5"]').exists()).toBe(false)
+      expect(wrapper.find('[data-review="56"]').exists()).toBe(true)
+      await wrapper.get('[data-action="refresh"]').trigger('click')
+      await flushPromises()
+      expect(api.list).toHaveBeenLastCalledWith(50, 50, 'session-a')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.findAll('button').some(button => button.text() === '上一页')).toBe(true)
+    } finally { wrapper.unmount() }
+  })
+
+  it('复核成功后的列表刷新遇到权限撤销会移除旧回执和待复核内容', async () => {
+    api.list.mockResolvedValueOnce({ items: [pending] }).mockRejectedValueOnce({ code: 40300 })
+    const wrapper = mount(BillingC4Reviews)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-review="5"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('#c4-review-note').setValue('已核对')
+      await wrapper.findAll('button').find(button => button.text() === '拒绝')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('尚无复核权限')
+      expect(wrapper.text()).not.toContain('提案已拒绝')
+      expect(wrapper.find('[data-review="5"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="提案详情"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('切换账号后忽略旧账号的提案结果和队列刷新', async () => {
+    let resolveOld!: (value: unknown) => void
+    api.decide.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+    api.list.mockImplementation((_limit, _offset, token) => Promise.resolve({
+      items: token === 'session-a' ? [pending] : [
+        { ...pending, reservation: { ...pending.reservation, id: 6 } },
+      ],
+    }))
+    const wrapper = mount(BillingC4Reviews)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-review="5"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('#c4-review-note').setValue('已核对')
+      await wrapper.findAll('button').find(button => button.text() === '拒绝')!.trigger('click')
+      await flushPromises()
+
+      account.change?.(3, 'session-b')
+      await flushPromises()
+      const calls = api.list.mock.calls.length
+      expect(wrapper.find('[data-review="6"]').exists()).toBe(true)
+      resolveOld({ reservation: { id: 5, status: 'unknown' } })
+      await flushPromises()
+      expect(api.list).toHaveBeenCalledTimes(calls)
+      expect(wrapper.find('[data-review="6"]').exists()).toBe(true)
+      expect(wrapper.find('[data-review="5"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('提案已拒绝')
+    } finally { wrapper.unmount() }
+  })
+
   it('自己提交的提案不可审批', async () => {
     api.detail.mockResolvedValue({ ...pending, proposal: { ...pending.proposal, actor_id: 2 } })
     const wrapper = mount(BillingC4Reviews)

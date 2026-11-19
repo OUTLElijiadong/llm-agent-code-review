@@ -317,8 +317,10 @@ export function listBillingRefundReviews(token: string | null, beforeId?: number
     { limit: 50, before_id: beforeId }, undefined, false, { authTokenSnapshot: token })
 }
 
+export type BillingFutureRate = Pick<BillingRateCatalog, 'id' | 'effective_at' | 'version_key'>
+
 export function listBillingRateReviews(token: string | null) {
-  return get<{ items: BillingRateCatalog[] }>('/billing/rate-reviews', undefined, undefined, false, { authTokenSnapshot: token })
+  return get<{ items: BillingRateCatalog[]; future_items?: BillingFutureRate[] }>('/billing/rate-reviews', undefined, undefined, false, { authTokenSnapshot: token })
 }
 
 export function getBillingRateReview(id: number, token: string | null) {

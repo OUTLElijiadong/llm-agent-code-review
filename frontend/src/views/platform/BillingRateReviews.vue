@@ -5,7 +5,11 @@ import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
 import { formatServerTime } from '@/utils/serverTime'
 import { billingRateApprovalDeadline, useBillingRateApprovalWindow } from '@/composables/useBillingRateApprovalWindow'
-import { decideBillingRateReview, getBillingRateReview, listBillingRateReviews, listBillingRateCancellations, decideBillingRateCancellation, type BillingRateCatalog, type BillingRateCancellationReview } from '@/api/billing'
+import {
+  decideBillingRateReview, getBillingRateReview, listBillingRateReviews, listBillingRateCancellations,
+  decideBillingRateCancellation, proposeBillingRateCancellation,
+  type BillingFutureRate, type BillingRateCatalog, type BillingRateCancellationReview,
+} from '@/api/billing'
 const user = useUserStore()
 const userId = computed(() => Number(user.profile?.id || 0))
 const rows = ref<BillingRateCatalog[]>([])
@@ -14,66 +18,133 @@ const { canApprove, recheckApproval } = useBillingRateApprovalWindow(
   () => [...rows.value.map(row => row.effective_at), ...(selected.value ? [selected.value.effective_at] : [])],
 )
 const selectedDeadline = computed(() => billingRateApprovalDeadline(selected.value?.effective_at))
+const futureRates = ref<BillingFutureRate[]>([])
+const selectedFuture = ref<BillingFutureRate | null>(null)
 const cancellations = ref<BillingRateCancellationReview[]>([])
 const selectedCancel = ref<BillingRateCancellationReview | null>(null)
+const hasItems = computed(() => Boolean(rows.value.length || cancellations.value.length || futureRates.value.length))
 const note = ref(''), error = ref(''), message = ref('')
 const denied = ref(false), loading = ref(false), busy = ref(false)
-let generation = 0
-function current(seq: number, id: number, token: string | null) { return generation === seq && id === userId.value && token === getToken() }
-function fail(cause: unknown, fallback: string) {
+let accountScope = 0
+let readRequest = 0
+function current(scope: number, id: number, token: string | null) {
+  return accountScope === scope && id === userId.value && token === getToken()
+}
+function clearSelection() {
+  selected.value = null
+  selectedCancel.value = null
+  selectedFuture.value = null
+  note.value = ''
+}
+function isForbidden(cause: unknown): boolean {
   const code = cause && typeof cause === 'object' && 'code' in cause ? Number(cause.code) : 0
-  if (code === 403 || (code >= 40300 && code < 40400)) {
-    rows.value = []; selected.value = null; cancellations.value = []; selectedCancel.value = null; note.value = ''; denied.value = true; error.value = '当前账号无费率复核权限，请联系平台最高管理员。'
+  return code === 403 || (code >= 40300 && code < 40400)
+}
+function fail(cause: unknown, fallback: string) {
+  if (isForbidden(cause)) {
+    rows.value = []
+    cancellations.value = []
+    futureRates.value = []
+    clearSelection()
+    message.value = ''
+    denied.value = true
+    error.value = '当前账号无费率复核权限，请联系平台最高管理员。'
   } else error.value = fallback
 }
 async function load() {
-  const seq = ++generation, id = userId.value, token = getToken()
+  const scope = accountScope, id = userId.value, token = getToken()
   if (!id || !token) return
-  loading.value = true; error.value = ''; denied.value = false
+  const request = ++readRequest
+  const isCurrent = () => current(scope, id, token) && request === readRequest
+  loading.value = true; error.value = ''
   try {
-    const [data, cancelData] = await Promise.all([listBillingRateReviews(token), listBillingRateCancellations(token)])
-    if (!current(seq, id, token)) return
-    rows.value = data.items; cancellations.value = cancelData.items; selected.value = null; selectedCancel.value = null; note.value = ''
-  } catch (cause) { if (current(seq, id, token)) fail(cause, '待审费率加载失败，请重试。') }
-  finally { if (current(seq, id, token)) loading.value = false }
+    const [drafts, requests] = await Promise.allSettled([
+      listBillingRateReviews(token), listBillingRateCancellations(token),
+    ])
+    if (!isCurrent()) return
+    // 两个接口都校验同一委任。任一个确认撤权时，清除全部费率复核内容。
+    const rejected = [drafts, requests].filter(result => result.status === 'rejected')
+    const forbidden = rejected.find(result => isForbidden(result.reason))
+    if (drafts.status !== 'fulfilled' || requests.status !== 'fulfilled') {
+      fail(forbidden?.reason ?? rejected[0]?.reason, '待审费率加载失败，请重试。')
+      return
+    }
+    rows.value = drafts.value.items
+    cancellations.value = requests.value.items
+    const pendingCatalogs = new Set(cancellations.value.map(item => item.catalog_id))
+    futureRates.value = (drafts.value.future_items ?? []).filter(item => !pendingCatalogs.has(item.id))
+    denied.value = false
+    clearSelection()
+  } catch (cause) {
+    if (isCurrent()) fail(cause, '待审费率加载失败，请重试。')
+  } finally { if (isCurrent()) loading.value = false }
 }
 async function open(id: number) {
-  const seq = ++generation, account = userId.value, token = getToken()
-  if (!account || !token || busy.value) return
-  selected.value = null; selectedCancel.value = null; note.value = ''; error.value = ''; message.value = ''; loading.value = true
-  try { const data = await getBillingRateReview(id, token); if (current(seq, account, token)) selected.value = data }
-  catch (cause) { if (current(seq, account, token)) fail(cause, '草稿已处理或无法读取，请刷新列表。') }
-  finally { if (current(seq, account, token)) loading.value = false }
+  const scope = accountScope, account = userId.value, token = getToken()
+  if (!account || !token || busy.value || loading.value) return
+  const request = ++readRequest
+  const isCurrent = () => current(scope, account, token) && request === readRequest
+  clearSelection(); error.value = ''; message.value = ''; loading.value = true
+  try { const data = await getBillingRateReview(id, token); if (isCurrent()) selected.value = data }
+  catch (cause) { if (isCurrent()) fail(cause, '草稿已处理或无法读取，请刷新列表。') }
+  finally { if (isCurrent()) loading.value = false }
 }
 async function decide(decision: 'approve' | 'reject') {
-  const row = selected.value, id = userId.value, token = getToken(), reason = note.value.trim(), seq = generation
-  if (!row || !id || !token || busy.value || row.created_by === id || (decision === 'reject' && !reason)) return
+  const row = selected.value, id = userId.value, token = getToken(), reason = note.value.trim(), scope = accountScope
+  if (!row || !id || !token || busy.value || loading.value || row.created_by === id || (decision === 'reject' && !reason)) return
   if (decision === 'approve' && !recheckApproval(row.effective_at)) return
   busy.value = true; error.value = ''; message.value = ''
   try {
     await decideBillingRateReview(row.id, decision, reason, token)
-    if (!current(seq, id, token)) return
+    if (!current(scope, id, token)) return
+    rows.value = rows.value.filter(item => item.id !== row.id)
+    clearSelection()
+    message.value = decision === 'approve' ? '费率已批准，将按计划生效。' : '草稿已拒绝。'
     await load()
-    if (id === userId.value && token === getToken()) message.value = decision === 'approve' ? '费率已批准，将按计划生效。' : '草稿已拒绝。'
-  } catch (cause) { if (current(seq, id, token)) fail(cause, '操作未完成，请刷新核对状态。') }
-  finally { if (id === userId.value && token === getToken()) busy.value = false }
+  } catch (cause) { if (current(scope, id, token)) fail(cause, '操作未完成，请刷新核对状态。') }
+  finally { if (current(scope, id, token)) busy.value = false }
 }
 function openCancellation(item: BillingRateCancellationReview) {
   if (busy.value || loading.value) return
-  ++generation; selected.value = null; selectedCancel.value = item; note.value = ''; error.value = ''; message.value = ''
+  clearSelection()
+  selectedCancel.value = item
+  error.value = ''; message.value = ''
 }
 async function decideCancellation(decision: 'approve' | 'reject') {
-  const row = selectedCancel.value, id = userId.value, token = getToken(), reason = note.value.trim(), seq = generation
-  if (!row || !id || !token || !reason || busy.value || row.proposed_by === id) return
+  const row = selectedCancel.value, id = userId.value, token = getToken(), reason = note.value.trim(), scope = accountScope
+  if (!row || !id || !token || !reason || busy.value || loading.value || row.proposed_by === id) return
   busy.value = true; error.value = ''; message.value = ''
   try {
     const result = await decideBillingRateCancellation(row.id, decision, reason, token)
-    if (!current(seq, id, token)) return
-    await load()
-    if (id === userId.value && token === getToken()) message.value = result.status === 'expired' ? '申请已过期，费率未取消。'
+    if (!current(scope, id, token)) return
+    cancellations.value = cancellations.value.filter(item => item.id !== row.id)
+    clearSelection()
+    message.value = result.status === 'expired' ? '申请已过期，费率未取消。'
       : result.status === 'approved' ? '取消申请已批准。' : '取消申请已拒绝。'
-  } catch (cause) { if (current(seq, id, token)) fail(cause, '操作未完成，请刷新核对状态。') }
-  finally { if (id === userId.value && token === getToken()) busy.value = false }
+    await load()
+  } catch (cause) { if (current(scope, id, token)) fail(cause, '操作未完成，请刷新核对状态。') }
+  finally { if (current(scope, id, token)) busy.value = false }
+}
+function openFutureRate(row: BillingFutureRate) {
+  if (busy.value || loading.value) return
+  clearSelection()
+  selectedFuture.value = row
+  error.value = ''; message.value = ''
+}
+async function proposeCancellation() {
+  const row = selectedFuture.value, id = userId.value, token = getToken(), reason = note.value.trim(), scope = accountScope
+  if (!row || !id || !token || !reason || busy.value || loading.value) return
+  busy.value = true; error.value = ''; message.value = ''
+  try {
+    const request = await proposeBillingRateCancellation(row.id, reason, token)
+    if (!current(scope, id, token)) return
+    futureRates.value = futureRates.value.filter(item => item.id !== row.id)
+    clearSelection()
+    message.value = `申请 #${request.id} 已提交，等待另一位费率复核人决定。`
+    await load()
+  } catch (cause) {
+    if (current(scope, id, token)) fail(cause, '申请未确认，请刷新核对待生效费率及取消申请。')
+  } finally { if (current(scope, id, token)) busy.value = false }
 }
 function date(value: string | number | null) { return formatServerTime(value, 'datetime', { fallback: '未核验' }) }
 function approvalStatus(effectiveAt: string) {
@@ -83,20 +154,36 @@ function approvalStatus(effectiveAt: string) {
 }
 function margin(value: number | null | undefined) { return value == null ? '未核验' : `${(value / 100).toFixed(2)}%` }
 onMounted(() => { void load() })
-watch([userId, () => user.token], () => { ++generation; rows.value = []; selected.value = null; cancellations.value = []; selectedCancel.value = null; note.value = ''; error.value = ''; message.value = ''; loading.value = false; busy.value = false; denied.value = false; if (userId.value) void load() }, { flush: 'sync' })
-onBeforeUnmount(() => { ++generation })
+watch([userId, () => user.token], () => {
+  ++accountScope
+  rows.value = []
+  cancellations.value = []
+  futureRates.value = []
+  clearSelection()
+  error.value = ''; message.value = ''; loading.value = false; busy.value = false; denied.value = false
+  if (userId.value) void load()
+}, { flush: 'sync' })
+onBeforeUnmount(() => { ++accountScope })
 </script>
 <template>
   <BillingReviewQueue
-    title="费率待复核" empty="暂无待审草稿。" :has-items="rows.length > 0 || cancellations.length > 0"
+    title="费率待复核" empty="暂无待审草稿、待生效费率或取消申请。" :has-items="hasItems"
     :loading="loading" :busy="busy" :message="message" :error="error" @refresh="load"
   >
-    <div v-if="!denied && (rows.length || cancellations.length)" class="review-layout" :class="{ 'has-detail': selected || selectedCancel }">
-      <section aria-label="待审费率">
+    <div v-if="!denied && hasItems" class="review-layout" :class="{ 'has-detail': selected || selectedCancel || selectedFuture }">
+      <section aria-label="费率队列">
+        <h3 v-if="rows.length && (futureRates.length || cancellations.length)">待审草稿</h3>
         <button v-for="row in rows" :key="row.id" type="button" class="review-row"
                 :data-review="row.id" :aria-pressed="selected?.id === row.id" :disabled="loading || busy" @click="open(row.id)">
           <span>费率 #{{ row.id }}</span>
           <small>{{ approvalStatus(row.effective_at) }}</small>
+        </button>
+        <h3 v-if="futureRates.length">待生效费率</h3>
+        <button v-for="row in futureRates" :key="row.id" type="button" class="review-row"
+                :data-future-rate="row.id" :aria-pressed="selectedFuture?.id === row.id" :disabled="loading || busy"
+                @click="openFutureRate(row)">
+          <span>费率 #{{ row.id }}</span>
+          <small>计划生效 {{ date(row.effective_at) }}</small>
         </button>
         <h3 v-if="cancellations.length">取消申请</h3>
         <button v-for="item in cancellations" :key="item.id" type="button" class="review-row"
@@ -136,6 +223,20 @@ onBeforeUnmount(() => { ++generation })
         <template v-else><label for="rate-review-note">拒绝原因</label><textarea id="rate-review-note" v-model="note" maxlength="500" rows="3" :disabled="busy" />
           <div class="actions"><button type="button" :disabled="busy || !note.trim()" @click="decide('reject')">拒绝</button><button type="button" data-action="approve" :disabled="busy || !canApprove(selected.effective_at)" @click="decide('approve')">批准</button></div>
         </template>
+      </section>
+      <section v-if="selectedFuture" aria-label="待生效费率详情">
+        <h2>费率 #{{ selectedFuture.id }}</h2>
+        <dl>
+          <dt>计划生效</dt><dd>{{ date(selectedFuture.effective_at) }}（北京时间）</dd>
+          <dt>版本摘要</dt><dd>{{ selectedFuture.version_key }}</dd>
+        </dl>
+        <form @submit.prevent="proposeCancellation">
+          <label for="rate-proposal-note">取消原因</label>
+          <textarea id="rate-proposal-note" v-model="note" maxlength="500" rows="3" :disabled="busy" />
+          <div class="actions">
+            <button type="submit" data-action="request-cancellation" :disabled="busy || loading || !note.trim()">申请取消</button>
+          </div>
+        </form>
       </section>
       <section v-if="selectedCancel" aria-label="取消申请详情">
         <h2>取消申请 #{{ selectedCancel.id }}</h2>

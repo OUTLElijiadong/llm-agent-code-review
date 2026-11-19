@@ -378,7 +378,18 @@ def list_rate_reviews(db: Session = Depends(get_db), user: User = Depends(get_cu
     billing_rate_reviewer_service.require_reviewer(db, int(user.id), int(user.token_version or 0))
     rows = (db.query(BillingRateCatalog).filter_by(status="draft")
             .order_by(BillingRateCatalog.id.desc()).limit(100).all())
-    return Resp(data={"items": [billing_rate_catalog_service.catalog_view(db, row) for row in rows]})
+    active_cancellation = db.query(BillingRateCancelRequest.id).filter(
+        BillingRateCancelRequest.active_catalog_id == BillingRateCatalog.id,
+        BillingRateCancelRequest.status == "pending",
+    ).exists()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    future = (db.query(BillingRateCatalog.id, BillingRateCatalog.effective_at, BillingRateCatalog.version_key)
+              .filter(BillingRateCatalog.status == "approved", BillingRateCatalog.effective_at > now,
+                      ~active_cancellation)
+              .order_by(BillingRateCatalog.effective_at, BillingRateCatalog.id).all())
+    return Resp(data={"items": [billing_rate_catalog_service.catalog_view(db, row) for row in rows],
+                      "future_items": [{"id": row.id, "effective_at": row.effective_at,
+                                        "version_key": row.version_key} for row in future]})
 
 
 @router.get("/rate-reviews/{catalog_id}")

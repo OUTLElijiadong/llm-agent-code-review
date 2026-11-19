@@ -1,9 +1,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), decide: vi.fn(), cancellations: vi.fn(), decideCancellation: vi.fn() }))
+const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), decide: vi.fn(), cancellations: vi.fn(), decideCancellation: vi.fn(), propose: vi.fn() }))
 const account = vi.hoisted(() => ({ profile: { id: 5 }, token: 'review-session', change: null as null | ((id: number, token: string) => void) }))
-vi.mock('@/api/billing', () => ({ listBillingRateReviews: api.list, getBillingRateReview: api.get, decideBillingRateReview: api.decide, listBillingRateCancellations: api.cancellations, decideBillingRateCancellation: api.decideCancellation }))
+vi.mock('@/api/billing', () => ({ listBillingRateReviews: api.list, getBillingRateReview: api.get, decideBillingRateReview: api.decide, listBillingRateCancellations: api.cancellations, decideBillingRateCancellation: api.decideCancellation, proposeBillingRateCancellation: api.propose }))
 vi.mock('@/utils/token', () => ({ getToken: () => account.token }))
 vi.mock('@/stores/user', async () => {
   const { reactive } = await import('vue'); const store = reactive(account)
@@ -19,6 +19,10 @@ const row = { id: 2, created_by: 9, version_key: 'a'.repeat(64), effective_at: '
   tool_search_cost_cny_micros_per_success: 0, tool_search_price_milli_per_success: 0, tool_fetch_cost_cny_micros_per_success: 0,
   tool_fetch_price_milli_per_success: 0, tool_margin_bps: { search: null, fetch: null }, margin_bps: {}, supplier_price_diff: { increases: [], decreases: [] },
   tool_supplier_price_diff: { increases: [], decreases: [] }, items: [] }
+const future = { id: 8, effective_at: '2099-03-02T00:00:00Z', version_key: 'c'.repeat(64) }
+const cancellation = { id: 13, catalog_id: future.id, status: 'pending', proposed_by: 5,
+  proposal_note: '核验价格来源', proposed_at: '2026-11-08T00:00:00Z',
+  catalog: { ...row, ...future, status: 'approved' } }
 beforeEach(() => { Object.values(api).forEach(fn => fn.mockReset()); account.profile.id = 5; account.token = 'review-session';
   api.cancellations.mockResolvedValue({ items: [] }); api.list.mockResolvedValue({ items: [row] }); api.get.mockResolvedValue(row); api.decide.mockResolvedValue(row) })
 describe('费率待复核', () => {
@@ -43,6 +47,63 @@ describe('费率待复核', () => {
     await wrapper.get('[data-action="approve"]').trigger('click'); await flushPromises()
     expect(api.decide).toHaveBeenCalledWith(2, 'approve', '', 'review-session')
     wrapper.unmount()
+  })
+
+  it('草稿复核成功后读取失败时保留回执并移除该草稿', async () => {
+    api.list.mockResolvedValueOnce({ items: [row] }).mockRejectedValueOnce(new Error('network'))
+    const wrapper = mount(BillingRateReviews)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-review="2"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-action="approve"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-review="2"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="费率详情"]').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toContain('费率已批准')
+      expect(wrapper.get('[role="alert"]').text()).toContain('加载失败')
+    } finally { wrapper.unmount() }
+  })
+
+  it('取消复核成功后读取失败时保留回执并移除该申请', async () => {
+    api.cancellations.mockResolvedValueOnce({ items: [{ ...cancellation, proposed_by: 9 }] })
+      .mockRejectedValueOnce(new Error('network'))
+    api.decideCancellation.mockResolvedValue({ ...cancellation, status: 'approved' })
+    const wrapper = mount(BillingRateReviews)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-cancellation="13"]').trigger('click')
+      await wrapper.get('#rate-cancel-note').setValue('核验通过')
+      await wrapper.get('[data-action="approve-cancel"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-cancellation="13"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="取消申请详情"]').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toContain('取消申请已批准')
+      expect(wrapper.get('[role="alert"]').text()).toContain('加载失败')
+    } finally { wrapper.unmount() }
+  })
+
+  it('复核人从待生效费率提出取消，随后在同一队列查看但不能自审', async () => {
+    api.list.mockResolvedValueOnce({ items: [], future_items: [future] })
+      .mockResolvedValueOnce({ items: [], future_items: [] })
+    api.cancellations.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({ items: [cancellation] })
+    api.propose.mockResolvedValue(cancellation)
+    const wrapper = mount(BillingRateReviews)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-future-rate="8"]').trigger('click')
+      const submit = wrapper.get('[data-action="request-cancellation"]')
+      expect(submit.attributes('disabled')).toBeDefined()
+      await wrapper.get('#rate-proposal-note').setValue(' 核验价格来源 ')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(api.propose).toHaveBeenCalledExactlyOnceWith(8, '核验价格来源', 'review-session')
+      expect(wrapper.find('[data-future-rate="8"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('等待另一位费率复核人决定')
+      await wrapper.get('[data-cancellation="13"]').trigger('click')
+      expect(wrapper.text()).toContain('不能复核自己的取消申请')
+      expect(wrapper.find('[data-action="approve-cancel"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
   })
 
   it('打开的草稿跨过截止时间会禁用批准，仍然可以拒绝', async () => {
@@ -108,6 +169,28 @@ describe('费率待复核', () => {
     expect(wrapper.find('[data-action="approve-cancel"]').exists()).toBe(false)
     expect(api.decideCancellation).not.toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it('一条列表先网络失败时仍处理另一条列表迟到的撤权', async () => {
+    let reject!: (cause: unknown) => void
+    api.list.mockResolvedValueOnce({ items: [row], future_items: [future, { ...future, id: 9 }] })
+      .mockRejectedValueOnce(new Error('network'))
+    api.cancellations.mockResolvedValueOnce({ items: [cancellation] })
+      .mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail }))
+    const wrapper = mount(BillingRateReviews)
+    try {
+      await flushPromises()
+      expect(wrapper.find('[data-future-rate="8"]').exists()).toBe(false)
+      expect(wrapper.find('[data-future-rate="9"]').exists()).toBe(true)
+      await wrapper.get('[data-action="refresh"]').trigger('click')
+      await flushPromises()
+      reject({ code: 40300 })
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('无费率复核权限')
+      expect(wrapper.find('[data-review="2"]').exists()).toBe(false)
+      expect(wrapper.find('[data-future-rate="9"]').exists()).toBe(false)
+      expect(wrapper.find('[data-cancellation="13"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
   })
 
   it('不允许自审并在撤权时清除详情', async () => {

@@ -382,12 +382,13 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
     reader_gate.REVIEWED_ENTERPRISE_HISTORY_PROFILE,
     reader_gate.REVIEWED_PERSONAL_ENTERPRISE_RECEIPT_PROFILE,
     reader_gate.REVIEWED_PERSONAL_ENTERPRISE_REFUND_RECEIPT_PROFILE,
-], ids=["renewal", "enterprise-history", "personal-receipt", "refund-receipt"])
-def test_history_refresh_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, prior_profile):
+    reader_gate.REVIEWED_ENTERPRISE_HISTORY_REFRESH_PROFILE,
+], ids=["renewal", "enterprise-history", "personal-receipt", "refund-receipt", "history-refresh"])
+def test_fee_cancellation_list_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, prior_profile):
     _copy_reviewed_reader(tmp_path)
     assert probe(tmp_path)
     original = reader_gate.module_digest
-    current = reader_gate.REVIEWED_ENTERPRISE_HISTORY_REFRESH_PROFILE
+    current = reader_gate.REVIEWED_FEE_CANCELLATION_LIST_PROFILE
     changed = {path for path in current if current[path] != prior_profile[path]}
     assert changed
     checkout = tmp_path / "services/billing_checkout_service.py"

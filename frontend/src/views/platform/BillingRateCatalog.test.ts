@@ -1,8 +1,8 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
-  pricing: vi.fn(), list: vi.fn(), create: vi.fn(), approve: vi.fn(), reject: vi.fn(), cancel: vi.fn(), cancelRequest: vi.fn(),
+  pricing: vi.fn(), list: vi.fn(), create: vi.fn(), approve: vi.fn(), reject: vi.fn(),
 }))
 const account = vi.hoisted(() => ({
   profile: { id: 1, username: 'pricing-admin', role: 'super_admin', status: 1 } as
@@ -15,13 +15,15 @@ vi.mock('@/api/billing', () => ({
   createBillingRateCatalog: api.create,
   approveBillingRateCatalog: api.approve,
   rejectBillingRateCatalog: api.reject,
-  cancelBillingRateCatalog: api.cancel,
-  proposeBillingRateCancellation: api.cancelRequest,
 }))
 vi.mock('@/utils/token', () => ({ getToken: () => account.token }))
 vi.mock('@/stores/user', () => ({ useUserStore: () => account }))
 
 import BillingRateCatalog from './BillingRateCatalog.vue'
+
+function mountCatalog() {
+  return mount(BillingRateCatalog, { global: { stubs: { RouterLink: RouterLinkStub } } })
+}
 
 const pricing = {
   currency: 'CNY' as const, pricing_version: 'a'.repeat(64),
@@ -81,24 +83,22 @@ beforeEach(() => {
   api.create.mockResolvedValue({ ...baseCatalog, id: 2, status: 'draft', created_by: 1 })
   api.approve.mockResolvedValue({ ...baseCatalog, id: 2, status: 'approved', created_by: 9, approved_by: 1 })
   api.reject.mockResolvedValue({ ...baseCatalog, id: 2, status: 'rejected', created_by: 9, rejected_by: 1 })
-  api.cancelRequest.mockResolvedValue({ id: 42, catalog_id: 2, status: 'pending' })
-  api.cancel.mockResolvedValue({ ...baseCatalog, id: 2, status: 'canceled', created_by: 9, approved_by: 8, canceled_by: 1 })
 })
 
 describe('平台费率目录工作台', () => {
-  it('申请取消计划费率，等待另一名复核人决定', async () => {
+  it('从已批准未生效的费率目录进入统一费率复核', async () => {
     api.list.mockResolvedValue({ items: [{ ...baseCatalog, id: 2, effective_at: '2099-01-01T00:00:00Z', created_by: 1 }] })
-    const wrapper = mount(BillingRateCatalog); await flushPromises()
-    await wrapper.get('[data-cancel-note="2"]').setValue('需重新核对来源')
-    await wrapper.get('[data-cancel-request="2"]').trigger('click'); await flushPromises()
-    expect(api.cancelRequest).toHaveBeenCalledWith(2, '需重新核对来源', 'catalog-session')
-    expect(api.cancel).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('申请已提交，等待另一位费率复核人决定')
-    wrapper.unmount()
+    const wrapper = mountCatalog()
+    try {
+      await flushPromises()
+      const link = wrapper.getComponent(RouterLinkStub)
+      expect(link.text()).toBe('前往费率复核')
+      expect(link.props('to')).toBe('/admin/billing-rate-reviews')
+    } finally { wrapper.unmount() }
   })
 
   it('展示报价版本、毛利边界和供应商来源事实摘要', async () => {
-    const wrapper = mount(BillingRateCatalog)
+    const wrapper = mountCatalog()
     await flushPromises()
     expect(api.pricing).toHaveBeenCalledOnce()
     expect(api.list).toHaveBeenCalledWith('catalog-session')
@@ -115,7 +115,7 @@ describe('平台费率目录工作台', () => {
   })
 
   it('历史目录不能自动伪造人民币核验来源和成本', async () => {
-    const wrapper = mount(BillingRateCatalog)
+    const wrapper = mountCatalog()
     await flushPromises()
     expect(wrapper.text()).toContain('模型人民币价格来源未核验')
     expect((wrapper.get('input[aria-label="模型人民币价格核验时间"]').element as HTMLInputElement).value).toBe('')
@@ -135,7 +135,7 @@ describe('平台费率目录工作台', () => {
       items: baseCatalog.items.map(row => ({ ...row, provider_input_cny_micros_per_million: 2000000,
         provider_output_cny_micros_per_million: 8000000 })),
     }] })
-    const wrapper = mount(BillingRateCatalog); await flushPromises()
+    const wrapper = mountCatalog(); await flushPromises()
     expect(wrapper.text()).toContain('人民币输入 ¥2.00 · 输出 ¥8.00 / 百万 Token')
     expect(wrapper.text()).toContain('输入 49.62% · 输出 49.62%')
     wrapper.unmount()
@@ -143,14 +143,14 @@ describe('平台费率目录工作台', () => {
 
   it('不能让草稿创建人自批，批准动作会携带当前会话 token', async () => {
     api.list.mockResolvedValue({ items: [{ ...baseCatalog, id: 2, status: 'draft', created_by: 1, effective_at: '2099-01-01T00:00:00Z' }] })
-    const wrapper = mount(BillingRateCatalog)
+    const wrapper = mountCatalog()
     await flushPromises()
     expect(wrapper.text()).toContain('你是草稿创建人，不能审批本人版本')
     expect(wrapper.text()).not.toContain('批准计划费率')
     wrapper.unmount()
 
     api.list.mockResolvedValue({ items: [{ ...baseCatalog, id: 2, status: 'draft', created_by: 9, effective_at: '2099-01-01T00:00:00Z' }] })
-    const reviewer = mount(BillingRateCatalog)
+    const reviewer = mountCatalog()
     await flushPromises()
     const approve = reviewer.findAll('button').find(button => button.text() === '批准计划费率')!
     await approve.trigger('click')
@@ -167,7 +167,7 @@ describe('平台费率目录工作台', () => {
     const draft = { ...baseCatalog, id: 2, status: 'draft' as const, created_by: 9,
       effective_at: '2026-11-18T12:43:00.322-05:00' }
     api.list.mockResolvedValue({ items: [draft] })
-    const wrapper = mount(BillingRateCatalog)
+    const wrapper = mountCatalog()
     try {
       await flushPromises()
       expect(wrapper.text()).toContain('2026-11-19 00:43:00')
@@ -192,7 +192,7 @@ describe('平台费率目录工作台', () => {
       api.list.mockResolvedValue({ items: [draft, baseCatalog] })
       return draft
     })
-    const wrapper = mount(BillingRateCatalog)
+    const wrapper = mountCatalog()
     await flushPromises()
     expect((wrapper.get('input[aria-label="模型人民币价格核验时间"]').element as HTMLInputElement).value).toBe('')
     await wrapper.get('input[aria-label="模型人民币价格核验时间"]').setValue('2026-11-07T08:00')
@@ -221,7 +221,7 @@ describe('平台费率目录工作台', () => {
   })
 
   it('可以在草稿中录入独立的 Search/Fetch 价格来源、成本和客户费率', async () => {
-    const wrapper = mount(BillingRateCatalog)
+    const wrapper = mountCatalog()
     await flushPromises()
     await wrapper.get('input[aria-label="模型人民币价格核验时间"]').setValue('2026-11-07T08:00')
     for (const model of pricing.billable_models) {
@@ -254,11 +254,11 @@ describe('平台费率目录工作台', () => {
     wrapper.unmount()
   })
 
-  it('记录供应商成本上涨并要求在拒绝/取消时写原因', async () => {
+  it('记录供应商成本上涨并要求填写拒绝原因', async () => {
     const draft = { ...baseCatalog, id: 3, status: 'draft' as const, created_by: 9,
       supplier_price_diff: { changes: [], increases: [{ model_name: 'deepseek-flash', channel: 'output' as const, previous: 1, current: 2 }], decreases: [] } }
     api.list.mockResolvedValue({ items: [draft] })
-    const wrapper = mount(BillingRateCatalog)
+    const wrapper = mountCatalog()
     await flushPromises()
     expect(wrapper.text()).toContain('检测到 1 项供应商价格上涨')
     const reject = wrapper.findAll('button').find(button => button.text() === '拒绝草稿')!

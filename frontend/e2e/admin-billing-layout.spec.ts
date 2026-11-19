@@ -220,3 +220,73 @@ test('切换空间时个人工作台和企业首页始终与导航一致', async
   await expect(navigation.locator('[data-route="/dashboard"]')).toBeVisible()
   await expect(page.getByRole('button', { name: /切换到企业空间.*当前为个人空间/ })).toBeVisible()
 })
+
+test('两位费率复核人在同一工作台申请和决定取消', async ({ page, browser, baseURL }) => {
+  const futureRate = { id: 8, effective_at: '2099-03-02T00:00:00Z', version_key: 'c'.repeat(64) }
+  const cancellation = {
+    id: 13, catalog_id: 8, status: 'pending',
+    proposed_by: 7, proposal_note: '核验价格来源', proposed_at: '2026-11-19T00:00:00Z',
+    catalog: {
+      ...futureRate, change_note: '隔离验证', source_sha256: 'b'.repeat(64),
+      credit_pack_price_fen: 400, credit_pack_credits: 1000, fx_cny_per_usd: 7, items: [],
+    },
+  }
+  let state: 'available' | 'pending' | 'approved' = 'available'
+  const writes: string[] = []
+
+  async function setup(reviewer: Page, id: number) {
+    await mockApi(reviewer)
+    await reviewer.route('**/api/auth/me', route => route.fulfill({
+      json: { code: 0, message: 'ok', data: { id, username: '费率复核人', role: 'admin', status: 1 } },
+    }))
+    await reviewer.route('**/api/billing/rate-reviews', route => route.fulfill({
+      json: { code: 0, message: 'ok', data: { items: [], future_items: state === 'available' ? [futureRate] : [] } },
+    }))
+    await reviewer.route('**/api/billing/rate-cancel-requests', route => route.fulfill({
+      json: { code: 0, message: 'ok', data: { items: state === 'pending' ? [cancellation] : [] } },
+    }))
+    await reviewer.route('**/api/billing/rate-catalogs/8/cancel-requests', async route => {
+      expect(id).toBe(7)
+      expect(state).toBe('available')
+      expect(route.request().method()).toBe('POST')
+      expect(route.request().postDataJSON()).toEqual({ note: cancellation.proposal_note })
+      writes.push('propose')
+      state = 'pending'
+      await route.fulfill({ json: { code: 0, message: 'ok', data: cancellation } })
+    })
+    await reviewer.route('**/api/billing/rate-cancel-requests/13/decision', async route => {
+      expect(id).toBe(8)
+      expect(state).toBe('pending')
+      expect(route.request().method()).toBe('POST')
+      expect(route.request().postDataJSON()).toEqual({ decision: 'approve', note: '核对通过' })
+      writes.push('decide')
+      state = 'approved'
+      await route.fulfill({ json: { code: 0, message: 'ok', data: { ...cancellation, status: 'approved' } } })
+    })
+    await reviewer.goto('/admin/billing-rate-reviews')
+  }
+
+  await setup(page, 7)
+  await page.getByRole('button', { name: /费率 #8.*计划生效/ }).click()
+  const request = page.getByRole('button', { name: '申请取消', exact: true })
+  await expect(request).toBeDisabled()
+  await page.getByLabel('取消原因', { exact: true }).fill(cancellation.proposal_note)
+  await request.click()
+  const application = page.getByRole('button', { name: /申请 #13.*费率 #8/ })
+  await expect(page.getByText('申请 #13 已提交，等待另一位费率复核人决定。')).toBeVisible()
+  await application.click()
+  await expect(page.getByText('不能复核自己的取消申请。')).toBeVisible()
+  await expect(page.getByRole('button', { name: '批准取消', exact: true })).toHaveCount(0)
+
+  const second = await browser.newPage({ baseURL })
+  try {
+    await setup(second, 8)
+    const pending = second.getByRole('button', { name: /申请 #13.*费率 #8/ })
+    await pending.click()
+    await second.getByLabel('复核说明', { exact: true }).fill('核对通过')
+    await second.getByRole('button', { name: '批准取消', exact: true }).click()
+    await expect(second.getByText('取消申请已批准。')).toBeVisible()
+    await expect(pending).toHaveCount(0)
+    expect(writes).toEqual(['propose', 'decide'])
+  } finally { await second.close() }
+})
