@@ -249,3 +249,5 @@
 
 - 现有 `Prism_0.1.0_amd64.deb` 的 SHA-256 是 `62c70acbb8cbbd9f85c2d9b10ed22058b0860ee53e45d049eb151e911539e318`。实际安装并用普通容器用户启动。WebKit 通过受信的隔离 TLS 1.3 读取 4.9.7 正式静态镜像的首页、入口及 Login 资源，共 9 次 GET，均为 200。无业务写请求。
 - 容器仅有回环，无默认路由。测试 CA 只安装进容器，域名映射到本地合成服务。Xvfb 从桌面裁剪的 1200×800 窗口确认显示登录卡片、账号与密码输入区、登录按钮和页面背景。全尺寸截图 SHA-256 `4343c5e20f2fd64daeae55dcb89fe08c5cd2f31366b2542aa679d1f618eef856`。证据目录 `/var/tmp/prism-tauri-web497.TUDgDJ/result.KzJLGx`，复用脚本 `/var/tmp/prism-tauri-web497.TUDgDJ/run.sh`。
+
+- 在同一 Linux 安装包中加载 4.9.8 候选静态资源。夹具仅合成认证读取、订单和剪贴板失败，候选 JS 未修改，网络仍只用回环。实际点击查看订单与复制链接，1200×800 窗口显示手动复制字段和选区。未执行全选，直接按一次 Ctrl+C 从 X11 剪贴板读回 95 字符，与测试链接逐字一致。记录中的请求都是 GET，零资金或订单写入。证据 `/var/tmp/prism-tauri-copy498.4lJhI7/result.yLeTgZ/`，截图 SHA-256 `f270178ccd02fd1723c7d49b960d17f933400c901ceb41b6cba5ac4388fe4f2d`。
