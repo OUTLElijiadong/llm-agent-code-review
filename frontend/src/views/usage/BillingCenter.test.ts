@@ -1920,9 +1920,14 @@ describe('积分余额支付与续费授权', () => {
     mock.saveRenewal.mockReturnValueOnce(new Promise(resolve => {
       finishRenewal = () => resolve({ enabled: true, quantity: 1, max_amount_milli: 200_125 })
     }))
-    const live = () => dialog().get('[role="status"][aria-atomic="true"]')
+    const live = () => dialog().get('[aria-live="polite"][aria-atomic="true"]')
     const originalLive = live().element
-    await button().trigger('click')
+    const submit = button()
+    await submit.trigger('click')
+    expect(submit.attributes('aria-disabled')).toBe('true')
+    expect(submit.attributes('disabled')).toBeUndefined()
+    await submit.trigger('click')
+    expect(mock.saveRenewal).toHaveBeenCalledTimes(1)
     expect(live().text()).toBe('正在保存续费设置…')
     finishRenewal()
     await flushPromises()
@@ -1964,7 +1969,7 @@ describe('积分余额支付与续费授权', () => {
       const result = dialog.get('[aria-label="上次自动续费"]')
       expect(result.text()).toContain(label)
       expect(result.get('time').attributes('datetime')).toBe('2026-11-19T00:00:00Z')
-      expect(dialog.get('[role="status"][aria-atomic="true"]').text()).toBe(`上次自动续费 · ${label}`)
+      expect(dialog.get('[aria-live="polite"][aria-atomic="true"]').text()).toBe(`上次自动续费 · ${label}`)
       if (orderNo) {
         mock.getOrder.mockResolvedValueOnce({ order_no: orderNo, channel: 'wallet', product: 'reviewer_month',
           amount_fen: 4900, amount_milli: 12_250_000, status: orderStatus, created_at: '2026-11-19T00:00:00Z' })

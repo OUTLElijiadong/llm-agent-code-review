@@ -221,11 +221,13 @@ test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => 
   await page.route('**/api/enterprises/mine', route => route.fulfill({
     json: { code: 0, message: 'ok', data: [{ id: enterpriseId, name: '云杉研发', role: 'admin', status: 'active', seat_limit: 3 }] },
   }))
+  let finishInitialRead!: () => void
+  const initialRead = new Promise<void>(resolve => { finishInitialRead = resolve })
   let reads = 0
   await page.route('**/api/billing/wallet/subscriptions/auto-renewal?*', async route => {
     expect(route.request().method()).toBe('GET')
     expect(new URL(route.request().url()).searchParams.get('enterprise_id')).toBe(String(enterpriseId))
-    reads++
+    if (++reads === 1) await initialRead
     await route.fulfill({ json: { code: 0, message: 'ok', data: {
       enabled: true, quantity: 3, max_amount_milli: 60_000_000, authorized_at: '2026-11-18T00:00:00Z',
       last_attempt: { status: 'paid', at: '2026-11-19T00:00:00Z', order_no: orderNo, order_status: 'paid' },
@@ -238,14 +240,32 @@ test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => 
       amount_fen: '0', created_at: '2026-11-19T00:00:00Z',
     } },
   }))
+  const saves: unknown[] = []
+  await page.route(url => url.pathname === '/api/billing/wallet/subscriptions/auto-renewal' && !url.search, async route => {
+    expect(route.request().method()).toBe('PUT')
+    saves.push(route.request().postDataJSON())
+    await route.fulfill({ json: { code: 0, message: 'ok', data: {
+      enabled: true, quantity: 3, max_amount_milli: 75_000_000, authorized_at: '2026-11-20T00:00:00Z',
+    } } })
+  })
   await page.goto('/billing?scope=enterprise&enterprise_id=' + enterpriseId)
-  await page.getByRole('button', { name: '自动续费设置' }).click()
+  const openRenewal = page.getByRole('button', { name: '自动续费设置' })
+  await openRenewal.press('Enter')
   const modal = page.getByRole('dialog', { name: '自动续费', exact: true })
+  const headerClose = modal.locator('.el-dialog__headerbtn')
+  try {
+    await expect(modal.getByRole('button', { name: '返回', exact: true })).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(headerClose).toBeFocused()
+  } finally {
+    finishInitialRead()
+  }
   const seats = modal.getByRole('spinbutton', { name: '每期续费席位' })
   const limit = modal.getByRole('textbox', { name: '每期扣款上限（积分）' })
   await expect(modal).not.toHaveAttribute('aria-describedby')
-  const status = modal.getByRole('status')
+  const status = modal.locator('[aria-live="polite"][aria-atomic="true"]')
   await expect(status).toHaveText('上次自动续费 · 已扣款')
+  await expect(headerClose).toBeFocused()
   await expect(seats).toHaveValue('3')
   await seats.fill('4')
   await limit.fill('72000.5')
@@ -268,6 +288,18 @@ test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => 
   await expect(limit).toHaveValue('72000.5')
   await expect(status).toHaveText('上次自动续费 · 已扣款')
   expect(reads).toBe(3)
+  await page.keyboard.press('Escape')
+  await expect(modal).toBeHidden()
+  await expect(openRenewal).toBeFocused()
+
+  await openRenewal.press('Enter')
+  await limit.fill('75000')
+  await modal.getByRole('button', { name: '确认授权' }).press('Enter')
+  await expect(status).toHaveText('已授权自动续费。')
+  await expect(modal.getByRole('button', { name: '关闭', exact: true })).toBeFocused({ timeout: 3000 })
+  expect(saves).toEqual([{ enterprise_id: enterpriseId, enabled: true, quantity: 3, max_amount_milli: 75_000_000 }])
+  await page.keyboard.press('Escape')
+  await expect(openRenewal).toBeFocused()
 })
 
 test('退款审核队列在窄宽屏明确区分读取失败、待办与积分到账', async ({ page }) => {

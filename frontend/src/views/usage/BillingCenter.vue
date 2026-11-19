@@ -287,10 +287,18 @@
       :close-on-press-escape="!creating && !savingRenewal"
       :show-close="!creating && !savingRenewal && !renewalOrderSource"
       :before-close="beforePaymentDialogClose"
+      @open-auto-focus="focusRenewalEntry"
     >
-      <p v-payment-dialog-description="paymentDialog?.kind" class="billing-dialog-status" role="status" aria-atomic="true">
+      <component
+        :is="renewalDialog ? 'div' : 'p'"
+        v-payment-dialog-description="paymentDialog?.kind"
+        class="billing-dialog-status"
+        :role="renewalDialog ? undefined : 'status'"
+        :aria-live="renewalDialog ? 'polite' : undefined"
+        aria-atomic="true"
+      >
         {{ paymentDialogStatus }}
-      </p>
+      </component>
       <WalletGrantHistory v-if="grantHistoryDialog" :enterprise-id="grantHistoryDialog.enterpriseId"
         :account-name="grantHistoryDialog.accountName" :scope="grantHistoryDialog.scope" />
       <template v-else-if="checkoutIntent">
@@ -433,8 +441,11 @@
             </button>
           </template>
           <template v-else-if="renewalDialog">
-            <button type="button" :disabled="savingRenewal" @click="closePaymentDialog">{{ renewalSaved ? '关闭' : '返回' }}</button>
-            <button v-if="!renewalSaved" class="primary" type="button" :disabled="!canSaveRenewal" @click="saveAutoRenewal">
+            <button ref="renewalExitButton" type="button" :disabled="savingRenewal" @click="closePaymentDialog">
+              {{ renewalSaved ? '关闭' : '返回' }}
+            </button>
+            <button v-if="!renewalSaved" class="primary" type="button" :disabled="!canSaveRenewal && !savingRenewal"
+              :aria-disabled="savingRenewal || undefined" @click="saveAutoRenewal">
               {{ savingRenewal ? '正在保存…' : renewalEnabled ? '确认授权' : '确认关闭续费' }}
             </button>
           </template>
@@ -648,6 +659,7 @@ const grantHistoryDialog = computed(() => paymentDialog.value?.kind === 'grant-h
 const renewalDialog = computed(() => paymentDialog.value?.kind === 'renewal' ? paymentDialog.value : null)
 const renewalOrderSource = computed(() => paymentDialog.value?.kind === 'order' ? paymentDialog.value.renewalSource : undefined)
 const renewalPanel = ref<HTMLElement | null>(null)
+const renewalExitButton = ref<HTMLButtonElement | null>(null)
 const renewalReturnButton = ref<HTMLButtonElement | null>(null)
 const paymentDialogTitle = computed(() => {
   if (grantHistoryDialog.value) return '赠送积分记录'
@@ -1535,6 +1547,17 @@ function openGrantHistory(enterprise?: Enterprise) {
   }
 }
 
+async function focusRenewalEntry() {
+  const renewal = renewalDialog.value
+  if (!renewal) return
+  // Element Plus schedules its container focus after emitting open-auto-focus.
+  await nextTick()
+  await nextTick()
+  if (renewalDialog.value !== renewal) return
+  const exit = renewalExitButton.value
+  if (exit && exit.closest('.el-dialog') === document.activeElement) exit.focus({ preventScroll: true })
+}
+
 function openAutoRenewal() {
   if (creating.value) return
   const enterpriseId = purchaseScope.value === 'enterprise' ? selectedEnterprise.value?.id : null
@@ -1615,7 +1638,7 @@ function returnToRenewalSettings() {
   void nextTick(() => renewalPanel.value?.focus())
 }
 
-async function saveAutoRenewal() {
+async function saveAutoRenewal(event: MouseEvent) {
   const dialog = renewalDialog.value, cap = renewalMaxMilli.value
   if (!dialog || !canSaveRenewal.value) return
   const target = dialog.enterpriseId ? { enterprise_id: dialog.enterpriseId } : {}
@@ -1623,11 +1646,14 @@ async function saveAutoRenewal() {
     ? { ...target, enabled: true, quantity: renewalQuantity.value, max_amount_milli: cap }
     : { ...target, enabled: false }
   const scope = capturePaymentScope()
+  const submitButton = event.currentTarget
+  let restoreFocus = false
   savingRenewal.value = true
   renewalError.value = ''
   try {
     const settings = await updateWalletAutoRenewal(input, scope.token)
     if (!scope.isCurrent()) return
+    restoreFocus = document.activeElement === submitButton
     renewalSettings.value = settings
     renewalSaved.value = true
   } catch (error) {
@@ -1638,6 +1664,11 @@ async function saveAutoRenewal() {
     }
   } finally {
     if (scope.isCurrent()) savingRenewal.value = false
+  }
+  if (!restoreFocus) return
+  await nextTick()
+  if (scope.isCurrent() && renewalDialog.value === dialog && document.activeElement === document.body) {
+    renewalExitButton.value?.focus({ preventScroll: true })
   }
 }
 
@@ -2193,7 +2224,10 @@ input, select, textarea, button {
 
 input, select, textarea { width: 100%; }
 button { cursor: pointer; }
-button:disabled, .refund-form button[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+button:disabled, .refund-form button[aria-disabled="true"], .checkout-actions button[aria-disabled="true"] {
+  opacity: .55;
+  cursor: not-allowed;
+}
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: 2px solid var(--el-color-primary);
   outline-offset: 2px;
