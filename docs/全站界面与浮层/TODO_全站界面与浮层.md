@@ -4,3 +4,4 @@
 - macOS、Windows、Android、iOS 和 iPadOS 的安装包构建及各平台真机还需对应构建与签名环境。Linux 原型的站外支付和链接由普通浏览器处理，实际登录与支付待验收。
 - 隔离接口回归与逐页业务结果继续按实际覆盖记录。应用端安装资源、身份拒绝矩阵和数据库主链的证据各自保留。
 - Windows 原生包需要可用的 Windows 构建机，或安装 MSVC SDK、LLD 和 NSIS 的独立 Linux 构建器。Android 缺已配置的 SDK、NDK 和 Gradle。macOS、iPhone 与 iPad 需完整 Xcode 构建环境，正式分发按渠道签名。
+- 在有读屏器的验收设备核对实际语音，包括人民币单位、退款成功状态是否重复播报和重新打开续费时如何读取上次结果。目前已有 Chromium 辅助功能树与键盘证据。
