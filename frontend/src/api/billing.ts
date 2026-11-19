@@ -471,12 +471,24 @@ export async function requestBillingRefund(orderNo: string, reason: string, auth
     `/billing/orders/${encodeURIComponent(orderNo)}/refunds`, { reason },
     { authTokenSnapshot, silentStatuses: [409], silentCodes: [40900] },
   )
-  return response.data.data as BillingRefund
+  return requireRefundRecord(response.data.data)
 }
 
-export function getBillingRefund(orderNo: string, token?: string | null) {
-  return get<BillingRefund | null>(`/billing/orders/${encodeURIComponent(orderNo)}/refunds`, undefined, undefined, false,
-    token === undefined ? undefined : { authTokenSnapshot: token })
+function requireRefundRecord(refund: BillingRefund | null) {
+  if (!refund?.refund_no || !refund.status) throw new Error('退款回执缺少状态或单号')
+  return refund
+}
+
+export async function getBillingRefund(orderNo: string, authTokenSnapshot: string | null) {
+  const result = await http.get<Resp<BillingRefund>>(
+    `/billing/orders/${encodeURIComponent(orderNo)}/refunds`, {
+      authTokenSnapshot, timeout: 15_000, silentTransportError: true,
+      silentStatuses: [403, 404, 408, 429, 500, 502, 503, 504],
+    },
+  )
+  if (result.status !== 200) throw new Error('退款状态尚未确认')
+  const refund = result.data.data
+  return refund === null ? null : requireRefundRecord(refund)
 }
 
 export function listBillingRefunds(status: RefundStatusFilter, token: string | null, beforeId?: number) {

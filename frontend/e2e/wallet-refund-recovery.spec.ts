@@ -1,0 +1,77 @@
+import { expect, test } from '@playwright/test'
+
+test('在钱包弹窗重新查询退款前不显示申请表', async ({ page }) => {
+  const orderNo = 'fixture-wallet-refund-recovery'
+  const order = {
+    order_no: orderNo, product: 'reviewer_month', channel: 'wallet', status: 'paid',
+    payment_status: 'paid', quantity: 1, amount_fen: 0, amount_milli: 12_250_000,
+    created_at: '2026-11-19T00:00:00Z',
+  }
+  const attempts: string[] = []
+  await page.addInitScript(() => localStorage.setItem('review_token', 'refund-read-fixture'))
+  await page.route('**/api/**', async route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (!pathname.startsWith('/api/')) return route.continue()
+    let data: unknown = []
+    if (pathname === '/api/auth/me') data = { id: 7, username: '钱包付款人', role: 'user', status: 1 }
+    else if (pathname.endsWith('/roles')) data = [{ id: 2, code: 'user' }]
+    else if (pathname.endsWith('/data-scope')) data = { scope: 'all' }
+    else if (pathname === '/api/billing/pricing') {
+      data = {
+        currency: 'CNY', pricing_version: 'fixture', credit_pack: { credits: 1000, price_fen: 400 },
+        reviewer_month: { credits: 5000, price_fen: 4900 }, enterprise_seat_month: { credits: 5000, price_fen: 6900 },
+        channels: { alipay: false, wechat: false }, sales_enabled: false,
+      }
+    } else if (pathname === '/api/billing/wallet') data = { available_milli: 100_000 }
+    else if (pathname === '/api/billing/entitlement') data = { reviewer: true, enforcement_enabled: true }
+    else if (pathname === '/api/billing/orders') data = [order]
+    else if (pathname === `/api/billing/orders/${orderNo}`) data = order
+    else if (pathname.startsWith('/api/billing/orders/')) {
+      attempts.push(`${request.method()} ${pathname}`)
+      expect(request.headers().authorization).toBe('Bearer refund-read-fixture')
+      if (attempts.length === 1) {
+        await route.fulfill({ status: 202, json: { code: 0, message: 'accepted', data: null } })
+        return
+      }
+      if (attempts.length === 2) {
+        await route.fulfill({ status: 503, json: { code: 50300, message: '退款查询暂不可用', data: null } })
+        return
+      }
+      data = attempts.length < 5 ? null : {
+        refund_no: 'fixture-refund', status: 'manual_review', reason: '申请等待审核',
+      }
+    }
+    await route.fulfill({ json: { code: 0, message: 'ok', data } })
+  })
+
+  await page.goto('/billing')
+  const scopes = page.getByRole('tablist', { name: '购买范围' })
+  const personal = scopes.getByRole('tab', { name: '个人账户' })
+  const enterprise = scopes.getByRole('tab', { name: '企业账户' })
+  await personal.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(enterprise).toBeFocused()
+  await expect(page.getByRole('tabpanel', { name: '企业账户' })).toBeVisible()
+  await page.keyboard.press('Home')
+  await expect(personal).toBeFocused()
+  await expect(page.getByRole('tabpanel', { name: '个人账户' })).toBeVisible()
+  await page.getByRole('row').filter({ hasText: orderNo }).getByRole('button', { name: '查看' }).click()
+  const dialog = page.getByRole('dialog', { name: '订单详情' })
+  await expect(dialog.getByRole('alert')).toHaveText('退款状态暂不可用。')
+  await expect(dialog.getByRole('button', { name: '提交退款申请' })).toHaveCount(0)
+  const retry = dialog.getByRole('button', { name: '重新查询退款状态' })
+  await retry.click()
+  await expect(dialog.getByRole('alert')).toHaveText('退款状态暂不可用。')
+  await retry.click()
+  await dialog.getByLabel('申请退款原因').fill('回执验证')
+  await dialog.getByRole('button', { name: '提交退款申请' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText('退款申请未确认，请重新查询退款状态。')
+  await expect(dialog.getByRole('button', { name: '提交退款申请' })).toHaveCount(0)
+  await retry.click()
+  await expect(dialog.getByText('申请等待审核')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '提交退款申请' })).toHaveCount(0)
+  expect(attempts).toEqual(['GET', 'GET', 'GET', 'POST', 'GET'].map(
+    method => `${method} /api/billing/orders/${orderNo}/refunds`,
+  ))
+})

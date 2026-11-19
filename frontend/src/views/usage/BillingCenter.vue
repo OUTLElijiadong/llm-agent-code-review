@@ -51,78 +51,115 @@
 
       <section v-if="pricing" class="purchase card">
         <div class="tabs" role="tablist" aria-label="购买范围">
-          <button type="button" role="tab" :aria-selected="purchaseScope === 'personal'" @click="purchaseScope = 'personal'">个人账户</button>
-          <button type="button" role="tab" :aria-selected="purchaseScope === 'enterprise'" @click="purchaseScope = 'enterprise'">企业账户</button>
+          <button
+            id="purchase-scope-tab-personal"
+            type="button"
+            role="tab"
+            aria-controls="purchase-scope-panel-personal"
+            :aria-selected="purchaseScope === 'personal'"
+            :tabindex="purchaseScope === 'personal' ? 0 : -1"
+            @click="purchaseScope = 'personal'"
+            @keydown="handlePurchaseScopeKeydown($event, 'personal')"
+          >个人账户</button>
+          <button
+            id="purchase-scope-tab-enterprise"
+            type="button"
+            role="tab"
+            aria-controls="purchase-scope-panel-enterprise"
+            :aria-selected="purchaseScope === 'enterprise'"
+            :tabindex="purchaseScope === 'enterprise' ? 0 : -1"
+            @click="purchaseScope = 'enterprise'"
+            @keydown="handlePurchaseScopeKeydown($event, 'enterprise')"
+          >企业账户</button>
         </div>
 
-        <template v-if="purchaseScope === 'personal'">
-          <label class="field"><span>购买内容</span>
-            <select v-model="personalProduct">
-              <option value="personal_credits">积分充值包 · {{ number(pricing.credit_pack.credits) }} 积分 / {{ money(pricing.credit_pack.price_fen) }}</option>
-              <option value="reviewer_month">审查员月度会员 · {{ number(pricing.reviewer_month.credits) }} 积分 / {{ money(pricing.reviewer_month.price_fen) }}</option>
-            </select>
-          </label>
-          <label v-if="personalProduct === 'personal_credits'" class="field"><span>充值包数量</span>
-            <input v-model.number="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" />
-          </label>
-          <p v-else class="muted">会员权益按自然月周期发放。已有永久审查员权益不会因购买订单而重复升级。</p>
-          <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(personalTotalFen) }}</strong></p>
-          <button class="primary" type="button" :disabled="!canCreatePersonal" @click="createPersonalOrder">
-            选择支付方式
-          </button>
-        </template>
-
-        <p v-else-if="loadingEnterprises && !enterprises.length" role="status">正在加载企业列表…</p>
-        <div v-else-if="enterpriseListError">
-          <p class="error-note" role="alert">{{ enterpriseListError }}</p>
-          <button type="button" @click="() => loadEnterprises()">刷新企业列表</button>
-        </div>
-        <template v-else>
-          <label v-if="managedEnterprises.length" class="field"><span>管理企业</span>
-            <select :value="selectedEnterpriseId ?? ''" @change="selectBillingEnterprise">
-              <option v-for="company in managedEnterprises" :key="company.id" :value="company.id">{{ company.name }}</option>
-            </select>
-          </label>
-          <template v-if="selectedEnterprise">
+        <div
+          id="purchase-scope-panel-personal"
+          role="tabpanel"
+          aria-labelledby="purchase-scope-tab-personal"
+          tabindex="0"
+          :hidden="purchaseScope !== 'personal'"
+        >
+          <template v-if="purchaseScope === 'personal'">
             <label class="field"><span>购买内容</span>
-              <select v-model="enterpriseProduct">
-                <option value="enterprise_renew">续费企业席位</option>
-                <option value="enterprise_credits">企业积分充值包</option>
+              <select v-model="personalProduct">
+                <option value="personal_credits">积分充值包 · {{ number(pricing.credit_pack.credits) }} 积分 / {{ money(pricing.credit_pack.price_fen) }}</option>
+                <option value="reviewer_month">审查员月度会员 · {{ number(pricing.reviewer_month.credits) }} 积分 / {{ money(pricing.reviewer_month.price_fen) }}</option>
               </select>
             </label>
-            <label v-if="enterpriseProduct === 'enterprise_renew'" class="field"><span>本次续费席位</span>
-              <input v-model.number="renewalSeatQuantity" type="number" min="1" max="10000" step="1" inputmode="numeric" />
-              <small>续费周期开始时应用新席位数。缩减席位会保留现有成员。</small>
-            </label>
-            <label v-else class="field"><span>积分充值包数量</span>
+            <label v-if="personalProduct === 'personal_credits'" class="field"><span>充值包数量</span>
               <input v-model.number="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" />
             </label>
-            <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(enterpriseTotalFen) }}</strong></p>
-            <button class="primary" type="button" :disabled="!canCreateEnterprise" @click="createEnterpriseOrder">
+            <p v-else class="muted">会员权益按自然月周期发放。已有永久审查员权益不会因购买订单而重复升级。</p>
+            <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(personalTotalFen) }}</strong></p>
+            <button class="primary" type="button" :disabled="!canCreatePersonal" @click="createPersonalOrder">
               选择支付方式
             </button>
+            <button class="renewal-settings" type="button" @click="openAutoRenewal">自动续费设置</button>
           </template>
-          <template v-else>
-            <h2>开通企业</h2>
-            <label class="field"><span>公司名称</span>
-              <input v-model.trim="enterpriseName" maxlength="120" autocomplete="organization" placeholder="输入公司名称" />
-            </label>
-            <label class="field"><span>首期席位数</span>
-              <input v-model.number="quantity" type="number" min="1" max="10000" step="1" inputmode="numeric" />
-              <small>每席位每周期含 {{ number(pricing.enterprise_seat_month.credits) }} 积分<span v-if="onlinePaymentOptions.length">，价格 {{ money(pricing.enterprise_seat_month.price_fen) }}/席位</span></small>
-            </label>
-            <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(enterpriseCreateTotalFen) }}</strong></p>
-            <button class="primary" type="button" :disabled="!canCreateEnterprise" @click="createEnterpriseOrder">
-              选择支付方式
-            </button>
+        </div>
+
+        <div
+          id="purchase-scope-panel-enterprise"
+          role="tabpanel"
+          aria-labelledby="purchase-scope-tab-enterprise"
+          tabindex="0"
+          :hidden="purchaseScope !== 'enterprise'"
+        >
+          <template v-if="purchaseScope === 'enterprise'">
+            <p v-if="loadingEnterprises && !enterprises.length" role="status">正在加载企业列表…</p>
+            <div v-else-if="enterpriseListError">
+              <p class="error-note" role="alert">{{ enterpriseListError }}</p>
+              <button type="button" @click="() => loadEnterprises()">刷新企业列表</button>
+            </div>
+            <template v-else>
+              <label v-if="managedEnterprises.length" class="field"><span>管理企业</span>
+                <select :value="selectedEnterpriseId ?? ''" @change="selectBillingEnterprise">
+                  <option v-for="company in managedEnterprises" :key="company.id" :value="company.id">{{ company.name }}</option>
+                </select>
+              </label>
+              <template v-if="selectedEnterprise">
+                <label class="field"><span>购买内容</span>
+                  <select v-model="enterpriseProduct">
+                    <option value="enterprise_renew">续费企业席位</option>
+                    <option value="enterprise_credits">企业积分充值包</option>
+                  </select>
+                </label>
+                <label v-if="enterpriseProduct === 'enterprise_renew'" class="field"><span>本次续费席位</span>
+                  <input v-model.number="renewalSeatQuantity" type="number" min="1" max="10000" step="1" inputmode="numeric" />
+                  <small>续费周期开始时应用新席位数。缩减席位会保留现有成员。</small>
+                </label>
+                <label v-else class="field"><span>积分充值包数量</span>
+                  <input v-model.number="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" />
+                </label>
+                <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(enterpriseTotalFen) }}</strong></p>
+                <button class="primary" type="button" :disabled="!canCreateEnterprise" @click="createEnterpriseOrder">
+                  选择支付方式
+                </button>
+              </template>
+              <template v-else>
+                <h2>开通企业</h2>
+                <label class="field"><span>公司名称</span>
+                  <input v-model.trim="enterpriseName" maxlength="120" autocomplete="organization" placeholder="输入公司名称" />
+                </label>
+                <label class="field"><span>首期席位数</span>
+                  <input v-model.number="quantity" type="number" min="1" max="10000" step="1" inputmode="numeric" />
+                  <small>每席位每周期含 {{ number(pricing.enterprise_seat_month.credits) }} 积分<span v-if="onlinePaymentOptions.length">，价格 {{ money(pricing.enterprise_seat_month.price_fen) }}/席位</span></small>
+                </label>
+                <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(enterpriseCreateTotalFen) }}</strong></p>
+                <button class="primary" type="button" :disabled="!canCreateEnterprise" @click="createEnterpriseOrder">
+                  选择支付方式
+                </button>
+              </template>
+            </template>
+            <button
+              v-if="selectedEnterprise && !enterpriseListError"
+              class="renewal-settings"
+              type="button"
+              @click="openAutoRenewal"
+            >自动续费设置</button>
           </template>
-        </template>
-        <button
-          v-if="purchaseScope === 'personal' || (selectedEnterprise && !enterpriseListError)"
-          class="renewal-settings"
-          type="button"
-          @click="openAutoRenewal"
-        >自动续费设置</button>
+        </div>
       </section>
 
       <section v-if="purchaseScope === 'enterprise' && selectedEnterprise && !enterpriseListError" class="card orders-panel" :aria-busy="loadingEnterpriseOrders">
@@ -292,12 +329,13 @@
             关闭未支付订单
           </button>
         </div>
-        <form v-if="canUseOrderActions(shownOrder) && shownOrder.status === 'paid' && !activeRefund && !orderLoading" class="refund-form" @submit.prevent="submitRefund">
+        <form v-if="canUseOrderActions(shownOrder) && shownOrder.status === 'paid' && activeRefund === null && !orderLoading" class="refund-form" @submit.prevent="submitRefund">
           <label class="field"><span>申请退款原因</span><textarea v-model.trim="refundReason" maxlength="500" rows="2" /></label>
           <p v-if="shownOrder.channel === 'wallet'" class="muted">审核通过后，原扣款积分退回付款钱包。已使用或预占的权益会影响退款。</p>
           <p v-else class="muted">退款由平台审核。已使用或预占的积分及订阅、席位订单需按退款规则处理。</p>
           <button type="submit" :disabled="orderLoading || !refundReason.trim()">提交退款申请</button>
         </form>
+        <p v-if="refundNeedsRead && !orderLoading && !orderError" class="error-note" role="alert">退款状态暂不可用。</p>
         <div v-if="canUseOrderActions(shownOrder) && activeRefund" class="refund-status">
           <strong>退款状态 {{ refundStatus(activeRefund.status) }}</strong>
           <p>{{ activeRefund.review_note || activeRefund.reason }}</p>
@@ -328,7 +366,7 @@
               type="button"
               :disabled="orderLoading"
               @click="refreshActiveOrder"
-            >{{ shownOrder.channel === 'wallet' ? '刷新订单状态' : '查询支付状态' }}</button>
+            >{{ orderRefreshLabel }}</button>
             <RouterLink
               v-if="enterpriseEntryId && !orderLoading"
               class="primary checkout-enterprise"
@@ -343,7 +381,7 @@
 
 <script setup lang="ts">
 import QRCode from 'qrcode'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -380,7 +418,7 @@ const enterpriseOrders = ref<DisplayOrder[]>([])
 const loadingEnterpriseOrders = ref(false)
 const enterpriseOrderError = ref('')
 const activeOrder = ref<DisplayOrder | null>(null)
-const activeRefund = ref<BillingRefund | null>(null)
+const activeRefund = ref<BillingRefund | null>()
 const qrDataUrl = ref('')
 const qrError = ref(false)
 const loading = ref(false)
@@ -396,7 +434,28 @@ const walletReadFailed = ref(false)
 const entitlementReadFailed = ref(false)
 const orderError = ref('')
 const entryScope = computed(() => route.query.scope === 'enterprise' ? 'enterprise' : 'personal')
-const purchaseScope = ref<'personal' | 'enterprise'>(entryScope.value)
+type PurchaseScope = 'personal' | 'enterprise'
+const purchaseScopes = ['personal', 'enterprise'] as const
+const purchaseScope = ref<PurchaseScope>(entryScope.value)
+function handlePurchaseScopeKeydown(event: KeyboardEvent, currentScope: PurchaseScope) {
+  const currentTab = event.currentTarget
+  if (!(currentTab instanceof HTMLButtonElement) || document.activeElement !== currentTab) return
+
+  const currentIndex = purchaseScopes.indexOf(currentScope)
+  let nextIndex: number
+  switch (event.key) {
+    case 'ArrowRight': nextIndex = (currentIndex + 1) % purchaseScopes.length; break
+    case 'ArrowLeft': nextIndex = (currentIndex - 1 + purchaseScopes.length) % purchaseScopes.length; break
+    case 'Home': nextIndex = 0; break
+    case 'End': nextIndex = purchaseScopes.length - 1; break
+    default: return
+  }
+
+  event.preventDefault()
+  const nextScope = purchaseScopes[nextIndex]!
+  purchaseScope.value = nextScope
+  void nextTick(() => document.getElementById(`purchase-scope-tab-${nextScope}`)?.focus())
+}
 const linkedEnterpriseId = computed(() => {
   const query = route.query.enterprise_id
   if (typeof query !== 'string' || !/^[1-9]\d*$/.test(query)) return null
@@ -437,6 +496,18 @@ function isPersonalReceipt(order: DisplayOrder) {
 function canUseOrderActions(order: DisplayOrder) {
   return order.detail_access === undefined || order.detail_access === 'order'
 }
+
+function hasRefundStatus(order: DisplayOrder) {
+  return canUseOrderActions(order) && (order.status === 'paid' || order.status === 'refunded')
+}
+
+const refundNeedsRead = computed(() =>
+  shownOrder.value !== null && hasRefundStatus(shownOrder.value) && activeRefund.value === undefined,
+)
+const orderRefreshLabel = computed(() => {
+  if (refundNeedsRead.value) return '重新查询退款状态'
+  return shownOrder.value?.channel === 'wallet' ? '刷新订单状态' : '查询支付状态'
+})
 
 function paidNewEnterpriseId(order: DisplayOrder | null): number | null {
   if (!order || !canUseOrderActions(order)) return null
@@ -1045,10 +1116,12 @@ async function saveAutoRenewal() {
 async function createOrder(input: Omit<Parameters<typeof createBillingOrder>[0], 'client_request_id'>, token: string | null) {
   if (!pricing.value?.sales_enabled || !pricing.value.channels[input.channel] || creating.value) return
   const orderRequest = ++orderGeneration
-  creating.value = true; orderError.value = ''; activeRefund.value = null
+  creating.value = true; orderError.value = ''; activeRefund.value = undefined
   const account = currentUserId.value, current = generation
   const checkout = checkoutGeneration
-  const { expected_pricing_version, expected_amount_fen, ...fingerprint } = input
+  const {
+    expected_pricing_version: _expectedPricingVersion, expected_amount_fen: _expectedAmountFen, ...fingerprint
+  } = input
   const isCurrent = () => current === generation && account === currentUserId.value && token === getToken()
     && orderRequest === orderGeneration && checkout === checkoutGeneration
   try {
@@ -1193,10 +1266,10 @@ async function setActiveOrder(order: DisplayOrder, orderRequest: number) {
   }
   if (current !== generation || account !== currentUserId.value || token !== getToken()
     || orderRequest !== orderGeneration) return
-  activeRefund.value = null
+  activeRefund.value = undefined
   activeOrder.value = order; qrDataUrl.value = nextQr; qrError.value = nextQrError; orderError.value = ''
-  if (canUseOrderActions(order) && (order.status === 'paid' || order.status === 'refunded')) {
-    const refund = await getBillingRefund(order.order_no, token).catch(() => null)
+  if (hasRefundStatus(order)) {
+    const refund = await getBillingRefund(order.order_no, token).catch(() => undefined)
     if (current === generation && account === currentUserId.value && token === getToken()
       && orderRequest === orderGeneration && activeOrder.value?.order_no === order.order_no) activeRefund.value = refund
   }
@@ -1205,11 +1278,12 @@ async function selectOrder(receipt: Pick<DisplayOrder, 'order_no' | 'enterprise_
   if (creating.value || receipt.detail_access === 'unavailable') return
   resetCheckout()
   const current = ++orderGeneration
-  refundReason.value = ''
+  const sameOrder = shownOrder.value?.order_no === receipt.order_no
+  if (!sameOrder) refundReason.value = ''
   orderLoading.value = true
   orderError.value = ''
   const selection: PaymentDialog = {
-    kind: 'order', orderNo: receipt.order_no, enterpriseId: receipt.enterprise_id ?? null, loaded: false,
+    kind: 'order', orderNo: receipt.order_no, enterpriseId: receipt.enterprise_id ?? null, loaded: sameOrder,
     receiptHint: receipt.detail_access === 'personal_receipt',
   }
   paymentDialog.value = selection
@@ -1221,6 +1295,7 @@ async function selectOrder(receipt: Pick<DisplayOrder, 'order_no' | 'enterprise_
     if (!isOpen()) return
     if (order.order_no !== receipt.order_no) throw new Error('order number mismatch')
     if (order.detail_access === 'unavailable') {
+      paymentDialog.value = { ...selection, loaded: false }
       orderError.value = '该订单暂不可查看。'
       return
     }
@@ -1233,13 +1308,20 @@ async function selectOrder(receipt: Pick<DisplayOrder, 'order_no' | 'enterprise_
     if (refreshPage) await load(companyId)
     else if (companyId) await loadEnterprises(generation, companyId)
   } catch {
-    if (isOpen()) orderError.value = selection.receiptHint ? '付款收据加载失败。' : '订单详情加载失败。'
+    if (isOpen()) {
+      paymentDialog.value = { ...selection, loaded: false }
+      orderError.value = selection.receiptHint ? '付款收据加载失败。' : '订单详情加载失败。'
+    }
   }
   finally { if (current === orderGeneration) orderLoading.value = false }
 }
 async function refreshActiveOrder() {
   const old = shownOrder.value
   if (!old || !canUseOrderActions(old) || orderLoading.value) return
+  if (refundNeedsRead.value) {
+    await selectOrder(old)
+    return
+  }
   if (old.channel === 'wallet') {
     await selectOrder(old, true)
     return
@@ -1300,8 +1382,9 @@ async function cancelActiveOrder() {
   } catch { if (current === generation && orderRequest === orderGeneration) orderError.value = '关闭结果尚未确认，请刷新订单状态。' }
   finally { if (current === generation && orderRequest === orderGeneration) orderLoading.value = false }
 }
+const refundAlreadyRequested = '该订单已有退款申请'
 const refundConflictMessages = new Set([
-  '该订单已有退款申请',
+  refundAlreadyRequested,
   '该钱包商品不支持退款',
   '只有已核验到账的订单可以申请退款',
   '只有已核验扣款的钱包会员订单可以退款',
@@ -1310,17 +1393,18 @@ const refundConflictMessages = new Set([
   '企业仍有未结算或待核对的调用，暂不能退还钱包积分',
 ])
 
-function refundErrorMessage(error: unknown) {
+function refundConflictMessage(error: unknown) {
   const fault = error as { detail?: unknown; response?: { data?: { detail?: unknown } } } | null
   const detail = fault?.response?.data?.detail ?? fault?.detail
   if (typeof detail === 'string' && refundConflictMessages.has(detail)) return detail
   if (billingErrorCode(error) === 409) return '该订单当前不符合退款条件，请检查权益是否已使用或被预占。'
-  return '退款申请未确认，请刷新订单状态。'
+  return null
 }
 
 async function submitRefund() {
   const order = shownOrder.value, reason = refundReason.value.trim()
-  if (!order || !canUseOrderActions(order) || order.status !== 'paid' || !reason || orderLoading.value) return
+  if (!order || !canUseOrderActions(order) || order.status !== 'paid' || activeRefund.value !== null
+    || !reason || orderLoading.value) return
   const current = generation, account = currentUserId.value, token = getToken()
   const orderRequest = ++orderGeneration
   const isCurrent = () => current === generation && account === currentUserId.value && token === getToken()
@@ -1332,7 +1416,11 @@ async function submitRefund() {
     activeRefund.value = result
     refundReason.value = ''
   } catch (error) {
-    if (isCurrent()) orderError.value = refundErrorMessage(error)
+    if (isCurrent()) {
+      const conflict = refundConflictMessage(error)
+      if (!conflict || conflict === refundAlreadyRequested) activeRefund.value = undefined
+      orderError.value = conflict ?? '退款申请未确认，请重新查询退款状态。'
+    }
   } finally { if (isCurrent()) orderLoading.value = false }
 }
 async function copyPaymentCode() {
@@ -1390,7 +1478,7 @@ watch(selectedEnterpriseId, async id => {
   }
   if (staleOrder) {
     activeOrder.value = null
-    activeRefund.value = null
+    activeRefund.value = undefined
     qrDataUrl.value = ''
     qrError.value = false
   }
@@ -1405,7 +1493,7 @@ watch([currentUserId, () => user.token], () => {
   generation++; orderGeneration++; enterpriseWalletGeneration++; enterpriseOrderGeneration++
   loadingEnterprises.value = false; enterpriseListError.value = ''; personalOrdersError.value = ''
   pricing.value = null; wallet.value = null; entitlement.value = null; enterprises.value = []; enterpriseWallet.value = null
-  orders.value = []; enterpriseOrders.value = []; activeOrder.value = null; activeRefund.value = null; qrDataUrl.value = ''
+  orders.value = []; enterpriseOrders.value = []; activeOrder.value = null; activeRefund.value = undefined; qrDataUrl.value = ''
   loadingEnterpriseOrders.value = false; enterpriseOrderError.value = ''
   pricingError.value = ''; walletReadFailed.value = false; entitlementReadFailed.value = false
   orderError.value = ''; loading.value = false; loadingPricing.value = false; loadingOrders.value = false; creating.value = false

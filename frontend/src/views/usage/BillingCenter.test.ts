@@ -96,6 +96,138 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('计费中心', () => {
+  it('购买范围 tabs 关联稳定面板，并且只渲染当前账户表单', async () => {
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      const personalTab = wrapper.get('#purchase-scope-tab-personal')
+      const enterpriseTab = wrapper.get('#purchase-scope-tab-enterprise')
+      const personalPanel = wrapper.get('#purchase-scope-panel-personal')
+      const enterprisePanel = wrapper.get('#purchase-scope-panel-enterprise')
+      expect(wrapper.get('[role="tablist"][aria-label="购买范围"]').findAll('[role="tab"]')).toHaveLength(2)
+      expect(personalTab.attributes('aria-controls')).toBe('purchase-scope-panel-personal')
+      expect(enterpriseTab.attributes('aria-controls')).toBe('purchase-scope-panel-enterprise')
+      expect(personalPanel.attributes('role')).toBe('tabpanel')
+      expect(personalPanel.attributes('aria-labelledby')).toBe('purchase-scope-tab-personal')
+      expect(enterprisePanel.attributes('role')).toBe('tabpanel')
+      expect(enterprisePanel.attributes('aria-labelledby')).toBe('purchase-scope-tab-enterprise')
+      expect(personalTab.attributes('aria-selected')).toBe('true')
+      expect(personalTab.attributes('tabindex')).toBe('0')
+      expect(enterpriseTab.attributes('aria-selected')).toBe('false')
+      expect(enterpriseTab.attributes('tabindex')).toBe('-1')
+      expect(personalPanel.attributes('hidden')).toBeUndefined()
+      expect(enterprisePanel.attributes('hidden')).toBeDefined()
+      expect(enterprisePanel.element.childElementCount).toBe(0)
+      expect(enterprisePanel.find('input[autocomplete="organization"]').exists()).toBe(false)
+
+      await enterpriseTab.trigger('click')
+      await flushPromises()
+      expect(enterpriseTab.attributes('aria-selected')).toBe('true')
+      expect(enterpriseTab.attributes('tabindex')).toBe('0')
+      expect(personalPanel.attributes('hidden')).toBeDefined()
+      expect(personalPanel.element.childElementCount).toBe(0)
+      expect(enterprisePanel.attributes('hidden')).toBeUndefined()
+      expect(enterprisePanel.find('input[autocomplete="organization"]').exists()).toBe(true)
+    } finally { wrapper.unmount() }
+  })
+
+  it('购买范围 tabs 用左右键循环切换，Home 和 End 定位首尾 tab', async () => {
+    const wrapper = mountBillingCenter()
+    document.body.appendChild(wrapper.element)
+    try {
+      await flushPromises()
+      const personalTab = wrapper.get<HTMLButtonElement>('#purchase-scope-tab-personal')
+      const enterpriseTab = wrapper.get('#purchase-scope-tab-enterprise')
+
+      personalTab.element.focus()
+      await personalTab.trigger('keydown', { key: 'ArrowRight' })
+      expect(document.activeElement).toBe(enterpriseTab.element)
+      expect(enterpriseTab.attributes('aria-selected')).toBe('true')
+      expect(personalTab.attributes('tabindex')).toBe('-1')
+
+      await enterpriseTab.trigger('keydown', { key: 'ArrowRight' })
+      expect(document.activeElement).toBe(personalTab.element)
+      expect(personalTab.attributes('aria-selected')).toBe('true')
+
+      await personalTab.trigger('keydown', { key: 'ArrowLeft' })
+      expect(document.activeElement).toBe(enterpriseTab.element)
+      expect(enterpriseTab.attributes('aria-selected')).toBe('true')
+
+      await enterpriseTab.trigger('keydown', { key: 'Home' })
+      expect(document.activeElement).toBe(personalTab.element)
+      expect(personalTab.attributes('aria-selected')).toBe('true')
+
+      await personalTab.trigger('keydown', { key: 'End' })
+      expect(document.activeElement).toBe(enterpriseTab.element)
+      expect(enterpriseTab.attributes('aria-selected')).toBe('true')
+    } finally { wrapper.unmount(); wrapper.element.remove() }
+  })
+
+  it('订单操作上的方向键不改变购买范围或触发下单', async () => {
+    mock.pricing.mockResolvedValue(pricing(true))
+    const wrapper = mountBillingCenter()
+    document.body.appendChild(wrapper.element)
+    try {
+      await flushPromises()
+      const orderButton = wrapper.findAll('button').find(button => button.text() === '选择支付方式')!
+      orderButton.element.focus()
+      await orderButton.trigger('keydown', { key: 'ArrowRight' })
+      expect(wrapper.get('#purchase-scope-tab-personal').attributes('aria-selected')).toBe('true')
+      expect(wrapper.get('#purchase-scope-tab-enterprise').attributes('aria-selected')).toBe('false')
+      expect(wrapper.find('.payment-dialog-stub').exists()).toBe(false)
+      expect(mock.createOrder).not.toHaveBeenCalled()
+    } finally { wrapper.unmount(); wrapper.element.remove() }
+  })
+
+  it.each([null, 'manual_review'])('查询失败后等待服务端明确退款状态（%s）', async status => {
+    const order = { order_no: 'cash-paid', product: 'personal_credits', channel: 'alipay',
+      amount_fen: 400, quantity: 1, status: 'paid', payment_status: 'paid', created_at: '2026-11-18T00:00:00Z' }
+    mock.orders.mockResolvedValue([order]); mock.getOrder.mockResolvedValue(order)
+    mock.getRefund.mockRejectedValueOnce(new Error('断网')).mockResolvedValueOnce(
+      status ? { refund_no: 'rf-1', status, reason: '已有申请' } : null,
+    )
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '查看')!.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('.payment-dialog-stub')
+    expect(dialog.find('.refund-form').exists()).toBe(false)
+    expect(dialog.text()).toContain('退款状态暂不可用')
+    const details = dialog.get('.order-panel').element
+    let finishOrder!: (value: typeof order) => void
+    mock.getOrder.mockReturnValueOnce(new Promise(resolve => { finishOrder = resolve }))
+    await dialog.findAll('button').find(button => button.text() === '重新查询退款状态')!.trigger('click')
+    expect(dialog.get('.order-panel').element).toBe(details)
+    finishOrder(order)
+    await flushPromises()
+    expect(mock.getRefund).toHaveBeenCalledTimes(2)
+    expect(mock.refreshOrder).not.toHaveBeenCalled()
+    expect(dialog.find('.refund-form').exists()).toBe(status === null)
+    if (status) expect(dialog.text()).toContain('已有申请')
+    wrapper.unmount()
+  })
+
+  it('退款提交结果未知时先回查原订单，确认未申请后保留原因', async () => {
+    const order = { order_no: 'wallet-paid', product: 'reviewer_month', channel: 'wallet',
+      amount_milli: 500_000, quantity: 1, status: 'paid', payment_status: 'paid', created_at: '2026-11-18T00:00:00Z' }
+    mock.orders.mockResolvedValue([order]); mock.getOrder.mockResolvedValue(order)
+    mock.requestRefund.mockRejectedValue(new Error('提交响应丢失'))
+    const wrapper = mountBillingCenter()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '查看')!.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('.payment-dialog-stub')
+    await dialog.get('textarea').setValue('申请原因保留')
+    await dialog.get('.refund-form').trigger('submit')
+    await flushPromises()
+    expect(dialog.find('.refund-form').exists()).toBe(false)
+    await dialog.findAll('button').find(button => button.text() === '重新查询退款状态')!.trigger('click')
+    await flushPromises()
+    expect(dialog.get('textarea').element.value).toBe('申请原因保留')
+    expect(mock.requestRefund).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('切换订单时忽略前一订单迟到的退款查询', async () => {
     const makeOrder = (id: string) => ({ order_no: id, product: 'personal_credits', amount_fen: 400, quantity: 1,
       channel: 'alipay', status: 'paid', payment_status: 'paid', created_at: '2026-11-01T00:00:00' })
