@@ -52,8 +52,8 @@ function mountBillingCenter() {
           template: `<a :href="to.path + '?enterprise_id=' + to.query.enterprise_id"><slot /></a>`,
         },
         'el-dialog': {
-          props: ['modelValue'],
-          template: '<div v-if="modelValue" class="payment-dialog-stub"><slot /><slot name="footer" /></div>',
+          props: ['modelValue', 'title'],
+          template: '<div v-if="modelValue" :data-title="title" class="payment-dialog-stub"><slot /><slot name="footer" /></div>',
         },
       },
     },
@@ -479,7 +479,7 @@ describe('计费中心', () => {
     await dialog().findAll('button').find(button => button.text() === '关闭')!.trigger('click')
     await wrapper.findAll('button').find(button => button.text() === '继续支付')!.trigger('click')
     await flushPromises()
-    expect(mock.getOrder).toHaveBeenCalledWith(order.order_no)
+    expect(mock.getOrder).toHaveBeenCalledWith(order.order_no, null)
     expect(mock.createOrder).toHaveBeenCalledTimes(1)
     expect(dialog().text()).toContain(order.order_no)
     await dialog().findAll('button').find(item => item.text() === '查询支付状态')!.trigger('click')
@@ -723,12 +723,12 @@ describe('计费中心', () => {
     await wrapper.findAll('button').find(item => item.text() === '企业账户')!.trigger('click')
     await flushPromises()
 
-    expect(mock.enterpriseOrders).toHaveBeenCalledWith(10)
+    expect(mock.enterpriseOrders).toHaveBeenCalledWith(10, null)
     expect(wrapper.text()).toContain('甲公司 企业订单')
     expect(wrapper.text()).toContain('pr_company_order_1')
     await wrapper.findAll('button').find(item => item.text() === '查看')!.trigger('click')
     await flushPromises()
-    expect(mock.getOrder).toHaveBeenCalledWith('pr_company_order_1')
+    expect(mock.getOrder).toHaveBeenCalledWith('pr_company_order_1', null)
     expect(wrapper.text()).toContain('当前订单')
     wrapper.unmount()
   })
@@ -817,7 +817,7 @@ describe('积分余额支付与续费授权', () => {
     expect(dialog.text()).toContain('wallet-1')
     expect(dialog.text()).toContain('订阅周期')
     expect(dialog.text()).not.toMatch(/查询支付状态|¥49/)
-    expect(mock.getRefund).toHaveBeenCalledWith('wallet-1')
+    expect(mock.getRefund).toHaveBeenCalledWith('wallet-1', null)
     localStorage.setItem('review_token', 'refund-account-token')
     mock.requestRefund.mockResolvedValue({ refund_no: 'refund-1', status: 'manual_review', amount_milli: 500_000 })
     await dialog.get('textarea').setValue('误购，申请退回积分')
@@ -1025,24 +1025,103 @@ describe('积分余额支付与续费授权', () => {
     wrapper.unmount()
   })
 
-  it('已支付企业订单仍可查看，非当前企业成员不显示进入入口', async () => {
+  it('个人历史付款收据在原弹窗显示凭证，跳过退款和查单', async () => {
+    localStorage.setItem('review_token', 'committed-owner')
     const receipt = {
       order_no: 'wallet-former-company', channel: 'wallet', product: 'enterprise_create',
-      status: 'paid', payment_status: 'paid', enterprise_id: 7, quantity: 1,
-      amount_milli: 17_250_000, created_at: '2026-11-18T00:00:00Z',
+      status: 'paid', payment_status: 'paid', quantity: 12, detail_access: 'personal_receipt',
+      amount_milli: 17_250_000, created_at: '2026-11-18T00:00:00Z', paid_at: '2026-11-18T00:03:00Z',
+      starts_at: '2026-11-18T00:00:00Z', ends_at: '2026-12-18T00:00:00Z',
     }
-    mock.orders.mockResolvedValue([receipt])
+    mock.orders.mockResolvedValue([{ ...receipt, enterprise_id: 7 }])
     mock.getOrder.mockResolvedValue(receipt)
     mock.listEnterprises.mockResolvedValue([{ id: 8, name: '其他企业', role: 'owner', status: 'active' }])
     const wrapper = mountBillingCenter()
-    await flushPromises()
-    await wrapper.findAll('button').find(button => button.text() === '查看')!.trigger('click')
-    await flushPromises()
-    const dialog = wrapper.get('.payment-dialog-stub')
-    expect(dialog.text()).toContain('wallet-former-company')
-    expect(dialog.text()).not.toContain('进入企业')
-    expect(mock.walletPurchase).not.toHaveBeenCalled()
-    wrapper.unmount()
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '查看收据')!.trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('.payment-dialog-stub')
+      expect(dialog.attributes('data-title')).toBe('付款收据')
+      expect(dialog.text()).toContain('wallet-former-company')
+      expect(dialog.text()).toContain('17,250 积分')
+      expect(dialog.text()).toContain('席位数12')
+      expect(dialog.text()).toContain('付款时间')
+      expect(dialog.text()).toContain('订阅周期')
+      expect(dialog.findAll('button').map(button => button.text())).toEqual(['关闭'])
+      expect(dialog.find('a').exists()).toBe(false)
+      expect(mock.getOrder).toHaveBeenCalledWith(receipt.order_no, 'committed-owner')
+      expect(mock.getRefund).not.toHaveBeenCalled()
+      expect(mock.refreshOrder).not.toHaveBeenCalled()
+      expect(mock.walletPurchase).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('回执动作以新鲜详情权限为准，个人列表不可查看的订单只显示状态', async () => {
+    const order = {
+      order_no: 'former-enterprise', enterprise_id: 7, channel: 'wallet', product: 'enterprise_create',
+      status: 'paid', payment_status: 'paid', amount_milli: 500_000, created_at: '2026-11-18T00:00:00Z',
+      quantity: 1,
+    }
+    mock.orders.mockResolvedValue([
+      { ...order, detail_access: 'order' },
+      { ...order, order_no: 'unavailable-enterprise', detail_access: 'unavailable' },
+    ])
+    // The list's older classification and local membership cannot authorize actions.
+    mock.listEnterprises.mockResolvedValue([{ id: 7, name: '旧状态企业', role: 'owner', status: 'active' }])
+    mock.getOrder.mockResolvedValue({ ...order, detail_access: 'personal_receipt' })
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      const unavailable = wrapper.findAll('tbody tr').find(row => row.text().includes('unavailable-enterprise'))!
+      expect(unavailable.text()).toContain('暂不可查看')
+      expect(unavailable.find('button').exists()).toBe(false)
+      await wrapper.findAll('button').find(button => button.text() === '查看')!.trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('.payment-dialog-stub')
+      expect(dialog.attributes('data-title')).toBe('付款收据')
+      expect(dialog.findAll('button').map(button => button.text())).toEqual(['关闭'])
+      expect(dialog.find('a').exists()).toBe(false)
+      expect(mock.getRefund).not.toHaveBeenCalled()
+      expect(mock.listEnterprises).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('只读收据读取失败不显示旧详情，换号后丢弃迟到的原账号收据', async () => {
+    localStorage.setItem('review_token', 'first-account')
+    const receipt = {
+      order_no: 'private-history', channel: 'wallet', product: 'enterprise_create',
+      status: 'paid', payment_status: 'paid', quantity: 5, detail_access: 'personal_receipt',
+      amount_milli: 45_000, created_at: '2026-11-18T00:00:00Z',
+    }
+    mock.orders.mockResolvedValue([receipt])
+    mock.getOrder.mockRejectedValueOnce({ response: { status: 404 } })
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      const findEntry = () => wrapper.findAll('button').find(button => button.text() === '查看收据')!
+      await findEntry().trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('.payment-dialog-stub')
+      expect(dialog.attributes('data-title')).toBe('付款收据')
+      expect(dialog.get('[role="alert"]').text()).toBe('付款收据加载失败。')
+      expect(dialog.text()).not.toContain('private-history')
+      await dialog.findAll('button').find(button => button.text() === '关闭')!.trigger('click')
+
+      let finish!: (value: unknown) => void
+      mock.getOrder.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      await findEntry().trigger('click')
+      await flushPromises()
+      expect(mock.getOrder).toHaveBeenLastCalledWith(receipt.order_no, 'first-account')
+      mock.orders.mockResolvedValue([])
+      localStorage.setItem('review_token', 'second-account')
+      useUserStore().profile!.id = 2
+      finish(receipt)
+      await flushPromises()
+      expect(wrapper.find('.payment-dialog-stub').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('private-history')
+      expect(mock.getRefund).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
   })
 
   it('报价失败与余额不足都不能扣积分，额度变化后要求手动重新确认', async () => {

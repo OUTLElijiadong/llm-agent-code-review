@@ -31,9 +31,11 @@ from app.models.billing_ledger import (
     BillingStatementBatch,
     BillingStatementReviewEvent,
     BillingStatementRow,
+    BillingSubscription,
     BillingSubscriptionPeriod,
     BillingWallet,
 )
+from app.models.enterprise_org import Enterprise, EnterpriseMember
 from app.models.user import User
 from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebit
 from app.schemas.common import Resp, StrictInputModel
@@ -880,9 +882,50 @@ def set_enterprise_limit(enterprise_id: int, payload: MonthlyLimitSet, db: Sessi
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _verified_personal_receipts(db: Session, user_id: int, order_numbers: list[str]):
+    if not order_numbers:
+        return {}
+    rows = (
+        db.query(BillingOrder.order_no, BillingOrder.quantity, BillingOrder.created_at, BillingOrder.paid_at,
+                 BillingWalletSubscriptionDebit.amount_milli,
+                 BillingSubscriptionPeriod.starts_at, BillingSubscriptionPeriod.ends_at)
+        .select_from(BillingOrder)
+        .join(BillingSubscriptionPeriod, BillingSubscriptionPeriod.order_no == BillingOrder.order_no)
+        .join(BillingSubscription, BillingSubscription.id == BillingSubscriptionPeriod.subscription_id)
+        .join(BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebit.order_no == BillingOrder.order_no)
+        .filter(BillingOrder.order_no.in_(order_numbers), BillingOrder.user_id == user_id,
+                BillingOrder.product == "enterprise_create", BillingOrder.status == "paid",
+                billing_wallet_subscription_service.wallet_subscription_evidence())
+        .all()
+    )
+    return {row.order_no: row for row in rows}
+
+
 @router.get("/orders")
 def orders(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     items = _order_list(db, BillingOrder.user_id == user.id)
+    company_ids = {item["enterprise_id"] for item in items if item["enterprise_id"] is not None}
+    manageable_ids = set()
+    if company_ids:
+        manageable_ids = {
+            company_id for (company_id,) in db.query(Enterprise.id)
+            .join(EnterpriseMember, EnterpriseMember.enterprise_id == Enterprise.id)
+            .filter(Enterprise.id.in_(company_ids), Enterprise.status.in_({"active", "suspended"}),
+                    EnterpriseMember.user_id == user.id, EnterpriseMember.status == "active",
+                    EnterpriseMember.role.in_({"owner", "admin"})).all()
+        }
+    historical = _verified_personal_receipts(db, user.id, [
+        item["order_no"] for item in items
+        if item["enterprise_id"] is not None and item["enterprise_id"] not in manageable_ids
+        and item["channel"] == "wallet" and item["product"] == "enterprise_create" and item["status"] == "paid"
+    ])
+    for item in items:
+        if item["enterprise_id"] is None or item["enterprise_id"] in manageable_ids:
+            item["detail_access"] = "order"
+        elif item["order_no"] in historical:
+            item["detail_access"] = "personal_receipt"
+        else:
+            item["detail_access"] = "unavailable"
     return Resp(data=items)
 
 
@@ -1146,7 +1189,22 @@ def _order_receipt_view(db: Session, order: BillingOrder) -> dict:
 
 @router.get("/orders/{order_no}")
 def order_detail(order_no: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    order = _accessible_order(db, order_no, user)
+    try:
+        order = _accessible_order(db, order_no, user)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        receipt = _verified_personal_receipts(db, user.id, [order_no]).get(order_no)
+        if receipt is None:
+            raise
+        return Resp(data={
+            "order_no": receipt.order_no, "product": "enterprise_create", "quantity": receipt.quantity,
+            "channel": "wallet", "status": "paid", "payment_status": "paid",
+            "amount_fen": 0, "amount_milli": receipt.amount_milli,
+            "created_at": receipt.created_at, "paid_at": receipt.paid_at,
+            "starts_at": receipt.starts_at, "ends_at": receipt.ends_at,
+            "detail_access": "personal_receipt",
+        })
     return Resp(data=_order_receipt_view(db, order))
 
 

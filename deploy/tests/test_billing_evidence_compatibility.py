@@ -373,7 +373,11 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
         assert not probe(tmp_path)
 
 
-def test_enterprise_history_and_prior_renewal_use_one_reviewed_profile(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prior_profile", [
+    reader_gate.REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
+    reader_gate.REVIEWED_ENTERPRISE_HISTORY_PROFILE,
+], ids=["renewal", "enterprise-history"])
+def test_personal_receipt_and_prior_billing_use_one_reviewed_profile(tmp_path, monkeypatch, prior_profile):
     _copy_reviewed_reader(tmp_path)
     assert probe(tmp_path)
     original = reader_gate.module_digest
@@ -381,7 +385,7 @@ def test_enterprise_history_and_prior_renewal_use_one_reviewed_profile(tmp_path,
     checkout = tmp_path / "services/billing_checkout_service.py"
 
     def prior_billing(path):
-        return reader_gate.REVIEWED_ENTERPRISE_RENEWAL_PROFILE["api/v1/billing.py"] if path == billing else original(path)
+        return prior_profile["api/v1/billing.py"] if path == billing else original(path)
 
     monkeypatch.setattr(reader_gate, "module_digest", prior_billing)
     assert reader_gate.wallet_reader(tmp_path) == "supported_refunds"

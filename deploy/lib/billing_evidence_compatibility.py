@@ -231,14 +231,20 @@ REVIEWED_ENTERPRISE_HISTORY_PROFILE = {
     **REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
     'api/v1/billing.py': '7e33592bc49ce50f8ece95dbb1b0ffc8c7e487e133296b3b07a49869e9cc471a',
 }
+REVIEWED_PERSONAL_ENTERPRISE_RECEIPT_PROFILE = {
+    **REVIEWED_ENTERPRISE_HISTORY_PROFILE,
+    'api/v1/billing.py': '69d66089d556db00dba116f2ec1cf24af1b58341f7c98f1823c9ee79018fe058',
+}
 REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
     REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
     REVIEWED_ENTERPRISE_HISTORY_PROFILE,
+    REVIEWED_PERSONAL_ENTERPRISE_RECEIPT_PROFILE,
 )
 
 
 def _renewal_profile_present(digests: dict[str, str]) -> bool:
-    return (digests.get('api/v1/billing.py') == REVIEWED_ENTERPRISE_HISTORY_PROFILE['api/v1/billing.py']
+    return (any(digests.get('api/v1/billing.py') == profile['api/v1/billing.py']
+                for profile in REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS)
             or any(digests.get(path) == digest for path, digest in ENTERPRISE_RENEWAL_CHANGED_MODULES.items()))
 
 

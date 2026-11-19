@@ -9,11 +9,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.v1 import billing
+from app.api.v1 import billing, enterprise_org
 from app.core.config import settings
 from app.core.database import Base, get_db
 from app.core.dependencies import get_current_user
 from app.models.billing_ledger import BillingCreditBatch, BillingOrder, BillingPaymentEvent, BillingSubscriptionPeriod
+from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebitPart
 from app.models.enterprise_org import Enterprise, EnterpriseMember
 from app.models.rbac import Role, UserRole
 from app.models.user import User
@@ -298,6 +299,7 @@ def order_http():
     session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     app = FastAPI()
     app.include_router(billing.router)
+    app.include_router(enterprise_org.router, prefix="/enterprises")
 
     def test_db():
         with session_factory() as session:
@@ -370,6 +372,91 @@ def test_wallet_enterprise_renewal_order_detail_restores_the_paid_period(order_h
             assert detail[key] == renewed[key]
     for actor in (member, outsider):
         assert client.get(url, headers={"x-actor": str(actor.id)}).status_code == 404
+
+
+
+def test_former_owner_can_read_only_their_verified_personal_wallet_receipt(order_http):
+    db, client = order_http
+    buyer, new_owner, outsider = [
+        User(username=f"personal-receipt-{role}", password="x", role="user", status=1)
+        for role in ("buyer", "successor", "outsider")
+    ]
+    db.add_all([buyer, new_owner, outsider])
+    db.flush()
+    payer = billing_ledger_service.get_or_create_wallet(db, "user", buyer.id)
+    billing_ledger_service.grant(db, wallet_id=payer.id, grant_key="historical-receipt-personal",
+                                 kind="purchase", amount_milli=40_000_000)
+    db.commit()
+    old_headers = {"x-actor": str(buyer.id)}
+    new_headers = {"x-actor": str(new_owner.id)}
+    first = _wallet_buy_http(client, actor_id=buyer.id, request_id="original-company-order",
+                             product="enterprise_create", quantity=2, enterprise_name="历史收据企业")
+    enterprise_id = first["enterprise_id"]
+    company_wallet = billing_ledger_service.get_or_create_wallet(db, "enterprise", enterprise_id)
+    billing_ledger_service.grant(db, wallet_id=company_wallet.id, grant_key="historical-receipt-company",
+                                 kind="purchase", amount_milli=20_000_000)
+    db.add(EnterpriseMember(enterprise_id=enterprise_id, user_id=new_owner.id, role="member", status="active"))
+    cash = BillingOrder(order_no="historical-receipt-cash", user_id=buyer.id, enterprise_id=enterprise_id,
+                        product="enterprise_create", amount_fen=13_800, quantity=2, channel="alipay",
+                        status="paid", payment_status="paid", payment_code_url="https://pay.test/old-order")
+    db.add(cash)
+    db.add(BillingPaymentEvent(channel="alipay", trade_id="historical-verified-cash",
+                               order_no=cash.order_no, amount_fen=cash.amount_fen))
+    db.commit()
+    renewal = _wallet_buy_http(client, actor_id=buyer.id, request_id="company-wallet-renewal-history",
+                               product="enterprise_renew", quantity=1, enterprise_id=enterprise_id)
+
+    receipt_no = first["order_no"]
+    detail_url = f"/billing/orders/{receipt_no}"
+
+    def order_access():
+        response = client.get("/billing/orders", headers=old_headers)
+        assert response.status_code == 200
+        return {item["order_no"]: item["detail_access"] for item in response.json()["data"]}
+
+    response = client.get(detail_url, headers=old_headers)
+    assert response.status_code == 200
+    assert response.json()["data"]["enterprise_id"] == enterprise_id
+    assert order_access() == {receipt_no: "order", renewal["order_no"]: "order", cash.order_no: "order"}
+    transfer = client.post(f"/enterprises/{enterprise_id}/owner-transfer", headers=old_headers,
+                           json={"user_id": new_owner.id})
+    assert transfer.status_code == 200, transfer.text
+    remove = client.delete(f"/enterprises/{enterprise_id}/members/{buyer.id}", headers=new_headers)
+    assert remove.status_code == 200, remove.text
+
+    response = client.get(detail_url, headers=old_headers)
+    assert response.status_code == 200, response.text
+    detail = response.json()["data"]
+    assert detail == {
+        "order_no": receipt_no, "product": "enterprise_create", "quantity": 2, "channel": "wallet",
+        "status": "paid", "payment_status": "paid", "amount_fen": 0, "amount_milli": first["amount_milli"],
+        "created_at": first["created_at"], "paid_at": first["created_at"],
+        "starts_at": first["starts_at"], "ends_at": first["ends_at"], "detail_access": "personal_receipt",
+    }
+    assert order_access() == {receipt_no: "personal_receipt", renewal["order_no"]: "unavailable",
+                              cash.order_no: "unavailable"}
+    assert client.get(detail_url, headers=new_headers).json()["data"]["enterprise_id"] == enterprise_id
+    assert client.get(detail_url, headers={"x-actor": str(outsider.id)}).status_code == 404
+    assert client.get(f'/billing/orders/{renewal["order_no"]}', headers=old_headers).status_code == 404
+    assert client.get(f"/billing/orders/{cash.order_no}", headers=old_headers).status_code == 404
+    assert client.post(detail_url + "/refresh", headers=old_headers).status_code == 404
+    assert client.post(detail_url + "/cancel", headers=old_headers).status_code == 404
+    assert client.get(detail_url + "/refunds", headers=old_headers).status_code == 404
+    assert client.post(detail_url + "/refunds", headers=old_headers, json={"reason": "历史订单"}).status_code == 404
+
+    paid = db.query(BillingOrder).filter_by(order_no=receipt_no).one()
+    paid.status = paid.payment_status = "refunded"
+    db.commit()
+    assert client.get(detail_url, headers=old_headers).status_code == 404
+    assert order_access()[receipt_no] == "unavailable"
+    paid.status = paid.payment_status = "paid"
+    db.commit()
+    debit = db.query(BillingWalletSubscriptionDebit).filter_by(order_no=receipt_no).one()
+    part = db.query(BillingWalletSubscriptionDebitPart).filter_by(debit_id=debit.id).one()
+    part.amount_milli -= 1
+    db.commit()
+    assert client.get(detail_url, headers=old_headers).status_code == 404
+    assert order_access()[receipt_no] == "unavailable"
 
 
 def test_order_detail_reads_cash_subscription_period_but_never_fabricates_dates(order_http, monkeypatch):

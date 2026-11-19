@@ -36,6 +36,15 @@ export interface BillingOrder {
   created_at: string
 }
 
+export type BillingOrderView = Omit<BillingOrder, 'channel'> & {
+  channel: BillingOrder['channel'] | 'wallet'
+  detail_access?: 'order' | 'personal_receipt' | 'unavailable'
+  amount_milli?: number | null
+  paid_at?: string | null
+  starts_at?: string | null
+  ends_at?: string | null
+}
+
 export interface BillingRefund {
   id?: number
   order_no: string
@@ -409,16 +418,19 @@ export function getBillingEntitlement() {
   return get<{ reviewer: boolean; enforcement_enabled: boolean }>('/billing/entitlement')
 }
 
-export function getBillingOrders() {
-  return get<BillingOrder[]>('/billing/orders')
+export function getBillingOrders(token?: string | null) {
+  return get<BillingOrderView[]>('/billing/orders', undefined, undefined, false,
+    token === undefined ? undefined : { authTokenSnapshot: token })
 }
 
-export function getEnterpriseBillingOrders(enterpriseId: number) {
-  return get<BillingOrder[]>(`/billing/enterprises/${enterpriseId}/orders`, undefined, [40300, 40301, 40303, 40400])
+export function getEnterpriseBillingOrders(enterpriseId: number, token?: string | null) {
+  return get<BillingOrderView[]>(`/billing/enterprises/${enterpriseId}/orders`, undefined, [40300, 40301, 40303, 40400], false,
+    token === undefined ? undefined : { authTokenSnapshot: token })
 }
 
-export function getBillingOrder(orderNo: string) {
-  return get<BillingOrder>(`/billing/orders/${encodeURIComponent(orderNo)}`)
+export function getBillingOrder(orderNo: string, token?: string | null) {
+  return get<BillingOrderView>(`/billing/orders/${encodeURIComponent(orderNo)}`, undefined, [40300, 40301, 40303, 40400], false,
+    token === undefined ? undefined : { authTokenSnapshot: token })
 }
 
 async function postCashBillingOrder(url: string, authTokenSnapshot: string | null, input?: object) {
@@ -459,8 +471,9 @@ export async function requestBillingRefund(orderNo: string, reason: string, auth
   return response.data.data as BillingRefund
 }
 
-export function getBillingRefund(orderNo: string) {
-  return get<BillingRefund | null>(`/billing/orders/${encodeURIComponent(orderNo)}/refunds`)
+export function getBillingRefund(orderNo: string, token?: string | null) {
+  return get<BillingRefund | null>(`/billing/orders/${encodeURIComponent(orderNo)}/refunds`, undefined, undefined, false,
+    token === undefined ? undefined : { authTokenSnapshot: token })
 }
 
 export function listBillingRefunds(status: RefundStatusFilter, token: string | null, beforeId?: number) {

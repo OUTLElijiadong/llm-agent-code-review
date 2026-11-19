@@ -147,7 +147,7 @@
         </div>
       </section>
 
-      <section v-if="activeOrder" class="card order-resume" aria-label="当前订单">
+      <section v-if="activeOrder && canUseOrderActions(activeOrder)" class="card order-resume" aria-label="当前订单">
         <div>
           <span class="muted">当前订单</span>
           <p>{{ productName(activeOrder.product) }} · {{ orderStatus(activeOrder) }}</p>
@@ -168,7 +168,10 @@
             <tbody><tr v-for="order in orders" :key="order.order_no">
               <td>{{ order.order_no }}</td><td>{{ productName(order.product) }}</td><td>{{ orderAmount(order) }}</td>
               <td>{{ orderStatus(order) }}</td><td>{{ dateTime(order.created_at) }}</td>
-              <td><button type="button" @click="selectOrder(order)">查看</button></td>
+              <td>
+                <span v-if="order.detail_access === 'unavailable'" class="muted">暂不可查看</span>
+                <button v-else type="button" @click="selectOrder(order)">{{ order.detail_access === 'personal_receipt' ? '查看收据' : '查看' }}</button>
+              </td>
             </tr></tbody>
           </table>
         </div>
@@ -177,7 +180,7 @@
 
     <el-dialog
       v-model="paymentDialogVisible"
-      :title="checkoutIntent ? '选择支付方式' : renewalDialog ? '自动续费' : '订单详情'"
+      :title="paymentDialogTitle"
       width="440px"
       align-center
       append-to-body
@@ -247,7 +250,7 @@
           :disabled="loadingRenewal || savingRenewal" @click="loadAutoRenewal">重新读取</button>
       </section>
 
-      <section v-else-if="shownOrder" class="order-panel" aria-label="订单详情">
+      <section v-else-if="shownOrder" class="order-panel" :aria-label="paymentDialogTitle">
         <dl class="order-meta" aria-live="polite">
           <div><dt>状态</dt><dd>{{ orderStatus(shownOrder) }}</dd></div>
           <div><dt>商品</dt><dd>{{ productName(shownOrder.product) }}</dd></div>
@@ -257,6 +260,9 @@
             <dt>订阅周期</dt><dd>{{ subscriptionDateTime(shownOrder.starts_at) }} 至 {{ subscriptionDateTime(shownOrder.ends_at) }}</dd>
           </div>
           <div><dt>订单号</dt><dd>{{ shownOrder.order_no }}</dd></div>
+          <div v-if="isPersonalReceipt(shownOrder) && shownOrder.paid_at">
+            <dt>付款时间</dt><dd>{{ subscriptionDateTime(shownOrder.paid_at) }}</dd>
+          </div>
           <div v-if="canCancelOrder(shownOrder) && shownOrder.payment_expires_at">
             <dt>付款有效期</dt><dd>{{ dateTime(shownOrder.payment_expires_at) }}</dd>
           </div>
@@ -280,13 +286,13 @@
             关闭未支付订单
           </button>
         </div>
-        <form v-if="shownOrder.status === 'paid' && !activeRefund && !orderLoading" class="refund-form" @submit.prevent="submitRefund">
+        <form v-if="canUseOrderActions(shownOrder) && shownOrder.status === 'paid' && !activeRefund && !orderLoading" class="refund-form" @submit.prevent="submitRefund">
           <label class="field"><span>申请退款原因</span><textarea v-model.trim="refundReason" maxlength="500" rows="2" /></label>
           <p v-if="shownOrder.channel === 'wallet'" class="muted">审核通过后，原扣款积分退回付款钱包。已使用或预占的权益会影响退款。</p>
           <p v-else class="muted">退款由平台审核。已使用或预占的积分及订阅、席位订单需按退款规则处理。</p>
           <button type="submit" :disabled="orderLoading || !refundReason.trim()">提交退款申请</button>
         </form>
-        <div v-if="activeRefund" class="refund-status">
+        <div v-if="canUseOrderActions(shownOrder) && activeRefund" class="refund-status">
           <strong>退款状态 {{ refundStatus(activeRefund.status) }}</strong>
           <p>{{ activeRefund.review_note || activeRefund.reason }}</p>
         </div>
@@ -311,7 +317,7 @@
           <template v-else>
             <button type="button" @click="closePaymentDialog">关闭</button>
             <button
-              v-if="shownOrder"
+              v-if="shownOrder && canUseOrderActions(shownOrder)"
               :class="{ primary: !enterpriseEntryId }"
               type="button"
               :disabled="orderLoading"
@@ -340,7 +346,7 @@ import {
   cancelBillingOrder, createBillingOrder, getBillingEntitlement, getBillingOrder, getBillingOrders,
   getBillingPricing, getBillingRefund, getBillingWallet, getEnterpriseBillingOrders,
   getEnterpriseBillingWallet, refreshBillingOrder, requestBillingRefund,
-  type BillingOrder, type BillingPricing, type BillingRefund,
+  type BillingOrder, type BillingOrderView, type BillingPricing, type BillingRefund,
 } from '@/api/billing'
 import {
   buyWalletSubscription, getWalletAutoRenewal, quoteWalletSubscription, updateWalletAutoRenewal,
@@ -352,12 +358,7 @@ import { getToken } from '@/utils/token'
 type WalletPurchaseAttempt = Pick<WalletSubscriptionPurchase,
   'client_request_id' | 'expected_pricing_version' | 'expected_amount_milli'>
 
-type DisplayOrder = Omit<BillingOrder, 'channel'> & {
-  channel: BillingOrder['channel'] | 'wallet'
-  amount_milli?: number | null
-  starts_at?: string | null
-  ends_at?: string | null
-}
+type DisplayOrder = BillingOrderView
 
 const route = useRoute()
 const user = useUserStore()
@@ -409,7 +410,7 @@ type CheckoutIntent = Omit<Parameters<typeof createBillingOrder>[0],
   'client_request_id' | 'channel' | 'expected_pricing_version' | 'expected_amount_fen'>
 type PaymentDialog =
   | { kind: 'checkout'; intent: CheckoutIntent }
-  | { kind: 'order'; orderNo: string; enterpriseId: number | null; loaded: boolean }
+  | { kind: 'order'; orderNo: string; enterpriseId: number | null; loaded: boolean; receiptHint?: boolean }
   | { kind: 'renewal'; enterpriseId: number | null }
 
 const paymentDialog = ref<PaymentDialog | null>(null)
@@ -423,9 +424,18 @@ const shownOrder = computed(() => {
   const order = activeOrder.value
   return dialog?.kind === 'order' && dialog.loaded && order?.order_no === dialog.orderNo ? order : null
 })
+function isPersonalReceipt(order: DisplayOrder) {
+  return order.detail_access === 'personal_receipt'
+}
+
+function canUseOrderActions(order: DisplayOrder) {
+  return order.detail_access === undefined || order.detail_access === 'order'
+}
+
 function paidNewEnterpriseId(order: DisplayOrder | null): number | null {
-  const id = order?.enterprise_id
-  return order?.product === 'enterprise_create' && order.status === 'paid'
+  if (!order || !canUseOrderActions(order)) return null
+  const id = order.enterprise_id
+  return order.product === 'enterprise_create' && order.status === 'paid'
     && typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null
 }
 
@@ -444,6 +454,13 @@ const walletAttempt = ref<WalletPurchaseAttempt | null>(null)
 const walletQuoting = ref(false)
 const walletError = ref('')
 const renewalDialog = computed(() => paymentDialog.value?.kind === 'renewal' ? paymentDialog.value : null)
+const paymentDialogTitle = computed(() => {
+  if (checkoutIntent.value) return '选择支付方式'
+  if (renewalDialog.value) return '自动续费'
+  const dialog = paymentDialog.value
+  const isReceipt = shownOrder.value ? isPersonalReceipt(shownOrder.value) : dialog?.kind === 'order' && dialog.receiptHint
+  return isReceipt ? '付款收据' : '订单详情'
+})
 const renewalSettings = ref<WalletAutoRenewal | null>(null)
 const renewalEnabled = ref(false)
 const renewalQuantity = ref(1)
@@ -572,7 +589,7 @@ const checkoutAmountFen = computed(() => (
   checkoutIntent.value && pricing.value ? amountForPricing(checkoutIntent.value, pricing.value) : 0
 ))
 function canCancelOrder(order: DisplayOrder) {
-  return order.channel !== 'wallet' && !['paid', 'refunded', 'cancelled'].includes(order.status)
+  return canUseOrderActions(order) && order.channel !== 'wallet' && !['paid', 'refunded', 'cancelled'].includes(order.status)
 }
 
 const number = (value: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 }).format(value)
@@ -671,7 +688,7 @@ async function loadOrders(current = generation) {
     && account === currentUserId.value && token === getToken()
   loadingOrders.value = true; personalOrdersError.value = ''
   try {
-    const result = await getBillingOrders()
+    const result = await getBillingOrders(token)
     if (isCurrent()) orders.value = result
   } catch (error) {
     if (isCurrent()) {
@@ -684,7 +701,7 @@ async function loadEnterpriseOrders(id: number, current = generation) {
   const request = ++enterpriseOrderGeneration, account = currentUserId.value, token = getToken()
   loadingEnterpriseOrders.value = true; enterpriseOrderError.value = ''
   try {
-    const result = await getEnterpriseBillingOrders(id)
+    const result = await getEnterpriseBillingOrders(id, token)
     if (request === enterpriseOrderGeneration && current === generation && id === selectedEnterpriseId.value
       && account === currentUserId.value && token === getToken()) enterpriseOrders.value = result
   } catch (error) {
@@ -1165,14 +1182,14 @@ async function setActiveOrder(order: DisplayOrder, orderRequest: number) {
     || orderRequest !== orderGeneration) return
   activeRefund.value = null
   activeOrder.value = order; qrDataUrl.value = nextQr; qrError.value = nextQrError; orderError.value = ''
-  if (order.status === 'paid' || order.status === 'refunded') {
-    const refund = await getBillingRefund(order.order_no).catch(() => null)
+  if (canUseOrderActions(order) && (order.status === 'paid' || order.status === 'refunded')) {
+    const refund = await getBillingRefund(order.order_no, token).catch(() => null)
     if (current === generation && account === currentUserId.value && token === getToken()
       && orderRequest === orderGeneration && activeOrder.value?.order_no === order.order_no) activeRefund.value = refund
   }
 }
-async function selectOrder(receipt: Pick<BillingOrder, 'order_no' | 'enterprise_id'>, refreshPage = false) {
-  if (creating.value) return
+async function selectOrder(receipt: Pick<DisplayOrder, 'order_no' | 'enterprise_id' | 'detail_access'>, refreshPage = false) {
+  if (creating.value || receipt.detail_access === 'unavailable') return
   resetCheckout()
   const current = ++orderGeneration
   refundReason.value = ''
@@ -1180,26 +1197,36 @@ async function selectOrder(receipt: Pick<BillingOrder, 'order_no' | 'enterprise_
   orderError.value = ''
   const selection: PaymentDialog = {
     kind: 'order', orderNo: receipt.order_no, enterpriseId: receipt.enterprise_id ?? null, loaded: false,
+    receiptHint: receipt.detail_access === 'personal_receipt',
   }
   paymentDialog.value = selection
   const scope = capturePaymentScope()
   const isOpen = () => scope.isCurrent() && current === orderGeneration && paymentDialog.value?.kind === 'order'
     && paymentDialog.value.orderNo === selection.orderNo
   try {
-    const order = await getBillingOrder(receipt.order_no)
-    if (!isOpen() || order.order_no !== receipt.order_no) return
+    const order = await getBillingOrder(receipt.order_no, scope.token)
+    if (!isOpen()) return
+    if (order.order_no !== receipt.order_no) throw new Error('order number mismatch')
+    if (order.detail_access === 'unavailable') {
+      orderError.value = '该订单暂不可查看。'
+      return
+    }
     await setActiveOrder(order, current)
     if (!isOpen()) return
-    paymentDialog.value = { ...selection, enterpriseId: order.enterprise_id ?? null, loaded: true }
+    const enterpriseId = canUseOrderActions(order) ? order.enterprise_id ?? null : null
+    paymentDialog.value = { ...selection, enterpriseId, loaded: true }
+    if (isPersonalReceipt(order)) return
     const companyId = paidNewEnterpriseId(order)
     if (refreshPage) await load(companyId)
     else if (companyId) await loadEnterprises(generation, companyId)
-  } catch { if (isOpen()) orderError.value = '订单详情加载失败。' }
+  } catch {
+    if (isOpen()) orderError.value = selection.receiptHint ? '付款收据加载失败。' : '订单详情加载失败。'
+  }
   finally { if (current === orderGeneration) orderLoading.value = false }
 }
 async function refreshActiveOrder() {
   const old = shownOrder.value
-  if (!old || orderLoading.value) return
+  if (!old || !canUseOrderActions(old) || orderLoading.value) return
   if (old.channel === 'wallet') {
     await selectOrder(old, true)
     return
@@ -1280,7 +1307,7 @@ function refundErrorMessage(error: unknown) {
 
 async function submitRefund() {
   const order = shownOrder.value, reason = refundReason.value.trim()
-  if (!order || order.status !== 'paid' || !reason || orderLoading.value) return
+  if (!order || !canUseOrderActions(order) || order.status !== 'paid' || !reason || orderLoading.value) return
   const current = generation, account = currentUserId.value, token = getToken()
   const orderRequest = ++orderGeneration
   const isCurrent = () => current === generation && account === currentUserId.value && token === getToken()
@@ -1296,8 +1323,9 @@ async function submitRefund() {
   } finally { if (isCurrent()) orderLoading.value = false }
 }
 async function copyPaymentCode() {
-  const value = shownOrder.value?.payment_code_url
-  if (!value) return
+  const order = shownOrder.value
+  if (!order || !canCancelOrder(order) || !order.payment_code_url) return
+  const value = order.payment_code_url
   try { await navigator.clipboard.writeText(value); orderError.value = '支付链接已复制。' }
   catch { orderError.value = '无法访问剪贴板，请使用页面中的支付链接。' }
 }
@@ -1337,7 +1365,8 @@ watch(selectedEnterpriseId, async id => {
   const dialogEnterprise = dialog?.kind === 'checkout' ? dialog.intent.enterprise_id : dialog?.enterpriseId
   const staleDialog = Boolean(dialogEnterprise && dialogEnterprise !== id)
     || (dialog?.kind === 'order' && !dialog.loaded)
-  const staleOrder = Boolean(activeOrder.value?.enterprise_id && activeOrder.value.enterprise_id !== id)
+  const order = activeOrder.value
+  const staleOrder = Boolean(order && canUseOrderActions(order) && order.enterprise_id && order.enterprise_id !== id)
   if (staleDialog || (!dialog && staleOrder)) {
     orderGeneration++
     orderLoading.value = false
