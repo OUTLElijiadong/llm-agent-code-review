@@ -250,7 +250,7 @@ useAgentPageRefresh({ pages: ['/support'], refresh: () => load(true), canRefresh
   <div class="feedback-page">
     <div class="support-toolbar">
       <div class="filters">
-        <el-button aria-label="筛选反馈" aria-haspopup="dialog" :disabled="loading || busy" @click="openFilters">筛选</el-button>
+        <el-button aria-label="筛选反馈" aria-haspopup="dialog" :disabled="busy" @click="openFilters">筛选</el-button>
         <span v-if="filterSummary" class="record-secondary">{{ filterSummary }}</span>
       </div>
       <div class="header-actions">

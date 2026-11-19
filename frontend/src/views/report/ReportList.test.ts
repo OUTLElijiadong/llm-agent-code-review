@@ -32,6 +32,10 @@ function mountPage(): VueWrapper {
         'el-card': { template: '<div><slot /></div>' },
         'el-select': { template: '<div><slot /></div>' }, 'el-option': true,
         'el-date-picker': true, 'el-pagination': true,
+        PrismOptionsDialog: {
+          props: ['modelValue'],
+          template: '<section v-if="modelValue" role="dialog"><slot /><slot name="footer" /></section>',
+        },
         'el-checkbox': {
           props: ['modelValue'], emits: ['update:modelValue', 'change'],
           template: '<label><input type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked); $emit(\'change\', $event.target.checked)"><slot /></label>',
@@ -73,6 +77,30 @@ let wrapper: VueWrapper | undefined
 afterEach(() => wrapper?.unmount())
 
 describe('报告卡片列表', () => {
+  it('报告浮层的日期和历史草稿只在应用后一起读取', async () => {
+    const page = mountPage()
+    wrapper = page
+    await flushPromises()
+    ;(page.vm as any).page = 2
+    const open = () => page.get('[aria-label="筛选审查报告"]').trigger('click')
+    const dialog = () => page.get('[role="dialog"]')
+    const action = (name: string) => dialog().findAll('button').find(btn => btn.text() === name)!
+    await open()
+    await dialog().get('input[type="checkbox"]').setValue(true)
+    expect(api.reports).toHaveBeenCalledTimes(1)
+    await action('取消').trigger('click')
+    await open()
+    expect((dialog().get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false)
+    await dialog().get('input[type="checkbox"]').setValue(true)
+    await dialog().get('input[aria-label="开始日期"]').setValue('2026-09-05')
+    await dialog().get('input[aria-label="结束日期"]').setValue('2026-09-10')
+    await action('应用').trigger('click')
+    await flushPromises()
+    expect(api.reports).toHaveBeenCalledTimes(2)
+    expect(api.reports).toHaveBeenLastCalledWith({ page: 1, page_size: 20, include_history: true, start: '2026-09-05', end: '2026-09-10' })
+    expect(page.find('[role="dialog"]').exists()).toBe(false)
+  })
+
   it('缺少报告权限时不请求列表或展示卡片', async () => {
     api.permissions.delete('report:view')
     wrapper = mountPage()
@@ -197,14 +225,11 @@ describe('报告卡片列表', () => {
     wrapper = mountPage()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('显示失败或无有效评分的历史记录')
     expect(api.reports).toHaveBeenLastCalledWith(expect.objectContaining({ include_history: false }))
-
-    const vm = wrapper.vm as any
-    vm.includeHistory = true
-    await vm.loadData()
-    await flushPromises()
-    expect(api.reports).toHaveBeenLastCalledWith(expect.objectContaining({ include_history: true }))
+    await wrapper.get('[aria-label="筛选审查报告"]').trigger('click')
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.text()).toContain('包含失败或无有效评分的历史记录')
+    expect((dialog.get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false)
   })
 
   it('缺少明确评分回执时不把历史占位分数展示成真实评分', async () => {
@@ -497,7 +522,10 @@ describe('报告卡片列表', () => {
     await flushPromises()
 
     expect(api.reports.mock.calls[0][0]).toMatchObject({ include_history: false })
-    await wrapper.find('input[type="checkbox"]').setValue(true)
+    await wrapper.get('[aria-label="筛选审查报告"]').trigger('click')
+    const dialog = wrapper.get('[role="dialog"]')
+    await dialog.get('input[type="checkbox"]').setValue(true)
+    await dialog.findAll('button').find(button => button.text() === '应用')!.trigger('click')
     await flushPromises()
 
     expect(api.reports.mock.calls.at(-1)?.[0]).toMatchObject({ include_history: true })

@@ -1,24 +1,67 @@
 <template>
   <section class="usage" :aria-busy="loading || quotaLoading">
-    <div class="heading"><h2>企业 Token 用量</h2><button data-action="refresh-usage" type="button" :disabled="loading || !validScope" @click="refreshUsage">刷新</button></div>
-    <div class="filters">
-      <span class="field"><label for="usage-group">统计范围</label>
-      <select id="usage-group" v-model.number="groupId">
-        <option v-if="isAdmin" :value="0">整个企业</option>
-        <option v-for="group in managedGroups" :key="group.id" :value="group.id">{{ group.name }}</option>
-      </select></span>
-      <span class="field"><label for="usage-member">成员</label>
-      <select id="usage-member" v-model.number="memberId"><option :value="0">全部成员</option>
-        <option v-for="member in usageMembers" :key="member.user_id" :value="member.user_id">{{ member.display_name }}</option>
-        <optgroup v-if="historicalUsageMembers.length" label="历史成员">
-          <option v-for="id in historicalUsageMembers" :key="id" :value="id">{{ groupId ? '已移组成员' : '已移出成员' }} #{{ id }}</option>
-        </optgroup>
-      </select></span>
-      <button v-if="directoryHasMore" type="button" @click="emit('load-more-members')">加载更多成员</button>
-      <button v-if="historyNextAfter !== null" type="button" data-action="more-usage-history" :disabled="loading"
-        @click="loadMoreHistory">加载更多历史成员</button>
-      <span class="field"><label for="usage-period">时间</label><select id="usage-period" v-model.number="days"><option :value="7">最近 7 天</option><option :value="30">最近 30 天</option><option :value="90">最近 90 天</option></select></span>
+    <div class="heading">
+      <div class="heading-copy">
+        <h2>企业 Token 用量</h2>
+        <p v-if="validScope" class="applied-scope" data-testid="usage-applied-scope">
+          已用范围：{{ appliedScopeSummary }}
+        </p>
+      </div>
+      <div class="heading-actions">
+        <button
+          type="button"
+          data-action="open-usage-options"
+          aria-haspopup="dialog"
+          :aria-label="`更改统计范围与时间，当前：${appliedScopeSummary}`"
+          :disabled="!validScope"
+          @click="openOptions"
+        >筛选范围</button>
+        <button data-action="refresh-usage" type="button" :disabled="loading || !validScope" @click="refreshUsage">刷新</button>
+      </div>
     </div>
+    <PrismOptionsDialog :model-value="optionsVisible" title="统计范围与时间" @update:model-value="onOptionsVisibleChange">
+      <form class="usage-options-form" @submit.prevent>
+        <span class="field">
+          <label for="usage-group">统计小组</label>
+          <select id="usage-group" v-model.number="draftGroupId">
+            <option v-if="isAdmin" :value="0">整个企业</option>
+            <option v-for="group in managedGroups" :key="group.id" :value="group.id">{{ group.name }}</option>
+          </select>
+        </span>
+        <span class="field">
+          <label for="usage-member">成员</label>
+          <select id="usage-member" v-model.number="draftMemberId" :disabled="draftMembersLoading">
+            <option :value="0">全部成员</option>
+            <option v-for="member in draftActiveMembers" :key="member.user_id" :value="member.user_id">{{ member.display_name }}</option>
+            <optgroup v-if="draftHistoricalMembers.length" label="历史成员">
+              <option v-for="id in draftHistoricalMembers" :key="id" :value="id">{{ draftGroupId ? '已移组成员' : '已移出成员' }} #{{ id }}</option>
+            </optgroup>
+          </select>
+        </span>
+        <p v-if="draftMembersLoading" class="muted" role="status">正在加载小组成员…</p>
+        <p v-if="draftMembersError" class="error" role="alert">
+          {{ draftMembersError }}
+          <button type="button" class="inline-retry" @click="retryDraftGroupMembers">重试</button>
+        </p>
+        <div v-if="directoryHasMore || canLoadMoreDraftHistory" class="dialog-more-actions">
+          <button v-if="directoryHasMore" type="button" @click="emit('load-more-members')">加载更多成员</button>
+          <button v-if="canLoadMoreDraftHistory" type="button" data-action="more-usage-history" :disabled="loading"
+            @click="loadMoreHistory">加载更多历史成员</button>
+        </div>
+        <span class="field">
+          <label for="usage-period">时间（UTC）</label>
+          <select id="usage-period" v-model.number="draftDays">
+            <option :value="7">最近 7 天</option>
+            <option :value="30">最近 30 天</option>
+            <option :value="90">最近 90 天</option>
+          </select>
+        </span>
+      </form>
+      <template #footer>
+        <ElButton @click="closeOptions">取消</ElButton>
+        <ElButton type="primary" :disabled="!canApplyOptions || !draftDirty" @click="applyOptions">应用</ElButton>
+      </template>
+    </PrismOptionsDialog>
     <section class="quota" aria-labelledby="quota-heading">
       <div class="section-heading"><h3 id="quota-heading">月度积分额度 <span class="quota-context">已计量调用</span></h3>
         <span class="field"><label for="quota-period">额度月份</label>
@@ -101,6 +144,8 @@ import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import { ElButton } from 'element-plus/es/components/button/index'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { getEnterpriseLimits, getEnterpriseUsage, setEnterpriseLimit, type EnterpriseMonthlyLimit, type EnterpriseUsageTrend } from '@/api/personalUsage'
 import { listEnterpriseGroupMembers, type EnterpriseDirectoryMember, type EnterpriseGroup, type EnterpriseGroupMember } from '@/api/enterprise'
 import { getToken } from '@/utils/token'
@@ -109,6 +154,7 @@ echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 const props = defineProps<{ enterpriseId: number; role: 'owner' | 'admin' | 'member';
   groups: EnterpriseGroup[]; directory: EnterpriseDirectoryMember[]; directoryHasMore?: boolean }>()
 const emit = defineEmits<{ 'access-lost': []; 'load-more-members': [] }>()
+const usagePeriods = [7, 30, 90] as const
 const isAdmin = computed(() => props.role === 'owner' || props.role === 'admin')
 const managedGroups = computed(() => props.groups.filter(group => group.enterprise_id === props.enterpriseId
   && (isAdmin.value || group.my_role === 'leader')))
@@ -126,6 +172,13 @@ let displayedUsageMember = 0
 const historyIds = ref<number[]>([])
 const historyNextAfter = ref<number | null>(null)
 let historyWindow: string | null = null
+interface HistoryContext {
+  enterpriseId: number
+  groupId: number
+  days: number
+  window: string
+}
+const historyContext = ref<HistoryContext | null>(null)
 const number = (n: number) => n.toLocaleString('zh-CN')
 const credits = (milli: number) => (milli / 1000).toLocaleString('zh-CN', { maximumFractionDigits: 3 })
 function currentShanghaiPeriod() {
@@ -159,6 +212,7 @@ const quotaMembers = computed(() => {
   return source.filter(member => member.user_id !== 0)
 })
 const usageGroupMembers = ref<EnterpriseGroupMember[]>([])
+const usageGroupMembersLoadedKey = ref('')
 let usageMemberGeneration = 0
 const usageMembers = computed(() => {
   if (!groupId.value && isAdmin.value) return props.directory
@@ -167,10 +221,92 @@ const usageMembers = computed(() => {
     display_name: props.directory.find(person => person.user_id === item.user_id)?.display_name || `成员 ${item.user_id}`,
   }))
 })
+const historyMatchesCurrent = computed(() =>
+  historyContext.value !== null
+  && historyContext.value.enterpriseId === props.enterpriseId
+  && historyContext.value.groupId === groupId.value
+  && historyContext.value.days === days.value,
+)
 const historicalUsageMembers = computed(() => {
+  if (!historyMatchesCurrent.value) return []
   const activeIds = new Set(usageMembers.value.map(member => member.user_id))
   return historyIds.value.filter(id => !activeIds.has(id))
 })
+const appliedGroupLabel = computed(() => {
+  if (!groupId.value && isAdmin.value) return '整个企业'
+  return managedGroups.value.find(group => group.id === groupId.value)?.name || `小组 ${groupId.value}`
+})
+const appliedMemberLabel = computed(() => {
+  if (!memberId.value) return '全部成员'
+  const active = usageMembers.value.find(member => member.user_id === memberId.value)
+  if (active) return active.display_name
+  return `${groupId.value ? '已移组成员' : '已移出成员'} #${memberId.value}`
+})
+const appliedScopeSummary = computed(() =>
+  `${appliedGroupLabel.value} · ${appliedMemberLabel.value} · 最近 ${days.value} 天（UTC）`,
+)
+
+const optionsVisible = ref(false)
+const draftGroupId = ref(0)
+const draftMemberId = ref(0)
+const draftDays = ref(30)
+const draftGroupMembers = ref<EnterpriseGroupMember[]>([])
+const draftMembersLoading = ref(false)
+const draftMembersError = ref('')
+const draftMembersLoadedKey = ref('')
+let dialogGeneration = 0
+let draftMemberRequestSeq = 0
+let initializingDraft = false
+let openedUsageToken: ReturnType<typeof getToken> | undefined
+
+const draftActiveMembers = computed(() => {
+  if (!draftGroupId.value && isAdmin.value) return props.directory
+  if (draftMembersLoadedKey.value !== `${props.enterpriseId}:${draftGroupId.value}`) return []
+  return draftGroupMembers.value.map(item => ({
+    user_id: item.user_id,
+    display_name: props.directory.find(person => person.user_id === item.user_id)?.display_name || `成员 ${item.user_id}`,
+  }))
+})
+const historyMatchesDraft = computed(() =>
+  historyContext.value !== null
+  && historyContext.value.enterpriseId === props.enterpriseId
+  && historyContext.value.groupId === draftGroupId.value
+  && historyContext.value.days === draftDays.value,
+)
+const draftHistoricalMembers = computed(() => {
+  if (!historyMatchesDraft.value) return []
+  const activeIds = new Set(draftActiveMembers.value.map(member => member.user_id))
+  return historyIds.value.filter(id => !activeIds.has(id))
+})
+const canLoadMoreDraftHistory = computed(() =>
+  historyNextAfter.value !== null
+  && historyMatchesDraft.value
+  && draftGroupId.value === groupId.value
+  && draftDays.value === days.value,
+)
+const validDraftGroup = computed(() =>
+  (isAdmin.value && draftGroupId.value === 0)
+  || managedGroups.value.some(group => group.id === draftGroupId.value),
+)
+const validDraftPeriod = computed(() => usagePeriods.includes(draftDays.value as (typeof usagePeriods)[number]))
+function isDraftActiveMember(id: number) {
+  return id > 0 && draftActiveMembers.value.some(member => member.user_id === id)
+}
+const validDraftMember = computed(() => {
+  if (!validDraftGroup.value) return false
+  if (draftMemberId.value === 0) return true
+  if (isDraftActiveMember(draftMemberId.value)) return true
+  return draftHistoricalMembers.value.includes(draftMemberId.value)
+})
+const canApplyOptions = computed(() =>
+  validScope.value && validDraftGroup.value && validDraftPeriod.value && validDraftMember.value,
+)
+const draftDirty = computed(() =>
+  draftGroupId.value !== groupId.value
+  || draftMemberId.value !== memberId.value
+  || draftDays.value !== days.value,
+)
+
 const canSaveLimit = computed(() => (quotaScope.value !== 'member' || quotaMemberId.value > 0)
   && (quotaScope.value !== 'group' || quotaGroupId.value > 0))
 const totals = computed(() => (usage.value?.items || []).reduce((sum, item) => ({
@@ -210,6 +346,7 @@ function clearHistory() {
   historyIds.value = []
   historyNextAfter.value = null
   historyWindow = null
+  historyContext.value = null
 }
 
 function usageWindow({ items }: EnterpriseUsageTrend) {
@@ -221,11 +358,155 @@ function accessDenied(cause: unknown) {
   return (code >= 40300 && code < 40500) || code === 403 || code === 404
 }
 
+function reconcileDraftMember() {
+  if (!draftMemberId.value) return
+  if (isDraftActiveMember(draftMemberId.value)) return
+  if (draftHistoricalMembers.value.includes(draftMemberId.value)) return
+  draftMemberId.value = 0
+}
+
+function closeOptions() {
+  ++dialogGeneration
+  ++draftMemberRequestSeq
+  initializingDraft = true
+  optionsVisible.value = false
+  draftMembersLoading.value = false
+  draftMembersError.value = ''
+  draftGroupMembers.value = []
+  draftMembersLoadedKey.value = ''
+  openedUsageToken = undefined
+  initializingDraft = false
+}
+
+function onOptionsVisibleChange(visible: boolean) {
+  if (!visible) closeOptions()
+}
+
+async function loadDraftGroupMembers(targetGroupId: number) {
+  const requestSeq = ++draftMemberRequestSeq
+  const currentDialogGen = dialogGeneration
+  const token = getToken()
+  const enterpriseId = props.enterpriseId
+  const role = props.role
+  draftMembersError.value = ''
+  draftGroupMembers.value = []
+  draftMembersLoadedKey.value = ''
+  if (!optionsVisible.value || !validScope.value || targetGroupId <= 0
+    || !managedGroups.value.some(group => group.id === targetGroupId)
+    || (openedUsageToken !== undefined && token !== openedUsageToken)) {
+    draftMembersLoading.value = false
+    return
+  }
+  const isCurrentDraft = () =>
+    optionsVisible.value
+    && currentDialogGen === dialogGeneration
+    && requestSeq === draftMemberRequestSeq
+    && token === getToken()
+    && (openedUsageToken === undefined || token === openedUsageToken)
+    && enterpriseId === props.enterpriseId
+    && role === props.role
+    && targetGroupId === draftGroupId.value
+    && managedGroups.value.some(group => group.id === targetGroupId)
+  draftMembersLoading.value = true
+  try {
+    const members = await listEnterpriseGroupMembers(enterpriseId, targetGroupId, token)
+    if (!isCurrentDraft()) return
+    draftGroupMembers.value = members
+    draftMembersLoadedKey.value = `${enterpriseId}:${targetGroupId}`
+    reconcileDraftMember()
+  } catch (cause) {
+    if (!isCurrentDraft()) return
+    if (accessDenied(cause)) {
+      clearDeniedUsage()
+    } else {
+      draftMembersError.value = '小组成员加载失败，请重试。'
+      if (draftMemberId.value > 0 && !draftHistoricalMembers.value.includes(draftMemberId.value)) {
+        draftMemberId.value = 0
+      }
+    }
+  } finally {
+    if (currentDialogGen === dialogGeneration && requestSeq === draftMemberRequestSeq) {
+      draftMembersLoading.value = false
+    }
+  }
+}
+
+function retryDraftGroupMembers() {
+  if (draftGroupId.value > 0) void loadDraftGroupMembers(draftGroupId.value)
+}
+
+function openOptions() {
+  if (!validScope.value) return
+  initializingDraft = true
+  ++dialogGeneration
+  ++draftMemberRequestSeq
+  openedUsageToken = getToken()
+  draftGroupId.value = groupId.value
+  draftMemberId.value = memberId.value
+  draftDays.value = days.value
+  draftMembersError.value = ''
+  draftMembersLoading.value = false
+  const groupKey = `${props.enterpriseId}:${draftGroupId.value}`
+  if (!draftGroupId.value && isAdmin.value) {
+    draftGroupMembers.value = []
+    draftMembersLoadedKey.value = groupKey
+  } else if (usageGroupMembersLoadedKey.value === groupKey) {
+    draftGroupMembers.value = usageGroupMembers.value
+    draftMembersLoadedKey.value = groupKey
+  } else {
+    draftGroupMembers.value = []
+    draftMembersLoadedKey.value = ''
+  }
+  optionsVisible.value = true
+  initializingDraft = false
+  if (draftGroupId.value > 0 && draftMembersLoadedKey.value !== groupKey) {
+    void loadDraftGroupMembers(draftGroupId.value)
+  }
+}
+
+function applyOptions() {
+  if (!optionsVisible.value || !canApplyOptions.value) return
+  if (openedUsageToken !== undefined && getToken() !== openedUsageToken) {
+    closeOptions()
+    void load(0)
+    return
+  }
+  const nextGroup = draftGroupId.value
+  const nextMember = draftMemberId.value
+  const nextDays = draftDays.value
+  const nextMembers = draftGroupMembers.value
+  const nextMembersKey = draftMembersLoadedKey.value
+  closeOptions()
+  if (nextGroup === groupId.value && nextMember === memberId.value && nextDays === days.value) return
+  if (nextGroup !== groupId.value || nextDays !== days.value) {
+    clearHistory()
+  }
+  if (!nextGroup && isAdmin.value) {
+    ++usageMemberGeneration
+    usageGroupMembers.value = []
+    usageGroupMembersLoadedKey.value = ''
+  } else if (nextMembersKey === `${props.enterpriseId}:${nextGroup}`) {
+    ++usageMemberGeneration
+    usageGroupMembers.value = nextMembers
+    usageGroupMembersLoadedKey.value = nextMembersKey
+  } else {
+    ++usageMemberGeneration
+    usageGroupMembers.value = []
+    usageGroupMembersLoadedKey.value = ''
+  }
+  // Commit all three atomically without reactive watchers clearing memberId.
+  groupId.value = nextGroup
+  memberId.value = nextMember
+  days.value = nextDays
+}
+
 function clearDeniedUsage() {
   ++generation
   ++usageMemberGeneration
+  closeOptions()
   loading.value = false
   usageGroupMembers.value = []
+  usageGroupMembersLoadedKey.value = ''
   clearUsage()
   clearHistory()
   error.value = '当前范围的权限已变化。'
@@ -284,6 +565,10 @@ async function load(historyAfter = 0, refreshHistory = false) {
       historyIds.value = [...new Set([...historyIds.value, ...pageIds])].sort((a, b) => a - b)
       historyNextAfter.value = history.next_after
       historyWindow = nextWindow
+      historyContext.value = { enterpriseId, groupId: group, days: period, window: nextWindow }
+    }
+    if (optionsVisible.value && draftGroupId.value === group && draftDays.value === period && !draftMembersLoading.value) {
+      reconcileDraftMember()
     }
     if (replaceHistory && selectedHistorical && !historyIds.value.includes(selectedMember)
       && !usageMembers.value.some(member => member.user_id === selectedMember)) {
@@ -342,6 +627,7 @@ function syncQuotaPeriods(): boolean {
 function refreshUsage() {
   const previousPeriod = quotaPeriod.value
   const sameAccount = lastUsageToken === getToken()
+  if (!sameAccount) closeOptions()
   syncQuotaPeriods()
   void load(0, true)
   // A period change triggers the existing quota watcher. Otherwise refresh it
@@ -357,7 +643,10 @@ async function loadLimits(keepVisible = false) {
     groupMembers.value = []
   }
   quotaError.value = ''; quotaStatus.value = ''
-  if (!validScope.value) { quotaLoading.value = false; return }
+  if (!validScope.value || (!isAdmin.value && !managedGroups.value.some(group => group.id === quotaGroupId.value))) {
+    quotaLoading.value = false
+    return
+  }
   quotaLoading.value = true
   try {
     const [result, members] = await Promise.all([
@@ -433,21 +722,110 @@ function limitTitle(limit: EnterpriseMonthlyLimit) {
 async function loadUsageGroupMembers(keepVisible = false) {
   const current = ++usageMemberGeneration
   const token = getToken()
-  if (!keepVisible) usageGroupMembers.value = []
-  if (!validScope.value || !groupId.value) return
+  const enterpriseId = props.enterpriseId
+  const targetGroupId = groupId.value
+  if (!keepVisible) {
+    usageGroupMembers.value = []
+    usageGroupMembersLoadedKey.value = ''
+  }
+  if (!validScope.value || !targetGroupId) return
   try {
-    const members = await listEnterpriseGroupMembers(props.enterpriseId, groupId.value, token)
-    if (current === usageMemberGeneration && token === getToken()) usageGroupMembers.value = members
+    const members = await listEnterpriseGroupMembers(enterpriseId, targetGroupId, token)
+    if (current === usageMemberGeneration && token === getToken()
+      && enterpriseId === props.enterpriseId && targetGroupId === groupId.value && validScope.value) {
+      usageGroupMembers.value = members
+      usageGroupMembersLoadedKey.value = `${enterpriseId}:${targetGroupId}`
+    }
   } catch (cause) {
-    if (current !== usageMemberGeneration || token !== getToken()) return
+    if (current !== usageMemberGeneration || token !== getToken()
+      || enterpriseId !== props.enterpriseId || targetGroupId !== groupId.value) return
     if (accessDenied(cause)) clearDeniedUsage()
     else error.value = '小组成员加载失败，请重试。'
   }
 }
-watch([() => props.enterpriseId, () => props.role, managedGroups], () => {
-  if (!isAdmin.value && !managedGroups.value.some(group => group.id === groupId.value)) groupId.value = managedGroups.value[0]?.id || 0
-  if (isAdmin.value && groupId.value && !managedGroups.value.some(group => group.id === groupId.value)) groupId.value = 0
+watch([() => props.enterpriseId, () => props.role, managedGroups], ([enterpriseId, role], previous) => {
+  const firstLoad = !previous?.length
+  const identityChanged = !firstLoad && (previous[0] !== enterpriseId || previous[1] !== role)
+  if (firstLoad || identityChanged) {
+    if (identityChanged) {
+      closeOptions()
+      ++usageMemberGeneration
+      usageGroupMembers.value = []
+      usageGroupMembersLoadedKey.value = ''
+      clearUsage()
+      clearHistory()
+    }
+    groupId.value = isAdmin.value ? 0 : (managedGroups.value[0]?.id || 0)
+    memberId.value = 0
+    return
+  }
+  if (!isAdmin.value && !managedGroups.value.some(group => group.id === groupId.value)) {
+    groupId.value = managedGroups.value[0]?.id || 0
+    memberId.value = 0
+    ++usageMemberGeneration
+    usageGroupMembers.value = []
+    usageGroupMembersLoadedKey.value = ''
+    clearHistory()
+    clearUsage()
+  } else if (isAdmin.value && groupId.value && !managedGroups.value.some(group => group.id === groupId.value)) {
+    groupId.value = 0
+    memberId.value = 0
+    ++usageMemberGeneration
+    usageGroupMembers.value = []
+    usageGroupMembersLoadedKey.value = ''
+    clearHistory()
+    clearUsage()
+  }
+  if (optionsVisible.value) {
+    if (!validScope.value) {
+      closeOptions()
+    } else if ((!isAdmin.value && !managedGroups.value.some(group => group.id === draftGroupId.value))
+      || (isAdmin.value && draftGroupId.value && !managedGroups.value.some(group => group.id === draftGroupId.value))) {
+      draftGroupId.value = isAdmin.value ? 0 : (managedGroups.value[0]?.id || 0)
+      draftMemberId.value = 0
+    }
+  }
 }, { immediate: true, flush: 'sync' })
+watch(draftGroupId, (nextGroup, prevGroup) => {
+  if (!optionsVisible.value || initializingDraft) return
+  if (openedUsageToken !== undefined && getToken() !== openedUsageToken) {
+    closeOptions()
+    void load(0)
+    return
+  }
+  ++draftMemberRequestSeq
+  draftMembersError.value = ''
+  const prevGroupKey = `${props.enterpriseId}:${prevGroup}`
+  const wasActiveInPrevGroup = draftMemberId.value > 0 && (
+    (!prevGroup && isAdmin.value && props.directory.some(member => member.user_id === draftMemberId.value))
+    || (prevGroup > 0 && draftMembersLoadedKey.value === prevGroupKey
+      && draftGroupMembers.value.some(member => member.user_id === draftMemberId.value))
+  )
+  if (draftMemberId.value > 0 && !wasActiveInPrevGroup) {
+    draftMemberId.value = 0
+  }
+  if (!nextGroup && isAdmin.value) {
+    draftMembersLoading.value = false
+    draftGroupMembers.value = []
+    draftMembersLoadedKey.value = `${props.enterpriseId}:0`
+    reconcileDraftMember()
+    return
+  }
+  if (nextGroup > 0) {
+    void loadDraftGroupMembers(nextGroup)
+  } else {
+    draftMembersLoading.value = false
+    draftGroupMembers.value = []
+    draftMembersLoadedKey.value = ''
+    draftMemberId.value = 0
+  }
+}, { flush: 'sync' })
+watch(draftDays, () => {
+  if (!optionsVisible.value || initializingDraft) return
+  if (draftMemberId.value > 0 && !draftMembersLoading.value) {
+    reconcileDraftMember()
+  }
+}, { flush: 'sync' })
 watch([() => props.enterpriseId, () => props.role, quotaPeriod, quotaGroupId, validScope], () => { void loadLimits() }, { immediate: true })
 watch(quotaGroupId, () => { quotaMemberId.value = 0 })
 watch([() => props.enterpriseId, () => props.role, managedGroups], ([enterpriseId, role], previous) => {
@@ -469,12 +847,15 @@ watch([() => props.enterpriseId, () => props.role, managedGroups], ([enterpriseI
   }
 }, { immediate: true, flush: 'sync' })
 watch([() => props.enterpriseId, () => props.role, groupId, validScope], () => {
-  memberId.value = 0
+  if (!validScope.value || !groupId.value) {
+    ++usageMemberGeneration
+    usageGroupMembers.value = []
+    usageGroupMembersLoadedKey.value = ''
+    return
+  }
+  if (usageGroupMembersLoadedKey.value === `${props.enterpriseId}:${groupId.value}`) return
   void loadUsageGroupMembers()
 }, { immediate: true })
-watch(days, () => {
-  if (historicalUsageMembers.value.includes(memberId.value)) memberId.value = 0
-}, { flush: 'sync' })
 watch([() => props.enterpriseId, () => props.role, groupId, memberId, days, validScope], () => { void load() }, { immediate: true })
 watch(quotaScope, value => { if (value !== 'member') quotaMemberId.value = 0 })
 onMounted(() => {
@@ -484,13 +865,22 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('focus', syncQuotaPeriods)
   document.removeEventListener('visibilitychange', syncQuotaPeriods)
-  ++generation; ++quotaGeneration; ++usageMemberGeneration; clearUsage()
+  ++generation; ++quotaGeneration; ++usageMemberGeneration; ++dialogGeneration; ++draftMemberRequestSeq; clearUsage()
 })
 </script>
 
 <style scoped>
 .usage { padding: 20px; background: white; border: 1px solid #e9eaf3; border-radius: 14px; }
-.heading,.filters,.summary,.section-heading,.quota-form { display:flex; align-items:center; flex-wrap:wrap; gap:12px; } .heading,.section-heading { justify-content:space-between; }
+.heading,.summary,.section-heading,.quota-form,.heading-actions,.dialog-more-actions { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+.heading,.section-heading { justify-content:space-between; }
+.heading-copy { display:grid; gap:4px; min-width:0; }
+.applied-scope { margin:0; color:#69718a; font-size:13px; overflow-wrap:anywhere; }
+.heading-actions,.dialog-more-actions { gap:8px; }
+.usage-options-form { display:grid; gap:14px; }
+.usage-options-form .field { display:grid; gap:6px; width:100%; }
+.usage-options-form .field select { width:100%; }
+.inline-retry { margin-left:8px; padding:4px 10px; font-size:12px; }
+.muted { margin:0; color:#69718a; font-size:13px; }
 .field { display:inline-flex; align-items:center; gap:8px; max-width:100%; } .field label { white-space:nowrap; } .field select,.field input { min-width:0; max-width:100%; }
 h2 { font-size: 16px; margin:0; }.notice,.caption { color:#69718a; font-size:13px; line-height:1.6; }
 .usage-period { color:#69718a; font-size:12px; margin:20px 0 8px; }
@@ -498,12 +888,14 @@ h2 { font-size: 16px; margin:0; }.notice,.caption { color:#69718a; font-size:13p
 .usage-details summary { cursor:pointer; font-size:13px; font-weight:600; }
 .usage-details summary:focus-visible { outline:2px solid #7379ec; outline-offset:3px; }
 .pending-tools { color:#806128; font-size:13px; }
-select,button,input { border:1px solid #d9ddeb; background:white; border-radius:8px; padding:8px 10px; color:inherit; }
-.filters { margin: 18px 0; font-size: 13px; }.summary { gap:18px; font-size:13px; }.summary strong { color:#3946a3; }
+select,button:not(.el-button),input { border:1px solid #d9ddeb; background:white; border-radius:8px; padding:8px 10px; color:inherit; }
+button:not(.el-button) { cursor:pointer; }
+button:not(.el-button):disabled { opacity:.6; cursor:not-allowed; }
+.summary { gap:18px; font-size:13px; margin-top:14px; }.summary strong { color:#3946a3; }
 .quota { margin:20px 0; padding:16px; border:1px solid #e9eaf3; border-radius:12px; }.quota h3 { font-size:15px; margin:0; }
 .quota-context { color:#69718a; font-size:12px; font-weight:400; }
 .quota-form { margin:14px 0; }.quota-form label { font-size:13px; }.quota-form input { width:140px; }
 .chart { width:100%; height:260px; }.table-wrap { overflow:auto; max-height:420px; } table { border-collapse:collapse; width:100%; text-align:left; font-size:13px; }
 th,td { padding:10px; border-bottom:1px solid #eef0f5; white-space:nowrap; }.error { color:#a23434; }
-button:focus-visible, select:focus-visible, input:focus-visible { outline:2px solid #7379ec; outline-offset:2px; }
+button:not(.el-button):focus-visible, select:focus-visible, input:focus-visible { outline:2px solid #7379ec; outline-offset:2px; }
 </style>

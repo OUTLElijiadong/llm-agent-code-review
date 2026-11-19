@@ -9,48 +9,31 @@
 
     <el-card shadow="hover">
       <div class="filter-bar">
-        <el-select
-          v-model="filterStatus"
-          placeholder="任务状态"
-          clearable
-          style="width: 140px"
-          @change="loadData()"
-        >
-          <el-option label="待处理" value="pending" />
-          <el-option label="运行中" value="running" />
-          <el-option label="成功" value="success" />
-          <el-option label="失败" value="failed" />
-          <el-option label="已取消" value="cancelled" />
-        </el-select>
-
-        <el-select
-          v-model="filterProjectId"
-          placeholder="选择项目"
-          clearable
-          filterable
-          style="width: 200px"
-          @change="loadData()"
-        >
-          <el-option
-            v-for="p in projects"
-            :key="p.id"
-            :label="p.project_name"
-            :value="p.id"
-          />
-        </el-select>
-
-        <el-date-picker
-          v-model="dateRange"
-          type="daterange"
-          range-separator="至"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-          value-format="YYYY-MM-DD"
-          style="width: 260px"
-          @change="loadData()"
-          size="default"
-        />
+        <el-button aria-label="筛选审查任务" aria-haspopup="dialog" @click="openFilters">筛选</el-button>
+        <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
       </div>
+      <PrismOptionsDialog v-model="filtersVisible" title="筛选审查任务">
+        <div class="dialog-filter-fields">
+          <div class="dialog-filter-field">
+            <span>任务状态</span>
+            <el-select v-model="draft.status" aria-label="任务状态" placeholder="全部状态" clearable>
+              <el-option v-for="value in statusFilterOptions" :key="value" :label="statusLabels[value]" :value="value" />
+            </el-select>
+          </div>
+          <div class="dialog-filter-field">
+            <span>项目</span>
+            <el-select v-model="draft.projectId" aria-label="项目" placeholder="全部项目" clearable filterable>
+              <el-option v-for="project in projects" :key="project.id" :label="project.project_name" :value="project.id" />
+            </el-select>
+          </div>
+          <PrismDateRangeFields v-model:start="draft.start" v-model:end="draft.end" />
+          <p v-if="!dateRangeValid" class="filter-error" role="status">请填写完整且有效的日期范围</p>
+        </div>
+        <template #footer>
+          <el-button @click="filtersVisible = false">取消</el-button>
+          <el-button type="primary" :disabled="!dateRangeValid" @click="applyFilters">应用</el-button>
+        </template>
+      </PrismOptionsDialog>
 
       <el-alert v-if="loadError" type="warning" :closable="false" show-icon title="任务状态刷新失败，后台最新状态尚未确认">
         <p>{{ loadError }}。保留最近成功读取的结果；自动重试间隔 {{ retryDelayMs / 1000 }} 秒。</p>
@@ -161,12 +144,13 @@
 
       <div v-if="hasLoaded && (tasks.length > 0 || (!refreshing && !loadError))" class="pagination-wrapper" data-testid="task-pagination">
         <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
+          :current-page="page"
+          :page-size="pageSize"
           :total="total"
           :page-sizes="[20, 50, 100]"
           layout="total, sizes, prev, pager, next"
-          @change="loadData()"
+          @update:current-page="changePage"
+          @update:page-size="changePageSize"
         />
       </div>
     </el-card>
@@ -177,7 +161,9 @@
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
 import { taskDisplayTitle } from '@/utils/taskDisplayTitle'
 import EmptyState from '@/components/common/EmptyState.vue'
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import PrismDateRangeFields from '@/components/common/PrismDateRangeFields.vue'
+import { ref, computed, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { formatServerTime } from '@/utils/serverTime'
@@ -209,6 +195,52 @@ const pageSize = ref(20)
 const filterStatus = ref('')
 const filterProjectId = ref<number | null>(null)
 const dateRange = ref<[string, string] | null>(null)
+const filtersVisible = ref(false)
+const statusFilterOptions = ['pending', 'running', 'success', 'failed', 'cancelled'] as const
+const draft = reactive({ projectId: null as number | null, start: '', end: '', status: '' })
+const dateRangeValid = computed(() => draft.start === '' && draft.end === ''
+  || draft.start !== '' && draft.end !== '' && draft.start <= draft.end)
+const filterSummary = computed(() => [
+  filterStatus.value && statusLabels[filterStatus.value],
+  filterProjectId.value && (projects.value.find(project => project.id === filterProjectId.value)?.project_name || `项目 #${filterProjectId.value}`),
+  dateRange.value?.join(' 至 '),
+].filter(Boolean).join(' · '))
+
+function openFilters() {
+  draft.projectId = filterProjectId.value
+  draft.start = dateRange.value?.[0] ?? ''
+  draft.end = dateRange.value?.[1] ?? ''
+  draft.status = filterStatus.value
+  filtersVisible.value = true
+}
+
+function applyFilters() {
+  if (!filtersVisible.value || !dateRangeValid.value) return
+  filtersVisible.value = false
+  const projectId = draft.projectId ?? null
+  const nextRange: [string, string] | null = draft.start && draft.end ? [draft.start, draft.end] : null
+  if (projectId === filterProjectId.value && (draft.status ?? '') === filterStatus.value
+    && nextRange?.[0] === dateRange.value?.[0] && nextRange?.[1] === dateRange.value?.[1]) return
+  filterProjectId.value = projectId
+  dateRange.value = nextRange
+  filterStatus.value = draft.status ?? ''
+  selectedRows.value = []
+  page.value = 1
+  void loadData()
+}
+
+function changePage(value: number) {
+  if (page.value === value) return
+  page.value = value
+  void loadData()
+}
+
+function changePageSize(value: number) {
+  if (pageSize.value === value) return
+  pageSize.value = value
+  page.value = Math.min(page.value, Math.max(1, Math.ceil(total.value / value)))
+  void loadData()
+}
 
 /** 空态文案依据:是否有筛选条件(区分「没有任务」与「筛选无结果」)。 */
 const hasFilter = computed(() => Boolean(filterStatus.value || filterProjectId.value || dateRange.value))
@@ -492,6 +524,12 @@ watch(() => [userStore.token, userStore.profile?.id, canCancelReview.value], () 
 watch(() => tasks.value.map(row => `${row.id}:${row.can_cancel}`).join('|'), () => { actionGeneration++ }, { flush: 'sync' })
 watch(() => [userStore.token, userStore.profile?.id], () => {
   accountGeneration++
+  filtersVisible.value = false
+  filterStatus.value = ''
+  filterProjectId.value = null
+  dateRange.value = null
+  page.value = 1
+  projectsError.value = ''
   loadRequest++
   clearPoll()
   tasks.value = []
@@ -611,6 +649,24 @@ useAgentPageRefresh({ pages: ['/reviews'], refresh: loadData })
   flex-wrap: wrap;
   margin-bottom: 16px;
 }
+
+.filter-summary {
+  align-self: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.dialog-filter-fields,
+.dialog-filter-field {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.dialog-filter-field { gap: 6px; }
+.filter-error { margin: 0; color: var(--el-color-danger); }
 
 .pagination-wrapper {
   display: flex;

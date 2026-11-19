@@ -233,7 +233,16 @@ describe('个人 Token 用量', () => {
     await open.trigger('click')
     expect((wrapper.get('input[value="30"]').element as HTMLInputElement).checked).toBe(true)
     await wrapper.get('input[value="90"]').setValue(true)
+    let finish!: (value: unknown) => void
+    mocks.fetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     await action('应用').trigger('click'); await flushPromises()
+    expect(open.attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[aria-busy="true"]').exists()).toBe(true)
+    finish({
+      timezone: 'UTC', platform_cost: emptyPlatformCost, days: 90, start_date: '2026-08-03', end_date: '2026-10-31',
+      total_tokens: 0, input_tokens: 0, output_tokens: 0, component_unknown_calls: 0, known_calls: 0, unknown_calls: 0, daily: [],
+    })
+    await flushPromises()
     expect(mocks.fetch.mock.calls).toEqual([[30, 'session-a'], [90, 'session-a']])
     expect(mocks.billingFetch.mock.calls).toEqual([[30, 'session-a'], [90, 'session-a']])
     expect(open.text()).toContain('90')

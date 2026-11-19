@@ -9,7 +9,6 @@
           type="button"
           aria-haspopup="dialog"
           :aria-label="`更改统计时间，最近 ${days} 天`"
-          :disabled="loading"
           @click="openPeriod"
         >最近 {{ days }} 天</button>
         <button type="button" :disabled="loading" @click="loadUsage">刷新</button>

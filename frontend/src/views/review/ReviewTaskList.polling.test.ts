@@ -32,6 +32,42 @@ async function render() {
 }
 
 describe('任务列表轮询恢复', () => {
+  it('日期筛选在浮层中编辑，取消不请求，应用一次并回到第一页', async () => {
+    wrapper = mount(ReviewTaskList, {
+      global: {
+        ...scanMountOptions.global,
+        stubs: {
+          ...scanMountOptions.global.stubs,
+          PrismOptionsDialog: {
+            props: ['modelValue'],
+            template: '<section v-if="modelValue" role="dialog"><slot /><slot name="footer" /></section>',
+          },
+        },
+      },
+    })
+    await flushPromises()
+    const vm = wrapper.vm as any
+    vm.page = 3
+    const open = () => wrapper.get('[aria-label="筛选审查任务"]').trigger('click')
+    const action = (name: string) => wrapper.get('[role="dialog"]').findAll('button').find(btn => btn.text() === name)!
+    await open()
+    await wrapper.get('input[type="date"][aria-label="开始日期"]').setValue('2026-09-20')
+    expect(action('应用').attributes('disabled')).toBeDefined()
+    expect(api.tasks).toHaveBeenCalledTimes(1)
+    await action('取消').trigger('click')
+    expect(vm.page).toBe(3)
+
+    await open()
+    expect((wrapper.get('input[type="date"][aria-label="开始日期"]').element as HTMLInputElement).value).toBe('')
+    await wrapper.get('input[type="date"][aria-label="开始日期"]').setValue('2026-09-20')
+    await wrapper.get('input[type="date"][aria-label="结束日期"]').setValue('2026-09-22')
+    await action('应用').trigger('click')
+    await flushPromises()
+    expect(api.tasks).toHaveBeenCalledTimes(2)
+    expect(api.tasks).toHaveBeenLastCalledWith({ page: 1, page_size: 20, start: '2026-09-20', end: '2026-09-22' })
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  })
+
   it('首次读取期间不显示空态，成功后显示首屏记录和接口总量', async () => {
     const pending = deferred<ReturnType<typeof pageOf>>()
     api.tasks.mockReturnValue(pending.promise)

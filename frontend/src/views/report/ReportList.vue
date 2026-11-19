@@ -2,7 +2,6 @@
   <div class="report-list-page">
     <div class="page-header">
       <h2>审查报告列表</h2>
-      <p class="page-sub">审查任务完成后自动生成报告；导出格式以报告来源和实际制品为准</p>
     </div>
 
     <section v-if="exportErrorMessage" class="report-export-error" role="alert">
@@ -13,36 +12,26 @@
 
     <el-card shadow="hover">
       <div class="filter-bar">
-        <el-select
-          v-model="filterProjectId"
-          placeholder="选择项目"
-          clearable
-          filterable
-          style="width: 200px"
-          @change="loadData"
-        >
-          <el-option
-            v-for="p in projects"
-            :key="p.id"
-            :label="p.project_name"
-            :value="p.id"
-          />
-        </el-select>
-
-        <el-date-picker
-          v-model="dateRange"
-          type="daterange"
-          range-separator="至"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-          value-format="YYYY-MM-DD"
-          style="width: 260px"
-          @change="loadData"
-        />
-        <el-checkbox v-model="includeHistory" @change="onHistoryChanged">
-          显示失败或无有效评分的历史记录
-        </el-checkbox>
+        <el-button aria-label="筛选审查报告" aria-haspopup="dialog" @click="openFilters" :disabled="!canViewReport">筛选</el-button>
+        <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
       </div>
+      <PrismOptionsDialog v-model="filtersVisible" title="筛选审查报告">
+        <div class="dialog-filter-fields">
+          <div class="dialog-filter-field">
+            <span>项目</span>
+            <el-select v-model="draft.projectId" aria-label="项目" placeholder="全部项目" clearable filterable>
+              <el-option v-for="project in projects" :key="project.id" :label="project.project_name" :value="project.id" />
+            </el-select>
+          </div>
+          <PrismDateRangeFields v-model:start="draft.start" v-model:end="draft.end" />
+          <p v-if="!dateRangeValid" class="filter-error" role="status">请填写完整且有效的日期范围</p>
+          <el-checkbox v-model="draft.includeHistory">包含失败或无有效评分的历史记录</el-checkbox>
+        </div>
+        <template #footer>
+          <el-button @click="filtersVisible = false">取消</el-button>
+          <el-button type="primary" :disabled="!dateRangeValid || !canViewReport" @click="applyFilters">应用</el-button>
+        </template>
+      </PrismOptionsDialog>
 
       <div class="report-cards" v-loading="loading" role="list" data-testid="report-cards">
         <section v-if="loadErrorMessage" class="report-list-error" role="alert">
@@ -155,12 +144,13 @@
 
       <div v-if="!loading && !loadErrorMessage" class="pagination-wrapper">
         <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
+          :current-page="page"
+          :page-size="pageSize"
           :total="total"
           :page-sizes="[20, 50, 100]"
           layout="total, sizes, prev, pager, next"
-          @change="loadData"
+          @update:current-page="changePage"
+          @update:page-size="changePageSize"
         />
       </div>
     </el-card>
@@ -170,7 +160,7 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
 import { taskDisplayTitle } from '@/utils/taskDisplayTitle'
-import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, ref, reactive, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { ArrowDown, MagicStick, View as ViewIcon } from '@element-plus/icons-vue'
@@ -179,6 +169,8 @@ import { getReports, deleteReport, exportReport } from '@/api/report'
 import { getProjects } from '@/api/project'
 import type { ReportListItem, ReportFormat } from '@/types/report'
 import EmptyState from '@/components/common/EmptyState.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import PrismDateRangeFields from '@/components/common/PrismDateRangeFields.vue'
 import type { ProjectOut } from '@/types/project'
 import { reviewTypeLabel } from '@/constants/reviewType'
 import { scoreKindOf } from '@/constants/scoreKind'
@@ -207,11 +199,56 @@ const pageSize = ref(20)
 const filterProjectId = ref<number | null>(null)
 const includeHistory = ref(false)
 
-/** 空态文案依据:是否筛选了项目。 */
-const hasFilter = computed(() => Boolean(filterProjectId.value))
+const hasFilter = computed(() => Boolean(filterProjectId.value || dateRange.value))
+const canViewReport = computed(() => userStore.hasPermission('report:view'))
 const canStartReview = computed(() => userStore.hasPermission('review:start'))
 const canDeleteReport = computed(() => userStore.hasPermission('review:cancel'))
 const dateRange = ref<[string, string] | null>(null)
+const filtersVisible = ref(false)
+const draft = reactive({ projectId: null as number | null, start: '', end: '', includeHistory: false })
+const dateRangeValid = computed(() => draft.start === '' && draft.end === ''
+  || draft.start !== '' && draft.end !== '' && draft.start <= draft.end)
+const filterSummary = computed(() => [
+  filterProjectId.value && (projects.value.find(project => project.id === filterProjectId.value)?.project_name || `项目 #${filterProjectId.value}`),
+  dateRange.value?.join(' 至 '),
+  includeHistory.value && '含历史记录',
+].filter(Boolean).join(' · '))
+
+function openFilters() {
+  if (!canViewReport.value) return
+  draft.projectId = filterProjectId.value
+  draft.start = dateRange.value?.[0] ?? ''
+  draft.end = dateRange.value?.[1] ?? ''
+  draft.includeHistory = includeHistory.value
+  filtersVisible.value = true
+}
+
+function applyFilters() {
+  if (!filtersVisible.value || !dateRangeValid.value || !canViewReport.value) return
+  filtersVisible.value = false
+  const projectId = draft.projectId ?? null
+  const nextRange: [string, string] | null = draft.start && draft.end ? [draft.start, draft.end] : null
+  if (projectId === filterProjectId.value && draft.includeHistory === includeHistory.value
+    && nextRange?.[0] === dateRange.value?.[0] && nextRange?.[1] === dateRange.value?.[1]) return
+  filterProjectId.value = projectId
+  dateRange.value = nextRange
+  includeHistory.value = draft.includeHistory
+  page.value = 1
+  void loadData()
+}
+
+function changePage(value: number) {
+  if (page.value === value) return
+  page.value = value
+  void loadData()
+}
+
+function changePageSize(value: number) {
+  if (pageSize.value === value) return
+  pageSize.value = value
+  page.value = Math.min(page.value, Math.max(1, Math.ceil(total.value / value)))
+  void loadData()
+}
 /** 当前正在导出的任务 ID(用于导出按钮 loading 态),null 表示无操作 */
 const exportingTaskId = ref<number | null>(null)
 const exportErrorMessage = ref('')
@@ -413,11 +450,6 @@ async function loadData() {
   }
 }
 
-function onHistoryChanged() {
-  page.value = 1
-  void loadData()
-}
-
 async function loadProjects() {
   const current = captureAccount()
   try {
@@ -541,7 +573,8 @@ watch(() => [
     reports.value = visible
     total.value = visible.length
   }
-  if (!userStore.hasPermission('report:view')) {
+  if (!canViewReport.value) {
+    filtersVisible.value = false
     loadRequestGeneration++
     reports.value = []
     total.value = 0
@@ -557,6 +590,11 @@ watch(() => [
 }, { flush: 'sync' })
 watch(() => [userStore.token, userStore.profile?.id], () => {
   lifecycleGeneration++
+  filtersVisible.value = false
+  filterProjectId.value = null
+  dateRange.value = null
+  includeHistory.value = false
+  page.value = 1
   deleteGeneration++
   loadRequestGeneration++
   reports.value = []
@@ -683,6 +721,24 @@ useAgentPageRefresh({ pages: ['/reports', '/reviews'], refresh: loadData })
   margin-bottom: 16px;
 }
 
+.filter-summary {
+  align-self: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.dialog-filter-fields,
+.dialog-filter-field {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.dialog-filter-field { gap: 6px; }
+.filter-error { margin: 0; color: var(--el-color-danger); }
+
 .pagination-wrapper {
   display: flex;
   justify-content: flex-end;
@@ -699,11 +755,6 @@ useAgentPageRefresh({ pages: ['/reports', '/reviews'], refresh: loadData })
     flex-direction: column;
     align-items: flex-start;
     gap: 6px;
-  }
-  .report-list-page .page-header .page-sub {
-    margin: 0;
-    color: var(--el-text-color-secondary);
-    line-height: 1.5;
   }
 }
 </style>

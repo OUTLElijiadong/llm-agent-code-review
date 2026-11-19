@@ -145,9 +145,14 @@ test('赠送积分记录在窄屏保留金额和分页精度，关闭后隔离�
 
   const personalButton = page.getByRole('button', { name: '个人到账记录', exact: true })
   const enterpriseButton = page.getByRole('button', { name: '企业到账记录', exact: true })
-  const enterpriseTab = page.getByRole('tab', { name: '企业账户', exact: true })
-  const personalTab = page.getByRole('tab', { name: '个人账户', exact: true })
-  const select = page.getByLabel('管理企业')
+  const billingOptions = page.getByRole('dialog', { name: '购买选项', exact: true })
+  async function selectBillingAccount(scope: '个人账户' | '企业账户', enterpriseId?: string) {
+    await page.getByRole('button', { name: /更改购买选项/ }).click()
+    await billingOptions.getByRole('radio', { name: scope, exact: true }).check()
+    if (enterpriseId) await billingOptions.getByLabel('管理企业').selectOption(enterpriseId)
+    await billingOptions.getByRole('button', { name: '应用', exact: true }).click()
+    await expect(billingOptions).toBeHidden()
+  }
   const dialog = page.getByRole('dialog', { name: '赠送积分记录', exact: true })
   const olderButton = dialog.getByRole('button', { name: '加载更早记录', exact: true })
   try {
@@ -164,8 +169,7 @@ test('赠送积分记录在窄屏保留金额和分页精度，关闭后隔离�
     await expect(dialog).toBeHidden()
     await expect(personalButton).toBeFocused()
 
-    await enterpriseTab.click()
-    await select.selectOption('12')
+    await selectBillingAccount('企业账户', '12')
     await expect(enterpriseButton).toHaveText('到账记录')
     await enterpriseButton.click()
     await expect(dialog.getByText(/120\.125/)).toBeVisible()
@@ -178,7 +182,7 @@ test('赠送积分记录在窄屏保留金额和分页精度，关闭后隔离�
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
     await expect(enterpriseButton).toBeFocused()
-    await select.selectOption('59')
+    await selectBillingAccount('企业账户', '59')
     await enterpriseButton.click()
     await expect(dialog.getByText(/590\.625/)).toBeVisible()
 
@@ -190,7 +194,7 @@ test('赠送积分记录在窄屏保留金额和分页精度，关闭后隔离�
 
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
-    await personalTab.click()
+    await selectBillingAccount('个人账户')
     await personalButton.click()
     await expect(dialog.getByText(/9,007,199,254,740\.993/)).toBeVisible()
     await expect(dialog.getByText(/120\.125|590\.625|990\.375/)).toHaveCount(0)

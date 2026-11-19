@@ -7,28 +7,7 @@
         <p class="page-sub">共 <b class="hl">{{ total }}</b> 个项目<template v-if="showStatusSplit"> · {{ activeCount }} 活跃 · {{ archivedCount }} 归档</template></p>
       </div>
       <div class="page-actions">
-        <div class="view-switch" role="group" aria-label="项目视图">
-          <button
-            type="button"
-            class="view-btn"
-            :class="{ active: view === 'table' }"
-            :aria-pressed="view === 'table'"
-            aria-controls="project-table-view"
-            @click="view = 'table'"
-          >
-            <span class="ico">☰</span><span>表格</span>
-          </button>
-          <button
-            type="button"
-            class="view-btn"
-            :class="{ active: view === 'card' }"
-            :aria-pressed="view === 'card'"
-            aria-controls="project-card-view"
-            @click="view = 'card'"
-          >
-            <span class="ico">▦</span><span>卡片</span>
-          </button>
-        </div>
+        <el-button aria-label="刷新项目列表" :loading="loading" @click="fetchProjects">刷新</el-button>
         <el-button
           v-if="userStore.hasPermission('project:import')"
           data-testid="remote-import-button"
@@ -88,6 +67,7 @@
     <section class="filter-bar">
       <el-input
         v-model="keyword"
+        aria-label="搜索项目名称或描述"
         placeholder="搜索项目名称或描述"
         clearable
         :prefix-icon="Search"
@@ -95,22 +75,49 @@
         @keyup.enter="handleSearch"
         @clear="handleSearch"
       />
-      <el-select v-model="languageFilter" placeholder="语言" clearable class="filter-select" @change="handleSearch">
-        <el-option label="Python" value="python" />
-        <el-option label="JavaScript" value="javascript" />
-        <el-option label="TypeScript" value="typescript" />
-        <el-option label="Java" value="java" />
-        <el-option label="Go" value="go" />
-        <el-option label="C++" value="cpp" />
-      </el-select>
-      <el-select v-model="statusFilter" placeholder="状态" clearable class="filter-select" @change="handleSearch">
-        <el-option label="活跃" value="active" />
-        <el-option label="归档" value="archived" />
-      </el-select>
+      <el-button data-testid="project-options" aria-label="项目筛选" aria-haspopup="dialog" @click="openOptions">筛选</el-button>
+      <span v-if="activeFilterSummary" data-testid="project-filter-summary" class="filter-summary">{{ activeFilterSummary }}</span>
       <el-button @click="handleReset">重置</el-button>
       <div class="filter-spacer"></div>
       <span class="filter-result font-mono">{{ projects.length }} / {{ total }} 条</span>
     </section>
+
+    <PrismOptionsDialog v-model="optionsVisible" title="筛选项目">
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="语言">
+          <el-select v-model="optionsDraft.language" aria-label="项目语言">
+            <el-option label="全部语言" value="" />
+            <el-option label="Python" value="python" />
+            <el-option label="JavaScript" value="javascript" />
+            <el-option label="TypeScript" value="typescript" />
+            <el-option label="Java" value="java" />
+            <el-option label="Go" value="go" />
+            <el-option label="C++" value="cpp" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="optionsDraft.status" aria-label="项目状态">
+            <el-option label="全部状态" value="" />
+            <el-option label="活跃" value="active" />
+            <el-option label="归档" value="archived" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="视图">
+          <div class="view-switch" role="group" aria-label="项目视图">
+            <button type="button" class="view-btn" data-testid="project-view-table"
+              :class="{ active: optionsDraft.view === 'table' }" :aria-pressed="optionsDraft.view === 'table'"
+              aria-controls="project-table-view" @click="optionsDraft.view = 'table'">表格</button>
+            <button type="button" class="view-btn" data-testid="project-view-card"
+              :class="{ active: optionsDraft.view === 'card' }" :aria-pressed="optionsDraft.view === 'card'"
+              aria-controls="project-card-view" @click="optionsDraft.view = 'card'">卡片</button>
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button data-testid="project-options-cancel" @click="optionsVisible = false">取消</el-button>
+        <el-button data-testid="project-options-apply" type="primary" @click="applyOptions">应用</el-button>
+      </template>
+    </PrismOptionsDialog>
 
     <el-alert v-if="loadError" data-testid="project-load-error" type="warning" :closable="false" show-icon :title="loadError">
       <el-button :loading="loading" @click="fetchProjects">重试读取</el-button>
@@ -379,6 +386,7 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { mustDiscardReadSnapshot, readableError } from '@/composables/withFeedback'
 import { confirmDanger } from '@/composables/useDangerConfirm'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 
 const router = useRouter()
 const userStore = useUserStore()
@@ -400,6 +408,31 @@ const pageSize = ref(10)
 const keyword = ref('')
 const languageFilter = ref('')
 const statusFilter = ref('')
+const optionsVisible = ref(false)
+const optionsDraft = ref<{ language: string; status: string; view: 'table' | 'card' }>({
+  language: '', status: '', view: 'card',
+})
+const languageLabels: Record<string, string> = {
+  python: 'Python', javascript: 'JavaScript', typescript: 'TypeScript', java: 'Java', go: 'Go', cpp: 'C++',
+}
+const activeFilterSummary = computed(() => [
+  languageLabels[languageFilter.value], ({ active: '活跃', archived: '归档' } as Record<string, string>)[statusFilter.value],
+].filter(Boolean).join(' · '))
+
+function openOptions(): void {
+  optionsDraft.value = { language: languageFilter.value, status: statusFilter.value, view: view.value }
+  optionsVisible.value = true
+}
+
+function applyOptions(): void {
+  const changed = languageFilter.value !== optionsDraft.value.language || statusFilter.value !== optionsDraft.value.status
+  languageFilter.value = optionsDraft.value.language
+  statusFilter.value = optionsDraft.value.status
+  view.value = optionsDraft.value.view
+  optionsVisible.value = false
+  if (changed) handleSearch()
+}
+
 
 const formVisible = ref(false)
 const formSubmitting = ref(false)
@@ -1212,7 +1245,7 @@ onBeforeUnmount(() => {
 }
 
 .search-input { width: 280px; }
-.filter-select { width: 140px; }
+.filter-summary { color: var(--gray-600); font-size: 13px; overflow-wrap: anywhere; }
 .filter-spacer { flex: 1; }
 .filter-result {
   font-size: 11.5px;

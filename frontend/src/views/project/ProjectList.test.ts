@@ -1,4 +1,5 @@
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { flushPromises, mount, shallowMount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const permissionState = vi.hoisted(() => ({ importAllowed: false, createAllowed: false, updateAllowed: false, deleteAllowed: false }))
@@ -49,8 +50,9 @@ function mountProjectList() {
       stubs: {
         'el-button': ButtonStub,
         'el-input': GenericStub,
-        'el-option': GenericStub,
-        'el-select': GenericStub,
+        'el-option': { props: ['label', 'value'], template: '<option :value="value">{{ label }}</option>' },
+        'el-select': { props: ['modelValue'], emits: ['update:modelValue'], template: `<select v-bind="$attrs" :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><slot /></select>` },
+        PrismOptionsDialog: { props: ['modelValue'], emits: ['update:modelValue'], template: `<section v-if="modelValue" class="options-dialog-stub" @keydown.esc="$emit('update:modelValue', false)"><slot /><slot name="footer" /></section>` },
         'el-pagination': GenericStub,
         'el-form-item': GenericStub,
         'el-form': GenericStub,
@@ -122,23 +124,104 @@ describe('ProjectList create permission', () => {
   })
 })
 
-describe('ProjectList 视图切换', () => {
-  it('通过 aria-pressed 暴露当前视图并在点击后同步更新(默认卡片)', async () => {
+describe('ProjectList 筛选与视图', () => {
+  it('在弹窗中应用语言、状态与视图，筛选一次请求且重置页码', async () => {
     const wrapper = mountProjectList()
     await flushPromises()
-
-    // 2026-09 改版:默认卡片视图(突出内容本身),表格按需切换
-    const [tableButton, cardButton] = wrapper.findAll('.view-btn')
-    expect(cardButton.attributes('aria-pressed')).toBe('true')
-    expect(tableButton.attributes('aria-pressed')).toBe('false')
+    ;(wrapper.vm as any).page = 3
+    await wrapper.get('[data-testid="project-options"]').trigger('click')
+    await wrapper.get('select[aria-label="项目语言"]').setValue('python')
+    await wrapper.get('select[aria-label="项目状态"]').setValue('archived')
+    await wrapper.get('[data-testid="project-view-table"]').trigger('click')
+    expect(projectApi.getProjects).toHaveBeenCalledTimes(1)
     expect(wrapper.find('.card-grid').isVisible()).toBe(true)
-
-    await tableButton.trigger('click')
-
-    expect(tableButton.attributes('aria-pressed')).toBe('true')
-    expect(cardButton.attributes('aria-pressed')).toBe('false')
+    await wrapper.get('[data-testid="project-options-apply"]').trigger('click')
+    await flushPromises()
+    expect(projectApi.getProjects).toHaveBeenCalledTimes(2)
+    expect(projectApi.getProjects).toHaveBeenLastCalledWith({ page: 1, page_size: 10, language: 'python', status: 'archived' })
     expect(wrapper.find('.table-card').isVisible()).toBe(true)
+    expect(wrapper.get('[data-testid="project-filter-summary"]').text()).toContain('Python')
+    expect(wrapper.get('[data-testid="project-filter-summary"]').text()).toContain('归档')
     wrapper.unmount()
+  })
+
+  it('取消和 Escape 放弃草稿，重开保留已应用条件且不请求', async () => {
+    const wrapper = mountProjectList()
+    await flushPromises()
+    await wrapper.get('[data-testid="project-options"]').trigger('click')
+    await wrapper.get('select[aria-label="项目语言"]').setValue('python')
+    await wrapper.get('[data-testid="project-view-table"]').trigger('click')
+    await wrapper.get('[data-testid="project-options-cancel"]').trigger('click')
+    expect(projectApi.getProjects).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.card-grid').isVisible()).toBe(true)
+    await wrapper.get('[data-testid="project-options"]').trigger('click')
+    expect((wrapper.get('select[aria-label="项目语言"]').element as HTMLSelectElement).value).toBe('')
+    await wrapper.get('select[aria-label="项目状态"]').setValue('active')
+    await wrapper.get('.options-dialog-stub').trigger('keydown.esc')
+    expect(projectApi.getProjects).toHaveBeenCalledTimes(1)
+    await wrapper.get('[data-testid="project-options"]').trigger('click')
+    expect((wrapper.get('select[aria-label="项目状态"]').element as HTMLSelectElement).value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('只切换视图不发网络请求', async () => {
+    const wrapper = mountProjectList()
+    await flushPromises()
+    await wrapper.get('[data-testid="project-options"]').trigger('click')
+    await wrapper.get('[data-testid="project-view-table"]').trigger('click')
+    await wrapper.get('[data-testid="project-options-apply"]').trigger('click')
+    expect(wrapper.find('.table-card').isVisible()).toBe(true)
+    expect(projectApi.getProjects).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+})
+
+describe('ProjectList 真实筛选弹窗', () => {
+  it('真实分页器从第 3 页应用筛选只发送一个查询', async () => {
+    projectApi.getProjects.mockResolvedValue({ items: [], total: 30 })
+    const wrapper = mount(ProjectList, {
+      attachTo: document.body,
+      global: { plugins: [ElementPlus], stubs: { ProjectForm: true, EmptyState: true } },
+    })
+    try {
+      await flushPromises()
+      ;(wrapper.vm as any).page = 3
+      await flushPromises()
+      const before = projectApi.getProjects.mock.calls.length
+      await wrapper.get('[data-testid="project-options"]').trigger('click')
+      await flushPromises()
+      ;(wrapper.vm as any).optionsDraft.language = 'python'
+      ;(wrapper.vm as any).optionsDraft.status = 'active'
+      const apply = document.querySelector<HTMLElement>('[data-testid="project-options-apply"]')
+      expect(apply).not.toBeNull()
+      apply?.click()
+      await flushPromises()
+      expect(projectApi.getProjects).toHaveBeenCalledTimes(before + 1)
+      expect(projectApi.getProjects).toHaveBeenLastCalledWith({ page: 1, page_size: 10, language: 'python', status: 'active' })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('关闭已收起的下拉选择时 Escape 放弃草稿，不请求', async () => {
+    const wrapper = mount(ProjectList, {
+      attachTo: document.body,
+      global: { plugins: [ElementPlus], stubs: { ProjectForm: true, EmptyState: true } },
+    })
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="project-options"]').trigger('click')
+      await flushPromises()
+      const select = document.querySelector<HTMLElement>('[role="combobox"][aria-label="项目语言"]')
+      expect(select).not.toBeNull()
+      expect(select?.getAttribute('aria-expanded')).toBe('false')
+      select?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushPromises()
+      expect((wrapper.vm as any).optionsVisible).toBe(false)
+      expect(projectApi.getProjects).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })
 

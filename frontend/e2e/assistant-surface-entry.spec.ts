@@ -327,10 +327,30 @@ for (const role of ["user", "reviewer", "admin"] as const) {
         "event: response.completed\ndata: {\"type\":\"response.completed\",\"output_text\":\"已完成\"}\n\n" })
     })
     await page.goto("/billing")
-    const enterpriseTab = page.getByRole("tab", { name: "企业账户", exact: true })
-    const select = page.getByLabel("管理企业")
-    if (role === "admin") await page.getByRole("button", { name: "打开小菱 · 管理助手", exact: true }).click()
-    else await page.getByRole("button", { name: "打开小菱助手", exact: true }).click()
+    const billingOptions = page.getByRole("button", { name: /更改购买选项/ })
+    const billingScope = page.getByRole("dialog", { name: "购买选项", exact: true })
+    const selectEnterprise = async (id: string) => {
+      await billingOptions.click()
+      await billingScope.getByRole("radio", { name: "企业账户", exact: true }).check()
+      await billingScope.getByLabel("管理企业").selectOption(id)
+      await billingScope.getByRole("button", { name: "应用", exact: true }).click()
+      await expect(billingScope).toBeHidden()
+      await expect(page.locator('[data-xiaoling-page="/billing"]')).toHaveAttribute('data-xiaoling-enterprise-id', id)
+    }
+    const assistantLauncher = page.getByRole("button", {
+      name: role === "admin" ? "打开小菱 · 管理助手" : "打开小菱助手", exact: true,
+    })
+    const assistantPanel = role === "admin"
+      ? page.getByRole("dialog", { name: "管理副驾驶对话" })
+      : page.locator(".chat-drawer")
+    const openAssistant = async () => {
+      await assistantLauncher.click()
+      await expect(assistantPanel).toBeVisible()
+    }
+    const hideAssistant = async () => {
+      await page.keyboard.press("Escape")
+      await expect(assistantPanel).toBeHidden()
+    }
     const send = async (surface: "user" | "admin", expected: unknown) => {
       const input = surface === "admin" ? page.getByRole("textbox", { name: "输入管理指令" }) : page.locator(".chat-drawer textarea")
       const button = surface === "admin" ? page.getByRole("dialog", { name: "管理副驾驶对话" }).getByRole("button", { name: "发送", exact: true }) : page.locator(".chat-drawer .send-btn")
@@ -342,11 +362,15 @@ for (const role of ["user", "reviewer", "admin"] as const) {
       expect(starts[count]).toEqual({ surface, page_context: expected })
     }
     const surface = role === "admin" ? "admin" : "user"
+    await openAssistant()
     await send(surface, { path: "/billing", section: "personal" })
-    await enterpriseTab.click()
-    await select.selectOption("12")
+    await hideAssistant()
+    await selectEnterprise("12")
+    await openAssistant()
     await send(surface, { path: "/billing", section: "enterprise", enterprise_id: 12 })
-    await select.selectOption("59")
+    await hideAssistant()
+    await selectEnterprise("59")
+    await openAssistant()
     await send(surface, { path: "/billing", section: "enterprise", enterprise_id: 59 })
     if (role === "admin") {
       await page.getByRole("button", { name: "代码会话" }).click()

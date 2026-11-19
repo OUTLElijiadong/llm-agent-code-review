@@ -57,118 +57,158 @@
       <p v-else-if="pricing && !onlinePaymentOptions.length" class="gate-note" role="status">线上支付渠道暂不可用。</p>
       <p v-else-if="loadingPricing && !pricing" class="notice" role="status">正在加载商品价格…</p>
 
-      <section v-if="pricing" class="purchase card">
-        <div class="tabs" role="tablist" aria-label="购买范围">
+      <section v-if="pricing" class="purchase card" aria-label="当前购买设置">
+        <div class="purchase-head">
+          <div class="purchase-account">
+            <span class="purchase-label">当前账户</span>
+            <strong class="purchase-account-name">{{ currentAccountLabel }}</strong>
+          </div>
           <button
-            id="purchase-scope-tab-personal"
             type="button"
-            role="tab"
-            aria-controls="purchase-scope-panel-personal"
-            :aria-selected="purchaseScope === 'personal'"
-            :tabindex="purchaseScope === 'personal' ? 0 : -1"
-            @click="purchaseScope = 'personal'"
-            @keydown="handlePurchaseScopeKeydown($event, 'personal')"
-          >个人账户</button>
-          <button
-            id="purchase-scope-tab-enterprise"
-            type="button"
-            role="tab"
-            aria-controls="purchase-scope-panel-enterprise"
-            :aria-selected="purchaseScope === 'enterprise'"
-            :tabindex="purchaseScope === 'enterprise' ? 0 : -1"
-            @click="purchaseScope = 'enterprise'"
-            @keydown="handlePurchaseScopeKeydown($event, 'enterprise')"
-          >企业账户</button>
+            class="purchase-options-btn"
+            aria-haspopup="dialog"
+            :aria-label="`更改购买选项，当前：${purchaseSummaryAria}`"
+            :disabled="creating || savingRenewal || checkingPrice || paymentDialogVisible"
+            @click="openOptionsDialog"
+          >更改购买选项</button>
         </div>
 
-        <div
-          id="purchase-scope-panel-personal"
-          role="tabpanel"
-          aria-labelledby="purchase-scope-tab-personal"
-          tabindex="0"
-          :hidden="purchaseScope !== 'personal'"
-        >
-          <template v-if="purchaseScope === 'personal'">
+        <p v-if="purchaseScope === 'enterprise' && loadingEnterprises && !enterprises.length" role="status">正在加载企业列表…</p>
+        <div v-else-if="purchaseScope === 'enterprise' && enterpriseListError" class="purchase-enterprise-error">
+          <p class="error-note" role="alert">{{ enterpriseListError }}</p>
+          <button type="button" :disabled="loadingEnterprises" @click="() => loadEnterprises()">刷新企业列表</button>
+        </div>
+        <template v-else>
+          <dl class="purchase-summary">
+            <div>
+              <dt>购买内容</dt>
+              <dd>{{ currentProductSummary }}</dd>
+            </div>
+            <div v-if="purchaseScope === 'enterprise' && !selectedEnterprise">
+              <dt>公司名称</dt>
+              <dd>{{ enterpriseName.trim() || '未填写（请在购买选项中填写）' }}</dd>
+            </div>
+            <div v-if="currentQuantityLabel">
+              <dt>{{ currentQuantityTitle }}</dt>
+              <dd>{{ currentQuantityLabel }}</dd>
+            </div>
+          </dl>
+          <p v-if="currentProductNote" class="muted">{{ currentProductNote }}</p>
+          <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(currentPayableFen) }}</strong></p>
+          <div class="purchase-actions">
+            <button class="primary" type="button" :disabled="!canCreateCurrentOrder" @click="createCurrentOrder">
+              选择支付方式
+            </button>
+            <button
+              v-if="purchaseScope === 'personal' || (selectedEnterprise && !enterpriseListError)"
+              class="renewal-settings"
+              type="button"
+              :disabled="creating || savingRenewal || checkingPrice"
+              @click="openAutoRenewal"
+            >自动续费设置</button>
+          </div>
+        </template>
+      </section>
+
+      <PrismOptionsDialog v-if="currentUserId && pricing" v-model="optionsDialogVisible" title="购买选项">
+        <form class="options-form" @submit.prevent="submitOptionsForm">
+          <fieldset class="options-fieldset">
+            <legend>购买范围</legend>
+            <div class="payment-options options-scope-group" role="radiogroup" aria-label="购买范围">
+              <label class="payment-choice" :class="{ 'is-selected': optionsDraft.scope === 'personal' }">
+                <input v-model="optionsDraft.scope" type="radio" name="billing-options-scope" value="personal" @change="handleDraftScopeChange" />
+                <span>个人账户</span>
+              </label>
+              <label class="payment-choice" :class="{ 'is-selected': optionsDraft.scope === 'enterprise' }">
+                <input v-model="optionsDraft.scope" type="radio" name="billing-options-scope" value="enterprise" @change="handleDraftScopeChange" />
+                <span>企业账户</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <template v-if="optionsDraft.scope === 'personal'">
             <label class="field"><span>购买内容</span>
-              <select v-model="personalProduct">
+              <select v-model="optionsDraft.personalProduct" aria-label="购买内容">
                 <option value="personal_credits">积分充值包 · {{ number(pricing.credit_pack.credits) }} 积分 / {{ money(pricing.credit_pack.price_fen) }}</option>
                 <option value="reviewer_month">审查员月度会员 · {{ number(pricing.reviewer_month.credits) }} 积分 / {{ money(pricing.reviewer_month.price_fen) }}</option>
               </select>
             </label>
-            <label v-if="personalProduct === 'personal_credits'" class="field"><span>充值包数量</span>
-              <input v-model.number="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" />
-            </label>
+            <template v-if="optionsDraft.personalProduct === 'personal_credits'">
+              <label class="field"><span>充值包数量</span>
+                <input v-model.number="optionsDraft.personalQuantity" type="number" min="1" max="100" step="1" inputmode="numeric" />
+              </label>
+              <p v-if="draftQuantityError" class="error-note options-field-error" role="alert">{{ draftQuantityError }}</p>
+            </template>
             <p v-else class="muted">会员权益按自然月周期发放。已有永久审查员权益不会因购买订单而重复升级。</p>
-            <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(personalTotalFen) }}</strong></p>
-            <button class="primary" type="button" :disabled="!canCreatePersonal" @click="createPersonalOrder">
-              选择支付方式
-            </button>
-            <button class="renewal-settings" type="button" @click="openAutoRenewal">自动续费设置</button>
           </template>
-        </div>
 
-        <div
-          id="purchase-scope-panel-enterprise"
-          role="tabpanel"
-          aria-labelledby="purchase-scope-tab-enterprise"
-          tabindex="0"
-          :hidden="purchaseScope !== 'enterprise'"
-        >
-          <template v-if="purchaseScope === 'enterprise'">
+          <template v-else>
             <p v-if="loadingEnterprises && !enterprises.length" role="status">正在加载企业列表…</p>
-            <div v-else-if="enterpriseListError">
+            <div v-else-if="enterpriseListError" class="options-enterprise-error">
               <p class="error-note" role="alert">{{ enterpriseListError }}</p>
-              <button type="button" @click="() => loadEnterprises()">刷新企业列表</button>
+              <button type="button" :disabled="loadingEnterprises" @click="() => loadEnterprises()">刷新企业列表</button>
             </div>
             <template v-else>
               <label v-if="managedEnterprises.length" class="field"><span>管理企业</span>
-                <select :value="selectedEnterpriseId ?? ''" @change="selectBillingEnterprise">
+                <select :value="draftSelectedEnterprise?.id ?? ''" aria-label="管理企业" @change="selectDraftEnterprise">
+                  <option v-if="draftEnterpriseUnavailable" disabled value="">重新选择企业</option>
                   <option v-for="company in managedEnterprises" :key="company.id" :value="company.id">{{ company.name }}</option>
                 </select>
               </label>
-              <template v-if="selectedEnterprise">
+              <p v-if="draftEnterpriseUnavailable" class="error-note" role="alert">
+                企业管理权限已变更。{{ managedEnterprises.length ? '请重新选择企业。' : '请关闭后重新打开购买选项。' }}
+              </p>
+              <template v-else-if="draftSelectedEnterprise">
                 <label class="field"><span>购买内容</span>
-                  <select v-model="enterpriseProduct">
+                  <select v-model="optionsDraft.enterpriseProduct" aria-label="购买内容" @change="optionsDraft.editedRenewalSeats = null">
                     <option value="enterprise_renew">续费企业席位</option>
                     <option value="enterprise_credits">企业积分充值包</option>
                   </select>
                 </label>
-                <label v-if="enterpriseProduct === 'enterprise_renew'" class="field"><span>本次续费席位</span>
-                  <input v-model.number="renewalSeatQuantity" type="number" min="1" max="10000" step="1" inputmode="numeric" />
-                  <small>续费周期开始时应用新席位数。缩减席位会保留现有成员。</small>
-                </label>
-                <label v-else class="field"><span>积分充值包数量</span>
-                  <input v-model.number="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" />
-                </label>
-                <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(enterpriseTotalFen) }}</strong></p>
-                <button class="primary" type="button" :disabled="!canCreateEnterprise" @click="createEnterpriseOrder">
-                  选择支付方式
-                </button>
+                <template v-if="optionsDraft.enterpriseProduct === 'enterprise_renew'">
+                  <label class="field"><span>本次续费席位</span>
+                    <input v-model.number="draftRenewalSeats" type="number" min="1" max="10000" step="1" inputmode="numeric" />
+                    <small>续费周期开始时应用新席位数。缩减席位会保留现有成员。</small>
+                  </label>
+                  <p v-if="draftQuantityError" class="error-note options-field-error" role="alert">{{ draftQuantityError }}</p>
+                </template>
+                <template v-else>
+                  <label class="field"><span>积分充值包数量</span>
+                    <input v-model.number="optionsDraft.enterpriseCreditsQuantity" type="number" min="1" max="100" step="1" inputmode="numeric" />
+                  </label>
+                  <p v-if="draftQuantityError" class="error-note options-field-error" role="alert">{{ draftQuantityError }}</p>
+                </template>
               </template>
               <template v-else>
-                <h2>开通企业</h2>
+                <h3 class="options-subtitle">开通企业</h3>
                 <label class="field"><span>公司名称</span>
-                  <input v-model.trim="enterpriseName" maxlength="120" autocomplete="organization" placeholder="输入公司名称" />
+                  <input
+                    v-model.trim="optionsDraft.enterpriseName"
+                    maxlength="120"
+                    autocomplete="organization"
+                    placeholder="输入公司名称"
+                    @input="draftEnterpriseNameTouched = true"
+                  />
                 </label>
+                <p v-if="draftEnterpriseNameError" class="error-note options-field-error" role="alert">{{ draftEnterpriseNameError }}</p>
                 <label class="field"><span>首期席位数</span>
-                  <input v-model.number="quantity" type="number" min="1" max="10000" step="1" inputmode="numeric" />
+                  <input v-model.number="optionsDraft.createSeats" type="number" min="1" max="10000" step="1" inputmode="numeric" />
                   <small>每席位每周期含 {{ number(pricing.enterprise_seat_month.credits) }} 积分<span v-if="onlinePaymentOptions.length">，价格 {{ money(pricing.enterprise_seat_month.price_fen) }}/席位</span></small>
                 </label>
-                <p v-if="onlinePaymentOptions.length" class="price">应付金额 <strong>{{ money(enterpriseCreateTotalFen) }}</strong></p>
-                <button class="primary" type="button" :disabled="!canCreateEnterprise" @click="createEnterpriseOrder">
-                  选择支付方式
-                </button>
+                <p v-if="draftQuantityError" class="error-note options-field-error" role="alert">{{ draftQuantityError }}</p>
               </template>
             </template>
-            <button
-              v-if="selectedEnterprise && !enterpriseListError"
-              class="renewal-settings"
-              type="button"
-              @click="openAutoRenewal"
-            >自动续费设置</button>
           </template>
-        </div>
-      </section>
+
+          <p v-if="onlinePaymentOptions.length && draftPayableFen !== null" class="options-preview">
+            预计应付 <strong>{{ money(draftPayableFen) }}</strong>
+          </p>
+        </form>
+        <template #footer>
+          <button type="button" class="options-action-btn" @click="closeOptionsDialog">取消</button>
+          <button type="button" class="primary options-action-btn" :disabled="!canApplyOptions" @click="applyOptions">应用</button>
+        </template>
+      </PrismOptionsDialog>
 
       <section v-if="purchaseScope === 'enterprise' && selectedEnterprise && !enterpriseListError"
         class="card orders-panel" aria-labelledby="enterprise-order-heading" :aria-busy="enterpriseHistory.loading">
@@ -431,6 +471,7 @@ import {
 import { getToken } from '@/utils/token'
 import { billingErrorCode } from '@/utils/billingErrorCode'
 import { formatBillingCash, formatBillingCredits } from '@/utils/billingAmounts'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import WalletGrantHistory from './WalletGrantHistory.vue'
 
 type WalletPurchaseAttempt = Pick<WalletSubscriptionPurchase,
@@ -476,27 +517,7 @@ const entitlementReadFailed = ref(false)
 const orderError = ref('')
 const entryScope = computed(() => route.query.scope === 'enterprise' ? 'enterprise' : 'personal')
 type PurchaseScope = 'personal' | 'enterprise'
-const purchaseScopes = ['personal', 'enterprise'] as const
 const purchaseScope = ref<PurchaseScope>(entryScope.value)
-function handlePurchaseScopeKeydown(event: KeyboardEvent, currentScope: PurchaseScope) {
-  const currentTab = event.currentTarget
-  if (!(currentTab instanceof HTMLButtonElement) || document.activeElement !== currentTab) return
-
-  const currentIndex = purchaseScopes.indexOf(currentScope)
-  let nextIndex: number
-  switch (event.key) {
-    case 'ArrowRight': nextIndex = (currentIndex + 1) % purchaseScopes.length; break
-    case 'ArrowLeft': nextIndex = (currentIndex - 1 + purchaseScopes.length) % purchaseScopes.length; break
-    case 'Home': nextIndex = 0; break
-    case 'End': nextIndex = purchaseScopes.length - 1; break
-    default: return
-  }
-
-  event.preventDefault()
-  const nextScope = purchaseScopes[nextIndex]!
-  purchaseScope.value = nextScope
-  void nextTick(() => document.getElementById(`purchase-scope-tab-${nextScope}`)?.focus())
-}
 const linkedEnterpriseId = computed(() => {
   const query = route.query.enterprise_id
   if (typeof query !== 'string' || !/^[1-9]\d*$/.test(query)) return null
@@ -679,6 +700,172 @@ const canCreateEnterprise = computed(() => Boolean(canPurchase.value && !loading
   && (selectedEnterprise.value
     ? enterpriseProduct.value === 'enterprise_renew' || onlinePaymentOptions.value.length
     : enterpriseName.value.trim())))
+const canCreateCurrentOrder = computed(() =>
+  purchaseScope.value === 'personal' ? canCreatePersonal.value : canCreateEnterprise.value)
+const currentPayableFen = computed(() => {
+  if (purchaseScope.value === 'personal') return personalTotalFen.value
+  return selectedEnterprise.value ? enterpriseTotalFen.value : enterpriseCreateTotalFen.value
+})
+const currentAccountLabel = computed(() => {
+  if (purchaseScope.value === 'personal') return '个人账户'
+  if (loadingEnterprises.value && !enterprises.value.length) return '企业账户 · 加载中'
+  if (enterpriseListError.value) return '企业账户'
+  return selectedEnterprise.value ? `企业账户 · ${selectedEnterprise.value.name}` : '企业账户 · 开通企业'
+})
+const currentProductSummary = computed(() => {
+  const catalog = pricing.value
+  if (!catalog) return ''
+  if (purchaseScope.value === 'personal') {
+    return personalProduct.value === 'reviewer_month'
+      ? `审查员月度会员 · ${number(catalog.reviewer_month.credits)} 积分 / ${money(catalog.reviewer_month.price_fen)}`
+      : `积分充值包 · ${number(catalog.credit_pack.credits)} 积分 / ${money(catalog.credit_pack.price_fen)}`
+  }
+  if (selectedEnterprise.value) {
+    return enterpriseProduct.value === 'enterprise_renew'
+      ? '续费企业席位'
+      : `企业积分充值包 · ${number(catalog.credit_pack.credits)} 积分 / ${money(catalog.credit_pack.price_fen)}`
+  }
+  return '创建企业并购买席位'
+})
+const currentQuantityTitle = computed(() => {
+  if (purchaseScope.value === 'personal') return personalProduct.value === 'personal_credits' ? '充值包数量' : ''
+  if (selectedEnterprise.value) return enterpriseProduct.value === 'enterprise_renew' ? '本次续费席位' : '积分充值包数量'
+  return '首期席位数'
+})
+const currentQuantityLabel = computed(() => {
+  if (purchaseScope.value === 'personal') {
+    return personalProduct.value === 'personal_credits' ? `${quantity.value} 份` : ''
+  }
+  if (selectedEnterprise.value) {
+    return enterpriseProduct.value === 'enterprise_renew'
+      ? `${renewalSeatQuantity.value} 席`
+      : `${quantity.value} 份`
+  }
+  return `${quantity.value} 席`
+})
+const currentProductNote = computed(() => {
+  const catalog = pricing.value
+  if (!catalog) return ''
+  if (purchaseScope.value === 'personal') {
+    return personalProduct.value === 'reviewer_month'
+      ? '会员权益按自然月周期发放。已有永久审查员权益不会因购买订单而重复升级。'
+      : ''
+  }
+  if (selectedEnterprise.value) {
+    return enterpriseProduct.value === 'enterprise_renew'
+      ? '续费周期开始时应用新席位数。缩减席位会保留现有成员。'
+      : ''
+  }
+  return `每席位每周期含 ${number(catalog.enterprise_seat_month.credits)} 积分${onlinePaymentOptions.value.length ? `，价格 ${money(catalog.enterprise_seat_month.price_fen)}/席位` : ''}`
+})
+const purchaseSummaryAria = computed(() => [
+  currentAccountLabel.value,
+  currentProductSummary.value,
+  currentQuantityLabel.value,
+].filter(Boolean).join('，'))
+
+const optionsDialogVisible = ref(false)
+const draftEnterpriseNameTouched = ref(false)
+const optionsDraft = reactive<{
+  scope: PurchaseScope
+  enterpriseId: number | null
+  personalProduct: 'personal_credits' | 'reviewer_month'
+  enterpriseProduct: 'enterprise_renew' | 'enterprise_credits'
+  personalQuantity: number
+  enterpriseCreditsQuantity: number
+  editedRenewalSeats: number | null
+  enterpriseName: string
+  createSeats: number
+}>({
+  scope: entryScope.value,
+  enterpriseId: null,
+  personalProduct: 'personal_credits',
+  enterpriseProduct: 'enterprise_renew',
+  personalQuantity: 1,
+  enterpriseCreditsQuantity: 1,
+  editedRenewalSeats: null,
+  enterpriseName: '',
+  createSeats: 1,
+})
+
+function validRangeInt(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
+}
+
+function defaultSeatsFor(enterprise: Enterprise | null): number {
+  const seats = enterprise?.seat_limit
+  return typeof seats === 'number' && Number.isSafeInteger(seats) && seats >= 1 && seats <= 10_000 ? seats : 1
+}
+
+const draftSelectedEnterprise = computed(() =>
+  optionsDraft.scope === 'enterprise'
+    ? managedEnterprises.value.find(item => item.id === optionsDraft.enterpriseId) ?? null
+    : null,
+)
+const draftEnterpriseUnavailable = computed(() => optionsDraft.enterpriseId !== null && !draftSelectedEnterprise.value)
+const draftRenewalSeats = computed({
+  get: () => optionsDraft.editedRenewalSeats ?? defaultSeatsFor(draftSelectedEnterprise.value),
+  set: (value: number) => { optionsDraft.editedRenewalSeats = value },
+})
+const draftQuantityError = computed(() => {
+  if (optionsDraft.scope === 'personal') {
+    if (optionsDraft.personalProduct === 'personal_credits' && !validRangeInt(optionsDraft.personalQuantity, 1, 100)) {
+      return '请输入 1 到 100 的整数份数。'
+    }
+    return ''
+  }
+  if ((loadingEnterprises.value && !enterprises.value.length) || enterpriseListError.value) return ''
+  if (draftSelectedEnterprise.value) {
+    if (optionsDraft.enterpriseProduct === 'enterprise_renew') {
+      return validRangeInt(draftRenewalSeats.value, 1, 10000) ? '' : '请输入 1 到 10,000 的整数席位数。'
+    }
+    return validRangeInt(optionsDraft.enterpriseCreditsQuantity, 1, 100) ? '' : '请输入 1 到 100 的整数份数。'
+  }
+  return validRangeInt(optionsDraft.createSeats, 1, 10000) ? '' : '请输入 1 到 10,000 的整数席位数。'
+})
+const draftEnterpriseNameError = computed(() => {
+  if (optionsDraft.scope !== 'enterprise' || (loadingEnterprises.value && !enterprises.value.length)
+    || enterpriseListError.value || draftSelectedEnterprise.value) return ''
+  return draftEnterpriseNameTouched.value && !optionsDraft.enterpriseName.trim() ? '请填写公司名称。' : ''
+})
+const draftPayableFen = computed<number | null>(() => {
+  const catalog = pricing.value
+  if (!catalog) return null
+  if (optionsDraft.scope === 'personal') {
+    if (optionsDraft.personalProduct === 'reviewer_month') return catalog.reviewer_month.price_fen
+    return validRangeInt(optionsDraft.personalQuantity, 1, 100)
+      ? catalog.credit_pack.price_fen * optionsDraft.personalQuantity
+      : null
+  }
+  if ((loadingEnterprises.value && !enterprises.value.length) || enterpriseListError.value || draftEnterpriseUnavailable.value) return null
+  if (draftSelectedEnterprise.value) {
+    if (optionsDraft.enterpriseProduct === 'enterprise_renew') {
+      return validRangeInt(draftRenewalSeats.value, 1, 10000)
+        ? catalog.enterprise_seat_month.price_fen * draftRenewalSeats.value
+        : null
+    }
+    return validRangeInt(optionsDraft.enterpriseCreditsQuantity, 1, 100)
+      ? catalog.credit_pack.price_fen * optionsDraft.enterpriseCreditsQuantity
+      : null
+  }
+  return validRangeInt(optionsDraft.createSeats, 1, 10000)
+    ? catalog.enterprise_seat_month.price_fen * optionsDraft.createSeats
+    : null
+})
+const canApplyOptions = computed(() => {
+  if (!pricing.value || creating.value || savingRenewal.value || checkingPrice.value) return false
+  if (optionsDraft.scope === 'personal') {
+    return optionsDraft.personalProduct === 'reviewer_month' || validRangeInt(optionsDraft.personalQuantity, 1, 100)
+  }
+  if (loadingEnterprises.value || enterpriseListError.value || draftEnterpriseUnavailable.value) return false
+  if (managedEnterprises.value.length > 0) {
+    if (!draftSelectedEnterprise.value) return false
+    return optionsDraft.enterpriseProduct === 'enterprise_renew'
+      ? validRangeInt(draftRenewalSeats.value, 1, 10000)
+      : validRangeInt(optionsDraft.enterpriseCreditsQuantity, 1, 100)
+  }
+  return Boolean(optionsDraft.enterpriseName.trim()) && validRangeInt(optionsDraft.createSeats, 1, 10000)
+})
 const paymentOptions = [
   { value: 'alipay' as const, label: '支付宝' },
   { value: 'wechat' as const, label: '微信支付' },
@@ -908,15 +1095,110 @@ function loadEnterpriseOrders(id: number, current = generation) {
   return loadOrderHistory(enterpriseHistory, id, current)
 }
 
+function resetOptionsDraft() {
+  draftEnterpriseNameTouched.value = false
+  optionsDraft.scope = purchaseScope.value
+  optionsDraft.enterpriseId = selectedEnterpriseId.value ?? managedEnterprises.value[0]?.id ?? null
+  optionsDraft.personalProduct = 'personal_credits'
+  optionsDraft.enterpriseProduct = 'enterprise_renew'
+  optionsDraft.personalQuantity = 1
+  optionsDraft.enterpriseCreditsQuantity = 1
+  optionsDraft.editedRenewalSeats = null
+  optionsDraft.enterpriseName = ''
+  optionsDraft.createSeats = 1
+}
+
+function syncDraftFromApplied() {
+  draftEnterpriseNameTouched.value = false
+  optionsDraft.scope = purchaseScope.value
+  optionsDraft.enterpriseId = selectedEnterpriseId.value ?? managedEnterprises.value[0]?.id ?? null
+  optionsDraft.personalProduct = personalProduct.value
+  optionsDraft.enterpriseProduct = enterpriseProduct.value
+  optionsDraft.personalQuantity = purchaseScope.value === 'personal' && personalProduct.value === 'personal_credits'
+    ? quantity.value : 1
+  optionsDraft.enterpriseCreditsQuantity = purchaseScope.value === 'enterprise'
+    && selectedEnterprise.value && enterpriseProduct.value === 'enterprise_credits'
+    ? quantity.value : 1
+  optionsDraft.editedRenewalSeats = editedRenewalSeats.value
+  optionsDraft.enterpriseName = enterpriseName.value
+  optionsDraft.createSeats = purchaseScope.value === 'enterprise' && !selectedEnterprise.value
+    ? quantity.value : 1
+}
+
+function openOptionsDialog() {
+  if (!currentUserId.value || !pricing.value || creating.value || savingRenewal.value
+    || checkingPrice.value || paymentDialogVisible.value) return
+  syncDraftFromApplied()
+  optionsDialogVisible.value = true
+}
+
+function closeOptionsDialog() {
+  optionsDialogVisible.value = false
+  resetOptionsDraft()
+}
+
+function handleDraftScopeChange() {
+  draftEnterpriseNameTouched.value = false
+  optionsDraft.editedRenewalSeats = null
+  if (optionsDraft.scope === 'enterprise' && optionsDraft.enterpriseId === null) {
+    optionsDraft.enterpriseId = selectedEnterpriseId.value ?? managedEnterprises.value[0]?.id ?? null
+  }
+}
+
+function selectDraftEnterprise(event: Event) {
+  const id = Number((event.target as HTMLSelectElement).value)
+  if (!managedEnterprises.value.some(item => item.id === id) || optionsDraft.enterpriseId === id) return
+  optionsDraft.enterpriseId = id
+  optionsDraft.editedRenewalSeats = null
+  optionsDraft.enterpriseCreditsQuantity = 1
+}
+
+function applyOptions() {
+  if (!optionsDialogVisible.value || !canApplyOptions.value) return
+  const nextScope = optionsDraft.scope
+  const nextEnterprise = nextScope === 'enterprise' ? draftSelectedEnterprise.value : null
+  const nextPersonalProduct = optionsDraft.personalProduct
+  const nextEnterpriseProduct = optionsDraft.enterpriseProduct
+  const nextPersonalQuantity = optionsDraft.personalQuantity
+  const nextEnterpriseCreditsQuantity = optionsDraft.enterpriseCreditsQuantity
+  const nextEditedRenewalSeats = optionsDraft.editedRenewalSeats
+  const nextEnterpriseName = optionsDraft.enterpriseName.trim()
+  const nextCreateSeats = optionsDraft.createSeats
+
+  if (nextScope === 'personal') {
+    purchaseScope.value = 'personal'
+    personalProduct.value = nextPersonalProduct
+    quantity.value = nextPersonalProduct === 'personal_credits' ? nextPersonalQuantity : 1
+  } else if (nextEnterprise) {
+    pendingEnterpriseLink = null
+    enterpriseLinkUnavailable.value = false
+    purchaseScope.value = 'enterprise'
+    selectedEnterpriseId.value = nextEnterprise.id
+    enterpriseProduct.value = nextEnterpriseProduct
+    editedRenewalSeats.value = nextEnterpriseProduct === 'enterprise_renew' ? nextEditedRenewalSeats : null
+    if (nextEnterpriseProduct === 'enterprise_credits') quantity.value = nextEnterpriseCreditsQuantity
+  } else {
+    purchaseScope.value = 'enterprise'
+    selectedEnterpriseId.value = null
+    enterpriseName.value = nextEnterpriseName
+    quantity.value = nextCreateSeats
+    editedRenewalSeats.value = null
+  }
+  optionsDialogVisible.value = false
+}
+
+function submitOptionsForm() {
+  draftEnterpriseNameTouched.value = true
+  applyOptions()
+}
+
+function createCurrentOrder() {
+  if (purchaseScope.value === 'personal') createPersonalOrder()
+  else createEnterpriseOrder()
+}
+
 function refreshEnterpriseOrders() {
   if (selectedEnterpriseId.value) void loadEnterpriseOrders(selectedEnterpriseId.value)
-}
-function selectBillingEnterprise(event: Event) {
-  const id = Number((event.target as HTMLSelectElement).value)
-  if (!managedEnterprises.value.some(item => item.id === id)) return
-  pendingEnterpriseLink = null
-  enterpriseLinkUnavailable.value = false
-  selectedEnterpriseId.value = id
 }
 async function loadEnterprises(current = generation, paidEnterpriseId: number | null = null) {
   const account = currentUserId.value
@@ -940,6 +1222,13 @@ async function loadEnterprises(current = generation, paidEnterpriseId: number | 
     pendingPaidEnterprise = null
     pendingEnterpriseLink = null
     if (selectedEnterpriseId.value !== nextEnterpriseId) selectedEnterpriseId.value = nextEnterpriseId
+    if (optionsDialogVisible.value && optionsDraft.enterpriseId === null && nextEnterpriseId !== null) {
+      optionsDraft.enterpriseId = nextEnterpriseId
+      optionsDraft.editedRenewalSeats = null
+      optionsDraft.enterpriseName = ''
+      optionsDraft.createSeats = 1
+      draftEnterpriseNameTouched.value = false
+    }
   } catch (error) {
     if (isCurrent()) {
       if (billingErrorCode(error) === 403) {
@@ -1161,6 +1450,7 @@ async function confirmWalletCheckout() {
 function openGrantHistory(enterprise?: Enterprise) {
   if (!currentUserId.value || creating.value || savingRenewal.value) return
   if (enterprise && (enterpriseListError.value || selectedEnterprise.value?.id !== enterprise.id)) return
+  closeOptionsDialog()
   resetCheckout()
   orderGeneration++
   orderLoading.value = false
@@ -1175,6 +1465,7 @@ function openAutoRenewal() {
   if (creating.value) return
   const enterpriseId = purchaseScope.value === 'enterprise' ? selectedEnterprise.value?.id : null
   if (enterpriseId === undefined) return
+  closeOptionsDialog()
   resetCheckout()
   orderError.value = ''
   paymentDialog.value = { kind: 'renewal', enterpriseId }
@@ -1368,6 +1659,7 @@ function beforePaymentDialogClose(done: () => void) {
 
 function openCheckout(intent: CheckoutIntent) {
   if (!pricing.value || !canPurchase.value || (!onlinePaymentOptions.value.length && !walletSubscriptionFor(intent))) return
+  closeOptionsDialog()
   resetCheckout()
   orderGeneration++
   orderLoading.value = false
@@ -1455,6 +1747,7 @@ async function selectOrder(
   renewalSource?: RenewalSource,
 ) {
   if (creating.value || receipt.detail_access === 'unavailable') return
+  closeOptionsDialog()
   const previous = paymentDialog.value
   const source = renewalSource ?? (previous?.kind === 'order' && previous.orderNo === receipt.order_no
     ? previous.renewalSource : undefined)
@@ -1623,8 +1916,15 @@ watch([checkoutWalletSubscription, paymentChannel], ([input, channel]) => {
   resetWalletQuote()
   if (input && channel === 'wallet') void loadWalletQuote()
 })
+watch(optionsDialogVisible, visible => {
+  if (!visible) resetOptionsDraft()
+}, { flush: 'sync' })
+watch([pricing, creating, savingRenewal, paymentDialogVisible], ([nextPricing, isCreating, isSaving, paymentOpen]) => {
+  if ((!nextPricing || isCreating || isSaving || paymentOpen) && optionsDialogVisible.value) closeOptionsDialog()
+}, { flush: 'sync' })
 watch(entryScope, value => { purchaseScope.value = value })
 watch([entryScope, linkedEnterpriseId], ([, id]) => {
+  closeOptionsDialog()
   enterpriseLinkUnavailable.value = false
   pendingEnterpriseLink = id
   if (!currentUserId.value || id === null) return
@@ -1690,6 +1990,7 @@ watch([currentUserId, () => user.token], () => {
   pendingPaidEnterprise = null
   editedRenewalSeats.value = null
   purchaseScope.value = entryScope.value; personalProduct.value = 'personal_credits'; enterpriseProduct.value = 'enterprise_renew'
+  closeOptionsDialog()
   closePaymentDialog()
   selectedEnterpriseId.value = null; enterpriseName.value = ''; quantity.value = 1
   paymentChannel.value = 'alipay'; refundReason.value = ''
@@ -1700,6 +2001,7 @@ onBeforeUnmount(() => {
   generation++; orderGeneration++
   resetOrderHistory(personalHistory)
   resetOrderHistory(enterpriseHistory)
+  closeOptionsDialog()
   resetCheckout()
 })
 </script>
@@ -1712,7 +2014,7 @@ onBeforeUnmount(() => {
   color: var(--el-text-color-primary);
 }
 
-.page-head, .section-head, .tabs, .checkout-actions, .order-resume, .order-actions {
+.page-head, .section-head, .purchase-head, .purchase-actions, .checkout-actions, .order-resume, .order-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1746,8 +2048,33 @@ h2 { margin: 0; font-size: 17px; }
 .enterprise-subscription dd small { color: var(--el-text-color-secondary); }
 
 .purchase { max-width: 760px; }
-.tabs { justify-content: flex-start; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--surface-border); }
-.tabs button[aria-selected='true'] { color: var(--el-color-primary); border-color: var(--el-color-primary); }
+.purchase-head { padding-bottom: 14px; border-bottom: 1px solid var(--surface-border); flex-wrap: wrap; }
+.purchase-account { display: grid; gap: 4px; min-width: 0; }
+.purchase-label { color: var(--el-text-color-secondary); font-size: 12px; }
+.purchase-account-name { font-size: 17px; font-weight: 650; overflow-wrap: anywhere; }
+.purchase-options-btn { flex: none; min-height: 40px; }
+.purchase-enterprise-error, .options-enterprise-error { display: grid; gap: 10px; justify-items: start; margin-top: 12px; }
+.purchase-summary {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 14px 16px;
+  background: var(--surface-3);
+  border-radius: var(--r-md);
+  font-size: 14px;
+}
+.purchase-summary > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
+.purchase-actions { justify-content: flex-start; flex-wrap: wrap; margin-top: 14px; }
+.options-form { display: grid; gap: 12px; }
+.options-form .field { margin: 0; }
+.options-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.options-fieldset legend { margin-bottom: 8px; font-size: 13px; font-weight: 600; }
+.options-scope-group { margin-top: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.options-subtitle { margin: 2px 0 0; font-size: 15px; font-weight: 600; }
+.options-field-error { margin: 0; font-size: 13px; padding: 8px 10px; }
+.options-preview { margin: 2px 0 0; padding-top: 10px; border-top: 1px solid var(--surface-border); font-size: 14px; }
+.options-preview strong { margin-inline-start: 6px; font-size: 18px; font-variant-numeric: tabular-nums; }
+.options-action-btn { min-height: 40px; padding-inline: 15px; border-radius: 12px; }
 .field { display: grid; gap: 7px; margin: 14px 0; font-size: 13px; }
 .field span { font-weight: 600; }
 .field small { font-weight: 400; }
@@ -1901,7 +2228,8 @@ th { color: var(--el-text-color-secondary); }
   .billing-page { padding: 16px; }
   .summary-grid { grid-template-columns: 1fr; }
   .purchase, .order-resume, .orders-panel { padding: 14px; }
-  .tabs { flex-wrap: wrap; }
+  .purchase-actions button { flex: 1; min-height: 42px; }
+  .options-scope-group { grid-template-columns: 1fr; }
   .checkout-actions button, .checkout-enterprise { flex: 1; }
 
   :global(.billing-payment-overlay.el-overlay) { --payment-enter-offset: 14px; }

@@ -11,13 +11,19 @@ test('刷新保留后续页选中的历史成员和原企业用量布局', async
     fetch_unknown_milli: 0, fetch_pending_calls: 0, fetch_pending_milli: 0, fetch_not_billable_calls: 0,
   }
   const received: string[] = []
+  const unexpectedWrites: string[] = []
   let refreshed = false
   let releaseResponse = () => {}
   const refreshResponse = new Promise<void>(resolve => { releaseResponse = resolve })
   await page.addInitScript(() => localStorage.setItem('review_token', 'usage-history-fixture'))
   await page.route('**/api/**', async route => {
-    const { pathname, searchParams } = new URL(route.request().url())
+    const request = route.request()
+    const { pathname, searchParams } = new URL(request.url())
     if (!pathname.startsWith('/api/')) return route.continue()
+    if (request.method() !== 'GET') {
+      unexpectedWrites.push(request.method() + ' ' + pathname)
+      return route.fulfill({ status: 405 })
+    }
     let data: unknown = []
     if (pathname === '/api/auth/me') data = { id: 7, username: '项目管理员', role: 'user', status: 1 }
     else if (pathname.endsWith('/roles')) data = [{ id: 2, code: 'user' }]
@@ -50,11 +56,17 @@ test('刷新保留后续页选中的历史成员和原企业用量布局', async
   await page.goto('/enterprise?enterprise_id=10')
   await page.getByRole('button', { name: '企业用量' }).click()
   const usage = page.locator('section.usage')
-  await expect(usage.getByText(/已移出成员.*33/)).toHaveCount(1)
-  const more = usage.locator('[data-action="more-usage-history"]')
+  const filter = usage.getByRole('button', { name: /^更改统计范围与时间/ })
+  const options = page.getByRole('dialog', { name: '统计范围与时间' })
+  const members = options.getByLabel('成员', { exact: true })
+  const more = options.getByRole('button', { name: '加载更多历史成员' })
+  await filter.click()
+  await expect(members.getByText(/已移出成员.*33/)).toHaveCount(1)
   await more.click()
-  await expect(usage.getByText(/已移出成员.*44/)).toHaveCount(1)
-  await usage.getByLabel('成员', { exact: true }).selectOption('44')
+  await expect(members.getByText(/已移出成员.*44/)).toHaveCount(1)
+  await members.selectOption('44')
+  await options.getByRole('button', { name: '应用' }).click()
+  await expect(options).toBeHidden()
   await expect.poll(() => received.at(-1)).toBe('44:0')
   const chart = usage.getByRole('img', { name: /每日已记录 Token 趋势/ })
   await expect(chart).toBeVisible()
@@ -71,9 +83,13 @@ test('刷新保留后续页选中的历史成员和原企业用量布局', async
     releaseResponse()
   }
   await expect(usage.locator('.summary strong').first()).toHaveText('20')
-  await expect(usage.getByLabel('成员', { exact: true })).toHaveValue('44')
+  await filter.click()
+  await expect(members).toHaveValue('44')
   await more.click()
   await expect.poll(() => received.at(-1)).toBe('44:33')
-  await expect(usage.getByText(/已移出成员.*44/)).toHaveCount(1)
+  await expect(members.getByText(/已移出成员.*44/)).toHaveCount(1)
   await expect(more).toHaveCount(0)
+  await options.getByRole('button', { name: '取消' }).click()
+  await expect(options).toBeHidden()
+  expect(unexpectedWrites).toEqual([])
 })

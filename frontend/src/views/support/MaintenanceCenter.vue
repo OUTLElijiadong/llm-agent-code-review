@@ -154,7 +154,7 @@ useAgentPageRefresh({ pages: ['/support'], refresh: load, canRefresh: () => prop
   <div class="maintenance-page">
     <div class="support-toolbar">
       <div class="filters">
-        <el-button aria-label="筛选工单" aria-haspopup="dialog" :disabled="loading || actionBusy || submitting" @click="openFilters">筛选</el-button>
+        <el-button aria-label="筛选工单" aria-haspopup="dialog" :disabled="actionBusy || submitting" @click="openFilters">筛选</el-button>
         <span v-if="filterSummary" class="record-secondary">{{ filterSummary }}</span>
       </div>
       <el-button type="primary" @click="submitVisible = true">提交工单</el-button>
