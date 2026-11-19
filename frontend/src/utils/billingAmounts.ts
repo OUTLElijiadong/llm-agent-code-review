@@ -16,9 +16,10 @@ export function formatBillingCredits(raw: BillingAmount): string | null {
   return fraction ? whole + '.' + fraction : whole
 }
 
-export function formatBillingCash(raw: BillingAmount): string | null {
+export function formatBillingCash(raw: BillingAmount, unit: 'symbol' | 'yuan' = 'symbol'): string | null {
   const value = exactAmount(raw)
   if (value === null) return null
   const cents = (value % 100n).toString().padStart(2, '0')
-  return '¥' + (value / 100n).toString() + '.' + cents
+  const amount = (value / 100n).toString() + '.' + cents
+  return unit === 'yuan' ? amount + ' 元' : '¥' + amount
 }

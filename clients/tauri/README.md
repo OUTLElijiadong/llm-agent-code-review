@@ -28,3 +28,7 @@ clients/tauri/build-linux.sh "$(mktemp -d)"
 优先从 `https://www.lijiadong.cn` 安装。登录状态按系统客户端保存，业务数据会同步到同一个 Prism 服务。账号会话策略依然适用。
 
 [Chrome 官网安装说明](https://web.dev/articles/install-criteria) · [Safari Web App](https://developer.apple.com/videos/play/wwdc2023/10120/)
+
+## 共用启动入口
+
+桌面入口从 Rust 库启动，移动端构建可复用同一 HTTPS 来源和站内导航校验。窗口尺寸及新窗口处理仍在桌面分支。最新共享入口已完成 Linux x86_64 离线构建、导航测试及隔离安装。Android 需要 SDK、NDK 和 Gradle。iPhone 与 iPad 需要 macOS 和 Xcode；各移动端生成的原生工程、签名和启动行为仍待验收。

@@ -8,6 +8,8 @@ test('在钱包弹窗重新查询退款前不显示申请表', async ({ page }) 
     created_at: '2026-11-19T00:00:00Z',
   }
   const attempts: string[] = []
+  let releaseRefund!: () => void
+  const waitForRefund = new Promise<void>(resolve => { releaseRefund = resolve })
   await page.addInitScript(() => localStorage.setItem('review_token', 'refund-read-fixture'))
   await page.route('**/api/**', async route => {
     const request = route.request()
@@ -35,6 +37,7 @@ test('在钱包弹窗重新查询退款前不显示申请表', async ({ page }) 
         expect(new URL(request.url()).searchParams.get('amount_format')).toBe('decimal_string')
       }
       expect(request.headers().authorization).toBe('Bearer refund-read-fixture')
+      if (request.method() === 'POST') await waitForRefund
       if (attempts.length === 1) {
         await route.fulfill({ status: 202, json: { code: 0, message: 'accepted', data: null } })
         return
@@ -78,9 +81,24 @@ test('在钱包弹窗重新查询退款前不显示申请表', async ({ page }) 
   await retry.click()
   await expect(dialog.getByRole('alert')).toHaveText('退款状态暂不可用。')
   await retry.click()
-  await dialog.getByLabel('申请退款原因').fill('回执验证')
-  await dialog.getByRole('button', { name: '提交退款申请' }).click()
+  const reason = dialog.getByLabel('申请退款原因')
+  await reason.fill('回执验证')
+  const submit = dialog.getByRole('button', { name: '提交退款申请' })
+  await submit.focus()
+  await page.keyboard.press('Enter')
+  try {
+    const status = dialog.getByRole('status')
+    await expect(status).toHaveText('正在提交退款申请…')
+    expect(await status.ariaSnapshot()).toContain('正在提交退款申请…')
+    await expect(reason).toHaveValue('回执验证')
+    const submitting = dialog.getByRole('button', { name: '正在提交退款申请…' })
+    await expect(submitting).toBeFocused()
+    await expect(submitting).toBeDisabled()
+  } finally {
+    releaseRefund()
+  }
   await expect(dialog.getByRole('alert')).toHaveText('退款申请未确认，请重新查询退款状态。')
+  await expect(retry).toBeFocused()
   await expect(dialog.getByRole('button', { name: '提交退款申请' })).toHaveCount(0)
   await retry.click()
   await expect(dialog.getByText('申请等待审核')).toBeVisible()

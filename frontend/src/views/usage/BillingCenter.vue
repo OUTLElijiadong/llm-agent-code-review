@@ -200,8 +200,11 @@
             </template>
           </template>
 
-          <p v-if="onlinePaymentOptions.length && draftPayableFen !== null" class="options-preview">
-            预计应付 <strong>{{ money(draftPayableFen) }}</strong>
+          <p v-if="onlinePaymentOptions.length" class="options-preview" role="status" aria-atomic="true"
+            :class="{ 'billing-dialog-status': draftPayableFen === null }">
+            <template v-if="draftPayableFen !== null">
+              预计应付 <strong>{{ formatBillingCash(draftPayableFen, 'yuan') }}</strong>
+            </template>
           </p>
         </form>
         <template #footer>
@@ -285,6 +288,7 @@
       :show-close="!creating && !savingRenewal && !renewalOrderSource"
       :before-close="beforePaymentDialogClose"
     >
+      <p class="billing-dialog-status" role="status" aria-atomic="true">{{ paymentDialogStatus }}</p>
       <WalletGrantHistory v-if="grantHistoryDialog" :enterprise-id="grantHistoryDialog.enterpriseId"
         :account-name="grantHistoryDialog.accountName" :scope="grantHistoryDialog.scope" />
       <template v-else-if="checkoutIntent">
@@ -295,8 +299,8 @@
           </div>
           <div v-if="checkoutEnterpriseName"><dt>企业</dt><dd>{{ checkoutEnterpriseName }}</dd></div>
           <div class="checkout-total">
-            <dt>{{ paymentChannel === 'wallet' ? (walletAttempt ? '原应付积分' : '应付积分') : '应付金额' }}</dt>
-            <dd>{{ paymentChannel === 'wallet' ? (walletAmount === undefined ? '—' : points(walletAmount)) : money(checkoutAmountFen) }}</dd>
+            <dt>{{ checkoutTotalLabel }}</dt>
+            <dd>{{ checkoutTotal }}</dd>
           </div>
           <div v-if="paymentChannel === 'wallet' && walletQuote"><dt>可用余额</dt><dd>{{ points(walletQuote.available_milli) }}</dd></div>
         </dl>
@@ -314,9 +318,9 @@
         <p v-if="pricingError" class="error-note" role="alert">{{ pricingError }}</p>
         <p v-else-if="!checkoutPaymentOptions.length" class="error-note" role="status">当前没有可用的支付渠道。</p>
         <div v-if="paymentChannel === 'wallet'" class="wallet-feedback">
-          <p v-if="walletQuoting" class="muted" role="status">正在核对积分报价…</p>
+          <p v-if="walletQuoting" class="muted">正在核对积分报价…</p>
           <p v-if="walletError" class="error-note" role="alert">{{ walletError }}</p>
-          <p v-else-if="walletBalanceInsufficient" class="error-note" role="status">积分余额不足。</p>
+          <p v-else-if="walletBalanceInsufficient" class="error-note">积分余额不足。</p>
           <p v-else-if="walletAttempt && !creating" class="muted" role="status">上次扣款结果待确认，可按原报价恢复。</p>
           <button v-if="walletError && !walletQuote" type="button" :disabled="walletQuoting || creating" @click="loadWalletQuote()">重新报价</button>
         </div>
@@ -325,8 +329,8 @@
       <section v-else-if="renewalDialog" ref="renewalPanel" class="renewal-panel" tabindex="-1"
         aria-label="自动续费设置" :aria-busy="loadingRenewal || savingRenewal">
         <p class="muted">{{ renewalDialog.enterpriseId ? checkoutRenewalEnterpriseName : '个人审查员月度会员' }}</p>
-        <p v-if="loadingRenewal" class="muted" role="status">正在读取授权…</p>
-        <p v-else-if="renewalSaved" role="status">{{ renewalSettings?.enabled ? '已授权自动续费。' : '已关闭自动续费。' }}</p>
+        <p v-if="loadingRenewal" class="muted">正在读取授权…</p>
+        <p v-else-if="renewalSaved">{{ renewalSettings?.enabled ? '已授权自动续费。' : '已关闭自动续费。' }}</p>
         <template v-else-if="renewalSettings">
           <label class="payment-choice">
             <input v-model="renewalEnabled" type="checkbox" :disabled="savingRenewal || renewalNeedsRead" />
@@ -356,10 +360,10 @@
       </section>
 
       <section v-else-if="shownOrder" class="order-panel" :aria-label="paymentDialogTitle">
-        <dl class="order-meta" aria-live="polite">
+        <dl class="order-meta">
           <div><dt>状态</dt><dd>{{ orderStatus(shownOrder) }}</dd></div>
           <div><dt>商品</dt><dd>{{ productName(shownOrder.product) }}</dd></div>
-          <div><dt>{{ shownOrder.channel === 'wallet' ? '积分扣款' : '金额' }}</dt><dd>{{ orderAmount(shownOrder) }}</dd></div>
+          <div><dt>{{ shownOrder.channel === 'wallet' ? '积分扣款' : '金额' }}</dt><dd>{{ orderAmount(shownOrder, 'yuan') }}</dd></div>
           <div v-if="isEnterpriseSeatOrder(shownOrder.product)"><dt>席位数</dt><dd>{{ shownOrder.quantity }}</dd></div>
           <div v-if="shownOrder.starts_at && shownOrder.ends_at">
             <dt>{{ refundReceipt ? '原订阅周期' : '订阅周期' }}</dt>
@@ -397,19 +401,24 @@
             关闭未支付订单
           </button>
         </div>
-        <form v-if="canUseOrderActions(shownOrder) && shownOrder.status === 'paid' && activeRefund === null && !orderLoading" class="refund-form" @submit.prevent="submitRefund">
-          <label class="field"><span>申请退款原因</span><textarea v-model.trim="refundReason" maxlength="500" rows="2" /></label>
+        <form v-if="canUseOrderActions(shownOrder) && shownOrder.status === 'paid' && activeRefund === null
+          && (!orderLoading || orderActivity === 'refund')" ref="refundForm" class="refund-form" @submit.prevent="submitRefund">
+          <label class="field"><span>申请退款原因</span>
+            <textarea v-model.trim="refundReason" maxlength="500" rows="2" :readonly="orderActivity === 'refund'" />
+          </label>
           <p v-if="shownOrder.channel === 'wallet'" class="muted">审核通过后，原扣款积分退回付款钱包。已使用或预占的权益会影响退款。</p>
           <p v-else class="muted">退款由平台审核。已使用或预占的积分及订阅、席位订单需按退款规则处理。</p>
-          <button type="submit" :disabled="orderLoading || !refundReason.trim()">提交退款申请</button>
+          <button type="submit" :disabled="!refundReason.trim()" :aria-disabled="orderActivity === 'refund' || undefined">
+            {{ orderActivity === 'refund' ? '正在提交退款申请…' : '提交退款申请' }}
+          </button>
         </form>
         <p v-if="refundNeedsRead && !orderLoading && !orderError" class="error-note" role="alert">退款状态暂不可用。</p>
         <div v-if="canUseOrderActions(shownOrder) && activeRefund" class="refund-status">
-          <strong>退款状态 {{ refundStatus(activeRefund.status) }}</strong>
+          <strong ref="refundResult" tabindex="-1">退款状态 {{ refundStatus(activeRefund.status) }}</strong>
           <p>{{ activeRefund.review_note || activeRefund.reason }}</p>
         </div>
       </section>
-      <p v-else-if="orderLoading" class="muted" role="status">正在加载订单…</p>
+      <p v-else-if="orderLoading" class="muted">正在加载订单…</p>
       <p v-if="orderError" class="error-note" role="alert">{{ orderError }}</p>
 
       <template #footer>
@@ -433,6 +442,7 @@
             <button v-else type="button" @click="closePaymentDialog">关闭</button>
             <button
               v-if="shownOrder && canUseOrderActions(shownOrder)"
+              ref="orderRefreshButton"
               :class="{ primary: !enterpriseEntryId }"
               type="button"
               :disabled="orderLoading"
@@ -509,7 +519,8 @@ const loading = ref(false)
 const loadingEnterprises = ref(false)
 const enterpriseListError = ref('')
 const creating = ref(false)
-const orderLoading = ref(false)
+const orderActivity = ref<'load' | 'refresh' | 'cancel' | 'refund' | null>(null)
+const orderLoading = computed(() => orderActivity.value !== null)
 const loadingPricing = ref(false)
 const pricingError = ref('')
 const walletReadFailed = ref(false)
@@ -604,6 +615,9 @@ const paymentChannel = ref<DisplayOrder['channel']>('alipay')
 const checkoutPricingVersion = ref<string | null>(null)
 const checkingPrice = ref(false)
 const refundReason = ref('')
+const refundForm = ref<HTMLFormElement | null>(null)
+const refundResult = ref<HTMLElement | null>(null)
+const orderRefreshButton = ref<HTMLButtonElement | null>(null)
 const walletQuote = ref<WalletSubscriptionQuote | null>(null)
 const walletAttempt = ref<WalletPurchaseAttempt | null>(null)
 const walletQuoting = ref(false)
@@ -932,8 +946,8 @@ function canCancelOrder(order: DisplayOrder) {
 const number = (value: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 }).format(value)
 const money = (fen: number) => `¥${(fen / 100).toFixed(2)}`
 const points = (milli: number) => `${number(milli / 1000)} 积分`
-function orderAmount(order: DisplayOrder) {
-  if (order.channel !== 'wallet') return formatBillingCash(order.amount_fen) ?? '—'
+function orderAmount(order: DisplayOrder, unit: 'symbol' | 'yuan' = 'symbol') {
+  if (order.channel !== 'wallet') return formatBillingCash(order.amount_fen, unit) ?? '—'
   const amount = formatBillingCredits(order.amount_milli)
   return amount === null ? '—' : amount + ' 积分'
 }
@@ -954,6 +968,40 @@ const orderStatus = (order: DisplayOrder) => {
 }
 const refundStatus = (status: string) => ({ requested: '待审核', manual_review: '人工审核中', approved: '已批准待渠道处理',
   processing: '渠道处理中', unknown: '退款结果待确认', failed: '退款失败', succeeded: '已退款', rejected: '已拒绝' }[status] || status)
+
+const checkoutTotalLabel = computed(() =>
+  paymentChannel.value === 'wallet' ? (walletAttempt.value ? '原应付积分' : '应付积分') : '应付金额')
+const checkoutTotal = computed(() => {
+  if (paymentChannel.value === 'wallet') return walletAmount.value === undefined ? '待报价' : points(walletAmount.value)
+  return formatBillingCash(checkoutAmountFen.value, 'yuan') ?? '—'
+})
+const paymentDialogStatus = computed(() => {
+  if (checkoutIntent.value) {
+    if (checkingPrice.value) return '正在核对价格…'
+    if (creating.value) return paymentChannel.value === 'wallet' ? '正在核对支付…' : '正在创建订单…'
+    if (walletQuoting.value) return '正在核对积分报价…'
+    if (pricingError.value || walletError.value || orderError.value) return ''
+    if (paymentChannel.value === 'wallet' && walletBalanceInsufficient.value) return '积分余额不足。'
+    return `${checkoutTotalLabel.value} ${checkoutTotal.value}`
+  }
+  if (renewalDialog.value) {
+    if (loadingRenewal.value) return '正在读取授权…'
+    if (savingRenewal.value) return '正在保存续费设置…'
+    if (renewalSaved.value) return renewalSettings.value?.enabled ? '已授权自动续费。' : '已关闭自动续费。'
+    return ''
+  }
+  if (paymentDialog.value?.kind !== 'order') return ''
+  if (orderActivity.value) return {
+    load: '正在加载订单…',
+    refresh: '正在查询订单状态…',
+    cancel: '正在关闭订单…',
+    refund: '正在提交退款申请…',
+  }[orderActivity.value]
+  const order = shownOrder.value
+  if (!order || orderError.value) return ''
+  if (activeRefund.value && canUseOrderActions(order)) return `退款状态 ${refundStatus(activeRefund.value.status)}`
+  return `订单状态 ${orderStatus(order)}`
+})
 
 function freshRequestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
@@ -1453,7 +1501,7 @@ function openGrantHistory(enterprise?: Enterprise) {
   closeOptionsDialog()
   resetCheckout()
   orderGeneration++
-  orderLoading.value = false
+  orderActivity.value = null
   orderError.value = ''
   paymentDialog.value = {
     kind: 'grant-history', enterpriseId: enterprise?.id ?? null,
@@ -1532,7 +1580,7 @@ function returnToRenewalSettings() {
   const source = renewalOrderSource.value
   if (!source) return
   orderGeneration++
-  orderLoading.value = false
+  orderActivity.value = null
   orderError.value = ''
   refundReason.value = ''
   resetCheckout()
@@ -1662,7 +1710,7 @@ function openCheckout(intent: CheckoutIntent) {
   closeOptionsDialog()
   resetCheckout()
   orderGeneration++
-  orderLoading.value = false
+  orderActivity.value = null
   refundReason.value = ''
   checkoutPricingVersion.value = pricing.value.pricing_version
   const walletInput = walletSubscriptionFor(intent)
@@ -1755,7 +1803,7 @@ async function selectOrder(
   const current = ++orderGeneration
   const sameOrder = shownOrder.value?.order_no === receipt.order_no
   if (!sameOrder) refundReason.value = ''
-  orderLoading.value = true
+  orderActivity.value = refreshPage ? 'refresh' : 'load'
   orderError.value = ''
   const selection: PaymentDialog = {
     kind: 'order', orderNo: receipt.order_no, enterpriseId: receipt.enterprise_id ?? null, loaded: sameOrder,
@@ -1795,7 +1843,7 @@ async function selectOrder(
       orderError.value = selection.receiptHint ? '付款收据加载失败。' : '订单详情加载失败。'
     }
   }
-  finally { if (current === orderGeneration) orderLoading.value = false }
+  finally { if (current === orderGeneration) orderActivity.value = null }
 }
 async function refreshActiveOrder() {
   const old = shownOrder.value
@@ -1812,7 +1860,7 @@ async function refreshActiveOrder() {
   const account = currentUserId.value, token = getToken(), accountGeneration = generation
   const isCurrent = () => current === orderGeneration && accountGeneration === generation
     && account === currentUserId.value && token === getToken()
-  orderLoading.value = true; orderError.value = ''
+  orderActivity.value = 'refresh'; orderError.value = ''
   try {
     const order = await refreshBillingOrder(old.order_no, token)
     if (!isCurrent()) return
@@ -1845,7 +1893,7 @@ async function refreshActiveOrder() {
     }
   } catch {
     if (current === orderGeneration) orderError.value = '支付结果暂时无法确认；权益不会提前发放，请稍后再查。'
-  } finally { if (current === orderGeneration) orderLoading.value = false }
+  } finally { if (current === orderGeneration) orderActivity.value = null }
 }
 async function cancelActiveOrder() {
   const order = shownOrder.value
@@ -1853,7 +1901,7 @@ async function cancelActiveOrder() {
   confirmingCancellation.value = false
   const current = generation, account = currentUserId.value, token = getToken()
   const orderRequest = ++orderGeneration
-  orderLoading.value = true; orderError.value = ''
+  orderActivity.value = 'cancel'; orderError.value = ''
   try {
     const result = await cancelBillingOrder(order.order_no, token)
     if (current !== generation || account !== currentUserId.value || token !== getToken()
@@ -1862,7 +1910,7 @@ async function cancelActiveOrder() {
     await loadOrders(current)
     if (result.enterprise_id) await loadEnterpriseOrders(result.enterprise_id, current)
   } catch { if (current === generation && orderRequest === orderGeneration) orderError.value = '关闭结果尚未确认，请刷新订单状态。' }
-  finally { if (current === generation && orderRequest === orderGeneration) orderLoading.value = false }
+  finally { if (current === generation && orderRequest === orderGeneration) orderActivity.value = null }
 }
 const refundAlreadyRequested = '该订单已有退款申请'
 const refundConflictMessages = new Set([
@@ -1891,7 +1939,7 @@ async function submitRefund() {
   const orderRequest = ++orderGeneration
   const isCurrent = () => current === generation && account === currentUserId.value && token === getToken()
     && orderRequest === orderGeneration && activeOrder.value?.order_no === order.order_no
-  orderLoading.value = true; orderError.value = ''
+  orderActivity.value = 'refund'; orderError.value = ''
   try {
     const result = await requestBillingRefund(order.order_no, reason, token)
     if (!isCurrent()) return
@@ -1903,7 +1951,20 @@ async function submitRefund() {
       if (!conflict || conflict === refundAlreadyRequested) activeRefund.value = undefined
       orderError.value = conflict ?? '退款申请未确认，请重新查询退款状态。'
     }
-  } finally { if (isCurrent()) orderLoading.value = false }
+  } finally {
+    if (isCurrent()) {
+      orderActivity.value = null
+      const focused = document.activeElement
+      if (focused && refundForm.value?.contains(focused)) {
+        void nextTick(() => {
+          if (!isCurrent() || shownOrder.value?.order_no !== order.order_no || refundForm.value) return
+          if (document.activeElement !== document.body && document.activeElement !== focused) return
+          if (activeRefund.value) refundResult.value?.focus()
+          else orderRefreshButton.value?.focus()
+        })
+      }
+    }
+  }
 }
 async function copyPaymentCode() {
   const order = shownOrder.value
@@ -1961,7 +2022,7 @@ watch(selectedEnterpriseId, async id => {
   const staleOrder = Boolean(order && canUseOrderActions(order) && order.enterprise_id && order.enterprise_id !== id)
   if (staleDialog || (!dialog && staleOrder)) {
     orderGeneration++
-    orderLoading.value = false
+    orderActivity.value = null
   }
   if (staleDialog) {
     creating.value = false
@@ -1984,7 +2045,7 @@ watch([currentUserId, () => user.token], () => {
   clearActiveOrder()
   pricingError.value = ''; walletReadFailed.value = false; entitlementReadFailed.value = false
   orderError.value = ''; loading.value = false; loadingPricing.value = false; creating.value = false
-  orderLoading.value = false
+  orderActivity.value = null
   enterpriseLinkUnavailable.value = false
   pendingEnterpriseLink = linkedEnterpriseId.value
   pendingPaidEnterprise = null
@@ -2007,6 +2068,17 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.billing-dialog-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .billing-page {
   max-width: 1180px;
   margin: 0 auto;
@@ -2090,7 +2162,7 @@ input, select, textarea, button {
 
 input, select, textarea { width: 100%; }
 button { cursor: pointer; }
-button:disabled { opacity: .55; cursor: not-allowed; }
+button:disabled, .refund-form button[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: 2px solid var(--el-color-primary);
   outline-offset: 2px;
