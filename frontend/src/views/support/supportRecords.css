@@ -14,8 +14,7 @@
   gap: 8px;
 }
 .header-actions :deep(.el-button), .record-actions :deep(.el-button) { margin-left: 0; }
-.support-toolbar :deep(.el-button), .support-toolbar :deep(.el-select__wrapper) { min-height: 44px; }
-.filter-field { width: 140px; max-width: 100%; }
+.support-toolbar :deep(.el-button) { min-height: 44px; }
 .support-list {
   min-width: 0;
   background: var(--surface-1);
@@ -63,7 +62,5 @@
 @media (max-width: 520px) {
   .support-record { padding: 14px; }
   .filters { max-width: 100%; }
-  .filters > :deep(.el-radio-group) { width: 100%; }
-  .filter-field { flex: 1 1 120px; }
   .pager { justify-content: flex-start; overflow-x: auto; }
 }

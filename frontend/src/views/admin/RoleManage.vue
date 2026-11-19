@@ -1,11 +1,19 @@
 <template>
-  <div class="role-manage-page">
+  <div class="role-manage-page" :aria-busy="loading">
     <div class="page-header">
       <h2>角色管理</h2>
-      <el-tag type="info" effect="plain">固定角色模型：普通用户 / 审查员 / 管理员 / 唯一超级管理员</el-tag>
+      <el-button :loading="loading" aria-label="刷新角色列表" @click="loadRoles">刷新</el-button>
     </div>
 
-    <el-card shadow="hover">
+    <el-alert
+      v-if="roleLoadFailed"
+      class="role-list-error"
+      type="error"
+      :closable="false"
+      show-icon
+      title="角色列表加载失败"
+    />
+    <el-card v-show="!roleLoadFailed || roles.length > 0" shadow="hover">
       <el-table :data="roles" v-loading="loading" style="width: 100%">
         <el-table-column prop="code" label="角色编码" width="160" show-overflow-tooltip />
         <el-table-column label="角色名称" width="160" show-overflow-tooltip>
@@ -196,6 +204,8 @@ const MODULE_LABELS: Record<string, string> = {
 }
 
 const loading = ref(false)
+const roleLoadFailed = ref(false)
+let latestRoleRead = 0
 const submitting = ref(false)
 const roles = ref<Role[]>([])
 
@@ -311,11 +321,17 @@ function isValidProjectPage(
  * @returns void
  */
 async function loadRoles(): Promise<void> {
+  const request = ++latestRoleRead
   loading.value = true
   try {
-    roles.value = await listRoles()
+    const rolesResult = await listRoles()
+    if (request !== latestRoleRead) return
+    roles.value = rolesResult
+    roleLoadFailed.value = false
+  } catch {
+    if (request === latestRoleRead) roleLoadFailed.value = true
   } finally {
-    loading.value = false
+    if (request === latestRoleRead) loading.value = false
   }
 }
 
@@ -390,7 +406,7 @@ async function onConfirmForm(): Promise<void> {
     })
     ElMessage.success('角色更新成功')
     formDialogVisible.value = false
-    loadRoles()
+    void loadRoles()
   } finally {
     submitting.value = false
   }
@@ -518,9 +534,7 @@ async function onConfirmScope(): Promise<void> {
   }
 }
 
-onMounted(() => {
-  loadRoles()
-})
+onMounted(() => { void loadRoles() })
 
 useAgentPageRefresh({ pages: ['/admin/access'], refresh: loadRoles, canRefresh: () => !formDialogVisible.value && !permDrawerVisible.value && !scopeDialogVisible.value })
 </script>
@@ -540,6 +554,8 @@ useAgentPageRefresh({ pages: ['/admin/access'], refresh: loadRoles, canRefresh: 
     }
   }
 }
+
+.role-list-error { margin-bottom: var(--sp-3); }
 
 .perm-drawer-body {
   padding: 0 16px 16px;

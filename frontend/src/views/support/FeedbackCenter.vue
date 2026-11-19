@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 
@@ -29,6 +30,12 @@ const pageSize = 10
 const scope = ref<'mine' | 'all'>(isAdmin.value ? 'all' : 'mine')
 const statusFilter = ref('')
 const typeFilter = ref('')
+const filterVisible = ref(false)
+const draftFilters = reactive({ scope: scope.value, status: '', type: '' })
+const scopeLabels = { mine: '我的反馈', all: '全部反馈' }
+const filterSummary = computed(() => [
+  isAdmin.value && scopeLabels[scope.value], STATUS[statusFilter.value], TYPE[typeFilter.value],
+].filter(Boolean).join(' · '))
 const loadError = ref('')
 const actionError = ref('')
 const loading = ref(false)
@@ -66,7 +73,7 @@ function stopRefresh() {
 }
 function canRefresh() {
   return mounted && !disposed && props.active && !document.hidden && !loading.value
-    && !busy.value && !submitVisible.value && !replyVisible.value && !authorizationBlocked.value
+    && !filterVisible.value && !busy.value && !submitVisible.value && !replyVisible.value && !authorizationBlocked.value
 }
 function scheduleRefresh() {
   stopRefresh()
@@ -108,7 +115,20 @@ async function load(automatic = false) {
   }
 }
 function refresh() { void load() }
-function changeFilters() { page.value = 1; progressNotice.value = false; refresh() }
+function openFilters() {
+  Object.assign(draftFilters, { scope: scope.value, status: statusFilter.value, type: typeFilter.value })
+  filterVisible.value = true
+}
+function applyFilters() {
+  if (!props.active || !filterVisible.value) return
+  scope.value = isAdmin.value ? draftFilters.scope : 'mine'
+  statusFilter.value = draftFilters.status
+  typeFilter.value = draftFilters.type
+  filterVisible.value = false
+  page.value = 1
+  progressNotice.value = false
+  refresh()
+}
 function changePage(value: number) { page.value = value; refresh() }
 function displayTime(value: string | null | undefined) {
   const timestamp = parseUtcTimestamp(value)
@@ -189,9 +209,10 @@ function visibilityChanged() {
 }
 watch(() => props.active, (active) => {
   stopRefresh()
+  if (!active) filterVisible.value = false
   if (active && canRefresh()) refresh()
 })
-watch([submitVisible, replyVisible, busy], scheduleRefresh)
+watch([filterVisible, submitVisible, replyVisible, busy], scheduleRefresh)
 watch(() => replyForm.admin_reply, value => {
   if (!replyVisible.value || !current.value || replyStatusChosen.value || !['new', 'read'].includes(current.value.status)) return
   const contentChanged = value.trim() !== (current.value.admin_reply || '').trim()
@@ -206,7 +227,7 @@ watch(accountKey, () => {
   loadError.value = ''; actionError.value = ''; progressNotice.value = false; staleSnapshot.value = false
   authorizationBlocked.value = false; loading.value = false
   submitting.value = false; replying.value = false; readingId.value = null
-  submitVisible.value = false; replyVisible.value = false; current.value = null
+  filterVisible.value = false; submitVisible.value = false; replyVisible.value = false; current.value = null
   Object.assign(form, { feedback_type: 'suggestion', content: '', contact: '' })
   Object.assign(replyForm, { admin_reply: '', status: 'new' })
   if (canRefresh()) refresh()
@@ -229,23 +250,40 @@ useAgentPageRefresh({ pages: ['/support'], refresh: () => load(true), canRefresh
   <div class="feedback-page">
     <div class="support-toolbar">
       <div class="filters">
-        <el-radio-group v-if="isAdmin" v-model="scope" aria-label="反馈范围" :disabled="loading || busy" @change="changeFilters">
-          <el-radio-button value="all">全部反馈</el-radio-button><el-radio-button value="mine">我的反馈</el-radio-button>
-        </el-radio-group>
-        <el-select v-model="statusFilter" class="filter-field" aria-label="反馈状态" placeholder="全部状态" :disabled="loading || busy" @change="changeFilters">
-          <el-option label="全部状态" value="" />
-          <el-option v-for="(label, value) in STATUS" :key="value" :label="label" :value="value" />
-        </el-select>
-        <el-select v-model="typeFilter" class="filter-field" aria-label="反馈类型" placeholder="全部类型" :disabled="loading || busy" @change="changeFilters">
-          <el-option label="全部类型" value="" />
-          <el-option v-for="(label, value) in TYPE" :key="value" :label="label" :value="value" />
-        </el-select>
+        <el-button aria-label="筛选反馈" aria-haspopup="dialog" :disabled="loading || busy" @click="openFilters">筛选</el-button>
+        <span v-if="filterSummary" class="record-secondary">{{ filterSummary }}</span>
       </div>
       <div class="header-actions">
         <el-button :loading="loading" :disabled="busy" @click="refresh">刷新反馈</el-button>
         <el-button type="primary" :disabled="busy" @click="openSubmit">提交反馈</el-button>
       </div>
     </div>
+
+    <PrismOptionsDialog v-model="filterVisible" title="筛选反馈">
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item v-if="isAdmin" label="范围">
+          <el-radio-group v-model="draftFilters.scope" aria-label="反馈范围">
+            <el-radio-button v-for="(label, value) in scopeLabels" :key="value" :value="value">{{ label }}</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="draftFilters.status" aria-label="反馈状态">
+            <el-option label="全部状态" value="" />
+            <el-option v-for="(label, value) in STATUS" :key="value" :label="label" :value="value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="类型">
+          <el-select v-model="draftFilters.type" aria-label="反馈类型">
+            <el-option label="全部类型" value="" />
+            <el-option v-for="(label, value) in TYPE" :key="value" :label="label" :value="value" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="filterVisible = false">取消</el-button>
+        <el-button type="primary" @click="applyFilters">应用</el-button>
+      </template>
+    </PrismOptionsDialog>
 
     <el-alert v-if="progressNotice" title="反馈处理进度有更新，请展开详情查看。" type="success" @close="progressNotice = false" />
     <el-alert v-if="loadError" type="error" :closable="false" :title="loadError"><el-button :loading="loading" :disabled="busy" @click="refresh">重新加载</el-button></el-alert>

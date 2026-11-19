@@ -149,12 +149,24 @@ it.each([
   expect(wrapper.text()).toContain(status === 'closed' ? '已关闭' : '已回复')
 })
 
-it('管理员首次查看全部反馈，可按状态和类型过滤，并手动刷新当前筛选', async () => {
+it('管理员可应用浮层筛选，取消草稿保留已生效的选项', async () => {
   state.profile.role = 'admin'
   const wrapper = render(); await flushPromises()
   expect(state.list).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all', page: 1 }))
-  await wrapper.get('[aria-label="反馈状态"]').setValue('closed'); await flushPromises()
-  await wrapper.get('[aria-label="反馈类型"]').setValue('praise'); await flushPromises()
+  expect(wrapper.find('[aria-label="反馈状态"]').exists()).toBe(false)
+
+  await wrapper.get('[aria-label="筛选反馈"]').trigger('click')
+  await wrapper.get('[aria-label="反馈状态"]').setValue('closed')
+  await wrapper.get('[aria-label="反馈类型"]').setValue('praise')
+  expect(state.list).toHaveBeenCalledTimes(1)
+  await button(wrapper, '应用').trigger('click'); await flushPromises()
+  expect(state.list).toHaveBeenCalledTimes(2)
+  expect(state.list).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'closed', feedback_type: 'praise', page: 1 }))
+
+  await wrapper.get('[aria-label="筛选反馈"]').trigger('click')
+  await wrapper.get('[aria-label="反馈状态"]').setValue('new')
+  await button(wrapper, '取消').trigger('click')
+  expect(state.list).toHaveBeenCalledTimes(2)
   await button(wrapper, '刷新反馈').trigger('click'); await flushPromises()
   expect(state.list).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'closed', feedback_type: 'praise', page: 1 }))
 })
@@ -262,10 +274,14 @@ it('卸载后迟到请求不回填，也不会留下轮询', async () => {
 it('翻页保留筛选，筛选变化返回第一页，刷新时越界页回到实际最后页', async () => {
   state.list.mockResolvedValue({ ...page(), total: 25, pages: 3 })
   const wrapper = render(); await flushPromises()
-  await wrapper.get('[aria-label="反馈类型"]').setValue('bug'); await flushPromises()
+  await wrapper.get('[aria-label="筛选反馈"]').trigger('click')
+  await wrapper.get('[aria-label="反馈类型"]').setValue('bug')
+  await button(wrapper, '应用').trigger('click'); await flushPromises()
   await button(wrapper, '下一页').trigger('click'); await flushPromises()
   expect(state.list).toHaveBeenLastCalledWith(expect.objectContaining({ feedback_type: 'bug', page: 2 }))
-  await wrapper.get('[aria-label="反馈状态"]').setValue('read'); await flushPromises()
+  await wrapper.get('[aria-label="筛选反馈"]').trigger('click')
+  await wrapper.get('[aria-label="反馈状态"]').setValue('read')
+  await button(wrapper, '应用').trigger('click'); await flushPromises()
   expect(state.list).toHaveBeenLastCalledWith(expect.objectContaining({ feedback_type: 'bug', status: 'read', page: 1 }))
   await button(wrapper, '下一页').trigger('click'); await flushPromises()
   await button(wrapper, '下一页').trigger('click'); await flushPromises()

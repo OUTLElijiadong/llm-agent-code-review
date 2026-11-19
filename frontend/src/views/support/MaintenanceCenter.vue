@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
-import { computed, onMounted, reactive, ref } from 'vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import { useUserStore } from '@/stores/user'
 import { formatDate } from '@/utils/format'
@@ -11,6 +12,7 @@ import {
   createTicket, getTickets, handleTicket, closeTicket, type Ticket,
 } from '@/api/maintenance'
 
+const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const userStore = useUserStore()
 const isAdmin = computed(() => userStore.isAdmin())
 
@@ -32,6 +34,12 @@ const page = ref(1)
 const pageSize = ref(10)
 const statusFilter = ref('')
 const scope = ref<'mine' | 'all'>('mine')
+const filterVisible = ref(false)
+const draftFilters = reactive({ scope: scope.value, status: '' })
+const scopeLabels = { mine: '我的工单', all: '全部工单' }
+const filterSummary = computed(() => [
+  isAdmin.value && scopeLabels[scope.value], STATUS[statusFilter.value],
+].filter(Boolean).join(' · '))
 const loadError = ref('')
 const actionError = ref('')
 let loadGeneration = 0
@@ -64,6 +72,19 @@ async function load() {
   } finally {
     if (generation === loadGeneration) loading.value = false
   }
+}
+
+function openFilters() {
+  Object.assign(draftFilters, { scope: scope.value, status: statusFilter.value })
+  filterVisible.value = true
+}
+function applyFilters() {
+  if (!props.active || !filterVisible.value) return
+  scope.value = isAdmin.value ? draftFilters.scope : 'mine'
+  statusFilter.value = draftFilters.status
+  filterVisible.value = false
+  page.value = 1
+  void load()
 }
 
 async function submit() {
@@ -123,25 +144,41 @@ async function close(t: Ticket) {
 }
 
 onMounted(load)
+watch(() => props.active, active => { if (!active) filterVisible.value = false })
+watch(() => [userStore.profile?.id, userStore.profile?.role], () => { filterVisible.value = false })
 
-useAgentPageRefresh({ pages: ['/support'], refresh: load, canRefresh: () => !submitVisible.value && !handleVisible.value && !submitting.value && !actionBusy.value })
+useAgentPageRefresh({ pages: ['/support'], refresh: load, canRefresh: () => props.active && !filterVisible.value && !submitVisible.value && !handleVisible.value && !submitting.value && !actionBusy.value })
 </script>
 
 <template>
   <div class="maintenance-page">
     <div class="support-toolbar">
       <div class="filters">
-        <el-radio-group v-if="isAdmin" v-model="scope" aria-label="工单范围" @change="() => { page = 1; load() }">
-          <el-radio-button value="mine">我的工单</el-radio-button>
-          <el-radio-button value="all">全部工单</el-radio-button>
-        </el-radio-group>
-        <el-select v-model="statusFilter" aria-label="工单状态" placeholder="全部状态" clearable class="filter-field"
-          @change="() => { page = 1; load() }">
-          <el-option v-for="(label, val) in STATUS" :key="val" :label="label" :value="val" />
-        </el-select>
+        <el-button aria-label="筛选工单" aria-haspopup="dialog" :disabled="loading || actionBusy || submitting" @click="openFilters">筛选</el-button>
+        <span v-if="filterSummary" class="record-secondary">{{ filterSummary }}</span>
       </div>
       <el-button type="primary" @click="submitVisible = true">提交工单</el-button>
     </div>
+
+    <PrismOptionsDialog v-model="filterVisible" title="筛选工单">
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item v-if="isAdmin" label="范围">
+          <el-radio-group v-model="draftFilters.scope" aria-label="工单范围">
+            <el-radio-button v-for="(label, value) in scopeLabels" :key="value" :value="value">{{ label }}</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="draftFilters.status" aria-label="工单状态">
+            <el-option label="全部状态" value="" />
+            <el-option v-for="(label, value) in STATUS" :key="value" :label="label" :value="value" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="filterVisible = false">取消</el-button>
+        <el-button type="primary" @click="applyFilters">应用</el-button>
+      </template>
+    </PrismOptionsDialog>
 
     <el-alert v-if="loadError" type="error" :closable="false" :title="loadError"><el-button :loading="loading" @click="load">重新加载</el-button></el-alert>
     <el-alert v-if="actionError && !submitVisible" type="error" :closable="false" :title="actionError" />

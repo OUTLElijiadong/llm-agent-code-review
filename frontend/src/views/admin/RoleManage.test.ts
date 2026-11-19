@@ -77,6 +77,50 @@ beforeEach(() => {
   })
 })
 
+describe('RoleManage list', () => {
+  it('shows a recoverable error and loads the role list on retry', async () => {
+    rbacApi.listRoles.mockRejectedValueOnce({ code: 50300 })
+    const wrapper = mountRoleManage()
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('角色列表加载失败')
+    expect(setupState(wrapper).roles).toEqual([])
+
+    await wrapper.get('[aria-label="刷新角色列表"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(setupState(wrapper).roles).toEqual([role])
+    expect(rbacApi.listRoles).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('keeps the saved role when an older refresh finishes last', async () => {
+    const wrapper = mountRoleManage()
+    await flushPromises()
+    const state = setupState(wrapper)
+    let resolveOlderRead!: (roles: typeof role[]) => void
+    const olderRead = new Promise<typeof role[]>(resolve => { resolveOlderRead = resolve })
+    const savedRole = { ...role, description: '更新后的说明' }
+    rbacApi.listRoles.mockReturnValueOnce(olderRead).mockResolvedValueOnce([savedRole])
+    rbacApi.updateRole.mockResolvedValueOnce(savedRole)
+
+    await wrapper.get('[aria-label="刷新角色列表"]').trigger('click')
+    state.onEdit(role)
+    await flushPromises()
+    state.formData.description = savedRole.description
+    state.formRef = { validate: vi.fn().mockResolvedValue(true) }
+    await state.onConfirmForm()
+    await flushPromises()
+    resolveOlderRead([role])
+    await flushPromises()
+
+    expect(rbacApi.listRoles).toHaveBeenCalledTimes(3)
+    expect(state.roles).toEqual([savedRole])
+    wrapper.unmount()
+  })
+})
+
 describe('RoleManage data scope', () => {
   it('统一 reviewer 固定角色的展示名称，同时保留其他角色的服务端名称', async () => {
     const wrapper = mountRoleManage()

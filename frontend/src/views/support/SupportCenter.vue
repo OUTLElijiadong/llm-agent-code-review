@@ -30,7 +30,7 @@ function changeSection(value: string | number): void {
 
     <el-tabs :model-value="activeSection" class="support-tabs" @update:model-value="changeSection">
       <el-tab-pane name="maintenance" label="支持工单">
-        <MaintenanceCenter />
+        <MaintenanceCenter :active="activeSection === 'maintenance'" />
       </el-tab-pane>
       <el-tab-pane name="feedback" label="意见反馈">
         <FeedbackCenter :active="activeSection === 'feedback'" />
