@@ -213,6 +213,86 @@ for (const width of [1440, 390]) {
   })
 }
 
+test('390px 支付链接复制失败后可手工选中，迟到回执不会影响另一订单', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 })
+  await mockApi(page, true)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: (text: string) => new Promise<void>((resolve, reject) => {
+        document.documentElement.dataset.fixtureClipboard = text
+        window.addEventListener('fixture:clipboard', event => {
+          if ((event as CustomEvent<boolean>).detail) resolve()
+          else reject(new DOMException('Fixture clipboard denied', 'NotAllowedError'))
+        }, { once: true })
+      }),
+    } })
+  })
+  const orders = ['pr_copy_first', 'pr_copy_next'].map((orderNo, index) => ({
+    id: String(index + 11), order_no: orderNo, product: 'personal_credits',
+    channel: 'alipay', status: 'created', payment_status: 'ready',
+    amount_fen: '400', amount_milli: null, quantity: 1, created_at: '2026-11-19T00:00:00Z',
+    payment_code_url: 'https://qr.alipay.com/prism-fixture-' + (index + 1),
+  }))
+  const requests: string[] = []
+  await page.route(url => url.pathname === '/api/billing/order-history', route => route.fulfill({
+    json: { code: 0, message: 'ok', data: { items: orders, next_before_id: null } },
+  }))
+  await page.route(url => url.pathname.startsWith('/api/billing/orders'), async route => {
+    const { pathname } = new URL(route.request().url())
+    requests.push(route.request().method() + ' ' + pathname)
+    const order = orders.find(row => pathname.endsWith('/' + row.order_no))
+    await route.fulfill({ json: { code: 0, message: 'ok', data: order ?? [] } })
+  })
+  const clipboard = (ok: boolean) => page.evaluate(value => {
+    delete document.documentElement.dataset.fixtureClipboard
+    window.dispatchEvent(new CustomEvent('fixture:clipboard', { detail: value }))
+  }, ok)
+
+  await page.goto('/billing')
+  const openOrder = (orderNo: string) => page.locator('.orders-panel tbody tr')
+    .filter({ hasText: orderNo }).getByRole('button', { name: '查看', exact: true }).click()
+  await openOrder(orders[0].order_no)
+  const modal = page.getByRole('dialog', { name: '订单详情' })
+  const copy = modal.getByRole('button', { name: '复制链接' })
+  const fallback = modal.getByRole('textbox', { name: '手动复制支付链接' })
+  const refresh = modal.getByRole('button', { name: '查询支付状态' })
+  const copiedText = page.locator('html')
+  await expect(modal.getByRole('img', { name: /支付二维码/ })).toBeVisible()
+  await copy.press('Enter')
+  await expect(copiedText).toHaveAttribute('data-fixture-clipboard', orders[0].payment_code_url)
+  await clipboard(false)
+  await expect(fallback).toBeFocused()
+  await expect(fallback).toHaveValue(orders[0].payment_code_url)
+  expect(await modal.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+  expect(await fallback.evaluate((field: HTMLInputElement) =>
+    [field.readOnly, field.selectionStart, field.selectionEnd])).toEqual([true, 0, orders[0].payment_code_url.length])
+  await expect(modal.getByRole('img', { name: /支付二维码/ })).toBeVisible()
+
+  await copy.press('Enter')
+  await expect(copiedText).toHaveAttribute('data-fixture-clipboard', orders[0].payment_code_url)
+  await refresh.focus()
+  await clipboard(false)
+  await expect(fallback).toBeVisible()
+  await expect(refresh).toBeFocused()
+
+  await copy.press('Enter')
+  await expect(copiedText).toHaveAttribute('data-fixture-clipboard', orders[0].payment_code_url)
+  await page.keyboard.press('Escape')
+  await expect(modal).toBeHidden()
+  await openOrder(orders[1].order_no)
+  await expect(modal.getByText(orders[1].order_no, { exact: true })).toBeVisible()
+  await clipboard(false)
+  await expect(fallback).toHaveCount(0)
+  await expect(modal.getByRole('alert')).toHaveCount(0)
+
+  await copy.press('Enter')
+  await expect(copiedText).toHaveAttribute('data-fixture-clipboard', orders[1].payment_code_url)
+  await clipboard(true)
+  await expect(modal.locator('.billing-dialog-status')).toHaveText('支付链接已复制。')
+  await expect(fallback).toHaveCount(0)
+  expect(requests.filter(request => !request.startsWith('GET '))).toEqual([])
+})
+
 test('390px 企业续费查单后回到原输入和焦点', async ({ page }) => {
   const enterpriseId = 19
   const orderNo = 'enterprise-auto-renewal-fixture'

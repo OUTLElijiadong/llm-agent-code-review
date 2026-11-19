@@ -395,12 +395,19 @@
         </dl>
         <div v-if="canCancelOrder(shownOrder) && shownOrder.payment_code_url" class="qr-area">
           <img v-if="qrDataUrl" :src="qrDataUrl" alt="支付二维码，请使用对应支付应用扫码" />
-          <p v-if="qrError" class="error-note" role="alert">二维码生成失败，请打开支付链接。</p>
+          <p v-if="qrError" class="error-note" role="alert">二维码生成失败，可复制支付链接。</p>
           <p v-else class="muted">请使用{{ shownOrder.channel === 'alipay' ? '支付宝' : '微信' }}扫码付款。</p>
           <div class="order-actions">
             <a :href="shownOrder.payment_code_url">打开支付链接</a>
-            <button type="button" @click="copyPaymentCode">复制链接</button>
+            <button type="button" @click="copyPaymentCode">
+              复制链接<span v-if="paymentCopyFeedback === 'copied'" aria-hidden="true"> ✓</span>
+            </button>
           </div>
+          <label v-if="paymentCopyFeedback === 'manual'" class="field payment-link-fallback">
+            <span>手动复制支付链接</span>
+            <input ref="paymentLinkField" type="text" :value="shownOrder.payment_code_url" readonly
+              spellcheck="false" @focus="paymentLinkField?.select()" />
+          </label>
         </div>
 
         <div v-if="canCancelOrder(shownOrder)" class="order-actions">
@@ -651,6 +658,8 @@ const refundReason = ref('')
 const refundForm = ref<HTMLFormElement | null>(null)
 const orderCloseButton = ref<HTMLButtonElement | null>(null)
 const orderRefreshButton = ref<HTMLButtonElement | null>(null)
+const paymentLinkField = ref<HTMLInputElement | null>(null)
+const paymentCopyFeedback = ref<'copied' | 'manual' | null>(null)
 const walletQuote = ref<WalletSubscriptionQuote | null>(null)
 const walletAttempt = ref<WalletPurchaseAttempt | null>(null)
 const walletQuoting = ref(false)
@@ -694,6 +703,7 @@ let generation = 0
 let pageGeneration = 0
 let walletQuoteGeneration = 0
 let orderGeneration = 0
+let paymentCopyRequest = 0
 let checkoutGeneration = 0
 let enterprisesGeneration = 0
 let enterpriseWalletGeneration = 0
@@ -1039,6 +1049,8 @@ const paymentDialogStatus = computed(() => {
   }[orderActivity.value]
   const order = shownOrder.value
   if (!order || orderError.value) return ''
+  if (paymentCopyFeedback.value === 'copied') return '支付链接已复制。'
+  if (paymentCopyFeedback.value === 'manual') return '剪贴板暂不可用。'
   if (activeRefund.value && canUseOrderActions(order)) return `退款状态 ${refundStatus(activeRefund.value.status)}`
   return `订单状态 ${orderStatus(order)}`
 })
@@ -2035,13 +2047,30 @@ async function submitRefund() {
     }
   }
 }
-async function copyPaymentCode() {
+async function copyPaymentCode(event: MouseEvent) {
   const order = shownOrder.value
   if (!order || !canCancelOrder(order) || !order.payment_code_url) return
-  const value = order.payment_code_url
-  try { await navigator.clipboard.writeText(value); orderError.value = '支付链接已复制。' }
-  catch { orderError.value = '无法访问剪贴板，请使用页面中的支付链接。' }
+  const trigger = event.currentTarget
+  const scope = capturePaymentScope()
+  const request = ++paymentCopyRequest
+  const orderRequest = orderGeneration
+  const isCurrent = () => scope.isCurrent() && request === paymentCopyRequest
+    && orderRequest === orderGeneration && shownOrder.value === order
+  paymentCopyFeedback.value = null
+  let outcome: 'copied' | 'manual' = 'copied'
+  try {
+    await navigator.clipboard.writeText(order.payment_code_url)
+  } catch {
+    outcome = 'manual'
+  }
+  if (!isCurrent()) return
+  paymentCopyFeedback.value = outcome
+  if (outcome === 'manual') {
+    await nextTick()
+    if (isCurrent() && document.activeElement === trigger) paymentLinkField.value?.focus()
+  }
 }
+watch(shownOrder, () => { paymentCopyFeedback.value = null }, { flush: 'sync' })
 watch([checkoutWalletSubscription, paymentChannel], ([input, channel]) => {
   resetWalletQuote()
   if (input && channel === 'wallet') void loadWalletQuote()
@@ -2308,6 +2337,7 @@ dd { margin: 0; text-align: end; overflow-wrap: anywhere; color: var(--el-text-c
 .qr-area { display: grid; justify-items: center; gap: 8px; margin: 16px 0; }
 .qr-area img { box-sizing: border-box; width: 200px; max-width: 100%; height: auto; padding: 10px; background: white; border: 1px solid var(--surface-border); border-radius: 16px; image-rendering: pixelated; }
 .qr-area .muted { margin: 0; }
+.payment-link-fallback { width: 100%; min-width: 0; }
 .refund-form { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--surface-border); }
 .refund-status { margin-top: 15px; padding: 12px; background: var(--surface-3); border-radius: var(--r-md); }
 .refund-status p { color: var(--el-text-color-secondary); font-size: 13px; }
