@@ -1,13 +1,13 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { BillingOrder } from '../src/api/billing'
 
-async function mockApi(page: Page, salesEnabled = false, role: 'admin' | 'user' | 'reviewer' = 'admin') {
+async function mockApi(page: Page, salesEnabled = false, role: 'admin' | 'super_admin' | 'user' | 'reviewer' = 'admin') {
   await page.addInitScript(() => localStorage.setItem('review_token', 'admin-billing-layout-fixture'))
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     if (!path.startsWith('/api/')) return route.continue()
     let data: unknown = []
-    if (path === '/api/auth/me') data = { id: 7, username: '布局测试', role, status: 1 }
+    if (path === '/api/auth/me') data = { id: 7, username: role === 'super_admin' ? 'admin' : '布局测试', role, status: 1 }
     else if (path.endsWith('/roles')) data = [{ id: 2, code: role }]
     else if (path.endsWith('/data-scope')) data = { scope: 'all' }
     else if (path === '/api/billing/pricing') data = {
@@ -155,6 +155,53 @@ for (const width of [1440, 390]) {
     await expect(detail.getByText('已支付', { exact: true })).toBeVisible()
     await expect(detail.getByRole('img', { name: /支付二维码/ })).toHaveCount(0)
     expect(actions).toEqual(['create', 'resume', 'refresh'])
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(width + 'px 计费总览失联保留快照并可原位重试', async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 })
+    await page.clock.install()
+    await mockApi(page, false, 'super_admin')
+    let reads = 0
+    await page.route('**/api/billing/admin/overview?*', async route => {
+      reads++
+      if (reads === 2) {
+        await route.abort('internetdisconnected')
+        return
+      }
+      await route.fulfill({ json: { code: 0, message: 'ok', data: {
+        as_of: reads === 1 ? '2026-11-19T00:00:00Z' : '2026-11-19T00:01:00Z',
+        days: 30,
+        payments: { net_fen: reads === 1 ? 2_000 : 2_100 },
+        wallet: { personal_available_milli: 126_750, enterprise_available_milli: 0 },
+        cost: { platform_cny_micros: 30_000, documented_difference_cny_micros: 19_970_000 },
+        pricing: null,
+      } } })
+    })
+    await page.goto('/admin/overview')
+    const panel = page.getByRole('region', { name: '计费总览' })
+    const net = panel.locator('[data-metric="net"]')
+    const disclosure = panel.locator('summary')
+    const details = panel.locator('details')
+    const metricTop = () => net.evaluate(element => element.getBoundingClientRect().top
+      - (element.closest('.wallet-overview')?.getBoundingClientRect().top ?? 0))
+    await expect(net).toContainText('20.00')
+    await disclosure.click()
+    await expect(details).not.toHaveAttribute('open')
+    const before = await metricTop()
+
+    await page.clock.fastForward(61_000)
+    await expect(panel.getByRole('status')).toContainText('保留上次数据')
+    await expect(disclosure).toBeFocused()
+    await expect(net).toContainText('20.00')
+    expect(await metricTop()).toBeCloseTo(before, 0)
+    await panel.getByRole('button', { name: '重试', exact: true }).click()
+
+    await expect(net).toContainText('21.00')
+    await expect(panel.getByRole('status')).toBeEmpty()
+    await expect(details).not.toHaveAttribute('open')
+    expect(await metricTop()).toBeCloseTo(before, 0)
   })
 }
 

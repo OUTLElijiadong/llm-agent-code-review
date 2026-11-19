@@ -1,6 +1,6 @@
 """Wallet purchase receipts, source batches, and recurring debit consent."""
 
-from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Index, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 
 from app.core.database import Base
 from app.models.base import IdMixin
@@ -61,3 +61,23 @@ class BillingWalletRenewalAuthorization(Base, IdMixin):
     last_checked_at = Column(DateTime, nullable=True)
     revoked_by = Column(BigInteger, nullable=True)
     revoked_at = Column(DateTime, nullable=True)
+
+
+class BillingWalletRenewalAttempt(Base):
+    __tablename__ = "billing_wallet_renewal_attempt"
+    __table_args__ = (
+        CheckConstraint(
+            "(status = 'paid' AND order_no IS NOT NULL) OR "
+            "(status IN ('price_limit', 'insufficient_balance') AND order_no IS NULL)",
+            name="ck_wallet_renewal_attempt_receipt",
+        ),
+    )
+
+    authorization_id = Column(
+        BigInteger, ForeignKey("billing_wallet_renewal_authorization.id"),
+        primary_key=True, autoincrement=False,
+    )
+    prior_period_id = Column(BigInteger, nullable=False)
+    status = Column(String(24), nullable=False)
+    attempted_at = Column(DateTime, nullable=False)
+    order_no = Column(String(64), nullable=True)

@@ -37,12 +37,20 @@ export interface WalletSubscriptionReceipt {
   created_at: string
 }
 
+export interface WalletAutoRenewalAttempt {
+  status: 'paid' | 'price_limit' | 'insufficient_balance'
+  at: string
+  order_no: string | null
+  order_status: 'paid' | 'refunded' | null
+}
+
 export interface WalletAutoRenewal {
   enabled: boolean
   quantity: number | null
   max_amount_milli: number | null
   authorized_at?: string | null
   revoked_at?: string | null
+  last_attempt?: WalletAutoRenewalAttempt | null
 }
 
 export type WalletAutoRenewalUpdate = { enterprise_id?: number } & (

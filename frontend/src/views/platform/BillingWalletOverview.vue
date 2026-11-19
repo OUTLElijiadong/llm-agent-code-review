@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { getUsers } from '@/api/user'
 import { listGrantTargetEnterprises } from '@/api/billing'
@@ -39,7 +39,7 @@ const reason = ref('')
 let identity = 0
 let searchSequence = 0
 let companiesSequence = 0
-let activeLoad: AbortController | null = null
+const activeLoad = shallowRef<AbortController | null>(null)
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 const pendingKeys = new Map<string, string>()
 
@@ -110,8 +110,8 @@ function resetForm() {
 
 function clearSession() {
   identity++
-  activeLoad?.abort()
-  activeLoad = null
+  activeLoad.value?.abort()
+  activeLoad.value = null
   snapshot.value = null
   dialogOpen.value = false
   busy.value = false
@@ -128,25 +128,25 @@ function denyAccess() {
 
 async function loadOverview() {
   const token = sessionToken()
-  if (!token || activeLoad || denied.value) return
+  if (!token || activeLoad.value || denied.value) return
   const scope = identity
   const controller = new AbortController()
-  activeLoad = controller
+  activeLoad.value = controller
   try {
     const result = await getBillingAdminOverview(DAYS, token, controller.signal)
-    if (!isCurrent(scope, token)) return
+    if (activeLoad.value !== controller || !isCurrent(scope, token)) return
     if (!result) throw new Error('未收到计费总览')
     snapshot.value = result
     overviewError.value = ''
   } catch (cause) {
-    if (!isCurrent(scope, token)) return
+    if (activeLoad.value !== controller || !isCurrent(scope, token)) return
     if ([401, 403].includes(httpStatus(cause) ?? 0)) {
       denyAccess()
       return
     }
-    if (!snapshot.value) overviewError.value = '计费总览暂不可用。'
+    overviewError.value = snapshot.value ? '更新失败，保留上次数据。' : '计费总览暂不可用。'
   } finally {
-    if (activeLoad === controller) activeLoad = null
+    if (activeLoad.value === controller) activeLoad.value = null
   }
 }
 
@@ -296,8 +296,8 @@ async function issueCredits() {
     resetForm()
     notice.value = name + (receipt.replayed ? ' 已发放 ' : ' 获得 ') + credits(receipt.amount_milli)
     // Refresh only once after the write, even if a background read was in flight.
-    activeLoad?.abort()
-    activeLoad = null
+    activeLoad.value?.abort()
+    activeLoad.value = null
     void loadOverview()
   } catch (cause) {
     if (!isCurrent(scope, token)) return
@@ -329,6 +329,12 @@ async function issueCredits() {
       </div>
       <el-button type="primary" @click="openDialog">发放积分</el-button>
     </header>
+    <div class="overview-state overview-refresh" role="status">
+      <template v-if="overviewError">
+        {{ overviewError }}
+        <button type="button" class="retry-link" :disabled="Boolean(activeLoad)" @click="loadOverview">重试</button>
+      </template>
+    </div>
 
     <dl class="summary-grid">
       <div>
@@ -377,11 +383,6 @@ async function issueCredits() {
       </div>
     </details>
 
-    <div v-if="props.dashboard || overviewError" class="overview-state" role="status">
-      <template v-if="overviewError">
-        {{ overviewError }} <button type="button" class="retry-link" @click="loadOverview">重试</button>
-      </template>
-    </div>
     <p v-if="notice" class="overview-state" role="status">{{ notice }}</p>
 
     <nav v-if="props.dashboard" class="overview-links" aria-label="计费明细">
@@ -466,7 +467,6 @@ async function issueCredits() {
   color: var(--el-text-color-primary);
 }
 .wallet-overview.dashboard { margin-bottom: 0; }
-.dashboard .overview-state { min-block-size: 22px; margin-block: 8px 0; }
 .dashboard .summary-grid dd, .dashboard .detail-grid dd { font-variant-numeric: tabular-nums; }
 .overview-links { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 10px; border-top: 1px solid var(--surface-border); }
 .overview-links a { color: var(--el-color-primary); font-size: 13px; padding-block: 4px; }
@@ -480,7 +480,7 @@ async function issueCredits() {
 .snapshot-time { justify-content: flex-start; margin-top: 4px; }
 .snapshot-time, .muted, dt, .overview-state { color: var(--el-text-color-secondary); font-size: 13px; }
 .snapshot-time time, dd { font-variant-numeric: tabular-nums; }
-.summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 18px; margin: 18px 0; }
+.summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 18px; margin: 0 0 18px; }
 .summary-grid dd { margin: 4px 0 0; font-size: 22px; font-weight: 650; overflow-wrap: anywhere; }
 .overview-detail { border-top: 1px solid var(--surface-border); padding-top: 10px; }
 .overview-detail summary { width: fit-content; cursor: pointer; color: var(--el-text-color-secondary); }
@@ -494,7 +494,9 @@ async function issueCredits() {
 .detail-grid dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-size: 13px; }
 .pricing-version { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .overview-state { margin: 10px 0 0; }
+.overview-refresh { min-block-size: 22px; margin: 4px 0 0; }
 .retry-link { padding: 0; border: 0; color: var(--el-color-primary); background: none; font: inherit; cursor: pointer; }
+.retry-link:disabled { color: var(--el-text-color-secondary); cursor: default; }
 .topup-form { display: grid; gap: 12px; }
 .wallet-types { border: 0; padding: 0; margin: 0; }
 .wallet-types legend { margin-bottom: 6px; }

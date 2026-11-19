@@ -361,7 +361,7 @@ def test_wallet_refund_rechecks_usage_at_review_and_can_be_rejected(db, customer
         endpoint_host="api.deepseek.com", credential_source="system",
     )
     ledger.reserve(db, request_key="used-while-refund-pending", model_name="deepseek-flash", user_id=customer.id,
-                   max_milli=2_000, personal_wallet_id=wallet.id, provider_identity=provider, now=AT)
+                   max_milli=2_000, personal_wallet_id=wallet.id, provider_identity=provider, now=AT, clock=lambda: AT)
     ledger.settle(db, request_key="used-while-refund-pending", actual_milli=1_000,
                   input_tokens=1_000, output_tokens=0, now=AT)
     db.commit()

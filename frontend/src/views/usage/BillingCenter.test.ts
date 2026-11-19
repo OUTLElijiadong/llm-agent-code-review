@@ -1370,6 +1370,7 @@ describe('积分余额支付与续费授权', () => {
     const dialog = () => wrapper.get('.payment-dialog-stub')
     const checkbox = () => dialog().get('input[type="checkbox"]')
     expect((checkbox().element as HTMLInputElement).checked).toBe(false)
+    expect(dialog().find('[aria-label="上次自动续费"]').exists()).toBe(false)
     await checkbox().setValue(true)
     const button = () => dialog().findAll('button').find(item => item.text() === '确认授权')!
     expect(button().attributes('disabled')).toBeDefined()
@@ -1393,6 +1394,40 @@ describe('积分余额支付与续费授权', () => {
     expect(mock.saveRenewal).toHaveBeenLastCalledWith({ enabled: false }, null)
     expect(dialog().text()).toContain('已关闭自动续费')
     wrapper.unmount()
+  })
+
+  it.each([
+    ['price_limit', null, null, '超过授权上限，未扣款'],
+    ['insufficient_balance', null, null, '积分余额不足，未扣款'],
+    ['paid', 'paid', 'renewal-1', '已扣款'],
+    ['paid', 'refunded', 'renewal-1', '已退款'],
+    ['paid', null, null, '订单状态待核对'],
+  ])('在原弹窗显示上次续费结果 %s / %s', async (status, orderStatus, orderNo, label) => {
+    mock.getRenewal.mockResolvedValueOnce({
+      enabled: true, quantity: 1, max_amount_milli: 200_125,
+      last_attempt: { status, at: '2026-11-19T00:00:00Z', order_no: orderNo, order_status: orderStatus },
+    })
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(item => item.text() === '自动续费设置')!.trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('.payment-dialog-stub')
+      const result = dialog.get('[aria-label="上次自动续费"]')
+      expect(result.text()).toContain(label)
+      expect(result.get('time').attributes('datetime')).toBe('2026-11-19T00:00:00Z')
+      if (orderNo) {
+        mock.getOrder.mockResolvedValueOnce({ order_no: orderNo, channel: 'wallet', product: 'reviewer_month',
+          amount_fen: 4900, amount_milli: 12_250_000, status: orderStatus, created_at: '2026-11-19T00:00:00Z' })
+        await result.get('button').trigger('click')
+        await flushPromises()
+        expect(mock.getOrder).toHaveBeenCalledWith(orderNo, null)
+      } else {
+        expect(result.find('button').exists()).toBe(false)
+        expect(mock.getOrder).not.toHaveBeenCalled()
+      }
+      expect(mock.saveRenewal).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
   })
 
   it('自动续费写入回执未知时禁止重复写，可在同一弹窗重读当前授权', async () => {

@@ -312,6 +312,8 @@ def test_paid_text_and_433_accept_only_whole_release_profiles(tmp_path, monkeypa
     previous = _enterprise_436_digests()
     wallet_service = "services/billing_wallet_subscription_service.py"
     previous[wallet_service] = profile[wallet_service]
+    wallet_model = "models/billing_wallet_subscription.py"
+    previous[wallet_model] = profile[wallet_model]
 
     def digest_with_433_modules(path):
         relative = path.relative_to(tmp_path).as_posix()
@@ -365,7 +367,7 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
         relative = path.relative_to(tmp_path).as_posix()
         if relative in {
             "api/v1/enterprise_chat.py", "services/enterprise_assistant_runtime_service.py",
-            "services/billing_wallet_subscription_service.py",
+            "services/billing_wallet_subscription_service.py", "models/billing_wallet_subscription.py",
         }:
             return reader_gate.REVIEWED_ENTERPRISE_PAID_TEXT_PROFILE[relative]
         return previous[relative] if relative in obsolete else current_digest(path)
@@ -387,12 +389,14 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
     reader_gate.REVIEWED_PERSONAL_ENTERPRISE_REFUND_RECEIPT_PROFILE,
     reader_gate.REVIEWED_ENTERPRISE_HISTORY_REFRESH_PROFILE,
     reader_gate.REVIEWED_FEE_CANCELLATION_LIST_PROFILE,
-], ids=["renewal", "enterprise-history", "personal-receipt", "refund-receipt", "history-refresh", "fee-cancellation"])
-def test_mention_receipt_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, prior_profile):
+    reader_gate.REVIEWED_ENTERPRISE_MENTION_RECEIPT_PROFILE,
+], ids=["renewal", "enterprise-history", "personal-receipt", "refund-receipt", "history-refresh", "fee-cancellation",
+        "mention-receipt"])
+def test_current_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, prior_profile):
     _copy_reviewed_reader(tmp_path)
     assert probe(tmp_path)
     original = reader_gate.module_digest
-    current = reader_gate.REVIEWED_ENTERPRISE_MENTION_RECEIPT_PROFILE
+    current = reader_gate.REVIEWED_WALLET_RENEWAL_ATTEMPT_PROFILE
     changed = {path for path in current if current[path] != prior_profile[path]}
     assert changed
     checkout = tmp_path / "services/billing_checkout_service.py"

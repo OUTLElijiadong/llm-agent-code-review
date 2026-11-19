@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import get_db
+from app.core.exceptions import ForbiddenError
 from app.core.security import create_access_token
 from app.main import app
 from app.models.billing_ledger import BillingCreditBatch, BillingOrder, BillingPaymentEvent, BillingSubscriptionPeriod
@@ -23,6 +24,7 @@ from app.models.user import User
 from app.services import billing_checkout_service as checkout
 from app.services import billing_ledger_service as ledger
 from app.services import billing_wallet_subscription_service as wallet_service
+from app.services.billing_subscription_runtime import run_billing_cycle_once
 
 fresh_chain = chain.fresh_chain
 fresh_chain_url = chain.fresh_chain_url
@@ -220,7 +222,7 @@ def test_mysql_wallet_cash_request_conflict_does_not_wait_for_cash_order_lock(fr
         assert db.get(BillingCreditBatch, batch_id).remaining_milli == 12_250_000
 
 
-def test_mysql_two_schedulers_charge_only_once_for_due_period(fresh_chain, verified_model_catalog):
+def test_mysql_two_schedulers_charge_only_once_for_due_period(fresh_chain, verified_model_catalog, monkeypatch):
     from threading import Barrier
 
     sessions = sessionmaker(bind=fresh_chain, autoflush=False, expire_on_commit=False)
@@ -232,27 +234,49 @@ def test_mysql_two_schedulers_charge_only_once_for_due_period(fresh_chain, verif
             db, user_id=user_id, product="reviewer_month", quantity=1, client_request_id="manual",
             expected_pricing_version=price["pricing_version"], expected_amount_milli=price["amount_milli"], now=at,
         )
-        ledger.grant(db, wallet_id=wallet_id, grant_key=f"qa:{uuid4().hex}",
-                     kind="purchase", amount_milli=40_000_000)
         wallet_service.set_auto_renewal(db, user_id=user_id, enabled=True, quantity=1,
                                         max_amount_milli=price["amount_milli"], now=at)
     due_at = first["ends_at"] + timedelta(days=1)
+    assert run_billing_cycle_once(session_factory=sessions, now=due_at)["wallet_renewals"] == 0
+    assert run_billing_cycle_once(
+        session_factory=sessions, now=due_at - timedelta(seconds=1),
+    )["wallet_renewals"] == 0
+    with sessions.begin() as db:
+        assert wallet_service.get_auto_renewal(db, user_id=user_id)["last_attempt"] == {
+            "status": "insufficient_balance", "at": due_at, "order_no": None, "order_status": None,
+        }
+        assert db.query(Debit).filter_by(wallet_id=wallet_id).count() == 1
+        ledger.grant(db, wallet_id=wallet_id, grant_key=f"qa:{uuid4().hex}",
+                     kind="purchase", amount_milli=40_000_000)
     gate = Barrier(2)
+    scan_due = wallet_service.due_auto_renewal_ids
+    candidates = []
 
-    def scheduler():
-        with sessions.begin() as db:
-            authorization_id, = wallet_service.due_auto_renewal_ids(db, now=due_at)
-            gate.wait(timeout=10)
-            return wallet_service.process_auto_renewal(db, authorization_id=authorization_id, now=due_at)
+    def scan_same_due_period(db, **kwargs):
+        authorization_ids = scan_due(db, **kwargs)
+        candidates.append(authorization_ids)
+        gate.wait(timeout=10)
+        return authorization_ids
 
+    monkeypatch.setattr(wallet_service, "due_auto_renewal_ids", scan_same_due_period)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(scheduler) for _ in range(2)]
+        jobs = [pool.submit(run_billing_cycle_once, session_factory=sessions, now=due_at) for _ in range(2)]
         results = [job.result(timeout=20) for job in jobs]
-    assert sorted(result["status"] for result in results) == ["not_due", "paid"]
+    assert len(candidates) == 2 and candidates[0] == candidates[1] and len(candidates[0]) == 1
+    assert sorted(result["wallet_renewals"] for result in results) == [0, 1]
     with sessions() as db:
         debit = db.query(Debit).filter_by(wallet_id=wallet_id).filter(Debit.renews_period_id.is_not(None)).one()
         assert debit.amount_milli == price["amount_milli"]
         assert db.query(BillingOrder).filter_by(user_id=user_id, channel="wallet").count() == 2
+        assert wallet_service.get_auto_renewal(db, user_id=user_id)["last_attempt"] == {
+            "status": "paid", "at": due_at, "order_no": debit.order_no, "order_status": "paid",
+        }
+        assert db.get(User, user_id).status == 1
+        with sessions.begin() as writer:
+            writer.get(User, user_id).status = 0
+
+        with pytest.raises(ForbiddenError, match="购买账号不可用"):
+            wallet_service.get_auto_renewal(db, user_id=user_id)
 
 
 def test_mysql_refunded_wallet_receipt_exact_parts_and_null_expiry(fresh_chain, verified_model_catalog, monkeypatch):
@@ -451,11 +475,23 @@ def test_mysql_enterprise_wallet_purchase_refund_and_auto_renewal(fresh_chain, v
                 assert sum(row.issued_milli for row in rows) == debit.amount_milli
 
             endpoint = "/billing/wallet/subscriptions/auto-renewal"
-            due_at = datetime.fromisoformat(first["ends_at"]) + timedelta(seconds=1)
+            lookup = f"{endpoint}?enterprise_id={company}"
+            due_at = datetime.fromisoformat(first["ends_at"])
             due_at = due_at.astimezone(timezone.utc).replace(tzinfo=None) if due_at.tzinfo else due_at
+            due_z = due_at.isoformat() + "Z"
             auto = {"enterprise_id": company, "enabled": True, "quantity": 3, "max_amount_milli": 51_749_999}
             call("PUT", endpoint, "employee", auto, expected=403)
             assert call("PUT", endpoint, "owner", auto)["enabled"]
+            call("GET", lookup, "employee", expected=403)
+            call("GET", lookup, "outsider", expected=403)
+
+            def scheduler(now=due_at):
+                return run_billing_cycle_once(session_factory=sessions, now=now)["wallet_renewals"]
+
+            assert scheduler(due_at - timedelta(seconds=1)) == 0
+            assert call("GET", lookup, "owner")["last_attempt"] is None
+            assert scheduler(due_at + timedelta(days=7)) == 0
+            assert call("GET", lookup, "manager")["last_attempt"] is None
 
             with sessions() as db:
                 wallet = db.query(BillingWallet).filter_by(owner_type="enterprise", owner_id=company).one()
@@ -465,18 +501,21 @@ def test_mysql_enterprise_wallet_purchase_refund_and_auto_renewal(fresh_chain, v
                 available_at_due = ledger.available_milli(db, wallet_id, now=due_at)
                 assert available_at_due == 80_000_000
 
-            def scheduler():
-                with sessions.begin() as db:
-                    return wallet_service.process_auto_renewal(db, authorization_id=authorization, now=due_at)
-
-            assert scheduler()["status"] == "price_limit"
+            assert scheduler() == 0
+            limited = call("GET", lookup, "manager")["last_attempt"]
+            assert limited == {"status": "price_limit", "at": due_z, "order_no": None, "order_status": None}
             assert call("GET", company_wallet, "owner")["available_milli"] == before
-            assert call("PUT", endpoint, "owner", {**auto, "max_amount_milli": 51_750_000})["enabled"]
-            result = scheduler()
-            assert (result["status"], result["quantity"], result["amount_milli"]) == ("paid", 3, 51_750_000)
-            assert scheduler()["status"] == "not_due"
+            assert call("PUT", endpoint, "owner", auto)["last_attempt"] == limited
+            assert call("PUT", endpoint, "owner", {**auto, "max_amount_milli": 51_750_000})["last_attempt"] is None
+            assert call("GET", lookup, "owner")["last_attempt"] is None
+            assert scheduler() == 1
+            result = call("GET", lookup, "owner")["last_attempt"]
+            assert result == {"status": "paid", "at": due_z, "order_no": result["order_no"], "order_status": "paid"}
+            assert isinstance(result["order_no"], str) and result["order_no"]
+            assert scheduler() == 0
+            assert call("GET", lookup, "owner")["last_attempt"] == result
             with sessions() as db:
-                assert ledger.available_milli(db, wallet_id, now=due_at) == available_at_due - result["amount_milli"] + 15_000_000
+                assert ledger.available_milli(db, wallet_id, now=due_at) == available_at_due - 51_750_000 + 15_000_000
                 paid = db.query(BillingOrder).filter_by(enterprise_id=company, status="paid").all()
                 assert len(paid) == 2
                 rows = db.query(BillingSubscriptionPeriod).join(
@@ -486,6 +525,40 @@ def test_mysql_enterprise_wallet_purchase_refund_and_auto_renewal(fresh_chain, v
                 assert len(rows) == 2
                 assert authorization not in wallet_service.due_auto_renewal_ids(db, now=due_at)
                 auto_debit = db.query(Debit).filter_by(order_no=result["order_no"], wallet_id=wallet_id).one()
-                assert auto_debit.renews_period_id is not None
+                prior = db.query(BillingSubscriptionPeriod).filter_by(order_no=first["order_no"]).one()
+                assert auto_debit.renews_period_id == prior.id
+                assert auto_debit.amount_milli == 51_750_000
+                prior_id = prior.id
+
+            with sessions.begin() as db:
+                db.query(Debit).filter_by(order_no=result["order_no"]).one().renews_period_id = None
+            assert call("GET", lookup, "owner")["last_attempt"] == {
+                **result, "order_no": None, "order_status": None,
+            }
+            with sessions.begin() as db:
+                db.query(Debit).filter_by(order_no=result["order_no"]).one().renews_period_id = prior_id
+
+            auto_refund = call("POST", f"/billing/orders/{result['order_no']}/refunds", "owner", {"reason": "撤回自动续费"})
+            auto_decision = f"/billing/admin/refunds/{auto_refund['refund_no']}/decision"
+            assert call("POST", auto_decision, "platform", approved)["status"] == "succeeded"
+            assert scheduler(due_at + timedelta(seconds=1)) == 0
+            assert call("GET", lookup, "owner")["last_attempt"] == {**result, "order_status": "refunded"}
+            with sessions.begin() as db:
+                db.query(BillingRefund).filter_by(refund_no=auto_refund["refund_no"]).one().status = "rejected"
+            assert call("GET", lookup, "owner")["last_attempt"] == {
+                **result, "order_no": None, "order_status": None,
+            }
+            with sessions.begin() as db:
+                db.query(BillingRefund).filter_by(refund_no=auto_refund["refund_no"]).one().status = "succeeded"
+            with sessions() as db:
+                assert db.query(Debit).filter_by(wallet_id=wallet_id).filter(Debit.renews_period_id.is_not(None)).count() == 1
+                assert ledger.available_milli(db, wallet_id, now=due_at + timedelta(seconds=1)) == available_at_due
+            with sessions() as stale:
+                assert stale.query(EnterpriseMember).filter_by(enterprise_id=company, user_id=manager_id).one().role == "admin"
+                call("PUT", f"{org}/members/{manager_id}/role", "owner", {"role": "member"})
+                call("GET", lookup, "manager", expected=403)
+                with pytest.raises(ForbiddenError):
+                    wallet_service.get_auto_renewal(stale, user_id=manager_id, enterprise_id=company)
+            assert call("PUT", endpoint, "owner", {"enterprise_id": company, "enabled": False})["last_attempt"] is None
     finally:
         client.close()

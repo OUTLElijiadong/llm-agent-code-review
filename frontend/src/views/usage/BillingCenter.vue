@@ -282,6 +282,14 @@
             <p class="muted">已授权的续费从当前账户的积分余额扣除，超过上限或余额不足时跳过。可随时关闭。</p>
           </template>
         </template>
+        <section v-if="shownRenewalAttempt" class="renewal-attempt" aria-label="上次自动续费">
+          <div>
+            <p>上次自动续费 · {{ renewalAttemptLabel }}</p>
+            <time class="muted" :datetime="shownRenewalAttempt.at">{{ dateTime(shownRenewalAttempt.at) }}</time>
+          </div>
+          <button v-if="shownRenewalAttempt.order_no && shownRenewalAttempt.order_status" type="button"
+            :disabled="savingRenewal" @click="showRenewalOrder">查看订单</button>
+        </section>
         <p v-if="renewalError" class="error-note" role="alert">{{ renewalError }}</p>
         <button v-if="renewalError && (!renewalSettings || renewalNeedsRead)" type="button"
           :disabled="loadingRenewal || savingRenewal" @click="loadAutoRenewal">重新读取</button>
@@ -554,6 +562,16 @@ const savingRenewal = ref(false)
 const renewalSaved = ref(false)
 const renewalNeedsRead = ref(false)
 const renewalError = ref('')
+const shownRenewalAttempt = computed(() =>
+  !loadingRenewal.value && !renewalNeedsRead.value ? renewalSettings.value?.last_attempt : null)
+const renewalAttemptLabel = computed(() => {
+  const attempt = shownRenewalAttempt.value
+  if (!attempt) return ''
+  if (attempt.status === 'price_limit') return '超过授权上限，未扣款'
+  if (attempt.status === 'insufficient_balance') return '积分余额不足，未扣款'
+  if (attempt.order_status === 'refunded') return '已退款'
+  return attempt.order_status === 'paid' ? '已扣款' : '订单状态待核对'
+})
 let generation = 0
 let pageGeneration = 0
 let walletQuoteGeneration = 0
@@ -1087,6 +1105,13 @@ async function loadAutoRenewal() {
   }
 }
 
+function showRenewalOrder() {
+  const dialog = renewalDialog.value
+  const attempt = shownRenewalAttempt.value
+  if (!dialog || !attempt?.order_no || !attempt.order_status || savingRenewal.value) return
+  void selectOrder({ order_no: attempt.order_no, enterprise_id: dialog.enterpriseId })
+}
+
 async function saveAutoRenewal() {
   const dialog = renewalDialog.value, cap = renewalMaxMilli.value
   if (!dialog || !canSaveRenewal.value) return
@@ -1595,6 +1620,16 @@ dd { margin: 0; text-align: end; overflow-wrap: anywhere; color: var(--el-text-c
 .renewal-settings { justify-self: start; }
 .renewal-panel, .wallet-feedback { display: grid; gap: 10px; }
 .renewal-panel p, .wallet-feedback p { margin: 0; }
+.renewal-attempt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  border-block-start: 1px solid var(--surface-border);
+  padding-block-start: 10px;
+}
+.renewal-attempt time { display: block; margin-block-start: 3px; font-variant-numeric: tabular-nums; }
 .wallet-feedback { margin-top: 12px; }
 .wallet-feedback button, .renewal-panel button { justify-self: start; }
 .payment-choice {

@@ -94,7 +94,7 @@ describe('计费总览', () => {
   })
 
   it('旧接口缺少余额支付订单数量时显示未知，真实零笔则显示 0', async () => {
-    const { paid_count, ...legacyWallet } = overview.wallet
+    const { paid_count: _paidCount, ...legacyWallet } = overview.wallet
     mock.overview.mockResolvedValueOnce({ ...overview, wallet: legacyWallet })
       .mockResolvedValueOnce({ ...overview, wallet: { ...overview.wallet, paid_count: 0 } })
 
@@ -109,10 +109,12 @@ describe('计费总览', () => {
     current.unmount()
   })
 
-  it('后台刷新网络失败保留原快照、焦点和已展开明细', async () => {
+  it('后台刷新失败标记旧快照，重试后就地恢复，且保留展开明细', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    let finishRetry!: (value: typeof overview) => void
     mock.overview.mockResolvedValueOnce(overview).mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(new Promise(resolve => { finishRetry = resolve }))
     const wrapper = render(document.body)
     await flushPromises()
 
@@ -127,7 +129,40 @@ describe('计费总览', () => {
     expect(wrapper.get('[data-metric="net"]').text()).toContain('20.00')
     expect(details.open).toBe(true)
     expect(document.activeElement).toBe(summary.element)
-    expect(wrapper.text()).not.toContain('暂不可用')
+    expect(wrapper.get('[role="status"]').text()).toContain('保留上次数据')
+    const status = wrapper.get('[role="status"]')
+    const retry = status.get('button')
+    await retry.trigger('click')
+    expect(mock.overview).toHaveBeenCalledTimes(3)
+    expect((retry.element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.get('[data-metric="net"]').text()).toContain('20.00')
+    finishRetry({
+      ...overview, as_of: '2026-11-18T12:01:00Z', payments: { ...overview.payments, net_fen: 2100 },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('details').element).toBe(details)
+    expect(details.open).toBe(true)
+    expect(wrapper.get('[data-metric="net"]').text()).toContain('21.00')
+    expect(wrapper.get('time').attributes('datetime')).toBe('2026-11-18T12:01:00Z')
+    expect(status.text()).toBe('')
+    wrapper.unmount()
+  })
+
+  it('首次加载失败与保留旧快照使用不同状态', async () => {
+    mock.overview.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = render()
+    await flushPromises()
+
+    const status = wrapper.get('[role="status"]')
+    expect(status.text()).toContain('计费总览暂不可用')
+    expect(status.text()).not.toContain('保留上次数据')
+    expect(wrapper.get('[data-metric="net"]').text()).toBe('—')
+    await status.get('button').trigger('click')
+    await flushPromises()
+
+    expect(status.text()).toBe('')
+    expect(wrapper.get('[data-metric="net"]').text()).toContain('20.00')
     wrapper.unmount()
   })
 
@@ -159,6 +194,40 @@ describe('计费总览', () => {
     expect(wrapper.find('[data-metric="net"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('500 积分')
     wrapper.unmount()
+  })
+
+  it('发放后以新快照为准，拒绝已取消读取的迟到结果', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    let finishStale!: (value: typeof overview) => void
+    mock.overview.mockResolvedValueOnce(overview)
+      .mockReturnValueOnce(new Promise(resolve => { finishStale = resolve }))
+      .mockResolvedValueOnce({ ...overview, wallet: { ...overview.wallet, personal_available_milli: 126_750 } })
+    mock.issue.mockResolvedValueOnce({ owner_id: 15, owner_type: 'user', amount_milli: 1000, source: 'admin_topup' })
+    const wrapper = render()
+    try {
+      await flushPromises()
+      vi.advanceTimersByTime(60_000)
+      await flushPromises()
+      const staleSignal = mock.overview.mock.calls[1][2] as AbortSignal
+      await wrapper.get('button').trigger('click')
+      const dialog = wrapper.get('[role="dialog"]')
+      const search = dialog.get('input[autocomplete="off"]')
+      await search.setValue('target')
+      await search.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      await dialog.get('select').setValue('15')
+      await dialog.get('input[inputmode="decimal"]').setValue('1')
+      await dialog.get('textarea').setValue('积分补充')
+      await dialog.get('form').trigger('submit')
+      await flushPromises()
+
+      expect(staleSignal.aborted).toBe(true)
+      expect(mock.overview).toHaveBeenCalledTimes(3)
+      finishStale(overview)
+      await flushPromises()
+      expect(wrapper.get('[aria-label="积分账本"]').text()).toContain('126.75 积分')
+    } finally { wrapper.unmount() }
   })
 
   it('在统一弹窗发放企业积分，失败重试复用请求编号并清晰显示归属', async () => {

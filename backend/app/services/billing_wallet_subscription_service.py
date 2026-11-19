@@ -25,6 +25,7 @@ from app.models.billing_ledger import (
     BillingWallet,
 )
 from app.models.billing_wallet_subscription import (
+    BillingWalletRenewalAttempt as RenewalAttempt,
     BillingWalletRenewalAuthorization as Renewal,
     BillingWalletSubscriptionDebit as Debit,
     BillingWalletSubscriptionDebitPart as DebitPart,
@@ -65,11 +66,13 @@ def _validate_order(product, quantity, enterprise_id, enterprise_name=None):
     raise ledger.BillingError("余额购买商品参数无效")
 
 
-def _check_actor(db, user_id, enterprise_id, *, lock=False):
+def _check_actor(db, user_id, enterprise_id, *, lock=False, shared_lock=False):
     if enterprise_id is not None:
         if lock:
-            org._company(db, enterprise_id, lock=True)
-        org.require_enterprise_admin(db, enterprise_id, user_id, lock=lock, require_billing_access=False)
+            org._company(db, enterprise_id, lock=True, shared_lock=shared_lock)
+        org.require_enterprise_admin(
+            db, enterprise_id, user_id, lock=lock, shared_member_lock=shared_lock, require_billing_access=False,
+        )
         return
     actor = db.query(User).filter_by(id=user_id, status=1)
     if lock:
@@ -459,21 +462,54 @@ def purchase(db: Session, *, user_id: int, product: str, quantity: int, enterpri
         )
 
 
-def _renewal_view(row):
+def _last_renewal_attempt(db, row):
+    attempt = db.get(RenewalAttempt, row.id)
+    if attempt is None:
+        return None
+    order_status = None
+    if attempt.status == "paid":
+        order_status = (
+            db.query(BillingOrder.status)
+            .join(Debit, Debit.order_no == BillingOrder.order_no)
+            .join(BillingSubscriptionPeriod, BillingSubscriptionPeriod.order_no == BillingOrder.order_no)
+            .join(BillingSubscription, BillingSubscription.id == BillingSubscriptionPeriod.subscription_id)
+            .outerjoin(BillingRefund, BillingRefund.order_no == BillingOrder.order_no)
+            .filter(
+                BillingOrder.order_no == attempt.order_no, BillingOrder.paid_at == attempt.attempted_at,
+                BillingOrder.user_id == row.actor_user_id, Debit.wallet_id == row.wallet_id,
+                Debit.renews_period_id == attempt.prior_period_id,
+                or_(
+                    and_(BillingOrder.status == "paid", wallet_subscription_evidence()),
+                    refunded_wallet_subscription_evidence(),
+                ),
+            ).scalar()
+        )
+    return {"status": attempt.status, "at": attempt.attempted_at,
+            "order_no": attempt.order_no if order_status else None, "order_status": order_status}
+
+
+def _renewal_view(db, row):
     if row is None:
-        return {"enabled": False, "quantity": None, "max_amount_milli": None}
+        return {"enabled": False, "quantity": None, "max_amount_milli": None, "last_attempt": None}
     return {
         "enabled": bool(row.active), "quantity": row.quantity, "max_amount_milli": row.max_amount_milli,
         "authorized_at": row.authorized_at, "authorized_by": row.actor_user_id,
         "revoked_by": row.revoked_by, "revoked_at": row.revoked_at,
+        "last_attempt": _last_renewal_attempt(db, row) if row.active else None,
     }
 
 
 def get_auto_renewal(db: Session, *, user_id: int, enterprise_id: int | None = None) -> dict:
-    _check_actor(db, user_id, enterprise_id)
-    wallet = _find_wallet(db, *_owner(user_id, enterprise_id))
-    row = db.query(Renewal).filter_by(wallet_id=wallet.id).first() if wallet else None
-    return _renewal_view(row)
+    if enterprise_id is not None:
+        # Take the same company-first authorization locks as membership writers,
+        # using shared locks for reads and avoiding any order or refund locks.
+        _check_actor(db, user_id, enterprise_id, lock=True, shared_lock=True)
+    with org._billing_authorization_session(db) as current:
+        if enterprise_id is None:
+            _check_actor(current, user_id, None)
+        wallet = _find_wallet(current, *_owner(user_id, enterprise_id))
+        row = current.query(Renewal).filter_by(wallet_id=wallet.id).first() if wallet else None
+        return _renewal_view(current, row)
 
 
 def _record_renewal_event(db, row, actor_id, action, now):
@@ -502,9 +538,14 @@ def set_auto_renewal(db: Session, *, user_id: int, enterprise_id: int | None = N
     if wallet is None:
         if enabled:
             raise ledger.BillingError("建立积分账户后才可授权续费")
-        return _renewal_view(None)
+        return _renewal_view(db, None)
     row = db.query(Renewal).filter_by(wallet_id=wallet.id).populate_existing().with_for_update().first()
     observed_at = checkout._naive(now) if now is not None else checkout._now()
+    if row and (not enabled or (row.active, row.actor_user_id, row.quantity, row.max_amount_milli)
+                != (1, user_id, quantity, max_amount_milli)):
+        attempt = db.get(RenewalAttempt, row.id, populate_existing=True, with_for_update=True)
+        if attempt is not None:
+            db.delete(attempt)
     if not enabled:
         if row and row.active:
             row.active, row.revoked_by, row.revoked_at = 0, user_id, observed_at
@@ -518,7 +559,21 @@ def set_auto_renewal(db: Session, *, user_id: int, enterprise_id: int | None = N
         row.authorized_at, row.revoked_by, row.revoked_at = observed_at, None, None
         _record_renewal_event(db, row, user_id, "authorized", observed_at)
     db.flush()
-    return _renewal_view(row)
+    return _renewal_view(db, row)
+
+
+def _record_renewal_attempt(db, row, prior_period_id, status, at, order_no=None):
+    attempt = db.get(RenewalAttempt, row.id, populate_existing=True, with_for_update=True)
+    if attempt is None:
+        attempt = RenewalAttempt(authorization_id=row.id)
+        db.add(attempt)
+    elif status != "paid" and attempt.attempted_at > at:
+        # Overlapping schedulers can acquire the wallet lock out of tick order.
+        return
+    attempt.prior_period_id = prior_period_id
+    attempt.status = status
+    attempt.attempted_at = at
+    attempt.order_no = order_no
 
 
 def due_auto_renewal_ids(db: Session, *, now: datetime | None = None, limit: int = 100) -> list[int]:
@@ -601,6 +656,7 @@ def process_auto_renewal(db: Session, *, authorization_id: int, now: datetime | 
         _validate_order(product, auth.quantity, enterprise_id)
         price = _current_price(db, product, auth.quantity, now=now, lock=True)
         if price.amount_milli > auth.max_amount_milli:
+            _record_renewal_attempt(db, auth, prior_period_id, "price_limit", at)
             return {"status": "price_limit"}
         try:
             result = _purchase_locked(
@@ -608,5 +664,7 @@ def process_auto_renewal(db: Session, *, authorization_id: int, now: datetime | 
                 enterprise_id=enterprise_id, price=price, now=at, renews_period_id=prior_period_id,
             )
         except ledger.InsufficientCredits:
+            _record_renewal_attempt(db, auth, prior_period_id, "insufficient_balance", at)
             return {"status": "insufficient_balance"}
+        _record_renewal_attempt(db, auth, prior_period_id, "paid", at, result["order_no"])
         return result
