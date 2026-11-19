@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { View, ChatLineRound } from '@element-plus/icons-vue'
 import { formatDate } from '@/utils/format'
 import { getPosts, type ForumPost, type ForumPostSort } from '@/api/forum'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { useForumAccess } from './forumAccess'
 
 const router = useRouter()
@@ -24,6 +25,10 @@ const pageSize = ref(10)
 const keyword = ref('')
 const category = ref('')
 const sort = ref<ForumPostSort>('default')
+const filtersVisible = ref(false)
+const draftFilters = reactive<{ category: string; sort: ForumPostSort }>({ category: '', sort: 'default' })
+const filterSummary = computed(() => [CATEGORY[category.value], sort.value === 'newest' ? '最新发布' : '']
+  .filter(Boolean).join(' · '))
 const loading = ref(false)
 const loadError = ref('')
 const appliedFilters = ref({ keyword: '', category: '' })
@@ -70,6 +75,24 @@ function search() {
   void load()
 }
 
+function openFilters() {
+  if (!forum.isAllowed()) return
+  Object.assign(draftFilters, { category: category.value, sort: sort.value })
+  filtersVisible.value = true
+}
+
+function applyFilters() {
+  if (!filtersVisible.value || !forum.isAllowed()) return
+  category.value = draftFilters.category
+  sort.value = draftFilters.sort
+  filtersVisible.value = false
+  search()
+}
+
+watch(forum.isAllowed, allowed => {
+  if (!allowed) filtersVisible.value = false
+}, { flush: 'sync' })
+
 onMounted(load)
 onBeforeUnmount(() => { loadGeneration++ })
 
@@ -90,17 +113,34 @@ useAgentPageRefresh({ pages: ['/forum'], refresh: load, canRefresh: forum.isAllo
       <div class="filter-row">
         <el-input v-model="keyword" aria-label="搜索帖子标题" placeholder="搜索标题" clearable class="search-input"
           @keyup.enter="search" @clear="search" />
-        <el-select v-model="category" aria-label="帖子分类" placeholder="全部分类" clearable class="category-select"
-          @change="search">
-          <el-option v-for="(label, val) in CATEGORY" :key="val" :label="label" :value="val" />
-        </el-select>
-        <el-select v-model="sort" aria-label="帖子排序" class="sort-select" @change="search">
-          <el-option label="置顶优先" value="default" />
-          <el-option label="最新发布" value="newest" />
-        </el-select>
         <el-button @click="search">搜索</el-button>
+        <el-button aria-label="筛选帖子" aria-haspopup="dialog" @click="openFilters">筛选</el-button>
+        <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
       </div>
     </el-card>
+
+    <PrismOptionsDialog v-if="forum.isAllowed()" v-model="filtersVisible" title="筛选帖子">
+      <div class="forum-filter-fields">
+        <label>
+          <span>分类</span>
+          <el-select v-model="draftFilters.category" aria-label="帖子分类">
+            <el-option label="全部分类" value="" />
+            <el-option v-for="(label, val) in CATEGORY" :key="val" :label="label" :value="val" />
+          </el-select>
+        </label>
+        <label>
+          <span>排序</span>
+          <el-select v-model="draftFilters.sort" aria-label="帖子排序">
+            <el-option label="置顶优先" value="default" />
+            <el-option label="最新发布" value="newest" />
+          </el-select>
+        </label>
+      </div>
+      <template #footer>
+        <el-button class="forum-filter-action" @click="filtersVisible = false">取消</el-button>
+        <el-button class="forum-filter-action" type="primary" @click="applyFilters">应用</el-button>
+      </template>
+    </PrismOptionsDialog>
 
     <el-card shadow="never">
       <div v-loading="loading" class="post-list" :aria-busy="loading">
@@ -145,9 +185,13 @@ useAgentPageRefresh({ pages: ['/forum'], refresh: load, canRefresh: forum.isAllo
 .filter-card { margin-bottom: 16px; }
 .filter-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .search-input { flex: 1 1 240px; min-width: 0; }
-.category-select, .sort-select { flex: 0 1 160px; min-width: 0; }
-.forum-page :deep(.el-button) { min-height: 44px; }
-.filter-row :deep(.el-input__wrapper), .filter-row :deep(.el-select__wrapper) { min-height: 44px; box-sizing: border-box; }
+.filter-summary { color: var(--el-text-color-secondary); font-size: 13px; }
+.forum-filter-fields, .forum-filter-fields label { display: grid; min-width: 0; gap: 8px; }
+.forum-filter-fields { gap: 16px; }
+.forum-filter-fields label > span { color: var(--el-text-color-primary); font-weight: 600; }
+.forum-filter-fields :deep(.el-select) { width: 100%; }
+.forum-page :deep(.el-button), .forum-filter-action { min-height: 44px; }
+.filter-row :deep(.el-input__wrapper), .forum-filter-fields :deep(.el-select__wrapper) { min-height: 44px; box-sizing: border-box; }
 .post-list { min-height: 200px; }
 .post-item {
   display: flex; justify-content: space-between; align-items: center; gap: 16px;
@@ -173,7 +217,6 @@ useAgentPageRefresh({ pages: ['/forum'], refresh: load, canRefresh: forum.isAllo
   .forum-page { padding: 0; }
   .page-header { gap: 12px; margin-bottom: 16px; }
   .page-header h2 { font-size: 22px; }
-  .category-select, .sort-select { flex: 1 1 140px; }
   .post-item { flex-direction: column; align-items: stretch; gap: 12px; padding-inline: 0; }
   .post-stats { align-self: flex-end; }
   .forum-page :deep(.el-card__body) { padding: 16px; }

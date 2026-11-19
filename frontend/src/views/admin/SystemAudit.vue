@@ -11,32 +11,38 @@
 
     <el-card shadow="hover">
       <div class="filter-bar">
-        <el-select v-model="filters.action" placeholder="操作类型" clearable style="width: 160px" @change="reload">
-          <el-option label="登录" value="login" />
-          <el-option label="用户管理" value="user" />
-          <el-option label="规则变更" value="rule" />
-          <el-option label="Agent 调用" value="ai" />
-          <el-option label="项目变更" value="project" />
-        </el-select>
-        <el-checkbox v-model="includeSystemHeartbeat" @change="reload">显示系统心跳</el-checkbox>
         <el-input
           v-model="filters.keyword"
+          aria-label="搜索操作描述或操作者"
           placeholder="搜索操作描述或操作者"
           clearable
           style="width: 240px"
           @change="reload"
         />
-        <el-date-picker
-          v-model="dateRange"
-          type="daterange"
-          range-separator="至"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-          value-format="YYYY-MM-DD"
-          style="width: 260px"
-          @change="reload"
-        />
+        <el-button aria-label="筛选操作审计" aria-haspopup="dialog" @click="openFilters">筛选</el-button>
+        <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
       </div>
+      <PrismOptionsDialog v-model="filtersVisible" title="筛选操作审计">
+        <div class="dialog-filter-fields">
+          <label class="dialog-filter-field">
+            <span>操作类型</span>
+            <el-select v-model="draft.action" aria-label="操作类型" placeholder="全部操作类型" clearable>
+              <el-option label="登录" value="login" />
+              <el-option label="用户管理" value="user" />
+              <el-option label="规则变更" value="rule" />
+              <el-option label="Agent 调用" value="ai" />
+              <el-option label="项目变更" value="project" />
+            </el-select>
+          </label>
+          <el-checkbox v-model="draft.heartbeat">显示系统心跳</el-checkbox>
+          <PrismDateRangeFields v-model:start="draft.start" v-model:end="draft.end" />
+          <p v-if="!dateRangeValid" class="filter-error" role="status">请填写完整且有效的日期范围</p>
+        </div>
+        <template #footer>
+          <el-button @click="filtersVisible = false">取消</el-button>
+          <el-button type="primary" :disabled="!dateRangeValid" @click="applyFilters">应用</el-button>
+        </template>
+      </PrismOptionsDialog>
 
       <div v-loading="loading" class="audit-cards" role="list" data-testid="audit-cards">
         <EmptyState v-if="!loading && !loadError && !rows.length" description="暂无审计记录" />
@@ -102,12 +108,13 @@
 
       <div class="pagination-wrapper">
         <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
+          :current-page="page"
+          :page-size="pageSize"
           :total="total"
           :page-sizes="[20, 50, 100]"
           layout="total, sizes, prev, pager, next"
-          @change="loadLogs"
+          @update:current-page="changePage"
+          @update:page-size="changePageSize"
         />
       </div>
     </el-card>
@@ -116,12 +123,14 @@
 
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { useAgentChatScope } from '@/composables/useAgentChatScope'
 import { useRouter } from 'vue-router'
 import { ArrowDown } from '@element-plus/icons-vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import PrismDateRangeFields from '@/components/common/PrismDateRangeFields.vue'
 import { formatDateTime } from '@/utils/format'
 import { listAuditLogs } from '@/api/audit'
 import type { AuditLogOut } from '@/types/audit'
@@ -143,6 +152,49 @@ const filters = reactive({
 })
 const dateRange = ref<[string, string] | null>(null)
 const includeSystemHeartbeat = ref(false)
+
+const filtersVisible = ref(false)
+const draft = reactive({ action: '', heartbeat: false, start: '', end: '' })
+const dateRangeValid = computed(() => (!draft.start && !draft.end)
+  || Boolean(draft.start && draft.end && draft.start <= draft.end))
+const filterSummary = computed(() => [
+  filters.action && actionLabel(filters.action),
+  includeSystemHeartbeat.value && '系统心跳',
+  dateRange.value?.join(' 至 '),
+].filter(Boolean).join(' · '))
+
+function openFilters(): void {
+  draft.action = filters.action
+  draft.heartbeat = includeSystemHeartbeat.value
+  draft.start = dateRange.value?.[0] ?? ''
+  draft.end = dateRange.value?.[1] ?? ''
+  filtersVisible.value = true
+}
+
+function applyFilters(): void {
+  if (!filtersVisible.value || !dateRangeValid.value) return
+  filtersVisible.value = false
+  const nextRange: [string, string] | null = draft.start && draft.end ? [draft.start, draft.end] : null
+  if (draft.action === filters.action && draft.heartbeat === includeSystemHeartbeat.value
+    && nextRange?.[0] === dateRange.value?.[0] && nextRange?.[1] === dateRange.value?.[1]) return
+  filters.action = draft.action
+  includeSystemHeartbeat.value = draft.heartbeat
+  dateRange.value = nextRange
+  reload()
+}
+
+function changePage(value: number): void {
+  if (page.value === value) return
+  page.value = value
+  void loadLogs()
+}
+
+function changePageSize(value: number): void {
+  if (pageSize.value === value) return
+  pageSize.value = value
+  page.value = Math.min(page.value, Math.max(1, Math.ceil(total.value / value)))
+  void loadLogs()
+}
 
 /** 当前展开详情的日志 ID(null = 全部收起)。 */
 const expandedId = ref<number | null>(null)
@@ -247,6 +299,9 @@ watch([() => userStore.profile?.id, () => userStore.token], () => {
   filters.action = ''
   filters.keyword = ''
   dateRange.value = null
+  includeSystemHeartbeat.value = false
+  filtersVisible.value = false
+  Object.assign(draft, { action: '', heartbeat: false, start: '', end: '' })
   if (userStore.token && userStore.profile) void loadLogs()
 }, { flush: 'sync' })
 onMounted(loadLogs)
@@ -281,6 +336,28 @@ useAgentPageRefresh({ pages: ['/admin/operations', '/admin/access', '/admin/gove
   flex-wrap: wrap;
   margin-bottom: 16px;
   align-items: center;
+}
+
+.filter-summary {
+  color: var(--color-text-secondary, #909399);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.dialog-filter-fields {
+  display: grid;
+  gap: 16px;
+}
+
+.dialog-filter-field {
+  display: grid;
+  gap: 6px;
+}
+
+.filter-error {
+  margin: 0;
+  color: var(--color-danger, #d9304f);
+  font-size: 13px;
 }
 
 .pagination-wrapper {

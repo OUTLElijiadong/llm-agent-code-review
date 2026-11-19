@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ref } from 'vue'
+
 defineProps<{
   title: string
   empty: string
@@ -10,10 +12,18 @@ defineProps<{
 }>()
 
 defineEmits<{ refresh: [] }>()
+
+const queue = ref<HTMLElement | null>(null)
+
+function focusQueue(): void {
+  queue.value?.focus({ preventScroll: true })
+}
+
+defineExpose({ focusQueue })
 </script>
 
 <template>
-  <main class="review-queue" :aria-busy="loading || busy">
+  <main ref="queue" class="review-queue" :aria-label="title" :aria-busy="loading || busy" tabindex="-1">
     <header class="review-toolbar">
       <h1>{{ title }}</h1>
       <button type="button" data-action="refresh" :disabled="loading || busy" @click="$emit('refresh')">

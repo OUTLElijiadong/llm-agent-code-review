@@ -8,6 +8,7 @@ type ForumFixture = {
   denial?: 40300 | 40346
   detailReads: number
   listLength?: number
+  listQueries?: Record<string, string>[]
   actions: string[]
 }
 
@@ -31,7 +32,7 @@ async function installForumApi(page: Page, fixture: ForumFixture) {
   await page.addInitScript(() => localStorage.setItem('review_token', 'forum-resume-fixture'))
   await page.route('**/api/**', async route => {
     const request = route.request()
-    const { pathname } = new URL(request.url())
+    const { pathname, searchParams } = new URL(request.url())
     if (!pathname.startsWith('/api/')) return route.fallback()
     const method = request.method()
     let data: unknown = []
@@ -54,6 +55,7 @@ async function installForumApi(page: Page, fixture: ForumFixture) {
         return route.fulfill({ status: 403, json: { code: fixture.denial, message } })
       }
       if (pathname === '/api/forum/posts' && method === 'GET') {
+        fixture.listQueries?.push(Object.fromEntries(searchParams))
         const items = Array.from({ length: fixture.listLength ?? 1 }, (_, index) => index === 0 ? fixturePost : {
           ...fixturePost, id: fixturePost.id + index, detail_route: '/forum/' + (fixturePost.id + index),
           title: '公开论坛滚动验收条目 ' + index,
@@ -105,6 +107,74 @@ test('身份更新回到旧列表时，公开内容先收起再进入企业空�
   await expect(page).toHaveURL(/\/enterprise$/)
   await expect(page.getByRole('heading', { name: '企业空间' })).toBeVisible()
   await expect(oldPost).toHaveCount(0)
+  expect(fixture.actions).toEqual([])
+})
+
+test('论坛筛选在窄屏只应用一次，身份复核即卸载浮层', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const listQueries: Record<string, string>[] = []
+  const fixture = { ...newFixture(), listLength: 14, listQueries }
+  await installForumApi(page, fixture)
+  await page.goto('/forum')
+  const trigger = page.getByRole('button', { name: '筛选帖子', exact: true })
+  const dialog = page.getByRole('dialog', { name: '筛选帖子', exact: true })
+  const post = page.getByRole('link', { name: /已打开的公开帖子/ })
+  const choose = async (label: string, value: string) => {
+    await dialog.locator('.el-select').filter({
+      has: page.getByRole('combobox', { name: label, exact: true }),
+    }).locator('.el-select__wrapper').click()
+    await page.getByRole('option', { name: value, exact: true }).click()
+  }
+
+  await expect(post).toBeVisible()
+  await page.locator('.el-pager .number').filter({ hasText: /^2$/ }).click()
+  await expect.poll(() => listQueries.at(-1)?.page).toBe('2')
+  await expect(post).toBeVisible()
+  const readsOnPageTwo = listQueries.length
+  await trigger.click()
+  await expect(dialog).toBeVisible()
+  const optionCard = dialog.locator('.prism-options-dialog')
+  const panel = await optionCard.boundingBox()
+  expect(panel).not.toBeNull()
+  expect(panel!.x).toBeGreaterThanOrEqual(0)
+  expect(panel!.x + panel!.width).toBeLessThanOrEqual(390)
+  await choose('帖子分类', '技术')
+  await choose('帖子排序', '最新发布')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(trigger).toBeFocused()
+  expect(listQueries).toHaveLength(readsOnPageTwo)
+
+  await page.getByRole('textbox', { name: '搜索帖子标题' }).fill('  核验关键词  ')
+  await trigger.click()
+  await choose('帖子分类', '技术')
+  await choose('帖子排序', '最新发布')
+  expect(listQueries).toHaveLength(readsOnPageTwo)
+  await dialog.getByRole('button', { name: '应用', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(post).toBeVisible()
+  expect(listQueries).toHaveLength(readsOnPageTwo + 1)
+  expect(listQueries.at(-1)).toEqual({ page: '1', page_size: '10', keyword: '核验关键词', category: 'tech', sort: 'newest' })
+  await expect(page).toHaveURL(/\/forum$/)
+
+  await trigger.click()
+  await choose('帖子分类', '分享')
+  const settledReads = listQueries.length
+  const priorDirectoryReads = fixture.directoryReads
+  let release!: () => void
+  fixture.holdDirectory = new Promise<void>(resolve => { release = resolve })
+  fixture.directory = 'enterprise'
+  try {
+    await focusPage(page)
+    await expect.poll(() => fixture.directoryReads).toBeGreaterThan(priorDirectoryReads)
+    await expect(dialog).toHaveCount(0)
+    await expect(post).toBeHidden()
+    expect(listQueries).toHaveLength(settledReads)
+  } finally {
+    release()
+    fixture.holdDirectory = undefined
+  }
+  await expect(page).toHaveURL(/\/enterprise$/)
   expect(fixture.actions).toEqual([])
 })
 

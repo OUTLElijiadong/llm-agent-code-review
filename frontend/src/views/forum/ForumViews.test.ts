@@ -64,7 +64,7 @@ async function render(component: typeof ForumList | typeof ForumPostDetail | typ
 }
 function mountForum(component: Parameters<typeof mount>[0], router: ReturnType<typeof createRouter>) {
   const wrapper = mount(component, { attachTo: document.body, global: { plugins: [router], directives: { loading: () => {} }, stubs: {
-    ElCard: Slot, ElButton: Button, ElInput: Input, ElSelect: Select, ElDialog: Dialog,
+    ElCard: Slot, ElButton: Button, ElInput: Input, ElSelect: Select, ElDialog: Dialog, PrismOptionsDialog: Dialog,
     ElOption: { props: ['label', 'value'], template: '<option :value="value">{{ label }}</option>' },
     ElForm: Slot, ElFormItem: Slot, ElTag: Slot, ElIcon: Slot, ElDrawer: Drawer,
     ElEmpty: { props: ['description'], template: '<p>{{ description }}</p>' },
@@ -94,6 +94,17 @@ function button(wrapper: ReturnType<typeof mount>, text: string) {
   return found!
 }
 
+async function setForumFilters(wrapper: ReturnType<typeof mount>, values: {
+  category?: string
+  sort?: 'default' | 'newest'
+}) {
+  await button(wrapper, '筛选').trigger('click')
+  if (values.category !== undefined) await wrapper.get('select[aria-label="帖子分类"]').setValue(values.category)
+  if (values.sort !== undefined) await wrapper.get('select[aria-label="帖子排序"]').setValue(values.sort)
+  await button(wrapper, '应用').trigger('click')
+  await flushPromises()
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   user.profile = { id: 1, role: 'user' }
@@ -113,28 +124,104 @@ beforeEach(() => {
 afterEach(() => wrappers.splice(0).forEach(wrapper => wrapper.unmount()))
 
 describe('论坛列表读取与键盘导航', () => {
-  it.each([1, 2, 3])('第 %i 轮：真实排序控件保留搜索分类、回第一页并使用准确排序参数', async () => {
+  it('只在应用分类和排序时读取一次，取消则保留当前页和原筛选', async () => {
+    api.getPosts.mockResolvedValue({ ...page(), total: 25, pages: 3 })
+    const { wrapper } = await render(ForumList)
+    await button(wrapper, '下一页').trigger('click')
+    await flushPromises()
+    const callsBeforeDraft = api.getPosts.mock.calls.length
+    await button(wrapper, '筛选').trigger('click')
+    const options = wrapper.get('[role="dialog"][aria-label="筛选帖子"]')
+    await options.get('select[aria-label="帖子分类"]').setValue('tech')
+    await options.get('select[aria-label="帖子排序"]').setValue('newest')
+    expect(api.getPosts).toHaveBeenCalledTimes(callsBeforeDraft)
+    await button(wrapper, '取消').trigger('click')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(api.getPosts).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, category: '', sort: 'default' }))
+    expect(api.getPosts).toHaveBeenCalledTimes(callsBeforeDraft)
+
+    await wrapper.get('input[aria-label="搜索帖子标题"]').setValue(' 复验 ')
+    await button(wrapper, '筛选').trigger('click')
+    expect(wrapper.get<HTMLSelectElement>('select[aria-label="帖子分类"]').element.value).toBe('')
+    expect(wrapper.get<HTMLSelectElement>('select[aria-label="帖子排序"]').element.value).toBe('default')
+    await wrapper.get('select[aria-label="帖子分类"]').setValue('tech')
+    await wrapper.get('select[aria-label="帖子排序"]').setValue('newest')
+    await button(wrapper, '应用').trigger('click')
+    await flushPromises()
+    expect(api.getPosts).toHaveBeenCalledTimes(callsBeforeDraft + 1)
+    expect(api.getPosts).toHaveBeenLastCalledWith({ page: 1, page_size: 10, keyword: '复验', category: 'tech', sort: 'newest' })
+  })
+
+  it('论坛权限核验立即撤下筛选草稿，恢复后原范围可重新打开', async () => {
+    const { wrapper, router } = await renderForumRoute('/forum')
+    await button(wrapper, '筛选').trigger('click')
+    await wrapper.get('select[aria-label="帖子分类"]').setValue('share')
+    const callsBeforeRecheck = api.getPosts.mock.calls.length
+    const membership = deferred<boolean | null>()
+    workspace.refreshEnterpriseMembership.mockReturnValueOnce(membership.promise)
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(api.getPosts).toHaveBeenCalledTimes(callsBeforeRecheck)
+    membership.resolve(null)
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('无法核对论坛访问权限。')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    await button(wrapper, '重试').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/forum')
+    await button(wrapper, '筛选').trigger('click')
+    expect(wrapper.get<HTMLSelectElement>('select[aria-label="帖子分类"]').element.value).toBe('')
+    expect(api.getPosts).toHaveBeenCalledTimes(callsBeforeRecheck)
+  })
+
+  it('切换账号销毁已打开的筛选，迟到的旧账号结果不能覆盖新账号列表', async () => {
+    const old = deferred<ReturnType<typeof page>>()
+    api.getPosts.mockReturnValueOnce(old.promise).mockResolvedValueOnce(page('新账号的帖子'))
+    const { wrapper } = await renderForumRoute('/forum')
+    await button(wrapper, '筛选').trigger('click')
+    await wrapper.get('select[aria-label="帖子排序"]').setValue('newest')
+    const membership = deferred<boolean | null>()
+    workspace.refreshEnterpriseMembership.mockReturnValueOnce(membership.promise)
+    user.profile = { id: 2, role: 'user' }
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    membership.resolve(false)
+    await flushPromises()
+    old.resolve(page('旧账号的帖子'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('新账号的帖子')
+    expect(wrapper.text()).not.toContain('旧账号的帖子')
+    await button(wrapper, '筛选').trigger('click')
+    expect(wrapper.get<HTMLSelectElement>('select[aria-label="帖子排序"]').element.value).toBe('default')
+  })
+
+  it.each([1, 2, 3])('第 %i 轮：排序浮层保留搜索分类、回第一页并使用准确排序参数', async () => {
     api.getPosts.mockResolvedValue({ ...page(), total: 25, pages: 3 })
     const { wrapper } = await render(ForumList)
     expect(api.getPosts).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'default', page: 1 }))
-    const sort = wrapper.get('select[aria-label="帖子排序"]')
-    expect(sort.findAll('option').map(option => [option.text(), option.attributes('value')])).toEqual([
+    await wrapper.get('input').setValue(' 核验关键词 ')
+    await button(wrapper, '筛选').trigger('click')
+    const sortOptions = wrapper.get('select[aria-label="帖子排序"]').findAll('option')
+    expect(sortOptions.map(option => [option.text(), option.attributes('value')])).toEqual([
       ['置顶优先', 'default'], ['最新发布', 'newest'],
     ])
-    await wrapper.get('input').setValue(' 核验关键词 ')
-    await wrapper.get('select[aria-label="帖子分类"]').setValue('tech')
+    const category = wrapper.get('select[aria-label="帖子分类"]')
+    expect(category.findAll('option').map(option => option.attributes('value'))).toEqual([
+      '', 'qa', 'tech', 'share', 'announce', 'other',
+    ])
+    await category.setValue('tech')
+    await button(wrapper, '应用').trigger('click')
     await flushPromises()
     await button(wrapper, '下一页').trigger('click')
     await flushPromises()
     expect(api.getPosts).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, keyword: '核验关键词', category: 'tech' }))
-    await sort.setValue('newest')
-    await flushPromises()
+    await setForumFilters(wrapper, { sort: 'newest' })
     expect(api.getPosts).toHaveBeenLastCalledWith({ page: 1, page_size: 10, keyword: '核验关键词', category: 'tech', sort: 'newest' })
     await button(wrapper, '下一页').trigger('click')
     await flushPromises()
     expect(api.getPosts).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, sort: 'newest' }))
-    await sort.setValue('default')
-    await flushPromises()
+    await setForumFilters(wrapper, { sort: 'default' })
     expect(api.getPosts).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, sort: 'default', keyword: '核验关键词', category: 'tech' }))
   })
 
@@ -142,8 +229,7 @@ describe('论坛列表读取与键盘导航', () => {
     const old = deferred<ReturnType<typeof page>>()
     api.getPosts.mockReturnValueOnce(old.promise).mockResolvedValueOnce(page('最新发布的真实帖子'))
     const { wrapper } = await render(ForumList)
-    await wrapper.get('select[aria-label="帖子排序"]').setValue('newest')
-    await flushPromises()
+    await setForumFilters(wrapper, { sort: 'newest' })
     old.resolve(page('旧置顶结果'))
     await flushPromises()
     expect(wrapper.text()).toContain('最新发布的真实帖子')
@@ -154,11 +240,9 @@ describe('论坛列表读取与键盘导航', () => {
   it('最新发布失败可按原筛选重试，不回退置顶或混入旧结果', async () => {
     const { wrapper } = await render(ForumList)
     await wrapper.get('input').setValue('需要保留的搜索')
-    await wrapper.get('select[aria-label="帖子分类"]').setValue('share')
-    await flushPromises()
+    await setForumFilters(wrapper, { category: 'share' })
     api.getPosts.mockRejectedValueOnce(new Error('最新列表读取失败'))
-    await wrapper.get('select[aria-label="帖子排序"]').setValue('newest')
-    await flushPromises()
+    await setForumFilters(wrapper, { sort: 'newest' })
     expect(wrapper.get('[role="alert"]').text()).toContain('最新列表读取失败')
     expect(wrapper.text()).not.toContain('原始标题')
     await button(wrapper, '重试').trigger('click')

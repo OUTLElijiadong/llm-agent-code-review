@@ -153,3 +153,84 @@ it('详情内按钮的 Enter 和 Space 不冒泡为审计卡片折叠操作', as
   expect(wrapper.get('.audit-card').attributes('aria-expanded')).toBe('true')
   wrapper.unmount()
 })
+
+it('筛选草稿关闭后丢弃，只有应用变化才从第二页发起一次查询', async () => {
+  api.list.mockResolvedValue({ items: [], total: 50 })
+  const wrapper = render(); await flushPromises()
+  const vm = setupState<{
+    page: number; filtersVisible: boolean
+    draft: { action: string; heartbeat: boolean; start: string; end: string }
+    openFilters: () => void; applyFilters: () => void
+  }>(wrapper)
+  vm.page = 2
+  vm.openFilters()
+  vm.draft.action = 'login'; vm.draft.heartbeat = true
+  vm.draft.start = '2026-10-01'; vm.draft.end = '2026-10-31'
+  await flushPromises()
+  expect(api.list).toHaveBeenCalledTimes(1)
+  vm.filtersVisible = false
+  vm.openFilters()
+  expect(vm.draft).toEqual({ action: '', heartbeat: false, start: '', end: '' })
+  vm.draft.action = 'login'; vm.draft.heartbeat = true
+  vm.draft.start = '2026-10-01'; vm.draft.end = '2026-10-31'
+  vm.applyFilters(); await flushPromises()
+  expect(api.list).toHaveBeenCalledTimes(2)
+  expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'login', include_system_heartbeat: true, start: '2026-10-01', end: '2026-10-31', page: 1 }))
+  expect(wrapper.text()).toContain('登录')
+  expect(wrapper.text()).toContain('系统心跳')
+  vm.openFilters(); vm.applyFilters(); await flushPromises()
+  expect(api.list).toHaveBeenCalledTimes(2)
+  wrapper.unmount()
+})
+
+it('日期不完整或倒序不可应用，触发器在读取时仍可作为关闭后的回焦目标', async () => {
+  api.list.mockResolvedValue({ items: [], total: 0 })
+  const wrapper = render(); await flushPromises()
+  const vm = setupState<{
+    loading: boolean; filtersVisible: boolean; draft: { start: string; end: string }
+    openFilters: () => void; applyFilters: () => void
+  }>(wrapper)
+  vm.loading = true; await flushPromises()
+  expect(wrapper.get('[aria-label="筛选操作审计"]').attributes('disabled')).toBeUndefined()
+  vm.openFilters(); vm.draft.start = '2026-10-10'; vm.applyFilters(); await flushPromises()
+  expect(vm.filtersVisible).toBe(true)
+  expect(api.list).toHaveBeenCalledTimes(1)
+  vm.draft.end = '2026-10-01'; vm.applyFilters(); await flushPromises()
+  expect(vm.filtersVisible).toBe(true)
+  expect(api.list).toHaveBeenCalledTimes(1)
+  wrapper.unmount()
+})
+
+it('身份变更立即关闭筛选浮层并清空尚未应用的草稿和心跳状态', async () => {
+  api.list.mockResolvedValue({ items: [], total: 0 })
+  const user = useUserStore()
+  const wrapper = render(); await flushPromises()
+  const vm = setupState<{
+    filtersVisible: boolean; includeSystemHeartbeat: boolean
+    draft: { action: string; heartbeat: boolean; start: string; end: string }
+    openFilters: () => void
+  }>(wrapper)
+  vm.includeSystemHeartbeat = true; vm.openFilters(); vm.draft.action = 'project'
+  user.profile = { id: 202, username: 'new', role: 'admin', status: 1 }; await flushPromises()
+  expect(vm.filtersVisible).toBe(false)
+  expect(vm.includeSystemHeartbeat).toBe(false)
+  vm.openFilters()
+  expect(vm.draft).toEqual({ action: '', heartbeat: false, start: '', end: '' })
+  wrapper.unmount()
+})
+
+it('分页和每页数量变化各触发一次请求，保持有效页码', async () => {
+  api.list.mockResolvedValue({ items: [], total: 45 })
+  const wrapper = render(); await flushPromises()
+  const vm = setupState<{ page: number; pageSize: number; changePage: (value: number) => void; changePageSize: (value: number) => void }>(wrapper)
+  vm.changePage(2); await flushPromises()
+  expect(api.list).toHaveBeenCalledTimes(2)
+  expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, page_size: 20 }))
+  vm.changePageSize(50); await flushPromises()
+  expect(vm.page).toBe(1)
+  expect(api.list).toHaveBeenCalledTimes(3)
+  expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, page_size: 50 }))
+  vm.changePage(1); vm.changePageSize(50); await flushPromises()
+  expect(api.list).toHaveBeenCalledTimes(3)
+  wrapper.unmount()
+})
