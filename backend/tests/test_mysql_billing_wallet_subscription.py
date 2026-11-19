@@ -357,7 +357,7 @@ def test_mysql_refunded_wallet_receipt_exact_parts_and_null_expiry(fresh_chain, 
         assert query.count() == 0
 
 
-def test_mysql_enterprise_wallet_purchase_refund_and_auto_renewal(fresh_chain, verified_model_catalog):
+def test_mysql_enterprise_wallet_purchase_refund_and_auto_renewal(fresh_chain, verified_model_catalog, monkeypatch):
     from app.models.billing_ledger import BillingRefund, BillingWallet
     from app.models.billing_wallet_subscription import BillingWalletRenewalAuthorization, BillingWalletSubscriptionDebitPart
 
@@ -539,11 +539,46 @@ def test_mysql_enterprise_wallet_purchase_refund_and_auto_renewal(fresh_chain, v
             with sessions.begin() as db:
                 db.query(Debit).filter_by(order_no=result["order_no"]).one().renews_period_id = prior_id
 
-            auto_refund = call("POST", f"/billing/orders/{result['order_no']}/refunds", "owner", {"reason": "撤回自动续费"})
-            auto_decision = f"/billing/admin/refunds/{auto_refund['refund_no']}/decision"
-            assert call("POST", auto_decision, "platform", approved)["status"] == "succeeded"
-            assert scheduler(due_at + timedelta(seconds=1)) == 0
-            assert call("GET", lookup, "owner")["last_attempt"] == {**result, "order_status": "refunded"}
+            auto_refund_at = due_at + timedelta(seconds=1)
+            from app.api.v1 import enterprise_org
+
+            class FrozenEnterpriseDateTime(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    observed = auto_refund_at.replace(tzinfo=timezone.utc)
+                    return observed.astimezone(tz) if tz is not None else auto_refund_at
+
+            with monkeypatch.context() as clock:
+                # The wallet refund API uses MySQL UTC_TIMESTAMP; align both refund
+                # writes and the subsequent API projections to the scheduler clock.
+                clock.setattr(checkout, "_refund_reconciliation_clock",
+                              lambda _db, _requested: auto_refund_at)
+                auto_refund = call("POST", f"/billing/orders/{result['order_no']}/refunds", "owner",
+                                   {"reason": "撤回自动续费"})
+                auto_decision = f"/billing/admin/refunds/{auto_refund['refund_no']}/decision"
+                assert call("POST", auto_decision, "platform", approved)["status"] == "succeeded"
+                assert scheduler(auto_refund_at) == 0
+                assert call("GET", lookup, "owner")["last_attempt"] == {**result, "order_status": "refunded"}
+                assert call("GET", f"/billing/orders/{result['order_no']}/refunds", "owner")["status"] == "succeeded"
+
+                # These HTTP read models use separate application clocks: enterprise
+                # status receives enterprise_org.datetime.now(), wallet expiry uses ledger._now().
+                clock.setattr(enterprise_org, "datetime", FrozenEnterpriseDateTime)
+                clock.setattr(ledger, "_now", lambda: auto_refund_at)
+                wallet_after_refund = call("GET", company_wallet, "owner")
+                assert wallet_after_refund["available_milli"] == available_at_due
+                account_after_refund, = call("GET", "/enterprises/mine", "owner")
+                assert account_after_refund["seat_limit"] == 3
+                assert account_after_refund["active_member_count"] == 3
+                assert account_after_refund["subscription_status"] == "grace"
+                assert account_after_refund["next_subscription_seats"] is None
+                assert account_after_refund["next_subscription_starts_at"] is None
+                api_period_end = datetime.fromisoformat(
+                    account_after_refund["subscription_ends_at"].replace("Z", "+00:00")
+                )
+                if api_period_end.tzinfo is not None:
+                    api_period_end = api_period_end.astimezone(timezone.utc).replace(tzinfo=None)
+                assert api_period_end == due_at
             with sessions.begin() as db:
                 db.query(BillingRefund).filter_by(refund_no=auto_refund["refund_no"]).one().status = "rejected"
             assert call("GET", lookup, "owner")["last_attempt"] == {
