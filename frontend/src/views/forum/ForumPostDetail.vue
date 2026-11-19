@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useUserStore } from '@/stores/user'
 import { formatDate } from '@/utils/format'
 import { renderMarkdown } from '@/utils/markdown'
-import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import {
   getPost, createReply, deletePost, deleteReply, pinPost, type ForumPostDetail,
 } from '@/api/forum'
+import { forumErrorCode, isForumForbidden } from '@/utils/forumAccessCode'
+import { useForumAccess } from './forumAccess'
 
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const forum = useForumAccess()
 const postId = Number(route.params.id)
 
 const CATEGORY: Record<string, string> = {
@@ -29,6 +31,12 @@ const loadError = ref('')
 const replyError = ref('')
 const actionError = ref('')
 const actionBusy = ref(false)
+const deletion = ref<{ kind: 'post' } | { kind: 'reply'; id: number } | null>(null)
+const deleteTitle = computed(() => deletion.value?.kind === 'reply' ? '删除回复' : '删除帖子')
+const deleteVisible = computed({
+  get: () => deletion.value !== null,
+  set: (visible: boolean) => { if (!visible) deletion.value = null },
+})
 let loadGeneration = 0
 let hasLoadedPost = false
 
@@ -42,28 +50,31 @@ function errorMessage(error: unknown, fallback: string): string {
   return typeof message === 'string' && message.trim() ? message : fallback
 }
 
-function isCancelled(error: unknown): boolean {
-  return error === 'cancel' || error === 'close'
-}
-
 async function load() {
+  if (!forum.isCurrent()) return
   const generation = ++loadGeneration
   loading.value = true
   loadError.value = ''
   try {
-    const data = await getPost(postId, { recordView: !hasLoadedPost })
-    if (generation !== loadGeneration) return
+    const data = await getPost(postId, {
+      recordView: !hasLoadedPost, canRecordView: forum.isAllowed, onViewError: forum.reportDenied,
+    })
+    if (generation !== loadGeneration || !forum.isCurrent()) return
     post.value = data
     hasLoadedPost = true
   } catch (error) {
-    if (generation === loadGeneration) loadError.value = errorMessage(error, '帖子读取失败，请稍后重试')
+    if (generation === loadGeneration && forum.isCurrent()) {
+      if (isForumForbidden(forumErrorCode(error))) post.value = null
+      forum.reportDenied(error)
+      loadError.value = errorMessage(error, '帖子读取失败，请稍后重试')
+    }
   } finally {
     if (generation === loadGeneration) loading.value = false
   }
 }
 
 async function submitReply() {
-  if (replying.value || loading.value || !post.value) return
+  if (!forum.isAllowed() || replying.value || loading.value || !post.value) return
   if (!replyContent.value.trim()) {
     ElMessage.warning('回复内容不能为空')
     return
@@ -72,60 +83,69 @@ async function submitReply() {
   replyError.value = ''
   try {
     await createReply(postId, replyContent.value)
+    if (!forum.isCurrent()) return
     replyContent.value = ''
-    ElMessage.success('回复成功')
+    if (forum.isAllowed()) ElMessage.success('回复成功')
     await load()
   } catch (error) {
-    replyError.value = errorMessage(error, '回复未能保存，当前草稿已保留')
+    forum.reportDenied(error)
+    if (forum.isCurrent()) replyError.value = errorMessage(error, '回复未能保存，当前草稿已保留')
   } finally {
     replying.value = false
   }
 }
 
-async function removeReply(id: number) {
+function removeReply(id: number) {
   const reply = post.value?.replies.find(item => item.id === id)
-  if (actionBusy.value || loading.value || !reply || (reply.user_id !== myId.value && !isAdmin.value)) return
-  actionBusy.value = true
-  actionError.value = ''
-  try {
-    await ElMessageBox.confirm('确认删除该回复？', '删除回复', { type: 'warning' })
-    await deleteReply(id)
-    ElMessage.success('回复已删除')
-    await load()
-  } catch (error) {
-    if (!isCancelled(error)) actionError.value = errorMessage(error, '删除回复失败，请重试该操作')
-  } finally {
-    actionBusy.value = false
-  }
+  if (!forum.isAllowed() || actionBusy.value || loading.value || !reply
+    || (reply.user_id !== myId.value && !isAdmin.value)) return
+  deletion.value = { kind: 'reply', id }
 }
 
-async function removePost() {
-  if (actionBusy.value || loading.value || !canEdit.value) return
+function removePost() {
+  if (!forum.isAllowed() || actionBusy.value || loading.value || !canEdit.value) return
+  deletion.value = { kind: 'post' }
+}
+
+async function confirmDeletion() {
+  const target = deletion.value
+  deletion.value = null
+  if (!target || !forum.isAllowed() || actionBusy.value) return
   actionBusy.value = true
   actionError.value = ''
   try {
-    await ElMessageBox.confirm('确认删除该帖子？', '删除帖子', { type: 'warning' })
-    await deletePost(postId)
-    ElMessage.success('已删除')
-    await router.push('/forum')
+    if (target.kind === 'reply') {
+      await deleteReply(target.id)
+      if (!forum.isCurrent()) return
+      if (forum.isAllowed()) ElMessage.success('回复已删除')
+      await load()
+    } else {
+      await deletePost(postId)
+      if (!forum.isAllowed()) return
+      ElMessage.success('已删除')
+      await router.push('/forum')
+    }
   } catch (error) {
-    if (!isCancelled(error)) actionError.value = errorMessage(error, '删除帖子失败，请重试该操作')
+    forum.reportDenied(error)
+    if (forum.isCurrent()) actionError.value = errorMessage(error, '删除失败，请重试该操作')
   } finally {
     actionBusy.value = false
   }
 }
 
 async function togglePin() {
-  if (!post.value || !isAdmin.value || actionBusy.value || loading.value) return
+  if (!forum.isAllowed() || !post.value || !isAdmin.value || actionBusy.value || loading.value) return
   const target = !post.value.is_pinned
   actionBusy.value = true
   actionError.value = ''
   try {
     await pinPost(postId, target)
-    ElMessage.success(target ? '已置顶' : '已取消置顶')
+    if (!forum.isCurrent()) return
+    if (forum.isAllowed()) ElMessage.success(target ? '已置顶' : '已取消置顶')
     await load()
   } catch (error) {
-    actionError.value = errorMessage(error, '置顶状态未更新，请重试该操作')
+    forum.reportDenied(error)
+    if (forum.isCurrent()) actionError.value = errorMessage(error, '置顶状态未更新，请重试该操作')
   } finally {
     actionBusy.value = false
   }
@@ -134,7 +154,9 @@ async function togglePin() {
 onMounted(load)
 onBeforeUnmount(() => { loadGeneration++ })
 
-useAgentPageRefresh({ pages: ['/forum'], refresh: load, canRefresh: () => !replying.value && !actionBusy.value })
+watch(forum.isAllowed, allowed => { if (!allowed) deletion.value = null }, { flush: 'sync' })
+useAgentPageRefresh({ pages: ['/forum'], refresh: load,
+  canRefresh: () => forum.isAllowed() && !replying.value && !actionBusy.value })
 </script>
 
 <template>
@@ -198,6 +220,13 @@ useAgentPageRefresh({ pages: ['/forum'], refresh: load, canRefresh: () => !reply
         </div>
       </div>
     </el-card>
+    <el-dialog v-if="deletion && forum.isAllowed()" v-model="deleteVisible" :title="deleteTitle" width="380px">
+      <p>{{ deletion.kind === 'reply' ? '确认删除该回复？' : '确认删除该帖子？' }}</p>
+      <template #footer>
+        <el-button @click="deleteVisible = false">取消</el-button>
+        <el-button type="danger" @click="confirmDeletion">确认删除</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 

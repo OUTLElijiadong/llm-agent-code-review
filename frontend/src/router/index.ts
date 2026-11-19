@@ -208,27 +208,33 @@ const routes: RouteRecordRaw[] = [
       },
       {
         path: 'forum',
-        name: 'ForumList',
-        component: () => import('@/views/forum/ForumList.vue'),
-        meta: { title: '开发者论坛', workspace: 'personal', personalAccountOnly: true },
-      },
-      {
-        path: 'forum/new',
-        name: 'ForumPostCreate',
-        component: () => import('@/views/forum/ForumPostEdit.vue'),
-        meta: { title: '发布新帖', workspace: 'personal', personalAccountOnly: true },
-      },
-      {
-        path: 'forum/:id',
-        name: 'ForumPostDetail',
-        component: () => import('@/views/forum/ForumPostDetail.vue'),
-        meta: { title: '帖子详情', workspace: 'personal', personalAccountOnly: true },
-      },
-      {
-        path: 'forum/:id/edit',
-        name: 'ForumPostEdit',
-        component: () => import('@/views/forum/ForumPostEdit.vue'),
-        meta: { title: '编辑帖子', workspace: 'personal', personalAccountOnly: true },
+        component: () => import('@/views/forum/ForumAccess.vue'),
+        children: [
+          {
+            path: '',
+            name: 'ForumList',
+            component: () => import('@/views/forum/ForumList.vue'),
+            meta: { title: '开发者论坛', workspace: 'personal', personalAccountOnly: true },
+          },
+          {
+            path: 'new',
+            name: 'ForumPostCreate',
+            component: () => import('@/views/forum/ForumPostEdit.vue'),
+            meta: { title: '发布新帖', workspace: 'personal', personalAccountOnly: true },
+          },
+          {
+            path: ':id',
+            name: 'ForumPostDetail',
+            component: () => import('@/views/forum/ForumPostDetail.vue'),
+            meta: { title: '帖子详情', workspace: 'personal', personalAccountOnly: true },
+          },
+          {
+            path: ':id/edit',
+            name: 'ForumPostEdit',
+            component: () => import('@/views/forum/ForumPostEdit.vue'),
+            meta: { title: '编辑帖子', workspace: 'personal', personalAccountOnly: true },
+          },
+        ],
       },
       {
         path: 'knowledge',

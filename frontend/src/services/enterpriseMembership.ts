@@ -3,6 +3,7 @@ export async function hasEnterpriseMembership(token: string): Promise<boolean | 
   const baseUrl = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
   try {
     const response = await fetch(`${baseUrl}/enterprises/mine`, {
+      cache: 'no-store',
       headers: { Authorization: `Bearer ${token}` },
     })
     if (!response.ok) return null

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { matchedRouteKey, onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { goBack } from '@/utils/navigation'
 import { useUserStore } from '@/stores/user'
 
@@ -9,10 +9,12 @@ import { ElMessage } from 'element-plus/es/components/message/index'
 import {
   assistDraft, createPost, getPost, updatePost, type AssistResult,
 } from '@/api/forum'
+import { useForumAccess } from './forumAccess'
 
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const forum = useForumAccess()
 const editId = computed(() => (route.params.id ? Number(route.params.id) : 0))
 const isEdit = computed(() => editId.value > 0)
 
@@ -22,19 +24,23 @@ const CATEGORY: Record<string, string> = {
 
 const form = reactive({ title: '', category: 'qa', content: '' })
 const saving = ref(false)
+const savedPost = ref<{ path: string; message: string } | null>(null)
+const openingSavedPost = ref(false)
+let autoOpenPending = false
 const loading = ref(isEdit.value)
 const loaded = ref(!isEdit.value)
 const originalOwner = ref<number | null>(null)
 const loadError = ref('')
 const saveError = ref('')
 const canEdit = computed(() => !isEdit.value || userStore.isAdmin() || originalOwner.value === userStore.profile?.id)
-const formDisabled = computed(() => loading.value || saving.value || !loaded.value || !canEdit.value)
+const formDisabled = computed(() => !forum.isAllowed() || loading.value || saving.value || savedPost.value !== null || !loaded.value || !canEdit.value)
 let loadGeneration = 0
 
 const assistLoading = ref(false)
 const assist = ref<AssistResult | null>(null)
 const assistVisible = ref(false)
 const assistError = ref('')
+let assistGeneration = 0
 
 function errorMessage(error: unknown, fallback: string): string {
   const message = (error as { message?: unknown })?.message
@@ -43,18 +49,21 @@ function errorMessage(error: unknown, fallback: string): string {
 
 async function loadOriginal() {
   // 保存失败之后只重试保存，绝不重新读取原帖覆盖已编辑的内容。
-  if (!isEdit.value || loaded.value) return
+  if (!forum.isAllowed() || !isEdit.value || loaded.value) return
   const generation = ++loadGeneration
   loading.value = true
   loadError.value = ''
   try {
     const post = await getPost(editId.value, { recordView: false })
-    if (generation !== loadGeneration) return
+    if (generation !== loadGeneration || !forum.isCurrent()) return
     originalOwner.value = post.user_id
     Object.assign(form, { title: post.title, category: post.category, content: post.content })
     loaded.value = true
   } catch (error) {
-    if (generation === loadGeneration) loadError.value = errorMessage(error, '原帖读取失败，请重试后继续编辑')
+    if (generation === loadGeneration && forum.isCurrent()) {
+      forum.reportDenied(error)
+      loadError.value = errorMessage(error, '原帖读取失败，请重试后继续编辑')
+    }
   } finally {
     if (generation === loadGeneration) loading.value = false
   }
@@ -66,17 +75,43 @@ async function runAssist() {
     ElMessage.warning('请先写一点草稿,助手才能帮你完善')
     return
   }
+  const request = ++assistGeneration
   assistLoading.value = true
   assistVisible.value = true
   assist.value = null
   assistError.value = ''
   try {
-    assist.value = await assistDraft({ title: form.title, draft: form.content })
+    const result = await assistDraft({ title: form.title, draft: form.content })
+    if (request === assistGeneration && forum.isAllowed()) assist.value = result
   } catch (error) {
-    assistError.value = errorMessage(error, '发帖助手暂不可用，请稍后重试')
+    forum.reportDenied(error)
+    if (request === assistGeneration && forum.isAllowed()) {
+      assistError.value = errorMessage(error, '发帖助手暂不可用，请稍后重试')
+    }
   } finally {
-    assistLoading.value = false
+    if (request === assistGeneration) assistLoading.value = false
   }
+}
+
+async function openSavedPost() {
+  const completed = savedPost.value
+  if (!completed || !forum.isAllowed() || openingSavedPost.value) return
+  const editorPath = route.path
+  openingSavedPost.value = true
+  try {
+    await router.push(completed.path)
+  } catch {
+    // The saved receipt remains available for another read-only attempt.
+  } finally {
+    if (forum.isCurrent() && router.currentRoute.value.path === editorPath) openingSavedPost.value = false
+  }
+}
+
+function openSavedPostOnce() {
+  if (!autoOpenPending || !savedPost.value || !forum.isAllowed()) return
+  autoOpenPending = false
+  ElMessage.success(savedPost.value.message)
+  void openSavedPost()
 }
 
 async function submit() {
@@ -86,26 +121,36 @@ async function submit() {
     return
   }
   saving.value = true
+  autoOpenPending = true
   saveError.value = ''
   try {
-    if (isEdit.value) {
-      await updatePost(editId.value, { ...form })
-      ElMessage.success('已保存')
-      await router.push(`/forum/${editId.value}`)
-    } else {
-      const { id } = await createPost({ ...form })
-      ElMessage.success('发布成功')
-      await router.push(`/forum/${id}`)
-    }
+    const editing = isEdit.value
+    let id = editId.value
+    if (editing) await updatePost(id, { ...form })
+    else id = (await createPost({ ...form })).id
+    if (!forum.isCurrent()) return
+    savedPost.value = { path: '/forum/' + id, message: editing ? '已保存' : '发布成功' }
+    openSavedPostOnce()
   } catch (error) {
-    saveError.value = errorMessage(error, isEdit.value ? '保存失败，当前草稿已保留' : '发布失败，当前草稿已保留')
+    forum.reportDenied(error)
+    if (forum.isCurrent()) {
+      saveError.value = errorMessage(error, isEdit.value ? '保存失败，当前草稿已保留' : '发布失败，当前草稿已保留')
+    }
   } finally {
     saving.value = false
   }
 }
 
+watch(forum.isAllowed, allowed => {
+  if (allowed) { openSavedPostOnce(); return }
+  assistGeneration++
+  assistVisible.value = false
+  assistLoading.value = false
+  assist.value = null
+}, { flush: 'sync' })
+if (inject(matchedRouteKey, null)) onBeforeRouteLeave(() => { autoOpenPending = false })
 onMounted(loadOriginal)
-onBeforeUnmount(() => { loadGeneration++ })
+onBeforeUnmount(() => { loadGeneration++; assistGeneration++ })
 </script>
 
 <template>
@@ -146,13 +191,18 @@ onBeforeUnmount(() => { loadGeneration++ })
         <el-form-item class="form-action-item">
           <div class="form-actions">
             <el-button :icon="MagicStick" :loading="assistLoading" :disabled="formDisabled" @click="runAssist">AI 发帖助手</el-button>
-            <el-button type="primary" :loading="saving" :disabled="formDisabled" @click="submit">{{ isEdit ? '保存' : '发布' }}</el-button>
+            <el-button v-if="savedPost && forum.isAllowed()" type="primary" :loading="openingSavedPost" @click="openSavedPost">
+              查看已保存帖子
+            </el-button>
+            <el-button v-else type="primary" :loading="saving" :disabled="formDisabled" @click="submit">
+              {{ isEdit ? '保存' : '发布' }}
+            </el-button>
           </div>
         </el-form-item>
       </el-form>
     </el-card>
 
-    <el-drawer v-model="assistVisible" title="AI 发帖助手" size="min(560px, 100vw)">
+    <el-drawer v-if="forum.isAllowed()" v-model="assistVisible" title="AI 发帖助手" size="min(560px, 100vw)">
       <div v-loading="assistLoading">
         <p v-if="assistLoading" role="status">正在整理改进建议…</p>
         <div v-if="assistError" class="error-panel" role="alert">

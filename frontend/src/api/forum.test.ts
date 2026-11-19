@@ -40,8 +40,8 @@ describe('forum detail API', () => {
     httpApi.post.mockResolvedValue({ ...detail, view_count: 5 })
 
     await expect(getPost(7)).resolves.toEqual({ ...detail, view_count: 5 })
-    expect(httpApi.get).toHaveBeenCalledWith('/forum/posts/7')
-    expect(httpApi.post).toHaveBeenCalledWith('/forum/posts/7/views')
+    expect(httpApi.get).toHaveBeenCalledWith('/forum/posts/7', undefined, [40346], false, expect.any(Object))
+    expect(httpApi.post).toHaveBeenCalledWith('/forum/posts/7/views', undefined, undefined, [40346], false, expect.any(Object))
   })
 
   it('浏览计数写入失败时仍返回已读取的详情', async () => {
@@ -52,7 +52,7 @@ describe('forum detail API', () => {
 
   it('编辑或刷新只读取详情，不重复记录浏览', async () => {
     await expect(getPost(7, { recordView: false })).resolves.toEqual(detail)
-    expect(httpApi.get).toHaveBeenCalledWith('/forum/posts/7')
+    expect(httpApi.get).toHaveBeenCalledWith('/forum/posts/7', undefined, [40346], false, expect.any(Object))
     expect(httpApi.post).not.toHaveBeenCalled()
   })
 
@@ -67,7 +67,7 @@ describe('forum detail API', () => {
     httpApi.get.mockResolvedValue({ items: [latest], total: 1, page: 1, page_size: 10, pages: 1 })
     const params = { keyword: '审查', category: 'tech', sort: 'newest', page: 1, page_size: 10 }
     const result = await getPosts(params)
-    expect(httpApi.get).toHaveBeenCalledWith('/forum/posts', params)
+    expect(httpApi.get).toHaveBeenCalledWith('/forum/posts', params, [40346], false, expect.any(Object))
     expect(result.items[0].detail_route).toBe('/forum/44')
     expect(httpApi.post).not.toHaveBeenCalled()
   })

@@ -5,8 +5,10 @@ import { RouterLink, useRouter } from 'vue-router'
 import { View, ChatLineRound } from '@element-plus/icons-vue'
 import { formatDate } from '@/utils/format'
 import { getPosts, type ForumPost, type ForumPostSort } from '@/api/forum'
+import { useForumAccess } from './forumAccess'
 
 const router = useRouter()
+const forum = useForumAccess()
 
 const CATEGORY: Record<string, string> = {
   qa: '问答', tech: '技术', share: '分享', announce: '公告', other: '其他',
@@ -31,6 +33,7 @@ const emptyDescription = computed(() => appliedFilters.value.keyword || appliedF
 let loadGeneration = 0
 
 async function load() {
+  if (!forum.isAllowed()) return
   const generation = ++loadGeneration
   const params = {
     page: page.value, page_size: pageSize.value,
@@ -42,7 +45,7 @@ async function load() {
   total.value = 0
   try {
     const res = await getPosts(params)
-    if (generation !== loadGeneration) return
+    if (generation !== loadGeneration || !forum.isCurrent()) return
     const lastPage = Math.max(1, Math.ceil(res.total / pageSize.value))
     if (page.value > lastPage) {
       page.value = lastPage
@@ -53,7 +56,8 @@ async function load() {
     total.value = res.total
     appliedFilters.value = { keyword: params.keyword, category: params.category }
   } catch (error) {
-    if (generation !== loadGeneration) return
+    if (generation !== loadGeneration || !forum.isCurrent()) return
+    forum.reportDenied(error)
     const message = (error as { message?: unknown })?.message
     loadError.value = typeof message === 'string' && message.trim() ? message : '帖子读取失败，请稍后重试'
   } finally {
@@ -69,7 +73,7 @@ function search() {
 onMounted(load)
 onBeforeUnmount(() => { loadGeneration++ })
 
-useAgentPageRefresh({ pages: ['/forum'], refresh: load })
+useAgentPageRefresh({ pages: ['/forum'], refresh: load, canRefresh: forum.isAllowed })
 </script>
 
 <template>

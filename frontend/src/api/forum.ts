@@ -1,5 +1,10 @@
 import { get, post, put, del } from './http'
 import type { Page } from '@/types/common'
+import { getToken } from '@/utils/token'
+import { ENTERPRISE_FORUM_DENIAL } from '@/utils/forumAccessCode'
+
+const localForumErrors = [ENTERPRISE_FORUM_DENIAL]
+const forumRequest = (token = getToken()) => ({ authTokenSnapshot: token, silentCodes: localForumErrors })
 
 export type ForumPostSort = 'default' | 'newest'
 
@@ -38,18 +43,24 @@ export interface AssistResult {
 
 /** 帖子列表 */
 export function getPosts(params?: Record<string, unknown>): Promise<Page<ForumPost>> {
-  return get<Page<ForumPost>>('/forum/posts', params)
+  return get<Page<ForumPost>>('/forum/posts', params, localForumErrors, false, forumRequest())
 }
 
 /** 帖子详情 + 回复 */
-export async function getPost(id: number, options: { recordView?: boolean } = {}): Promise<ForumPostDetail> {
-  const detail = await get<ForumPostDetail>(`/forum/posts/${id}`)
-  if (options.recordView === false) return detail
+export async function getPost(id: number, options: {
+  recordView?: boolean
+  canRecordView?: () => boolean
+  onViewError?: (error: unknown) => void
+} = {}): Promise<ForumPostDetail> {
+  const request = forumRequest()
+  const detail = await get<ForumPostDetail>(`/forum/posts/${id}`, undefined, localForumErrors, false, request)
+  if (options.recordView === false || options.canRecordView?.() === false) return detail
   try {
-    const viewed = await post<ForumPost>(`/forum/posts/${id}/views`)
+    const viewed = await post<ForumPost>(`/forum/posts/${id}/views`, undefined, undefined, localForumErrors, false, request)
     return { ...detail, view_count: viewed.view_count }
-  } catch {
-    // 浏览计数是非关键遥测；写入失败不能阻断已经成功读取的帖子详情。
+  } catch (error) {
+    // 浏览计数失败不影响详情，但仍将权限状态交给页面核对。
+    options.onViewError?.(error)
     return detail
   }
 }
@@ -58,37 +69,37 @@ export async function getPost(id: number, options: { recordView?: boolean } = {}
 export function createPost(data: {
   title: string; content: string; category?: string
 }): Promise<{ id: number }> {
-  return post<{ id: number }>('/forum/posts', data)
+  return post<{ id: number }>('/forum/posts', data, undefined, localForumErrors, false, forumRequest())
 }
 
 /** 编辑帖子 */
 export function updatePost(id: number, data: {
   title?: string; content?: string; category?: string
 }): Promise<ForumPostDetail> {
-  return put<ForumPostDetail>(`/forum/posts/${id}`, data)
+  return put<ForumPostDetail>(`/forum/posts/${id}`, data, forumRequest())
 }
 
 /** 删除帖子 */
 export function deletePost(id: number): Promise<void> {
-  return del<void>(`/forum/posts/${id}`)
+  return del<void>(`/forum/posts/${id}`, forumRequest())
 }
 
 /** 置顶/取消置顶 (管理员) */
 export function pinPost(id: number, pinned: boolean): Promise<ForumPost> {
-  return put<ForumPost>(`/forum/posts/${id}/pin`, { pinned })
+  return put<ForumPost>(`/forum/posts/${id}/pin`, { pinned }, forumRequest())
 }
 
 /** 回帖 */
 export function createReply(postId: number, content: string): Promise<{ id: number }> {
-  return post<{ id: number }>(`/forum/posts/${postId}/replies`, { content })
+  return post<{ id: number }>(`/forum/posts/${postId}/replies`, { content }, undefined, localForumErrors, false, forumRequest())
 }
 
 /** 删除回复 */
 export function deleteReply(replyId: number): Promise<void> {
-  return del<void>(`/forum/replies/${replyId}`)
+  return del<void>(`/forum/replies/${replyId}`, forumRequest())
 }
 
 /** 发帖助手 (RAG) */
 export function assistDraft(data: { title?: string; draft: string }): Promise<AssistResult> {
-  return post<AssistResult>('/forum/assist', data)
+  return post<AssistResult>('/forum/assist', data, undefined, localForumErrors, false, forumRequest())
 }

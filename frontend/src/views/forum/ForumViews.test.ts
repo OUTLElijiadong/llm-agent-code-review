@@ -6,18 +6,26 @@ import ForumList from './ForumList.vue'
 import ForumPostDetail from './ForumPostDetail.vue'
 import ForumPostEdit from './ForumPostEdit.vue'
 import type { ForumPostDetail as PostDetail } from '@/api/forum'
+import appRouter from '@/router'
 
 const api = vi.hoisted(() => ({
   getPosts: vi.fn(), getPost: vi.fn(), createPost: vi.fn(), updatePost: vi.fn(),
   createReply: vi.fn(), deletePost: vi.fn(), deleteReply: vi.fn(), pinPost: vi.fn(),
-  assistDraft: vi.fn(), success: vi.fn(), warning: vi.fn(), confirm: vi.fn(),
+  assistDraft: vi.fn(), success: vi.fn(), warning: vi.fn(),
 }))
 vi.mock('@/api/forum', () => api)
 vi.mock('@/stores/user', () => ({ useUserStore: () => user }))
+vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 vi.mock('element-plus/es/components/message/index', () => ({ ElMessage: { success: api.success, warning: api.warning } }))
-vi.mock('element-plus/es/components/message-box/index', () => ({ ElMessageBox: { confirm: api.confirm } }))
 
-const user = reactive({ profile: { id: 1, role: 'user' }, isAdmin: () => user.profile.role === 'admin' })
+const user = reactive({ token: 'forum-session', profile: { id: 1, role: 'user' }, isAdmin: () => user.profile.role === 'admin' })
+const workspace = reactive({
+  hasEnterpriseMembership: false as boolean | null,
+  membershipForToken: (_token: string) => workspace.hasEnterpriseMembership,
+  refreshEnterpriseMembership: vi.fn<() => Promise<boolean | null>>(),
+  syncIdentity: vi.fn(),
+  setEnterpriseMembership: vi.fn((isMember: boolean) => { workspace.hasEnterpriseMembership = isMember }),
+})
 const wrappers: ReturnType<typeof mount>[] = []
 const Slot = { template: '<div><slot /></div>' }
 const Button = { props: ['loading', 'disabled'], template: '<button :disabled="loading || disabled"><slot /></button>' }
@@ -26,6 +34,7 @@ const Input = {
   template: '<textarea v-if="type === \'textarea\'" :value="modelValue" :disabled="disabled" :maxlength="maxlength" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" /><input v-else :value="modelValue" :disabled="disabled" :maxlength="maxlength" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" />',
 }
 const Select = { props: ['modelValue', 'disabled'], emits: ['update:modelValue', 'change'], template: '<select :value="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.value); $emit(\'change\', $event.target.value)"><slot /></select>' }
+const Dialog = { props: ['modelValue', 'title'], template: '<div v-if="modelValue" role="dialog" :aria-label="title"><slot /><slot name="footer" /></div>' }
 const Drawer = defineComponent({ props: ['modelValue', 'size'], template: '<aside v-if="modelValue" data-testid="assist-drawer" :data-size="size"><slot /></aside>' })
 
 function detail(overrides: Partial<PostDetail> = {}): PostDetail {
@@ -49,16 +58,35 @@ async function render(component: typeof ForumList | typeof ForumPostDetail | typ
   ] })
   await router.push(path); await router.isReady()
   const push = vi.spyOn(router, 'push')
+  const wrapper = mountForum(component, router)
+  await flushPromises()
+  return { wrapper, push }
+}
+function mountForum(component: Parameters<typeof mount>[0], router: ReturnType<typeof createRouter>) {
   const wrapper = mount(component, { attachTo: document.body, global: { plugins: [router], directives: { loading: () => {} }, stubs: {
-    ElCard: Slot, ElButton: Button, ElInput: Input, ElSelect: Select,
+    ElCard: Slot, ElButton: Button, ElInput: Input, ElSelect: Select, ElDialog: Dialog,
     ElOption: { props: ['label', 'value'], template: '<option :value="value">{{ label }}</option>' },
     ElForm: Slot, ElFormItem: Slot, ElTag: Slot, ElIcon: Slot, ElDrawer: Drawer,
     ElEmpty: { props: ['description'], template: '<p>{{ description }}</p>' },
     ElPagination: { props: ['currentPage', 'total'], emits: ['current-change'], template: '<nav><button @click="$emit(\'current-change\', currentPage + 1)">下一页</button><span>{{ total }}</span></nav>' },
   } } })
   wrappers.push(wrapper)
+  return wrapper
+}
+async function renderForumRoute(path: string) {
+  const records = appRouter.options.routes.find(route => route.path === '/')!.children!
+    .filter(route => route.path === 'forum' || route.path.startsWith('forum/'))
+    .map(route => ({ ...route, path: '/' + route.path }))
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    ...records, { path: '/enterprise', component: { template: '<h2>企业空间</h2>' } },
+    { path: '/dashboard', component: { template: '<h2>工作台</h2>' } },
+  ] })
+  await router.push(path)
+  const wrapper = mountForum(defineComponent({
+    template: '<router-view v-slot="{ Component, route }"><component :is="Component" :key="route.path" /></router-view>',
+  }), router)
   await flushPromises()
-  return { wrapper, push }
+  return { wrapper, router }
 }
 function button(wrapper: ReturnType<typeof mount>, text: string) {
   const found = wrapper.findAll('button').find(item => item.text() === text || (text === 'AI 发帖助手' && item.text().startsWith(text)))
@@ -69,6 +97,9 @@ function button(wrapper: ReturnType<typeof mount>, text: string) {
 beforeEach(() => {
   vi.clearAllMocks()
   user.profile = { id: 1, role: 'user' }
+  user.token = 'forum-session'
+  workspace.hasEnterpriseMembership = false
+  workspace.refreshEnterpriseMembership.mockReset().mockResolvedValue(false)
   api.getPosts.mockReset().mockResolvedValue(page())
   api.getPost.mockReset().mockResolvedValue(detail())
   api.createPost.mockReset().mockResolvedValue({ id: 9 })
@@ -78,7 +109,6 @@ beforeEach(() => {
   api.deletePost.mockReset().mockResolvedValue(undefined)
   api.deleteReply.mockReset().mockResolvedValue(undefined)
   api.assistDraft.mockReset().mockResolvedValue({ suggestion: '补充复现步骤', references: [] })
-  api.confirm.mockReset().mockResolvedValue(true)
 })
 afterEach(() => wrappers.splice(0).forEach(wrapper => wrapper.unmount()))
 
@@ -297,14 +327,15 @@ describe('帖子详情权限和失败恢复', () => {
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('')
     await button(wrapper, '重试').trigger('click'); await flushPromises()
     expect(api.createReply).toHaveBeenCalledTimes(1)
-    expect(api.getPost).toHaveBeenLastCalledWith(7, { recordView: false })
+    expect(api.getPost).toHaveBeenLastCalledWith(7, expect.objectContaining({ recordView: false }))
   })
 
   it('取消删除是正常操作，保持内容且不请求删除', async () => {
     user.profile.role = 'admin'
-    api.confirm.mockRejectedValueOnce('cancel')
-    const { wrapper } = await render(ForumPostDetail, '/forum/7')
-    await button(wrapper, '删除').trigger('click'); await flushPromises()
+      const { wrapper } = await render(ForumPostDetail, '/forum/7')
+    await button(wrapper, '删除').trigger('click')
+    expect(wrapper.get('[role="dialog"]').attributes('aria-label')).toBe('删除帖子')
+    await button(wrapper, '取消').trigger('click'); await flushPromises()
     expect(api.deletePost).not.toHaveBeenCalled()
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('原始标题')
@@ -321,7 +352,7 @@ describe('帖子详情权限和失败恢复', () => {
     api.getPost.mockResolvedValue(detail({ is_pinned: true }))
     pending.resolve(detail({ is_pinned: true })); await flushPromises()
     expect(button(wrapper, '取消置顶').exists()).toBe(true)
-    expect(api.getPost).toHaveBeenLastCalledWith(7, { recordView: false })
+    expect(api.getPost).toHaveBeenLastCalledWith(7, expect.objectContaining({ recordView: false }))
   })
 })
 
@@ -411,5 +442,225 @@ describe('发帖与编辑草稿保护', () => {
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('保留的发帖草稿')
     await button(wrapper, '重试助手').trigger('click'); await flushPromises()
     expect(wrapper.text()).toContain('补充复现步骤')
+  })
+})
+
+
+describe('打开的论坛页面按当前企业成员身份重新核对', () => {
+  it.each([
+    ['/forum', '开发者论坛'],
+    ['/forum/7', '原始正文'],
+    ['/forum/7/edit', '编辑帖子'],
+    ['/forum/new', '发布新帖'],
+  ])('回到前台时从 %s 清除已失权内容', async (path, label) => {
+    api.getPost.mockResolvedValue(detail({ user_id: 1 }))
+    const { wrapper, router } = await renderForumRoute(path)
+    expect(wrapper.text()).toContain(label)
+    const membership = deferred<boolean | null>()
+    workspace.refreshEnterpriseMembership.mockReturnValueOnce(membership.promise)
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toBe('正在核对论坛访问权限…')
+    expect(wrapper.get('.forum-access-content').isVisible()).toBe(false)
+    workspace.hasEnterpriseMembership = true
+    membership.resolve(true)
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/enterprise')
+    expect(wrapper.text()).not.toContain(label)
+  })
+
+  it('临时失败暂锁编辑，重试确认仍为个人账号时原草稿继续可用', async () => {
+    api.getPost.mockResolvedValue(detail({ user_id: 1 }))
+    const { wrapper, router } = await renderForumRoute('/forum/7/edit')
+    await wrapper.get('input[aria-label="帖子标题"]').setValue('未保存草稿')
+    workspace.refreshEnterpriseMembership.mockResolvedValueOnce(null)
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('无法核对论坛访问权限')
+    expect(wrapper.get('.forum-access-content').isVisible()).toBe(false)
+    await button(wrapper, '重试').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/forum/7/edit')
+    expect((wrapper.get('input[aria-label="帖子标题"]').element as HTMLInputElement).value).toBe('未保存草稿')
+    expect(api.getPost).toHaveBeenCalledTimes(1)
+    expect(api.updatePost).not.toHaveBeenCalled()
+  })
+
+  it('其他功能已打开时迟到的成员结果不会将用户带回企业', async () => {
+    const { wrapper, router } = await renderForumRoute('/forum')
+    const membership = deferred<boolean | null>()
+    workspace.refreshEnterpriseMembership.mockReturnValueOnce(membership.promise)
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(workspace.refreshEnterpriseMembership).toHaveBeenCalledWith(true)
+    await router.push('/dashboard')
+    workspace.hasEnterpriseMembership = true
+    membership.resolve(true)
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/dashboard')
+    expect(wrapper.text()).toContain('工作台')
+  })
+
+  it('Safari 历史缓存恢复重新核验，首次 pageshow 不重复读取', async () => {
+    const { wrapper } = await renderForumRoute('/forum')
+    const showPage = (persisted: boolean) => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted }))
+    showPage(false); await flushPromises()
+    expect(workspace.refreshEnterpriseMembership).not.toHaveBeenCalled()
+    const membership = deferred<boolean | null>()
+    workspace.refreshEnterpriseMembership.mockReturnValueOnce(membership.promise)
+    showPage(true)
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(workspace.refreshEnterpriseMembership).toHaveBeenCalledTimes(1)
+    const content = wrapper.get<HTMLElement>('.forum-access-content')
+    expect(content.isVisible()).toBe(false)
+    expect(content.element.style.display).not.toBe('none')
+    expect(content.attributes('aria-hidden')).toBe('true')
+    expect(content.attributes('inert')).toBeDefined()
+    membership.resolve(false); await flushPromises()
+    expect(content.isVisible()).toBe(true)
+    expect(content.attributes('inert')).toBeUndefined()
+  })
+
+  it('旧身份的发帖回执在 A→B→A 后也不打开帖子或恢复草稿', async () => {
+    const saved = deferred<{ id: number }>()
+    api.createPost.mockReturnValueOnce(saved.promise)
+    const { wrapper, router } = await renderForumRoute('/forum/new')
+    await wrapper.get('input[aria-label="帖子标题"]').setValue('旧身份标题')
+    await wrapper.get('textarea[aria-label="帖子正文"]').setValue('旧身份草稿')
+    await button(wrapper, '发布').trigger('click')
+    user.token = 'other-session'
+    user.token = 'forum-session'
+    saved.resolve({ id: 7 })
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/forum/new')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('')
+    expect(api.success).not.toHaveBeenCalled()
+  })
+
+  it('已确认的企业拒绝直接退出，不用仍为空的企业目录覆盖', async () => {
+    api.getPost.mockRejectedValueOnce({ code: 40346, message: '企业成员请使用公司社区' })
+    const { wrapper, router } = await renderForumRoute('/forum/7')
+    expect(router.currentRoute.value.path).toBe('/enterprise')
+    expect(wrapper.find('.post-detail-page').exists()).toBe(false)
+    expect(workspace.setEnterpriseMembership).toHaveBeenCalledWith(true)
+    expect(workspace.refreshEnterpriseMembership).not.toHaveBeenCalled()
+  })
+
+  it('重新核验即卸载删除确认，没有遗留的操作可触发', async () => {
+    api.getPost.mockResolvedValue(detail({ user_id: 1 }))
+    const { wrapper } = await renderForumRoute('/forum/7')
+    await button(wrapper, '删除').trigger('click')
+    const confirmation = button(wrapper, '确认删除')
+    const membership = deferred<boolean | null>()
+    workspace.refreshEnterpriseMembership.mockReturnValueOnce(membership.promise)
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    await confirmation.trigger('click')
+    expect(api.deletePost).not.toHaveBeenCalled()
+    membership.resolve(false)
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('原始正文')
+  })
+
+  it('核验期间卸载发帖助手，旧建议迟到也不会混入保留的草稿', async () => {
+    const advice = deferred<{ suggestion: string; references: [] }>()
+    api.assistDraft.mockReturnValueOnce(advice.promise)
+    const { wrapper } = await renderForumRoute('/forum/new')
+    await wrapper.get('textarea[aria-label="帖子正文"]').setValue('手工草稿')
+    await button(wrapper, 'AI 发帖助手').trigger('click')
+    expect(wrapper.get('[data-testid="assist-drawer"]').isVisible()).toBe(true)
+    const membership = deferred<boolean | null>()
+    workspace.refreshEnterpriseMembership.mockReturnValueOnce(membership.promise)
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="assist-drawer"]').exists()).toBe(false)
+    membership.resolve(false)
+    advice.resolve({ suggestion: '过时建议', references: [] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('过时建议')
+    expect(wrapper.find('[data-testid="assist-drawer"]').exists()).toBe(false)
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('手工草稿')
+  })
+
+  it('保存后的详情跳转被路由取消时，手动查看只重试导航', async () => {
+    api.createPost.mockResolvedValueOnce({ id: 7 })
+    const { wrapper, router } = await renderForumRoute('/forum/new')
+    const openDetails = vi.fn<() => boolean>().mockReturnValueOnce(false).mockReturnValue(true)
+    router.beforeEach(to => to.path === '/forum/7' ? openDetails() : undefined)
+    await wrapper.get('input[aria-label="帖子标题"]').setValue('已提交标题')
+    await wrapper.get('textarea[aria-label="帖子正文"]').setValue('已提交正文')
+    await button(wrapper, '发布').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/forum/new')
+    expect(openDetails).toHaveBeenCalledTimes(1)
+    expect(button(wrapper, '查看已保存帖子').attributes('disabled')).toBeUndefined()
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(openDetails).toHaveBeenCalledTimes(1)
+    await button(wrapper, '查看已保存帖子').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/forum/7')
+    expect(openDetails).toHaveBeenCalledTimes(2)
+    expect(api.createPost).toHaveBeenCalledTimes(1)
+  })
+
+  it('等待保存回执时用户已选择其他页面，不再自动抢占导航', async () => {
+    const saved = deferred<{ id: number }>()
+    api.createPost.mockReturnValueOnce(saved.promise)
+    const { wrapper, router } = await renderForumRoute('/forum/new')
+    const other = deferred<boolean>()
+    const reachedGuard = vi.fn()
+    router.beforeEach(to => {
+      if (to.path !== '/dashboard') return
+      reachedGuard()
+      return other.promise
+    })
+    await wrapper.get('input[aria-label="帖子标题"]').setValue('待回执标题')
+    await wrapper.get('textarea[aria-label="帖子正文"]').setValue('待回执正文')
+    await button(wrapper, '发布').trigger('click')
+    const leave = router.push('/dashboard')
+    await flushPromises()
+    expect(reachedGuard).toHaveBeenCalledTimes(1)
+    saved.resolve({ id: 7 })
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/forum/new')
+    other.resolve(true)
+    await leave
+    expect(router.currentRoute.value.path).toBe('/dashboard')
+    expect(api.createPost).toHaveBeenCalledTimes(1)
+  })
+
+  it('发帖回执在访问核验期间到达，恢复同一账号后只打开已保存的帖子', async () => {
+    const saved = deferred<{ id: number }>()
+    api.createPost.mockReturnValueOnce(saved.promise)
+    const { wrapper, router } = await renderForumRoute('/forum/new')
+    await wrapper.get('input[aria-label="帖子标题"]').setValue('用来发表的标题')
+    await wrapper.get('textarea[aria-label="帖子正文"]').setValue('用来发表的正文')
+    await button(wrapper, '发布').trigger('click')
+    const membership = deferred<boolean | null>()
+    workspace.refreshEnterpriseMembership.mockReturnValueOnce(membership.promise)
+    window.dispatchEvent(new Event('focus'))
+    saved.resolve({ id: 7 })
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/forum/new')
+    expect(api.success).not.toHaveBeenCalled()
+    membership.resolve(false)
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/forum/7')
+    expect(api.createPost).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { code: 40300 },
+    { code: 'ERR_BAD_REQUEST', response: { status: 403, data: { code: 'proxy_forbidden' } } },
+  ])('单条帖子的 403 只发起身份核对，仍为个人账号时保留原错误（$code）', async failure => {
+    api.getPost.mockRejectedValueOnce({ ...failure, message: '当前帖子不可读取' })
+    const { wrapper, router } = await renderForumRoute('/forum/7')
+    expect(workspace.refreshEnterpriseMembership).toHaveBeenCalledWith(true)
+    expect(router.currentRoute.value.path).toBe('/forum/7')
+    expect(wrapper.get('[role="alert"]').text()).toContain('当前帖子不可读取')
   })
 })

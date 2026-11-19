@@ -34,7 +34,7 @@ def _require_personal_account_forum_access(
         EnterpriseMember.status == "active",
     ).first()
     if is_enterprise_member:
-        raise ForbiddenError("企业成员请使用公司社区")
+        raise ForbiddenError("企业成员请使用公司社区", code=40346)
 
 
 router = APIRouter(dependencies=[Depends(_require_personal_account_forum_access)])

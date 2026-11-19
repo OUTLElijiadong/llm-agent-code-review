@@ -110,7 +110,8 @@ def test_forum_http_responses_keep_routes_and_reject_hidden_posts(db, round_inde
     from app.core.error_handlers import register_handlers
 
     actor = User(username=f"forum-http-{round_index}", password="unused", role="user", status=1)
-    db.add(actor)
+    reader = User(username=f"forum-reader-{round_index}", password="unused", role="user", status=1)
+    db.add_all([actor, reader])
     db.flush()
     public = ForumPost(user_id=actor.id, title="HTTP公开帖子", content="正文", category="tech", status="normal")
     hidden = ForumPost(
@@ -143,6 +144,11 @@ def test_forum_http_responses_keep_routes_and_reject_hidden_posts(db, round_inde
         assert denied.status_code == 404
         assert "detail_route" not in denied.text
         assert client.get("/api/forum/posts", params={"sort": "unsupported"}).status_code == 400
+
+        app.dependency_overrides[get_current_user] = lambda: reader
+        other_post = client.put(f"/api/forum/posts/{public.id}", json={"title": "他人编辑"})
+        assert other_post.status_code == 403
+        assert other_post.json()["code"] == 40300
 
 
 def test_enterprise_member_cannot_access_public_forum_apis(db):
@@ -178,5 +184,9 @@ def test_enterprise_member_cannot_access_public_forum_apis(db):
     app.dependency_overrides[get_current_user] = lambda: member
 
     with TestClient(app) as client:
-        assert client.get("/api/forum/posts").status_code == 403
-        assert client.post("/api/forum/assist", json={"title": "问题", "draft": "正文"}).status_code == 403
+        listing = client.get("/api/forum/posts")
+        assert listing.status_code == 403
+        assert listing.json()["code"] == 40346
+        assist = client.post("/api/forum/assist", json={"title": "问题", "draft": "正文"})
+        assert assist.status_code == 403
+        assert assist.json()["code"] == 40346
