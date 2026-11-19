@@ -235,17 +235,28 @@ REVIEWED_PERSONAL_ENTERPRISE_RECEIPT_PROFILE = {
     **REVIEWED_ENTERPRISE_HISTORY_PROFILE,
     'api/v1/billing.py': '69d66089d556db00dba116f2ec1cf24af1b58341f7c98f1823c9ee79018fe058',
 }
+REVIEWED_PERSONAL_ENTERPRISE_REFUND_RECEIPT_MODULES = {
+    'api/v1/billing.py': '5c4a2e48606b4fb7d018bb81461076dd7ac554ca0563610d59a7b48b8af7e50a',
+    'services/billing_wallet_subscription_service.py': 'd8cefb0fbfb13de4fbeaefb5595c13eda36f10be38623e33ae82f38672d7e6db',
+}
+REVIEWED_PERSONAL_ENTERPRISE_REFUND_RECEIPT_PROFILE = {
+    **REVIEWED_PERSONAL_ENTERPRISE_RECEIPT_PROFILE,
+    **REVIEWED_PERSONAL_ENTERPRISE_REFUND_RECEIPT_MODULES,
+}
 REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
     REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
     REVIEWED_ENTERPRISE_HISTORY_PROFILE,
     REVIEWED_PERSONAL_ENTERPRISE_RECEIPT_PROFILE,
+    REVIEWED_PERSONAL_ENTERPRISE_REFUND_RECEIPT_PROFILE,
 )
 
 
 def _renewal_profile_present(digests: dict[str, str]) -> bool:
     return (any(digests.get('api/v1/billing.py') == profile['api/v1/billing.py']
                 for profile in REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS)
-            or any(digests.get(path) == digest for path, digest in ENTERPRISE_RENEWAL_CHANGED_MODULES.items()))
+            or any(digests.get(path) == digest for path, digest in ENTERPRISE_RENEWAL_CHANGED_MODULES.items())
+            or any(digests.get(path) == digest
+                   for path, digest in REVIEWED_PERSONAL_ENTERPRISE_REFUND_RECEIPT_MODULES.items()))
 
 
 def module_digest(path: pathlib.Path) -> str:

@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,7 +13,9 @@ from app.api.v1 import billing, enterprise_org
 from app.core.config import settings
 from app.core.database import Base, get_db
 from app.core.dependencies import get_current_user
-from app.models.billing_ledger import BillingCreditBatch, BillingOrder, BillingPaymentEvent, BillingSubscriptionPeriod
+from app.models.billing_ledger import (
+    BillingCreditBatch, BillingOrder, BillingPaymentEvent, BillingRefund, BillingSubscriptionPeriod,
+)
 from app.models.billing_wallet_subscription import BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebitPart
 from app.models.enterprise_org import Enterprise, EnterpriseMember
 from app.models.rbac import Role, UserRole
@@ -457,6 +459,104 @@ def test_former_owner_can_read_only_their_verified_personal_wallet_receipt(order
     db.commit()
     assert client.get(detail_url, headers=old_headers).status_code == 404
     assert order_access()[receipt_no] == "unavailable"
+
+
+
+def test_former_owner_can_read_verified_refunded_wallet_receipt_without_refund_authority(order_http):
+    db, client = order_http
+    payer = User(username="refund-former-owner", password="x", role="user", status=1)
+    successor = User(username="refund-new-owner", password="x", role="user", status=1)
+    reviewer = User(username="admin", password="x", role="super_admin", status=1)
+    reviewer_role = Role(name="超级管理员", code="super_admin", status="active", sort=40, is_builtin=1)
+    db.add_all([payer, successor, reviewer, reviewer_role])
+    db.flush()
+    db.add(UserRole(user_id=reviewer.id, role_id=reviewer_role.id))
+    wallet = billing_ledger_service.get_or_create_wallet(db, "user", payer.id)
+    different_wallet = billing_ledger_service.get_or_create_wallet(db, "user", successor.id)
+    expires_at = datetime.now(timezone.utc) + timedelta(days=60)
+    billing_ledger_service.grant(db, wallet_id=wallet.id, grant_key="refunded-receipt-expiring",
+                                 kind="trial", amount_milli=10_000_000, expires_at=expires_at)
+    billing_ledger_service.grant(db, wallet_id=wallet.id, grant_key="refunded-receipt-cleared",
+                                 kind="purchase", amount_milli=30_000_000)
+    db.commit()
+    first = _wallet_buy_http(client, actor_id=payer.id, request_id="refundable-company-first-order",
+                             product="enterprise_create", quantity=2, enterprise_name="退款收据企业")
+    enterprise_id = first["enterprise_id"]
+    db.add(EnterpriseMember(enterprise_id=enterprise_id, user_id=successor.id, role="member", status="active"))
+    db.commit()
+    payer_headers = {"x-actor": str(payer.id)}
+    successor_headers = {"x-actor": str(successor.id)}
+    reviewer_headers = {"x-actor": str(reviewer.id)}
+    transfer = client.post(f"/enterprises/{enterprise_id}/owner-transfer", headers=payer_headers,
+                           json={"user_id": successor.id})
+    assert transfer.status_code == 200, transfer.text
+    remove = client.delete(f"/enterprises/{enterprise_id}/members/{payer.id}", headers=successor_headers)
+    assert remove.status_code == 200, remove.text
+
+    detail_url = f'/billing/orders/{first["order_no"]}'
+
+    def visible_receipt():
+        return client.get(detail_url, headers=payer_headers)
+
+    def detail_access():
+        response = client.get("/billing/orders", headers=payer_headers)
+        assert response.status_code == 200
+        return next(row["detail_access"] for row in response.json()["data"] if row["order_no"] == first["order_no"])
+
+    request = client.post(detail_url + "/refunds", headers=successor_headers, json={"reason": "首购未使用"})
+    assert request.status_code == 200, request.text
+    refund = request.json()["data"]
+    assert refund["status"] == "manual_review"
+    assert "refunded_milli" not in visible_receipt().json()["data"]
+    decision = client.post(f'/billing/admin/refunds/{refund["refund_no"]}/decision', headers=reviewer_headers,
+                           json={"decision": "approve", "reason": "核验原扣款", "confirm_wallet_review": True})
+    assert decision.status_code == 200, decision.text
+    approved = decision.json()["data"]
+    assert approved["status"] == "succeeded"
+
+    response = visible_receipt()
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == {
+        "order_no": first["order_no"], "product": "enterprise_create", "quantity": 2, "channel": "wallet",
+        "status": "refunded", "payment_status": "refunded", "amount_fen": 0, "amount_milli": first["amount_milli"],
+        "created_at": first["created_at"], "paid_at": first["created_at"],
+        "starts_at": first["starts_at"], "ends_at": first["ends_at"], "detail_access": "personal_receipt",
+        "refund_no": approved["refund_no"], "refunded_at": approved["completed_at"],
+        "refunded_milli": first["amount_milli"],
+    }
+    assert detail_access() == "personal_receipt"
+    assert client.post(detail_url + "/refresh", headers=payer_headers).status_code == 404
+    assert client.post(detail_url + "/cancel", headers=payer_headers).status_code == 404
+    assert client.get(detail_url + "/refunds", headers=payer_headers).status_code == 404
+    assert client.post(detail_url + "/refunds", headers=payer_headers, json={"reason": "另一笔"}).status_code == 404
+    assert db.query(BillingRefund).count() == 1
+
+    debit = db.query(BillingWalletSubscriptionDebit).filter_by(order_no=first["order_no"]).one()
+    parts = db.query(BillingWalletSubscriptionDebitPart).filter_by(debit_id=debit.id).all()
+    assert len(parts) == 2 and sum(part.amount_milli for part in parts) == debit.amount_milli
+    returns = [
+        db.query(BillingCreditBatch).filter_by(grant_key=f'wallet-refund:{approved["refund_no"]}:{part.id}').one()
+        for part in parts
+    ]
+    for part, returned in zip(parts, returns):
+        source = db.get(BillingCreditBatch, part.batch_id)
+        assert (returned.wallet_id, returned.kind, returned.issued_milli, returned.expires_at) == (
+            wallet.id, "wallet_refund", part.amount_milli, source.expires_at,
+        )
+        returned.remaining_milli = 0
+    db.commit()
+    assert visible_receipt().status_code == 200
+
+    returns[0].wallet_id = different_wallet.id
+    db.commit()
+    assert visible_receipt().status_code == 404
+    assert detail_access() == "unavailable"
+
+    returns[0].wallet_id = wallet.id
+    db.delete(returns[1])
+    db.commit()
+    assert visible_receipt().status_code == 404
+    assert detail_access() == "unavailable"
 
 
 def test_order_detail_reads_cash_subscription_period_but_never_fabricates_dates(order_http, monkeypatch):

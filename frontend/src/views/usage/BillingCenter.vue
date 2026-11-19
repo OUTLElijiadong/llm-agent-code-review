@@ -257,12 +257,18 @@
           <div><dt>{{ shownOrder.channel === 'wallet' ? '积分扣款' : '金额' }}</dt><dd>{{ orderAmount(shownOrder) }}</dd></div>
           <div v-if="isEnterpriseSeatOrder(shownOrder.product)"><dt>席位数</dt><dd>{{ shownOrder.quantity }}</dd></div>
           <div v-if="shownOrder.starts_at && shownOrder.ends_at">
-            <dt>订阅周期</dt><dd>{{ subscriptionDateTime(shownOrder.starts_at) }} 至 {{ subscriptionDateTime(shownOrder.ends_at) }}</dd>
+            <dt>{{ refundReceipt ? '原订阅周期' : '订阅周期' }}</dt>
+            <dd>{{ subscriptionDateTime(shownOrder.starts_at) }} 至 {{ subscriptionDateTime(shownOrder.ends_at) }}</dd>
           </div>
           <div><dt>订单号</dt><dd>{{ shownOrder.order_no }}</dd></div>
           <div v-if="isPersonalReceipt(shownOrder) && shownOrder.paid_at">
             <dt>付款时间</dt><dd>{{ subscriptionDateTime(shownOrder.paid_at) }}</dd>
           </div>
+          <template v-if="refundReceipt">
+            <div><dt>已退积分</dt><dd>{{ number(refundReceipt.amountMilli / 1000) }} 积分</dd></div>
+            <div><dt>退款完成时间</dt><dd>{{ subscriptionDateTime(refundReceipt.completedAt) }}</dd></div>
+            <div><dt>退款单号</dt><dd>{{ refundReceipt.refundNo }}</dd></div>
+          </template>
           <div v-if="canCancelOrder(shownOrder) && shownOrder.payment_expires_at">
             <dt>付款有效期</dt><dd>{{ dateTime(shownOrder.payment_expires_at) }}</dd>
           </div>
@@ -443,6 +449,13 @@ const enterpriseEntryId = computed(() => {
   const id = paidNewEnterpriseId(shownOrder.value)
   return id && !enterpriseListError.value && !loadingEnterprises.value
     && enterprises.value.some(company => company.id === id && company.status === 'active') ? id : null
+})
+const refundReceipt = computed(() => {
+  const order = shownOrder.value
+  if (!order || !isPersonalReceipt(order) || order.status !== 'refunded' || order.payment_status !== 'refunded') return null
+  const { refunded_milli: amountMilli, refunded_at: completedAt, refund_no: refundNo } = order
+  if (typeof amountMilli !== 'number' || !Number.isSafeInteger(amountMilli) || amountMilli <= 0 || !completedAt || !refundNo) return null
+  return { amountMilli, completedAt, refundNo }
 })
 const confirmingCancellation = ref(false)
 const paymentChannel = ref<DisplayOrder['channel']>('alipay')

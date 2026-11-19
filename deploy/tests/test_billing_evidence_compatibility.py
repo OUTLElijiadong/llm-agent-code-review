@@ -310,6 +310,8 @@ def test_paid_text_and_433_accept_only_whole_release_profiles(tmp_path, monkeypa
     old_paths = paths.copy()
 
     previous = _enterprise_436_digests()
+    wallet_service = "services/billing_wallet_subscription_service.py"
+    previous[wallet_service] = profile[wallet_service]
 
     def digest_with_433_modules(path):
         relative = path.relative_to(tmp_path).as_posix()
@@ -361,6 +363,8 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
 
     def digest_with_prior_revision(path):
         relative = path.relative_to(tmp_path).as_posix()
+        if relative == "services/billing_wallet_subscription_service.py":
+            return reader_gate.REVIEWED_ENTERPRISE_PAID_TEXT_PROFILE[relative]
         return previous[relative] if relative in obsolete else current_digest(path)
 
     monkeypatch.setattr(reader_gate, "module_digest", digest_with_prior_revision)
@@ -376,20 +380,27 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
 @pytest.mark.parametrize("prior_profile", [
     reader_gate.REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
     reader_gate.REVIEWED_ENTERPRISE_HISTORY_PROFILE,
-], ids=["renewal", "enterprise-history"])
-def test_personal_receipt_and_prior_billing_use_one_reviewed_profile(tmp_path, monkeypatch, prior_profile):
+    reader_gate.REVIEWED_PERSONAL_ENTERPRISE_RECEIPT_PROFILE,
+], ids=["renewal", "enterprise-history", "personal-receipt"])
+def test_refund_receipt_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, prior_profile):
     _copy_reviewed_reader(tmp_path)
     assert probe(tmp_path)
     original = reader_gate.module_digest
-    billing = tmp_path / "api/v1/billing.py"
+    changed = set(reader_gate.REVIEWED_PERSONAL_ENTERPRISE_REFUND_RECEIPT_MODULES)
     checkout = tmp_path / "services/billing_checkout_service.py"
+    old_modules = changed.copy()
 
     def prior_billing(path):
-        return prior_profile["api/v1/billing.py"] if path == billing else original(path)
+        relative = path.relative_to(tmp_path).as_posix()
+        return prior_profile[relative] if relative in old_modules else original(path)
 
     monkeypatch.setattr(reader_gate, "module_digest", prior_billing)
     assert reader_gate.wallet_reader(tmp_path) == "supported_refunds"
     assert probe(tmp_path)
+    for relative in changed:
+        old_modules = {relative}
+        assert reader_gate.wallet_reader(tmp_path) == "incompatible"
+        assert not probe(tmp_path)
 
     def mixed_checkout(path):
         return _enterprise_436_digests()["services/billing_checkout_service.py"] if path == checkout else original(path)

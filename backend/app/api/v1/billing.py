@@ -887,15 +887,20 @@ def _verified_personal_receipts(db: Session, user_id: int, order_numbers: list[s
         return {}
     rows = (
         db.query(BillingOrder.order_no, BillingOrder.quantity, BillingOrder.created_at, BillingOrder.paid_at,
-                 BillingWalletSubscriptionDebit.amount_milli,
-                 BillingSubscriptionPeriod.starts_at, BillingSubscriptionPeriod.ends_at)
+                 BillingOrder.status, BillingWalletSubscriptionDebit.amount_milli,
+                 BillingSubscriptionPeriod.starts_at, BillingSubscriptionPeriod.ends_at,
+                 BillingRefund.refund_no, BillingRefund.completed_at)
         .select_from(BillingOrder)
         .join(BillingSubscriptionPeriod, BillingSubscriptionPeriod.order_no == BillingOrder.order_no)
         .join(BillingSubscription, BillingSubscription.id == BillingSubscriptionPeriod.subscription_id)
         .join(BillingWalletSubscriptionDebit, BillingWalletSubscriptionDebit.order_no == BillingOrder.order_no)
+        .outerjoin(BillingRefund, BillingRefund.order_no == BillingOrder.order_no)
         .filter(BillingOrder.order_no.in_(order_numbers), BillingOrder.user_id == user_id,
-                BillingOrder.product == "enterprise_create", BillingOrder.status == "paid",
-                billing_wallet_subscription_service.wallet_subscription_evidence())
+                BillingOrder.product == "enterprise_create",
+                or_(and_(BillingOrder.status == "paid",
+                         billing_wallet_subscription_service.wallet_subscription_evidence()),
+                    and_(BillingOrder.status == "refunded",
+                         billing_wallet_subscription_service.refunded_wallet_subscription_evidence())))
         .all()
     )
     return {row.order_no: row for row in rows}
@@ -917,7 +922,8 @@ def orders(db: Session = Depends(get_db), user: User = Depends(get_current_user)
     historical = _verified_personal_receipts(db, user.id, [
         item["order_no"] for item in items
         if item["enterprise_id"] is not None and item["enterprise_id"] not in manageable_ids
-        and item["channel"] == "wallet" and item["product"] == "enterprise_create" and item["status"] == "paid"
+        and item["channel"] == "wallet" and item["product"] == "enterprise_create"
+        and item["status"] in {"paid", "refunded"}
     ])
     for item in items:
         if item["enterprise_id"] is None or item["enterprise_id"] in manageable_ids:
@@ -1197,14 +1203,18 @@ def order_detail(order_no: str, db: Session = Depends(get_db), user: User = Depe
         receipt = _verified_personal_receipts(db, user.id, [order_no]).get(order_no)
         if receipt is None:
             raise
-        return Resp(data={
+        data = {
             "order_no": receipt.order_no, "product": "enterprise_create", "quantity": receipt.quantity,
-            "channel": "wallet", "status": "paid", "payment_status": "paid",
+            "channel": "wallet", "status": receipt.status, "payment_status": receipt.status,
             "amount_fen": 0, "amount_milli": receipt.amount_milli,
             "created_at": receipt.created_at, "paid_at": receipt.paid_at,
             "starts_at": receipt.starts_at, "ends_at": receipt.ends_at,
             "detail_access": "personal_receipt",
-        })
+        }
+        if receipt.status == "refunded":
+            data.update(refund_no=receipt.refund_no, refunded_at=receipt.completed_at,
+                        refunded_milli=receipt.amount_milli)
+        return Resp(data=data)
     return Resp(data=_order_receipt_view(db, order))
 
 

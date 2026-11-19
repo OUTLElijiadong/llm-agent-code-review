@@ -428,3 +428,98 @@ def test_wallet_refund_at_original_source_expiry_preserves_review_and_wallet(db,
     assert refund.status == "manual_review"
     assert db.query(BillingCreditBatch).filter_by(kind="wallet_refund").count() == 0
     assert entitlement.has_reviewer_entitlement(db, customer.id, now=expiry)
+
+
+def _refunded_evidence_query(db):
+    from app.models.billing_ledger import BillingRefund, BillingSubscription
+
+    return (db.query(BillingOrder.order_no, BillingRefund.refund_no, BillingRefund.completed_at)
+            .join(BillingSubscriptionPeriod, BillingSubscriptionPeriod.order_no == BillingOrder.order_no)
+            .join(BillingSubscription, BillingSubscription.id == BillingSubscriptionPeriod.subscription_id)
+            .join(BillingRefund, BillingRefund.order_no == BillingOrder.order_no)
+            .join(Debit, Debit.order_no == BillingOrder.order_no)
+            .filter(service.refunded_wallet_subscription_evidence()))
+
+
+def _make_refunded_wallet_purchase(db, customer, monkeypatch):
+    wallet = ledger.get_or_create_wallet(db, "user", customer.id)
+    _fund(db, wallet, "refund-evidence-expiring", 4_000_000, expires_at=AT + timedelta(hours=4))
+    _fund(db, wallet, "refund-evidence-permanent", 16_000_000)
+    db.commit()
+    receipt = _buy(db, customer.id, key="refund-evidence")
+    db.commit()
+    monkeypatch.setattr(checkout, "_refund_reconciliation_clock", lambda _db, now: now or AT)
+    refund = checkout.request_refund(db, order_no=receipt["order_no"], requester_id=customer.id, reason="误购")
+    db.commit()
+    checkout.review_manual_refund(
+        db, refund_no=refund.refund_no, admin_id=123, decision="approve", reason="核验完成", now=AT,
+    )
+    db.commit()
+    order = db.query(BillingOrder).filter_by(order_no=receipt["order_no"]).one()
+    debit = db.query(Debit).filter_by(order_no=receipt["order_no"]).one()
+    parts = db.query(DebitPart).filter_by(debit_id=debit.id).order_by(DebitPart.id).all()
+    returns = [db.query(BillingCreditBatch).filter_by(
+        grant_key=f"wallet-refund:{refund.refund_no}:{part.id}").one() for part in parts]
+    return order, refund, wallet, debit, parts, returns
+
+
+def test_refunded_evidence_accepts_exact_return_even_after_points_are_consumed(db, customer, monkeypatch):
+    order, refund, _, _, _, returns = _make_refunded_wallet_purchase(db, customer, monkeypatch)
+    rows = _refunded_evidence_query(db).all()
+    assert rows == [(order.order_no, refund.refund_no, refund.completed_at)]
+    for returned in returns:
+        returned.remaining_milli = 0
+    db.flush()
+    assert _refunded_evidence_query(db).count() == 1
+    assert not entitlement.has_reviewer_entitlement(db, customer.id, now=AT)
+
+
+@pytest.mark.parametrize("tamper", [
+    "order_status", "payment_status", "refund_status", "reviewer_missing", "review_note_missing",
+    "completed_missing", "amount", "attempt", "provider_status", "missing_return",
+    "wrong_wallet", "wrong_kind", "wrong_amount", "expiry_null", "expiry_wrong",
+    "part_amount", "debit_amount", "extra_return",
+])
+def test_refunded_evidence_rejects_incomplete_or_conflicting_receipt(db, customer, monkeypatch, tamper):
+    order, refund, wallet, debit, parts, returns = _make_refunded_wallet_purchase(db, customer, monkeypatch)
+    assert _refunded_evidence_query(db).count() == 1
+    if tamper == "order_status":
+        order.status = "paid"
+    elif tamper == "payment_status":
+        order.payment_status = "paid"
+    elif tamper == "refund_status":
+        refund.status = "manual_review"
+    elif tamper == "reviewer_missing":
+        refund.reviewed_by = None
+    elif tamper == "review_note_missing":
+        refund.review_note = ""
+    elif tamper == "completed_missing":
+        refund.completed_at = None
+    elif tamper == "amount":
+        refund.amount_fen = 1
+    elif tamper == "attempt":
+        refund.attempt_count = 1
+    elif tamper == "provider_status":
+        refund.provider_status = "SUCCESS"
+    elif tamper == "missing_return":
+        db.delete(returns[0])
+    elif tamper == "wrong_wallet":
+        returns[0].wallet_id = wallet.id + 10_000
+    elif tamper == "wrong_kind":
+        returns[0].kind = "purchase"
+    elif tamper == "wrong_amount":
+        returns[0].issued_milli += 1
+    elif tamper == "expiry_null":
+        returns[0].expires_at = None
+    elif tamper == "expiry_wrong":
+        returns[0].expires_at += timedelta(seconds=1)
+    elif tamper == "part_amount":
+        parts[0].amount_milli += 1
+    elif tamper == "debit_amount":
+        debit.amount_milli += 1
+    elif tamper == "extra_return":
+        db.add(BillingCreditBatch(wallet_id=wallet.id,
+               grant_key=f"wallet-refund:{refund.refund_no}:999999",
+               kind="wallet_refund", issued_milli=1, remaining_milli=1))
+    db.flush()
+    assert _refunded_evidence_query(db).count() == 0

@@ -1057,6 +1057,37 @@ describe('积分余额支付与续费授权', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('个人钱包退款收据同时显示原扣款和已核验积分返还', async () => {
+    localStorage.setItem('review_token', 'original-payer')
+    const receipt = {
+      order_no: 'wallet-refunded-company', product: 'enterprise_create', channel: 'wallet',
+      status: 'refunded', payment_status: 'refunded', quantity: 1, detail_access: 'personal_receipt',
+      amount_fen: 0, amount_milli: 17_250_000, refunded_milli: 17_250_000,
+      created_at: '2026-11-18T00:00:00Z', paid_at: '2026-11-18T00:01:00Z',
+      starts_at: '2026-11-18T00:01:00Z', ends_at: '2026-12-18T00:01:00Z',
+      refund_no: 'wallet-refund-proof', refunded_at: '2026-11-18T05:00:00Z',
+    }
+    mock.orders.mockResolvedValue([{ ...receipt, enterprise_id: 7 }])
+    mock.getOrder.mockResolvedValue(receipt)
+    const wrapper = mountBillingCenter()
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '查看收据')!.trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('.payment-dialog-stub')
+      expect(dialog.attributes('data-title')).toBe('付款收据')
+      expect(dialog.text()).toContain('积分扣款17,250 积分')
+      expect(dialog.text()).toContain('已退积分17,250 积分')
+      expect(dialog.text()).toContain('原订阅周期')
+      expect(dialog.text()).toContain('退款完成时间')
+      expect(dialog.text()).toContain('wallet-refund-proof')
+      expect(dialog.findAll('button').map(button => button.text())).toEqual(['关闭'])
+      expect(mock.getOrder).toHaveBeenCalledWith(receipt.order_no, 'original-payer')
+      expect(mock.getRefund).not.toHaveBeenCalled()
+      expect(mock.refreshOrder).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
   it('回执动作以新鲜详情权限为准，个人列表不可查看的订单只显示状态', async () => {
     const order = {
       order_no: 'former-enterprise', enterprise_id: 7, channel: 'wallet', product: 'enterprise_create',

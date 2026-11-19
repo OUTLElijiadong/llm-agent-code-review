@@ -9,9 +9,9 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models.audit_log import AuditLog
@@ -19,6 +19,7 @@ from app.models.billing_ledger import (
     BillingCreditBatch,
     BillingOrder,
     BillingPaymentEvent,
+    BillingRefund,
     BillingSubscription,
     BillingSubscriptionPeriod,
     BillingWallet,
@@ -177,11 +178,8 @@ def require_wallet_payment(db, order, sub, period, wallet):
     return debit
 
 
-def wallet_subscription_evidence():
-    """Correlated proof for existing paid-subscription reads.
-
-    Scope and parts must match, and only wallet orders can use this proof.
-    """
+def _wallet_subscription_debit_evidence():
+    """Correlated proof of the original wallet debit and its exact source parts."""
     parts_total = (select(func.sum(DebitPart.amount_milli))
                    .where(DebitPart.debit_id == Debit.id).correlate(Debit).scalar_subquery())
     invalid_part = (select(DebitPart.id).outerjoin(
@@ -193,7 +191,6 @@ def wallet_subscription_evidence():
     return and_(
         BillingOrder.channel == "wallet",
         BillingOrder.amount_fen == 0,
-        BillingOrder.payment_status == "paid",
         BillingOrder.paid_at.is_not(None),
         BillingOrder.quantity == BillingSubscriptionPeriod.seats,
         BillingSubscriptionPeriod.credit_milli == 5_000_000 * BillingOrder.quantity,
@@ -231,6 +228,74 @@ def wallet_subscription_evidence():
             ),
             parts_total == Debit.amount_milli, ~invalid_part,
         ).correlate(BillingOrder, BillingSubscription, BillingSubscriptionPeriod).exists(),
+    )
+
+
+def wallet_subscription_evidence():
+    """Keep existing paid-only wallet evidence semantics for entitlement reads."""
+    return and_(BillingOrder.payment_status == "paid", _wallet_subscription_debit_evidence())
+
+
+def refunded_wallet_subscription_evidence():
+    """Prove a finalized wallet refund without granting any entitlement.
+
+    The enclosing query joins the order, subscription, period, refund and debit.
+    Returned batches may have been spent after the refund; their issued amounts
+    and original expiry remain the immutable evidence.
+    """
+    original = aliased(BillingCreditBatch)
+    returned = aliased(BillingCreditBatch)
+    prefix = literal("wallet-refund:") + BillingRefund.refund_no + literal(":")
+    expected_key = prefix + cast(DebitPart.id, String(32))
+    # MySQL migrations can give the stored key and CAST result different
+    # collations. HEX compares the exact UTF-8 bytes on MySQL and SQLite.
+    key_matches = func.hex(returned.grant_key) == func.hex(expected_key)
+    invalid_part = (
+        select(DebitPart.id)
+        .join(original, original.id == DebitPart.batch_id)
+        .outerjoin(returned, key_matches)
+        .where(DebitPart.debit_id == Debit.id, or_(
+            returned.id.is_(None),
+            returned.wallet_id != Debit.wallet_id,
+            returned.kind != "wallet_refund",
+            returned.issued_milli != DebitPart.amount_milli,
+            returned.expires_at.is_distinct_from(original.expires_at),
+        ))
+        .correlate(Debit, BillingRefund)
+        .exists()
+    )
+    known_part = (
+        select(DebitPart.id)
+        .where(DebitPart.debit_id == Debit.id, key_matches)
+        .correlate(Debit, BillingRefund, returned)
+        .exists()
+    )
+    extra_return = (
+        select(returned.id)
+        .where(func.substr(func.hex(returned.grant_key), 1, func.length(func.hex(prefix))) == func.hex(prefix),
+               ~known_part)
+        .correlate(Debit, BillingRefund)
+        .exists()
+    )
+    return and_(
+        BillingOrder.status == "refunded",
+        BillingOrder.payment_status == "refunded",
+        Debit.order_no == BillingOrder.order_no,
+        BillingRefund.order_no == BillingOrder.order_no,
+        BillingRefund.refund_no != "",
+        BillingRefund.status == "succeeded",
+        BillingRefund.amount_fen == 0,
+        BillingRefund.attempt_count == 0,
+        BillingRefund.provider_status.is_(None),
+        BillingRefund.reviewed_by.is_not(None),
+        BillingRefund.reviewed_by > 0,
+        BillingRefund.reviewed_by != BillingRefund.requested_by,
+        BillingRefund.review_note.is_not(None),
+        func.trim(BillingRefund.review_note) != "",
+        BillingRefund.completed_at.is_not(None),
+        _wallet_subscription_debit_evidence(),
+        ~invalid_part,
+        ~extra_return,
     )
 
 

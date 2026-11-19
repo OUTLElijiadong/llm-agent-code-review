@@ -41,6 +41,9 @@ export type BillingOrderView = Omit<BillingOrder, 'channel'> & {
   detail_access?: 'order' | 'personal_receipt' | 'unavailable'
   amount_milli?: number | null
   paid_at?: string | null
+  refund_no?: string | null
+  refunded_at?: string | null
+  refunded_milli?: number | null
   starts_at?: string | null
   ends_at?: string | null
 }
