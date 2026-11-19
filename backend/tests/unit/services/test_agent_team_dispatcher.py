@@ -30,6 +30,7 @@ from app.services import (
 )
 from app.services.billing_ledger_service import BillingError, get_or_create_wallet, grant
 from app.services.billing_runtime_gate import metered_response_request
+from tests.test_fresh_database_chain import seed_verified_model_catalog
 
 
 def _billable_personal_team_task(db, user, *, funded=True):
@@ -70,6 +71,7 @@ def test_personal_team_model_attempt_settles_to_owner_wallet(db, monkeypatch):
     user = User(username="team-billing-owner", password="x", email="team-billing@example.test",
                 role="user", status=1)
     db.add(user)
+    seed_verified_model_catalog(db)
     db.commit()
     team, task, member, wallet, claimed = _billable_personal_team_task(db, user)
     monkeypatch.setattr(agent_team_dispatcher.settings, "billing_commercial_metering_ready", True)
@@ -140,6 +142,7 @@ def test_personal_team_unknown_attempt_blocks_later_retries(db, monkeypatch):
     user = User(username="team-unknown-owner", password="x", email="team-unknown@example.test",
                 role="user", status=1)
     db.add(user)
+    seed_verified_model_catalog(db)
     db.commit()
     team, task, member, _wallet, claimed = _billable_personal_team_task(db, user)
     monkeypatch.setattr(agent_team_dispatcher.settings, "billing_commercial_metering_ready", True)
@@ -1184,6 +1187,8 @@ def test_ordinary_model_recovery_freezes_holds_after_team_replaces_lease(db, mon
     user = User(username=f"deadline-{surface}", password="x", email=f"deadline-{surface}@test",
                 role=surface, status=1)
     db.add(user)
+    if surface == "user":
+        seed_verified_model_catalog(db)
     db.commit()
     team, task, member, _wallet, claim = _billable_personal_team_task(db, user)
     team.surface = surface

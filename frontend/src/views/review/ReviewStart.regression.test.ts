@@ -308,12 +308,16 @@ describe('审查扫描范围失败回归', () => {
     api.files.mockResolvedValue(pageOf([codeFile(1), codeFile(2)]))
     await chooseProject(vm)
     vm.form.file_ids = [1, 2]
+    vm.openOptions(); await flushPromises()
     const discussion = wrapper.findAllComponents(ElRadio).find(radio => radio.props('value') === 'discuss')!
     await discussion.find('input').setValue(true)
+    expect(vm.optionsDraft.scope).toBe('files')
+    expect(vm.form.file_ids).toEqual([1, 2])
+    expect(wrapper.findAllComponents(ElRadioButton).find(radio => radio.props('value') === 'whole')?.props('disabled')).toBe(true)
+    vm.applyOptions(); await flushPromises()
     expect(vm.form.scope).toBe('files')
     expect(vm.form.file_ids).toEqual([])
     expect(wrapper.text()).toContain('圆桌讨论仅支持单文件')
-    expect(wrapper.findAllComponents(ElRadioButton).find(radio => radio.props('value') === 'whole')?.props('disabled')).toBe(true)
     await vm.onSubmit()
     expect(api.discuss).not.toHaveBeenCalled()
     const target = wrapper.findAllComponents(ElRadio).find(radio => radio.props('value') === 2)!
@@ -517,5 +521,75 @@ describe('审查扫描范围失败回归', () => {
     expect(wrapper.get('.batch-results').text()).toContain('已处理 1 / 1')
     pending.resolve({ task_id: 9, status: 'pending' })
     await submitting
+  })
+})
+
+describe('审查选项草稿', () => {
+  it('主页面显示当前选择，关闭浮层不改已选范围、文件或发出读取', async () => {
+    const vm = await render(); await chooseProject(vm)
+    vm.form.file_ids = [1]
+    const projectCalls = api.projects.mock.calls.length
+    const fileCalls = api.files.mock.calls.length
+    expect(wrapper.text()).toContain('整个项目')
+    expect(wrapper.text()).toContain('代码质量审查')
+    await wrapper.get('button[aria-label="审查选项"]').trigger('click')
+    vm.optionsDraft.scope = 'files'; vm.optionsDraft.review_type = 'security'
+    expect(vm.form.scope).toBe('whole')
+    expect(vm.form.review_type).toBe('standard')
+    vm.optionsVisible = false; await flushPromises()
+    expect(vm.form.file_ids).toEqual([1])
+    expect(api.projects).toHaveBeenCalledTimes(projectCalls)
+    expect(api.files).toHaveBeenCalledTimes(fileCalls)
+    await wrapper.get('button[aria-label="审查选项"]').trigger('click')
+    expect(vm.optionsDraft).toMatchObject({ scope: 'whole', review_type: 'standard' })
+  })
+  it('应用圆桌仅此时转单文件并清除多选，取消不更改', async () => {
+    const vm = await render(); await chooseProject(vm)
+    vm.form.file_ids = [1, 2]
+    vm.openOptions(); vm.optionsDraft.review_type = 'discuss'; vm.onDraftReviewTypeChange()
+    expect(vm.form.file_ids).toEqual([1, 2])
+    expect(vm.optionsDraft.scope).toBe('files')
+    vm.applyOptions(); await flushPromises()
+    expect(vm.form.scope).toBe('files')
+    expect(vm.form.review_type).toBe('discuss')
+    expect(vm.form.file_ids).toEqual([])
+    expect(api.start).not.toHaveBeenCalled()
+    expect(api.discuss).not.toHaveBeenCalled()
+  })
+  it('已选圆桌不变时再次应用保留单文件，浮层期间不能提交', async () => {
+    const vm = await render(); await chooseProject(vm)
+    vm.form.scope = 'files'; vm.form.review_type = 'discuss'; vm.form.file_ids = [1]
+    vm.openOptions()
+    expect(vm.submitDisabled).toBe(true)
+    await vm.onSubmit()
+    expect(api.discuss).not.toHaveBeenCalled()
+    vm.applyOptions(); await flushPromises()
+    expect(vm.form.file_ids).toEqual([1])
+    await vm.onSubmit()
+    expect(api.discuss).toHaveBeenCalledOnce()
+    expect(api.discuss.mock.calls[0][0].prefill).toContain('file_id=1')
+  })
+  it('打开期间真实已选项发生变化则废弃旧草稿', async () => {
+    const vm = await render()
+    vm.openOptions(); vm.optionsDraft.scope = 'all'
+    vm.form.scope = 'files'
+    expect(vm.optionsVisible).toBe(false)
+    vm.applyOptions()
+    expect(vm.form.scope).toBe('files')
+    expect(api.start).not.toHaveBeenCalled()
+  })
+  it('撤权或换号时关闭草稿，旧操作不能恢复被取消的范围', async () => {
+    const vm = await render()
+    vm.openOptions(); vm.optionsDraft.scope = 'all'
+    user.permissions.delete('review:start'); user.permissions.add('review:start')
+    expect(vm.optionsVisible).toBe(false)
+    vm.applyOptions()
+    expect(vm.form.scope).toBe('whole')
+    vm.openOptions(); vm.optionsDraft.scope = 'all'
+    user.token = 'review-account-b'
+    expect(vm.optionsVisible).toBe(false)
+    vm.applyOptions()
+    expect(vm.form.scope).toBe('whole')
+    expect(api.start).not.toHaveBeenCalled()
   })
 })

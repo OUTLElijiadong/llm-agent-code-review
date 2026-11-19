@@ -117,13 +117,11 @@ useAgentPageRefresh({ pages: ['/code', '/projects'], refresh: loadProjects })
   flex-wrap: wrap;
 
   h2 {
-    margin: 0 0 4px;
+    margin: 0;
     font-size: 20px;
     font-weight: 600;
     line-height: 1.3;
   }
-
-
 }
 
 .search-input {

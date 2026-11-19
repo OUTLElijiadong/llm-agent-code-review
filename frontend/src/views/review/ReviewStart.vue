@@ -14,16 +14,10 @@
           <el-input v-model="form.task_name" placeholder="可选，输入任务名称" :maxlength="100" show-word-limit />
         </el-form-item>
 
-        <el-form-item label="审查范围">
-          <el-radio-group v-model="form.scope" class="review-scope-options" @change="onScopeChange">
-            <el-radio-button value="whole" :disabled="form.review_type === 'discuss'"><el-icon><Box /></el-icon> 整个项目</el-radio-button>
-            <el-radio-button value="files"><el-icon><FolderOpened /></el-icon> 指定文件</el-radio-button>
-            <el-radio-button value="all" :disabled="form.review_type === 'discuss'"><el-icon><Connection /></el-icon> 全部项目</el-radio-button>
-          </el-radio-group>
-          <div class="scope-hint">
-            <template v-if="form.scope === 'whole'">读取完整文件范围，审查全部有效非空文本文件；空标记文件保留，不参与扫描。</template>
-            <template v-else-if="form.scope === 'files'">手动选择有效非空文件；二进制文件不参与文本扫描。</template>
-            <template v-else>为有执行权限的活跃项目创建后台任务，排除仅可查看的项目；逐项校验完整范围，超限或失败不截断、不冒充无文件。</template>
+        <el-form-item label="审查选项">
+          <div class="review-options-summary">
+            <span>{{ scopeLabels[form.scope] }} · {{ typeLabels[form.review_type] }}</span>
+            <el-button aria-label="审查选项" aria-haspopup="dialog" :disabled="!canStartReview" @click="openOptions">审查选项</el-button>
           </div>
         </el-form-item>
 
@@ -134,8 +128,36 @@
           </div>
         </el-form-item>
 
-        <el-form-item label="审查类型">
-          <el-radio-group v-model="form.review_type" class="review-type-options" @change="onReviewTypeChange">
+        <el-alert v-if="selectionIssue" type="warning" :closable="false" show-icon :title="selectionIssue" />
+        <el-alert v-if="submissionError" type="error" :closable="false" show-icon :title="submissionError" />
+
+        <el-form-item>
+          <el-button type="primary" :loading="submitting" @click="onSubmit" :disabled="submitDisabled">
+            {{ submitLabel }}
+          </el-button>
+          <el-button :disabled="submitting" @click="onReset">重置</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <PrismOptionsDialog v-model="optionsVisible" title="审查选项">
+        <section class="review-options-group" aria-label="审查范围">
+          <h3>审查范围</h3>
+          <el-radio-group v-model="optionsDraft.scope" class="review-scope-options" @change="onDraftScopeChange">
+            <el-radio-button value="whole" :disabled="optionsDraft.review_type === 'discuss'"><el-icon><Box /></el-icon> 整个项目</el-radio-button>
+            <el-radio-button value="files"><el-icon><FolderOpened /></el-icon> 指定文件</el-radio-button>
+            <el-radio-button value="all" :disabled="optionsDraft.review_type === 'discuss'"><el-icon><Connection /></el-icon> 全部项目</el-radio-button>
+          </el-radio-group>
+          <div class="scope-hint">
+            <template v-if="optionsDraft.scope === 'whole'">读取完整文件范围，审查全部有效非空文本文件；空标记文件保留，不参与扫描。</template>
+            <template v-else-if="optionsDraft.scope === 'files'">手动选择有效非空文件；二进制文件不参与文本扫描。</template>
+            <template v-else>为有执行权限的活跃项目创建后台任务，排除仅可查看的项目；逐项校验完整范围，超限或失败不截断、不冒充无文件。</template>
+          </div>
+        </section>
+
+        <section class="review-options-group" aria-label="审查类型">
+          <h3>审查类型</h3>
+          <el-radio-group v-model="optionsDraft.review_type" class="review-type-options" @change="onDraftReviewTypeChange">
             <el-radio value="standard">
               <span class="review-mode"><span class="review-mode-title"><el-icon><DocumentChecked /></el-icon> 代码质量审查</span><span class="review-mode-desc">单 Agent 通用审查，覆盖可读性、规范、异常处理和常见缺陷。</span></span>
             </el-radio>
@@ -148,27 +170,21 @@
             <el-radio value="full">
               <span class="review-mode"><span class="review-mode-title"><el-icon><Lightning /></el-icon> 多 Agent 全面审查</span><span class="review-mode-desc">多个审查 Agent 并行覆盖代码质量、安全与性能，再汇总结论。</span></span>
             </el-radio>
-            <el-radio v-if="form.scope !== 'all'" value="discuss">
+            <el-radio v-if="optionsDraft.scope !== 'all'" value="discuss">
               <span class="review-mode"><span class="review-mode-title"><el-icon><ChatDotRound /></el-icon> 多 Agent 圆桌讨论</span><span class="review-mode-desc">交给小菱组织圆桌，围绕选定的单个文件交流，在小菱面板查看进度。</span></span>
             </el-radio>
           </el-radio-group>
-          <div v-if="form.scope === 'all'" class="scope-hint">
+          <div v-if="optionsDraft.scope === 'all'" class="scope-hint">
             全部项目模式为批量后台审查，暂不支持实时圆桌讨论。
           </div>
-          <div v-if="form.review_type === 'discuss'" class="scope-hint">圆桌讨论仅支持单文件，请明确选择一个有效非空文件；不会自动取第一项。</div>
-        </el-form-item>
+          <div v-if="optionsDraft.review_type === 'discuss'" class="scope-hint">圆桌讨论仅支持单文件，请明确选择一个有效非空文件；不会自动取第一项。</div>
+        </section>
 
-        <el-alert v-if="selectionIssue" type="warning" :closable="false" show-icon :title="selectionIssue" />
-        <el-alert v-if="submissionError" type="error" :closable="false" show-icon :title="submissionError" />
-
-        <el-form-item>
-          <el-button type="primary" :loading="submitting" @click="onSubmit" :disabled="submitDisabled">
-            {{ submitLabel }}
-          </el-button>
-          <el-button :disabled="submitting" @click="onReset">重置</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
+      <template #footer>
+        <el-button @click="optionsVisible = false">取消</el-button>
+        <el-button type="primary" @click="applyOptions">应用</el-button>
+      </template>
+    </PrismOptionsDialog>
 
     <el-card v-if="batchResults.length" shadow="never" class="form-card batch-results">
       <div role="status" aria-live="polite">已处理 {{ batchCompleted }} / {{ batchResults.length }} · 成功 {{ batchCreated }} · 失败 {{ batchFailed }} · 跳过 {{ batchSkipped }}</div>
@@ -212,6 +228,7 @@ import { confirmDanger } from '@/composables/useDangerConfirm'
 import type { FormInstance, FormRules } from 'element-plus'
 import { Aim, Box, ChatDotRound, Connection, DocumentChecked, FolderOpened, Lightning, Odometer } from '@element-plus/icons-vue'
 import PrismLoading from '@/components/common/PrismLoading.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { getProjects } from '@/api/project'
 import { list as getCodeFiles } from '@/api/codeFile'
 import { startReview } from '@/api/review'
@@ -263,6 +280,7 @@ function captureSubmission() {
 }
 watch([canStartReview, () => projects.value.map(project => `${project.id}:${project.can_execute}`).join('|')], () => {
   executionGeneration++
+  if (!canStartReview.value) optionsVisible.value = false
   if (submitting.value) {
     submitting.value = false
     reviewingVisible.value = false
@@ -278,6 +296,41 @@ const form = reactive({
   file_ids: [] as number[],
   review_type: 'standard',
 })
+
+const optionsVisible = ref(false)
+const optionsDraft = reactive({ scope: form.scope, review_type: form.review_type })
+const scopeLabels: Record<typeof form.scope, string> = { whole: '整个项目', files: '指定文件', all: '全部项目' }
+const typeLabels: Record<string, string> = {
+  standard: '代码质量审查', security: '安全审查', performance: '性能审查',
+  full: '多 Agent 全面审查', discuss: '多 Agent 圆桌讨论',
+}
+
+function openOptions(): void {
+  if (disposed || submitting.value || !canStartReview.value) return
+  optionsDraft.scope = form.scope
+  optionsDraft.review_type = form.review_type
+  optionsVisible.value = true
+}
+function onDraftReviewTypeChange(): void {
+  if (optionsDraft.review_type === 'discuss') optionsDraft.scope = 'files'
+}
+function onDraftScopeChange(): void {
+  if (optionsDraft.scope === 'all' && optionsDraft.review_type === 'discuss') optionsDraft.review_type = 'standard'
+}
+function applyOptions(): void {
+  if (!optionsVisible.value || disposed || submitting.value || !canStartReview.value) return
+  if (!(optionsDraft.scope in scopeLabels) || !(optionsDraft.review_type in typeLabels)
+    || (optionsDraft.review_type === 'discuss' && optionsDraft.scope !== 'files')) return
+  const changedType = form.review_type !== optionsDraft.review_type
+  const changedScope = form.scope !== optionsDraft.scope
+  optionsVisible.value = false
+  form.scope = optionsDraft.scope
+  form.review_type = optionsDraft.review_type
+  if (changedType && form.review_type === 'discuss') form.file_ids = []
+  if (changedType) submissionError.value = ''
+  if (changedType || changedScope) formRef.value?.clearValidate()
+}
+watch(() => [form.scope, form.review_type], () => { optionsVisible.value = false }, { flush: 'sync' })
 
 /**
  * 表单必填校验:项目与文件按审查范围动态校验(scope=all 时跳过)。
@@ -384,7 +437,7 @@ const selectionIssue = computed(() => {
   return ''
 })
 
-const submitDisabled = computed(() => submitting.value || Boolean(selectionIssue.value))
+const submitDisabled = computed(() => submitting.value || optionsVisible.value || Boolean(selectionIssue.value))
 
 async function readCompletePages<Item extends { id: number }>(
   fetchPage: (page: number) => Promise<Page<Item>>,
@@ -472,24 +525,6 @@ async function onProjectChange(projectId: number | null) {
   } finally {
     if (current()) loadingFiles.value = false
   }
-}
-
-function onReviewTypeChange() {
-  if (form.review_type === 'discuss') {
-    form.scope = 'files'
-    form.file_ids = []
-  }
-  submissionError.value = ''
-  formRef.value?.clearValidate()
-}
-
-function onScopeChange() {
-  // 圆桌讨论是单文件实时模式，全部项目模式下不适用，回退到标准审查
-  if (form.scope === 'all' && form.review_type === 'discuss') {
-    form.review_type = 'standard'
-  }
-  // 切换范围后清掉旧的字段级校验红字(如「请选择审查项目」)
-  formRef.value?.clearValidate()
 }
 
 async function submitSingleProject(): Promise<void> {
@@ -653,7 +688,7 @@ async function retryBatchFailures() {
 }
 
 async function onSubmit() {
-  if (submitting.value) return
+  if (submitting.value || optionsVisible.value) return
   if (selectionIssue.value) {
     ElMessage.warning(selectionIssue.value)
     return
@@ -683,6 +718,7 @@ async function onSubmit() {
 
 function onReset() {
   if (submitting.value) return
+  optionsVisible.value = false
   filesRequest++
   files.value = []
   filesProjectId.value = null
@@ -723,6 +759,9 @@ onBeforeUnmount(() => {
 .review-start-page { min-width: 0; .page-header { margin-bottom: 20px; h2 { margin: 0; font-size: 20px; font-weight: 600; } } }
 .form-card { max-width: 800px; min-width: 0; }
 .form-card :deep(.el-form-item__content) { min-width: 0; }
+.review-options-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.review-options-group + .review-options-group { margin-top: 18px; }
+.review-options-group h3 { margin: 0 0 10px; font-size: 14px; }
 .scope-hint { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 6px; line-height: 1.5; }
 .all-projects-summary, .whole-summary { font-size: 13px; color: var(--el-text-color-primary); b { color: var(--el-color-primary); font-weight: 600; } }
 .file-list { box-sizing: border-box; max-height: 300px; overflow-y: auto; border: 1px solid var(--el-border-color-lighter); border-radius: 0 0 4px 4px; padding: 8px 12px; width: 100%; min-width: 0; }

@@ -33,7 +33,15 @@ for (const width of [320, 390, 768, 1024]) {
     await mockReviewStart(page)
     await page.goto('/reviews/start')
     await expect(page.getByPlaceholder('可选，输入任务名称')).toBeVisible()
-    const reviewModes = page.locator('.review-type-options .el-radio')
+    await expect(page.locator('.review-options-summary')).toContainText('整个项目 · 代码质量审查')
+    await page.getByRole('button', { name: '审查选项' }).click()
+    const options = page.getByRole('dialog', { name: '审查选项' })
+    await expect(options).toBeVisible()
+    const optionsBox = await options.boundingBox()
+    expect(optionsBox).not.toBeNull()
+    expect(optionsBox!.x).toBeGreaterThanOrEqual(0)
+    expect(optionsBox!.x + optionsBox!.width).toBeLessThanOrEqual(width)
+    const reviewModes = options.locator('.review-type-options .el-radio')
     await expect(reviewModes).toHaveCount(5)
     await expect(page.locator('.review-mode-desc')).toHaveCount(5)
     await expect(page.locator('.review-type-options')).toContainText('单 Agent 通用审查')
@@ -41,9 +49,11 @@ for (const width of [320, 390, 768, 1024]) {
     await expect(page.locator('.review-type-options')).toContainText('聚焦漏洞与安全风险')
     await expect(page.locator('.review-type-options')).toContainText('聚焦性能瓶颈')
     await expect(page.locator('.review-type-options')).toContainText('多个审查 Agent 并行覆盖')
-    await expect(page.locator('.review-type-options')).toContainText('围绕选定的单个文件实时交流')
+    await expect(page.locator('.review-type-options')).toContainText('围绕选定的单个文件交流')
     await page.locator('.review-scope-options .el-radio-button').nth(1).click()
     await expect(page.locator('.review-scope-options .el-radio-button').nth(1)).toHaveClass(/is-active/)
+    await options.getByRole('button', { name: '应用' }).click()
+    await expect(page.locator('.review-options-summary')).toContainText('指定文件 · 代码质量审查')
     await page.locator('.review-start-page .el-select').click()
     await page.getByRole('option', { name: '手工作坊管理系统' }).click()
     await expect(page.locator('.file-item')).toHaveCount(1)
@@ -55,7 +65,7 @@ for (const width of [320, 390, 768, 1024]) {
       const label = bounds('.el-form-item:first-child .el-form-item__label')
       const fileList = bounds('.file-list')
       const fileContent = pageElement.querySelector('.file-list')!.closest('.el-form-item__content')!.getBoundingClientRect()
-      const reviewType = bounds('.review-type-options')
+      const reviewType = bounds('.review-options-summary')
       return {
         card: { left: card.left, right: card.right },
         input: { left: input.left, right: input.right, top: input.top },
@@ -82,3 +92,38 @@ for (const width of [320, 390, 768, 1024]) {
     }
   })
 }
+
+
+test('审查选项取消与 Escape 放弃草稿，应用一次不触发额外读取', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockReviewStart(page)
+  const reads: string[] = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'GET' && ['/api/projects', '/api/code-files'].includes(path)) reads.push(path)
+  })
+  await page.goto('/reviews/start')
+  await expect(page.getByPlaceholder('可选，输入任务名称')).toBeVisible()
+  await expect.poll(() => reads.filter(path => path === '/api/projects').length).toBe(1)
+  const initialReads = [...reads]
+  const trigger = page.getByRole('button', { name: '审查选项' })
+  const summary = page.locator('.review-options-summary')
+  await trigger.click()
+  let dialog = page.getByRole('dialog', { name: '审查选项' })
+  await dialog.locator('.review-scope-options .el-radio-button').nth(1).click()
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(summary).toContainText('整个项目 · 代码质量审查')
+  await trigger.click()
+  dialog = page.getByRole('dialog', { name: '审查选项' })
+  await dialog.locator('.review-scope-options .el-radio-button').nth(1).click()
+  await page.keyboard.press('Escape')
+  await expect(dialog).not.toBeVisible()
+  await expect(trigger).toBeFocused()
+  await expect(summary).toContainText('整个项目 · 代码质量审查')
+  await trigger.click()
+  dialog = page.getByRole('dialog', { name: '审查选项' })
+  await dialog.locator('.review-scope-options .el-radio-button').nth(1).click()
+  await dialog.getByRole('button', { name: '应用' }).click()
+  await expect(summary).toContainText('指定文件 · 代码质量审查')
+  expect(reads).toEqual(initialReads)
+})

@@ -78,7 +78,7 @@ function recordConversationPosts(page: Page) {
 
 async function openGroupChat(page: Page): Promise<void> {
   await page.goto('/enterprise')
-  await expect(page.getByRole('heading', { name: '企业空间' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '企业空间', exact: true })).toBeVisible()
   await page.locator('.conversation-quick-actions button').filter({ hasText: '研发组' }).click()
   await expect(page.getByText('只显示在当前小组会话的消息')).toBeVisible()
 }
@@ -429,9 +429,7 @@ test('手机横屏短视口保持全屏聊天且没有水平页面溢出', async
     await installApi(context, page)
     await openGroupChat(page)
     const open = page.getByRole('button', { name: '弹出悬浮聊天窗口' })
-    const openBox = await open.boundingBox()
-    expect(openBox).not.toBeNull()
-    await page.touchscreen.tap(openBox!.x + openBox!.width / 2, openBox!.y + openBox!.height / 2)
+    await open.tap()
     const metrics = await floatingMetrics(page)
     expect(Math.round(metrics.x)).toBe(0)
     expect(Math.round(metrics.y)).toBe(0)

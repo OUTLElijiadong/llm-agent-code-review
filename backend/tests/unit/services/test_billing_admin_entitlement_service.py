@@ -107,7 +107,8 @@ def test_existing_grant_preserves_usage_recorded_before_it_started(db):
 
     ledger.reserve(db, request_key="midmonth-after-grant", model_name="deepseek-flash", user_id=target.id,
                    max_milli=quote_milli("deepseek-flash", 10_000, 0), personal_wallet_id=wallet.id,
-                   provider_identity=provider, now=NOW, max_input_tokens=10_000, max_output_tokens=0)
+                   provider_identity=provider, now=NOW, clock=lambda: NOW,
+                   max_input_tokens=10_000, max_output_tokens=0)
     db.commit()
     after = db.query(BillingReservation).filter_by(request_key="midmonth-after-grant").one()
     assert after.token_quota_reserved_tokens == 10_000

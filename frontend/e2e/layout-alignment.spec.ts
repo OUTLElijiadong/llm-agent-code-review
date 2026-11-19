@@ -145,31 +145,31 @@ test('侧栏收起、展开和刷新后按钮完整可点击，且不盖住品�
   await expect(page.locator('.app-sidebar')).not.toHaveClass(/is-collapsed/)
 })
 
-test('代码中心顶部仅保留主布局间距，搜索框与标题说明区底边对齐', async ({ page }, testInfo) => {
+test('代码中心顶部仅保留主布局间距，搜索框与标题底边对齐', async ({ page }, testInfo) => {
   await mockSession(page)
   await page.goto('/code')
   await expect(page.locator('.project-card')).toHaveCount(2)
   const geometry = await page.evaluate(() => {
     const main = document.querySelector('.app-layout-main')!
     const header = document.querySelector('.code-hub-page .page-header')!
-    const subtitle = document.querySelector('.code-hub-page .page-sub')!.getBoundingClientRect()
+    const title = header.querySelector('h2')!.getBoundingClientRect()
     const search = document.querySelector('.code-hub-page .search-input')!.getBoundingClientRect()
-    return { topGap: header.getBoundingClientRect().top - main.getBoundingClientRect().top, padding: parseFloat(getComputedStyle(main).paddingTop), bottomGap: subtitle.bottom - search.bottom }
+    return { topGap: header.getBoundingClientRect().top - main.getBoundingClientRect().top, padding: parseFloat(getComputedStyle(main).paddingTop), bottomGap: title.bottom - search.bottom }
   })
   expect(geometry.topGap).toBeCloseTo(geometry.padding, 0)
   expect(Math.abs(geometry.bottomGap)).toBeLessThanOrEqual(1)
   await testInfo.attach('header-geometry', { body: JSON.stringify(geometry), contentType: 'application/json' })
   await page.screenshot({ path: testInfo.outputPath('code-hub.png') })
-  await page.getByPlaceholder('按项目名搜索').fill('English')
+  await page.getByRole('textbox', { name: '按项目名搜索' }).fill('English')
   await expect(page.locator('.project-card')).toHaveCount(1)
 })
 
 test('代码中心项目卡明确提示可浏览代码文件且键盘可达', async ({ page }) => {
   await mockSession(page)
   await page.goto('/code')
-  const card = page.locator('.project-card').first()
-  await expect(card).toHaveAttribute('aria-label', `查看 ${projects[0].project_name} 的代码文件`)
-  await expect(card.locator('.card-action')).toContainText('浏览代码文件')
+  const projectLabel = projects[0].project_name
+  const card = page.getByRole('button', { name: `查看 ${projectLabel} 的代码文件` })
+  await expect(card.getByText(projectLabel, { exact: true })).toBeVisible()
   await card.focus()
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/\/code\/1$/)
@@ -229,7 +229,10 @@ for (const width of [320, 360, 375, 390, 430]) {
     await expect(page.locator('.sidebar-logo .logo-text')).toBeVisible()
     await expect(page.locator('.sidebar-toggle')).toBeHidden()
     await assertInside(page, '.app-sidebar', '.sidebar-mobile-close')
-    await page.locator('.app-sidebar').getByRole('button', { name: '问题追踪', exact: true }).click()
+    const sidebar = page.locator('.app-sidebar')
+    const reviewGroup = sidebar.getByRole('button', { name: '智能审查与审计' })
+    if ((await reviewGroup.getAttribute('aria-expanded')) === 'false') await reviewGroup.click()
+    await sidebar.getByRole('button', { name: '问题追踪', exact: true }).click()
     await expect(page).toHaveURL(/\/issues$/)
     await expect(page.locator('.app-sidebar')).not.toHaveClass(/is-mobile-open/)
     await expect(page.locator('.issue-card')).toHaveCount(3)
@@ -282,18 +285,16 @@ test('全局圆桌入口随小菱抽屉落在标题栏且窄屏布局不溢出',
     const dock = page.locator('#roundtable-user-assistant-slot .roundtable-dock')
     await expect(dock).toBeVisible()
 
-    const geometry = await page.evaluate(() => {
-      const dockRect = document.querySelector('.roundtable-dock')!.getBoundingClientRect()
-      const headerRect = document.querySelector('.chat-header')!.getBoundingClientRect()
-      const actionsRect = document.querySelector('.chat-header-actions')!.getBoundingClientRect()
-      return {
-        inHeader: dockRect.top >= headerRect.top && dockRect.bottom <= headerRect.bottom
-          && dockRect.left >= actionsRect.left && dockRect.right <= actionsRect.right,
-        scrollWidth: document.documentElement.scrollWidth,
-      }
-    })
-    expect(geometry.inHeader, `圆桌入口应留在 ${width}px 视口的小菱标题栏`).toBe(true)
-    expect(geometry.scrollWidth).toBeLessThanOrEqual(width)
+    await expect.poll(() => dock.evaluate(element => {
+      const dockRect = element.getBoundingClientRect()
+      const headerRect = element.closest('.chat-header')!.getBoundingClientRect()
+      const slotRect = element.closest('#roundtable-user-assistant-slot')!.getBoundingClientRect()
+      return Math.max(
+        headerRect.top - dockRect.top, dockRect.bottom - headerRect.bottom,
+        slotRect.left - dockRect.left, dockRect.right - slotRect.right,
+      )
+    }), { message: `圆桌入口应留在 ${width}px 视口的小菱标题栏` }).toBeLessThanOrEqual(1)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
   }
 })
 

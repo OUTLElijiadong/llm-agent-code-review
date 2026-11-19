@@ -661,7 +661,7 @@ def test_refund_freezes_unused_credits_until_provider_confirms_and_releases_on_u
 
     with pytest.raises(InsufficientCredits):
         reserve_for_test(db, request_key="refund-lock-test", model_name="deepseek-flash", user_id=buyer.id,
-                         max_milli=1, personal_wallet_id=wallet.id, now=NOW)
+                         max_milli=1, personal_wallet_id=wallet.id, now=NOW, clock=lambda: NOW)
     db.rollback()
 
     refund, order = checkout.prepare_refund(db, refund_no=refund.refund_no, admin_id=77)
