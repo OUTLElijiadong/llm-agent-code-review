@@ -48,7 +48,7 @@
         <button v-if="canManageGroups" type="button" :aria-pressed="activeSection === 'usage'" @click="switchSection('usage')">企业用量</button>
       </nav>
       <div v-if="activeSection === 'chat' || chatFloating" class="chat-shell" :class="{ 'has-room': Boolean(selectedRoom), 'floating-only': activeSection !== 'chat' }">
-        <aside class="conversation-list" aria-label="企业会话列表">
+        <aside ref="conversationListRef" class="conversation-list" aria-label="企业会话列表">
           <div class="conversation-list-head">
             <div class="conversation-list-title"><span class="enterprise-avatar">{{ companyInitial }}</span><div><h2>{{ currentCompanyName }}</h2><p class="enterprise-meta">{{ currentCompanyMeta }}</p></div></div>
             <button class="icon-button" type="button" aria-label="刷新会话" title="刷新会话" :disabled="loadingCompanies" @click="loadCompanies()">↻</button>
@@ -61,13 +61,14 @@
           <label class="conversation-search"><span aria-hidden="true">⌕</span><input v-model.trim="roomFilter" type="search" placeholder="搜索会话" aria-label="搜索会话" /></label>
           <div class="conversation-quick-actions">
             <button type="button" @click="openCompany"><span class="room-avatar company-avatar" aria-hidden="true" /><span>公司群</span><span class="room-arrow" aria-hidden="true" /></button>
-            <button v-for="group in chatGroups" :key="group.id" type="button" @click="openGroup(group)"><span class="room-avatar group-avatar" aria-hidden="true" /><span class="truncate">{{ group.name }}</span><span class="room-arrow" aria-hidden="true" /></button>
+            <button v-for="group in chatGroups" :key="group.id" type="button" @click="openGroup(group, $event)"><span class="room-avatar group-avatar" aria-hidden="true" /><span class="truncate">{{ group.name }}</span><span class="room-arrow" aria-hidden="true" /></button>
           </div>
           <div class="conversation-divider"><span>最近会话</span><button v-if="directoryHasMore" type="button" @click="loadMoreMembers">更多成员</button></div>
           <button v-if="!filteredRooms.length" type="button" class="conversation-empty" @click="handleEmptyRoomsAction">
             {{ roomFilter ? '没有匹配的会话，清除搜索' : '暂无会话，打开公司群开始沟通' }}
           </button>
-          <button v-for="room in filteredRooms" :key="room.id" type="button" class="room-row" :class="{ selected: room.id === roomId }" @click="selectRoom(room.id)">
+          <button v-for="room in filteredRooms" :key="room.id" type="button" class="room-row" :class="{ selected: room.id === roomId }"
+            :aria-current="room.id === roomId ? 'true' : undefined" @click="selectRoom(room.id, captureConversationFocus($event))">
             <span class="room-avatar" :class="`avatar-${room.kind}`">{{ roomAvatar(room) }}</span>
             <span class="room-copy"><span class="room-title">{{ roomTitle(room) }}</span><span class="room-preview">{{ roomPreview(room) }}</span></span>
             <time v-if="room.last_message_at" class="room-time" :datetime="room.last_message_at">{{ formatConversationTime(room.last_message_at) }}</time>
@@ -323,6 +324,8 @@ const roomFilter = ref('')
 const chatFloating = ref(false)
 const teamProgressOpen = ref(false)
 const chatWindowReturnFocus = ref<HTMLElement | null>(null)
+const conversationListRef = ref<HTMLElement | null>(null)
+let conversationReturnFocus: HTMLElement | null = null
 const messagesContainer = ref<HTMLElement | null>(null)
 const enterprisePageRef = ref<HTMLElement | null>(null)
 const enterpriseHeadingRef = ref<HTMLElement | null>(null)
@@ -517,7 +520,8 @@ function clearEnterpriseAccess() {
     clearAssistantRecovery(currentUserId.value, companyId.value, roomId.value)
   }
   clearRoomAssistant()
-  closeChatWindow(false)
+  closeChatWindow('company')
+  conversationReturnFocus = null
   teamProgressOpen.value = false
   resourcesStale = true
   ++companyGeneration; ++roomGeneration; ++openGeneration
@@ -832,14 +836,15 @@ async function toggleChatWindow(event: MouseEvent) {
     chatWindowReturnFocus.value = null
   }
 }
-function closeChatWindow(restoreFocus = true) {
+function closeChatWindow(focus: 'previous' | 'company' | 'none' = 'previous') {
   const wasFloating = chatFloating.value
   const returnFocus = chatWindowReturnFocus.value
   chatWindowReturnFocus.value = null
   if (!wasFloating) return
   chatFloating.value = false
+  if (focus === 'none') return
   void nextTick(() => {
-    if (restoreFocus) restoreChatWindowFocus(returnFocus)
+    if (focus === 'previous') restoreChatWindowFocus(returnFocus)
     else document.querySelector<HTMLElement>('#company-select')?.focus({ preventScroll: true })
   })
 }
@@ -855,17 +860,39 @@ function handleFloatingWindowKeydown(event: KeyboardEvent) {
   event.stopPropagation()
   closeChatWindow()
 }
-function backToConversations() {
+function captureConversationFocus(event?: Event) {
+  const trigger = event?.currentTarget
+  if (window.innerWidth > 760 || !(trigger instanceof HTMLElement)) return
+  const active = document.activeElement
+  return {
+    active,
+    trigger: trigger instanceof HTMLFormElement && active instanceof HTMLElement && trigger.contains(active) ? active : trigger,
+  }
+}
+function canMoveConversationFocus(active: Element | null, generation: number) {
+  return generation === roomGeneration && activeSection.value === 'chat' && window.innerWidth <= 760
+    && (document.activeElement === active || document.activeElement === document.body)
+}
+function backToConversations(event?: Event) {
+  const focus = captureConversationFocus(event)
+  const returnFocus = conversationReturnFocus
+  conversationReturnFocus = null
   rememberRoomDraft()
-  closeChatWindow()
+  closeChatWindow(focus ? 'none' : 'previous')
   teamProgressOpen.value = false
   ++openGeneration
-  ++roomGeneration
+  const generation = ++roomGeneration
   roomVerified.value = false
   roomId.value = null
   clearRoomAssistant()
   messages.value = []
   draft.value = ''
+  if (focus) void nextTick(() => {
+    if (!canMoveConversationFocus(focus.active, generation)) return
+    const list = conversationListRef.value
+    if (returnFocus && list?.contains(returnFocus)) returnFocus.focus({ preventScroll: true })
+    if (!list?.contains(document.activeElement)) list?.querySelector<HTMLInputElement>('input[type="search"]')?.focus({ preventScroll: true })
+  })
 }
 function handleComposerKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -1006,7 +1033,7 @@ async function refreshWorkspaceResources(id: number, current: number, includeCon
     if (room && canReadRoom(room) && !refreshedRooms.some(item => item.id === room.id)) refreshedRooms.push(room)
     rooms.value = refreshedRooms
     if (room && !canReadRoom(room)) {
-      closeChatWindow(false)
+      closeChatWindow('company')
       clearRoomAssistant()
       ++openGeneration; ++roomGeneration; roomId.value = null; messages.value = []; draft.value = ''; roomVerified.value = false
       hasMore.value = false; fetchedCursor = 0; oldestCursor = 0; messagesInitialized = false
@@ -1110,7 +1137,8 @@ async function chooseCompany(id: number) {
   rememberRoomDraft()
   if (companyId.value !== id) proactiveSettingsOpen.value = false
   workspace.activateEnterprise(id)
-  closeChatWindow(false)
+  closeChatWindow('company')
+  conversationReturnFocus = null
   teamProgressOpen.value = false
   verifiedNavigationCompanyId.value = null
   const current = ++companyGeneration
@@ -1153,9 +1181,9 @@ async function loadMoreMembers() {
     directoryHasMore.value = people.length === 100
   } catch { if (current === companyGeneration) chatError.value = '成员列表加载失败，请重试。' }
 }
-function handleEmptyRoomsAction() {
+function handleEmptyRoomsAction(event: Event) {
   if (roomFilter.value) roomFilter.value = ''
-  else void openCompany()
+  else void openCompany(event)
 }
 async function refreshVisibleState(forceWorkspace = false) {
   if (document.visibilityState !== 'visible') return
@@ -1186,7 +1214,8 @@ function refreshOnResume() {
 function handleVisibilityChange() {
   if (document.visibilityState === 'visible') refreshOnResume()
 }
-async function openRoom(input: { kind: 'company' | 'group' | 'direct'; group_id?: number; other_user_id?: number }) {
+async function openRoom(input: { kind: 'company' | 'group' | 'direct'; group_id?: number; other_user_id?: number }, event?: Event) {
+  const focus = captureConversationFocus(event)
   const id = companyId.value
   const current = companyGeneration
   if (!id) return
@@ -1200,14 +1229,15 @@ async function openRoom(input: { kind: 'company' | 'group' | 'direct'; group_id?
       return
     }
     if (!rooms.value.some(item => item.id === room.id)) rooms.value.push(room)
-    await selectRoom(room.id)
+    await selectRoom(room.id, focus)
   } catch {
     if (current === companyGeneration && opening === openGeneration) chatError.value = '无法打开会话，请检查你是否仍在该企业或小组。'
   }
 }
-const openCompany = () => openRoom({ kind: 'company' })
-const openGroup = (group: EnterpriseGroup) => openRoom({ kind: 'group', group_id: group.id })
-const openDirect = () => directUserId.value ? openRoom({ kind: 'direct', other_user_id: directUserId.value }) : undefined
+const openCompany = (event?: Event) => openRoom({ kind: 'company' }, event)
+const openGroup = (group: EnterpriseGroup, event?: Event) => openRoom({ kind: 'group', group_id: group.id }, event)
+const openDirect = (event?: Event) => directUserId.value
+  ? openRoom({ kind: 'direct', other_user_id: directUserId.value }, event) : undefined
 async function openAssistantApprovalConversation(conversationId: number) {
   const enterpriseId = companyId.value
   activeSection.value = 'chat'
@@ -1228,7 +1258,7 @@ async function openAssistantApprovalConversation(conversationId: number) {
   }
   await selectRoom(room.id)
 }
-async function selectRoom(id: number) {
+async function selectRoom(id: number, focus?: ReturnType<typeof captureConversationFocus>) {
   ++openGeneration
   if (roomId.value === id && roomVerified.value) {
     const accountId = currentUserId.value, enterpriseId = companyId.value, token = getToken(), generation = roomGeneration
@@ -1247,6 +1277,13 @@ async function selectRoom(id: number) {
   fetchedCursor = 0; oldestCursor = 0; messagesInitialized = false
   loadingMessages.value = false; draft.value = ''; chatError.value = ''
   clearRoomAssistant()
+  conversationReturnFocus = null
+  if (focus && document.activeElement === focus.active) {
+    conversationReturnFocus = focus.trigger
+    void nextTick(() => {
+      if (canMoveConversationFocus(focus.active, generation)) chatPanelRef.value?.focus({ preventScroll: true })
+    })
+  }
   await refreshMessages()
   if (accountId && enterpriseId && assistantRequestIsCurrent(auth, accountId, token, generation, enterpriseId, id)) {
     await restoreAssistantRun(enterpriseId, id, accountId, token, generation)
@@ -1656,6 +1693,7 @@ watch([currentUserId, () => user.token], ([current, token], [previous, previousT
   roomFilter.value = ''; chatFloating.value = false
   proactiveSettingsOpen.value = false
   chatWindowReturnFocus.value = null
+  conversationReturnFocus = null
   clearRoomAssistant()
   lastWorkspaceRefreshAt = 0
   lastResumeRefreshAt = Number.NEGATIVE_INFINITY

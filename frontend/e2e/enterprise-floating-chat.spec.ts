@@ -373,6 +373,46 @@ test('企业知识草稿切换条目和功能前可取消，确认后才丢弃',
   expect(writes).toEqual([])
 })
 
+test('手机宽度键盘进入与返回同一个企业会话，保留草稿与焦点', async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installApi(context, page)
+  await page.route('**/api/enterprises/10/conversations/9/messages*', async route => {
+    if (route.request().method() !== 'GET') return route.abort('blockedbyclient')
+    await route.fulfill({ json: { code: 0, data: { items: [], assistant_available: false } } })
+  })
+  const writes = recordConversationPosts(page)
+  await page.goto('/enterprise')
+
+  const room = page.locator('.room-row').filter({ hasText: '公司群' })
+  await expect(room).toBeVisible()
+  await room.focus()
+  await page.keyboard.press('Enter')
+
+  const chat = page.getByRole('region', { name: '公司群会话' })
+  await expect(chat).toBeFocused({ timeout: 3000 })
+  await expect(room).toHaveAttribute('aria-current', 'true')
+  const composer = chat.getByRole('textbox', { name: '消息内容' })
+  await composer.fill('键盘回归草稿')
+  const refreshed = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/enterprises/10/conversations/9/messages'
+      && response.request().method() === 'GET',
+  )
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await refreshed
+  await expect(composer).toBeFocused()
+
+  const back = chat.getByRole('button', { name: '返回会话列表' })
+  await back.focus()
+  await page.keyboard.press('Enter')
+  await expect(room).toBeFocused({ timeout: 3000 })
+  await expect(room).not.toHaveAttribute('aria-current', 'true')
+
+  await page.keyboard.press('Enter')
+  await expect(chat).toBeFocused({ timeout: 3000 })
+  await expect(composer).toHaveValue('键盘回归草稿')
+  expect(writes).toEqual([])
+})
+
 test('手机竖屏触控可打开并收起全屏小组聊天', async ({ browser, baseURL }) => {
   const context = await browser.newContext({
     baseURL,

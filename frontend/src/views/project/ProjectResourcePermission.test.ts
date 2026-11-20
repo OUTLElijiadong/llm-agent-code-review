@@ -239,6 +239,31 @@ describe('项目详情资源角色与 RBAC 求交', () => {
     expect(fileApi.upload).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['files', 1, true],
+    ['audit_archive', 1, true],
+    ['audit_archive', 0, false],
+  ] as const)('源码副本与代码文件分别显示，保留唯一下载入口（%s，%i 个入库文件）', async (sourceMode, fileCount, showFiles) => {
+    fileApi.list.mockClear()
+    projectApi.getProjectDetail.mockResolvedValue({
+      ...project(true),
+      source_mode: sourceMode,
+      active_file_count: fileCount,
+      source_archive: sourceMode === 'audit_archive'
+        ? { original_filename: 'fixture.zip', max_compression_ratio: 1, malware_status: 'clean' }
+        : null,
+      source_revisions: [{ id: 7, revision_no: 1, repaired_files: ['src/repaired.py'] }],
+    })
+
+    render(ProjectDetail); await flushPromises()
+    await wrapper.get('#tab-files').trigger('click'); await flushPromises()
+
+    expect(wrapper.text()).toContain('src/repaired.py')
+    expect(wrapper.findComponent(CodeFileList).exists()).toBe(showFiles)
+    expect(fileApi.list).toHaveBeenCalledTimes(showFiles ? 1 : 0)
+    expect(buttons('下载源码')).toHaveLength(1)
+  })
+
   it('owner 被撤回动作权限也不可管理成员、上传、下载或删除副本', async () => {
     useUserStore().permissions = new Set(['project:view', 'file:view'])
     projectApi.getProjectDetail.mockResolvedValue({ ...project(true), source_revisions: [{ id: 7, revision_no: 1, repaired_files: ['qa.py'] }] })

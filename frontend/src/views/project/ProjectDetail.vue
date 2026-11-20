@@ -88,14 +88,6 @@
               <h3>代码文件</h3>
               <div class="section-actions">
                 <el-button
-                  v-if="canDownloadSource && project.file_count > 0"
-                  size="small"
-                  plain
-                  :icon="Download"
-                  :loading="downloadingSource"
-                  @click="handleDownloadSource"
-                >下载源码</el-button>
-                <el-button
                   v-if="canChooseUpload"
                   type="primary"
                   size="small"
@@ -133,13 +125,14 @@
                 </el-descriptions-item>
               </el-descriptions>
             </div>
-            <div v-if="project.source_revisions && project.source_revisions.length" class="source-archive-band">
-              <el-alert
-                title="源码修复副本（语法修复 Agent 产物，可在代码沙箱创建时选用）"
-                type="success"
-                :closable="false"
-                show-icon
-              />
+            <CodeFileList
+              v-if="canViewFiles && (project.source_mode !== 'audit_archive' || (project.active_file_count ?? 0) > 0)"
+              :project-id="projectId"
+              :key="fileListKey"
+              @uploaded="onFileUploaded"
+            />
+            <div v-if="project.source_revisions?.length" class="source-archive-band">
+              <h4>源码修复副本</h4>
               <el-table :data="project.source_revisions" size="small" border>
                 <el-table-column label="修订" width="80">
                   <template #default="{ row }">rev#{{ row.revision_no }}</template>
@@ -164,12 +157,6 @@
                 </el-table-column>
               </el-table>
             </div>
-            <CodeFileList
-              v-else-if="canViewFiles"
-              :project-id="projectId"
-              :key="fileListKey"
-              @uploaded="onFileUploaded"
-            />
           </div>
         </el-tab-pane>
 
@@ -1127,6 +1114,12 @@ onBeforeUnmount(() => {
 .source-archive-band {
   display: grid;
   gap: 12px;
+  margin-block: 16px;
+
+  h4 {
+    margin: 0;
+    font-size: 14px;
+  }
 }
 
 .archive-sha {
