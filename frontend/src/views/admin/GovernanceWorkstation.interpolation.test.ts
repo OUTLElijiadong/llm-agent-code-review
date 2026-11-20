@@ -263,12 +263,9 @@ describe('admin governance interpolation in real cells and agent cards', () => {
     expect(firstCells[1]!.text()).toBe('运维健康检查')
     expect(firstCells[2]!.text()).toBe('全服管理')
     expect(firstCells[3]!.text()).toBe('每 5 分钟')
-    expect((firstCells[3]!.find('input').element as HTMLInputElement).value).toBe('interval@5m')
     expect(tableCells(wrapper, 0, 1)[0]).toBe('new future job')
     expect(tableCells(wrapper, 0, 1)[1]).toBe('future_type')
-    const unknownScheduleCell = wrapper.findAll('tbody tr.el-table__row')[1]!.findAll('td')[3]!
-    expect((unknownScheduleCell.find('input').element as HTMLInputElement).value).toBe('0 3 * * *')
-    expect(unknownScheduleCell.find('.job-schedule-human').exists()).toBe(false)
+    expect(tableCells(wrapper, 0, 1)[3]).toBe('0 3 * * *')
     expect(tableCells(wrapper, 0, 2)[0]).toBe('沙箱心跳检查')
     expect(tableCells(wrapper, 0, 2)[3]).toBe('每天 02:30')
     expect(tableCells(wrapper, 0, 3)[0]).toBe('安全监控')
@@ -276,12 +273,12 @@ describe('admin governance interpolation in real cells and agent cards', () => {
     expect(tableCells(wrapper, 0, 4)[0]).toBe('每小时·主动技能·代码审查员')
     expect(tableCells(wrapper, 0, 4)[1]).toBe('主动技能检查')
     expect(tableCells(wrapper, 0, 5)[3]).toBe('每小时的第 15 分钟')
-    expect(tableCells(wrapper, 0, 6)[3]).toBe('')
-    const invalidScheduleCell = wrapper.findAll('tbody tr.el-table__row')[6]!.findAll('td')[3]!
-    const invalidScheduleInput = invalidScheduleCell.find('.el-input')
-    expect((invalidScheduleInput.find('input').element as HTMLInputElement).value).toBe('interval@0m')
-    expect(invalidScheduleInput.classes()).toContain('is-cron-invalid')
-    expect(wrapper.findAll('tbody tr.el-table__row')[6]!.find('.job-schedule-human').exists()).toBe(false)
+    expect(tableCells(wrapper, 0, 6)[3]).toBe('interval@0m')
+    await wrapper.get('[data-testid="edit-job-37"]').trigger('click')
+    await settle()
+    const invalidScheduleInput = document.querySelector<HTMLInputElement>('#governance-job-schedule')
+    expect(invalidScheduleInput?.value).toBe('interval@0m')
+    expect(invalidScheduleInput?.getAttribute('aria-invalid')).toBe('true')
   })
 
   it('explains that execution totals are cumulative while alerts are current open items', async () => {

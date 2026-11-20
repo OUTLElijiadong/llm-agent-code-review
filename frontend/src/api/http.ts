@@ -236,7 +236,7 @@ export async function post<T>(url: string, body?: object, params?: object, silen
   return r.data.data as T
 }
 
-export async function put<T>(url: string, body?: object, requestOptions?: { authTokenSnapshot: string | null }): Promise<T> {
+export async function put<T>(url: string, body?: object, requestOptions?: ScopedRequestOptions): Promise<T> {
   const r = requestOptions ? await http.put<Resp<T>>(url, body, requestOptions) : await http.put<Resp<T>>(url, body)
   return r.data.data as T
 }

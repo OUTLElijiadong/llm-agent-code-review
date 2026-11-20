@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
 import EmptyState from '@/components/common/EmptyState.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { getToken } from '@/utils/token'
 import { useAgentChatScope } from '@/composables/useAgentChatScope'
 import { confirmDanger } from '@/composables/useDangerConfirm'
 import { isScheduleValid } from '@/utils/cronValidate'
@@ -155,21 +157,40 @@ const knowledgeSourceForm = ref({
   enabled: 1,
   config_content: '',
 })
-const jobEdit = ref<Record<number, { schedule: string; status: string }>>({})
-const jobSaving = ref<Record<number, boolean>>({})
-const jobSaveErrors = ref<Record<number, string>>({})
+type JobConfig = Pick<AgentJob, 'schedule' | 'status'>
+const jobConfigFields = ['schedule', 'status'] as const
+const jobEditor = ref<(JobConfig & { id: number; baseline: JobConfig }) | null>(null)
+const jobSaving = ref(false)
+const jobSaveError = ref('')
+const jobLoadError = ref('')
+const editedJob = computed(() => jobs.value.find(job => job.id === jobEditor.value?.id))
+const jobPatch = computed<Partial<JobConfig>>(() => {
+  const editor = jobEditor.value
+  const patch: Partial<JobConfig> = {}
+  if (editor) {
+    for (const field of jobConfigFields) {
+      if (editor[field] !== editor.baseline[field]) patch[field] = editor[field]
+    }
+  }
+  return patch
+})
+const jobHasChanges = computed(() => Object.keys(jobPatch.value).length > 0)
+const jobScheduleInvalid = computed(() => Boolean(jobEditor.value?.schedule && !isScheduleValid(jobEditor.value.schedule)))
+const conflictingJobFields = computed(() => {
+  const editor = jobEditor.value
+  const latest = editedJob.value
+  if (!editor || !latest) return []
+  return jobConfigFields.filter(field =>
+    jobPatch.value[field] !== undefined &&
+    latest[field] !== editor.baseline[field] &&
+    latest[field] !== editor[field],
+  )
+})
+const jobHasConflict = computed(() => conflictingJobFields.value.length > 0)
 
 /** 统计卡入口:跳到对应治理工作台。 */
 function goMetric(route: string): void {
   void router.push(route)
-}
-
-
-/** 当前行的 cron 是否合法(空=未编辑不算错)。 */
-function scheduleInvalid(rowId: number): boolean {
-  const edit = jobEdit.value[rowId]
-  if (!edit || !edit.schedule) return false
-  return !isScheduleValid(edit.schedule)
 }
 
 
@@ -207,7 +228,7 @@ const pageSubtitle = computed(() => {
     policies: '用业务动作描述规则；内部编码仅用于高级配置。',
     tools: '查看工具实际执行结果，并控制高风险能力。',
     knowledge: '每条知识都保留来源、风险等级和生效状态。',
-    jobs: '查看自动任务的计划和最近一次执行，不需要理解调度代码。',
+    jobs: '',
     observability: '用执行结果、审批和风险分布解释系统状态。',
     rewards: '基于实际任务结果调整 Agent 的优先级和阈值。',
     rollback: '每次变更都有版本和快照，必要时可以恢复。',
@@ -304,9 +325,12 @@ async function loadData(): Promise<void> {
   const requestMode = props.mode
   const isAgentsRequest = requestMode === 'agents'
   const isApprovalsRequest = requestMode === 'approvals'
+  const isJobsRequest = requestMode === 'jobs'
   if (isAgentsRequest && loading.value) return
   const dataVersion = ++dataRequestVersion
-  const accountIsCurrent = isApprovalsRequest || requestMode === 'observability' ? accountScope.captureAccount() : () => true
+  const accountIsCurrent = isApprovalsRequest || isJobsRequest || requestMode === 'observability'
+    ? accountScope.captureAccount()
+    : () => true
   const requestVersion = isApprovalsRequest ? ++approvalRequestVersion : 0
   const requestIsCurrent = () => (
     dataVersion === dataRequestVersion &&
@@ -317,6 +341,7 @@ async function loadData(): Promise<void> {
   loading.value = true
   if (isAgentsRequest) agentLoadError.value = ''
   if (isApprovalsRequest) approvalLoadError.value = ''
+  if (isJobsRequest) jobLoadError.value = ''
   try {
     if (requestMode === 'overview') {
       const nextOverview = await getGovernanceOverview()
@@ -354,16 +379,11 @@ async function loadData(): Promise<void> {
       agents.value = nextAgents
       selectedAgent.value = selectedAgent.value || agents.value[0]?.code || ''
       await loadAgentKnowledge(requestIsCurrent)
-    } else if (requestMode === 'jobs') {
-      const nextJobs = await listJobs()
+    } else if (isJobsRequest) {
+      const nextJobs = await listJobs(getToken())
       if (!requestIsCurrent()) return
       jobs.value = nextJobs
-      // 只初始化缺失行:用户正在编辑的 schedule 不被后台刷新静默覆盖
-      for (const job of jobs.value) {
-        if (!jobEdit.value[job.id]) {
-          jobEdit.value[job.id] = { schedule: job.schedule, status: job.status }
-        }
-      }
+      syncJobEditor()
     } else if (requestMode === 'observability') {
       await Promise.all([loadObservabilitySummary(), loadAlertPage()])
     } else if (requestMode === 'rewards') {
@@ -388,6 +408,9 @@ async function loadData(): Promise<void> {
     else if (isApprovalsRequest) {
       approvals.value = []
       approvalLoadError.value = readable || '审批列表加载失败，请刷新重试'
+    } else if (isJobsRequest) {
+      if (jobRequestStatus(error) === 403) resetJobList()
+      jobLoadError.value = readable || '任务列表加载失败'
     } else throw error
   } finally {
     if (requestIsCurrent()) loading.value = false
@@ -636,39 +659,94 @@ async function onRunJob(row: AgentJob): Promise<void> {
   await loadData()
 }
 
-/**
- * 保存调度任务配置。
- * @param row - 调度任务。
- * @returns Promise<void>
- */
-async function onSaveJob(row: AgentJob): Promise<void> {
-  try {
-    await ElMessageBox.confirm(`确定要保存任务「${row.job_code}」的配置吗？`, '保存确认', {
-      confirmButtonText: '保存',
-      cancelButtonText: '取消',
-      type: 'info',
-    })
-  } catch { return }
-  const data = jobEdit.value[row.id]
-  if (data && !isScheduleValid(data.schedule)) {
-    ElMessage.warning('调度计划格式不正确，请使用已有格式或五段 cron')
+function openJobEditor(row: AgentJob): void {
+  if (jobSaving.value) return
+  const baseline = { schedule: row.schedule, status: row.status }
+  jobEditor.value = { id: row.id, baseline, ...baseline }
+  jobSaveError.value = ''
+}
+
+function closeJobEditor(): void {
+  if (jobSaving.value) return
+  jobEditor.value = null
+  jobSaveError.value = ''
+}
+
+function resetJobList(): void {
+  jobs.value = []
+  jobLoadError.value = ''
+  jobSaving.value = false
+  closeJobEditor()
+}
+
+function syncJobEditor(): void {
+  const editor = jobEditor.value
+  const latest = editedJob.value
+  if (!editor || !latest || jobSaving.value) return
+  for (const field of jobConfigFields) {
+    if (editor[field] === editor.baseline[field] || editor[field] === latest[field]) {
+      editor[field] = latest[field]
+      editor.baseline[field] = latest[field]
+    }
+  }
+}
+
+function loadLatestJobFields(): void {
+  const editor = jobEditor.value
+  const latest = editedJob.value
+  if (!editor || !latest || jobSaving.value) return
+  for (const field of conflictingJobFields.value) {
+    editor[field] = latest[field]
+    editor.baseline[field] = latest[field]
+  }
+  jobSaveError.value = ''
+}
+
+function jobRequestStatus(error: unknown): number | undefined {
+  const response = error as { code?: number; response?: { status?: number } } | null
+  if (response?.response?.status) return response.response.status
+  return response?.code && response.code >= 10000 ? Math.floor(response.code / 100) : response?.code
+}
+
+async function saveJob(): Promise<void> {
+  const editor = jobEditor.value
+  const patch = jobPatch.value
+  if (!editor || !editedJob.value || jobSaving.value || jobHasConflict.value || !jobHasChanges.value) return
+  if ((patch.schedule !== undefined || patch.status === 'enabled') && !isScheduleValid(editor.schedule)) {
+    jobSaveError.value = '调度计划格式不正确，请使用已有格式或五段 cron'
     return
   }
-  if (!data || jobSaving.value[row.id]) return
-  jobSaving.value[row.id] = true
-  delete jobSaveErrors.value[row.id]
+  const accountIsCurrent = accountScope.captureAccount()
+  const editorIsCurrent = () => props.mode === 'jobs' && accountIsCurrent() && jobEditor.value === editor
+  jobSaving.value = true
+  jobSaveError.value = ''
   try {
-    await updateJob(row.id, { schedule: data.schedule, status: data.status })
-    ElMessage.success('任务配置已保存')
-    await loadData()
+    const updated = await updateJob(editor.id, patch, getToken())
+    if (!editorIsCurrent()) return
+    jobs.value = jobs.value.map(job => job.id === editor.id
+      ? { ...job, schedule: updated.schedule, status: updated.status }
+      : job)
   } catch (error) {
-    const message = error instanceof Error ? error.message : (error as { message?: string })?.message
-    const display = message || '调度器同步失败，请稍后重试'
-    jobSaveErrors.value[row.id] = display
-    ElMessage.error(display)
-  } finally {
-    jobSaving.value[row.id] = false
+    if (!editorIsCurrent()) return
+    jobSaving.value = false
+    const message = (error as { message?: string } | null)?.message || '任务配置保存失败，请重新读取后重试'
+    const status = jobRequestStatus(error)
+    if (status === 403 || status === 404) {
+      dataRequestVersion += 1
+      loading.value = false
+      jobs.value = jobs.value.filter(job => job.id !== editor.id)
+      closeJobEditor()
+      jobLoadError.value = message
+    } else {
+      jobSaveError.value = message
+      syncJobEditor()
+    }
+    return
   }
+  jobSaving.value = false
+  closeJobEditor()
+  ElMessage.success('任务配置已保存')
+  await loadData()
 }
 
 /**
@@ -854,6 +932,7 @@ watch(() => props.mode, (_mode, previous) => {
   dataRequestVersion += 1
   approvalRequestVersion += 1
   if (previous === 'observability') resetObservabilityReads()
+  if (previous === 'jobs') resetJobList()
   loading.value = false
   if (props.mode !== 'approvals') {
     approvals.value = []
@@ -862,6 +941,13 @@ watch(() => props.mode, (_mode, previous) => {
   void loadData()
 }, { flush: 'sync' })
 watch([() => userStore.profile?.id, () => userStore.token], () => {
+  if (props.mode === 'jobs') {
+    dataRequestVersion += 1
+    resetJobList()
+    loading.value = false
+    if (userStore.profile && userStore.token) void loadData()
+    return
+  }
   if (props.mode === 'observability') {
     resetObservabilityReads()
     loading.value = false
@@ -904,16 +990,16 @@ function jobRunTime(value?: string | null): string {
 </script>
 
 <template>
-  <div v-loading="mode !== 'observability' && loading" class="governance-page">
+  <div v-loading="mode !== 'observability' && mode !== 'jobs' && loading" class="governance-page">
     <div class="page-head">
       <div>
         <h2>{{ pageTitle }}</h2>
-        <p>{{ pageSubtitle }}</p>
+        <p v-if="pageSubtitle">{{ pageSubtitle }}</p>
       </div>
       <el-button
-        :loading="(mode === 'agents' || mode === 'approvals') && loading"
-        :disabled="(mode === 'agents' || mode === 'approvals') && loading"
-        :aria-busy="mode === 'agents' || mode === 'approvals' ? loading : undefined"
+        :loading="(mode === 'agents' || mode === 'approvals' || mode === 'jobs') && loading"
+        :disabled="(mode === 'agents' || mode === 'approvals' || mode === 'jobs') && loading"
+        :aria-busy="mode === 'agents' || mode === 'approvals' || mode === 'jobs' ? loading : undefined"
         @click="loadData"
       >{{ (mode === 'agents' || mode === 'approvals') && loading ? (mode === 'agents' && agentsLoaded ? '正在刷新' : '正在加载') : '刷新' }}</el-button>
     </div>
@@ -1402,11 +1488,13 @@ function jobRunTime(value?: string | null): string {
       </div>
     </section>
 
-    <section v-else-if="mode === 'jobs'" class="panel">
-      <el-table :data="jobs" stripe>
-          <template #empty>
-            <EmptyState compact description="暂无调度任务,点上方「新建」创建" />
-          </template>
+    <section v-else-if="mode === 'jobs'" class="panel" aria-label="调度任务" :aria-busy="loading">
+      <p v-if="jobLoadError" role="alert" class="job-config-error">{{ jobLoadError }}</p>
+      <el-table :data="jobs" row-key="id" stripe>
+        <template #empty>
+          <EmptyState v-if="!loading && !jobLoadError" compact description="暂无调度任务" />
+          <span v-else-if="loading" role="status">正在读取调度任务</span>
+        </template>
         <el-table-column label="任务" min-width="220">
           <template #default="{ row }">
             <span :title="row.job_code">{{ jobCodeText(row.job_code) }}</span>
@@ -1422,24 +1510,13 @@ function jobRunTime(value?: string | null): string {
             <span :title="row.agent_code">{{ agentCodeText(row.agent_code) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="计划" width="190">
+        <el-table-column label="计划" width="150">
           <template #default="{ row }">
-            <div v-if="jobEdit[row.id]" class="job-schedule-editor">
-              <el-input v-model="jobEdit[row.id].schedule" size="small" placeholder="未设置；例如 0 3 * * *（每天 3 点）" :class="{ 'is-cron-invalid': scheduleInvalid(row.id) }" />
-              <small v-if="jobScheduleText(jobEdit[row.id].schedule) !== jobEdit[row.id].schedule" class="job-schedule-human">
-                {{ jobScheduleText(jobEdit[row.id].schedule) }}
-              </small>
-            </div>
-            <span v-else :title="row.schedule || '未设置'">{{ jobScheduleText(row.schedule) }}</span>
+            <span :title="row.schedule || '未设置'">{{ jobScheduleText(row.schedule) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="130">
-          <template #default="{ row }">
-            <el-select v-if="jobEdit[row.id]" v-model="jobEdit[row.id].status" size="small">
-              <el-option label="启用(enabled)" value="enabled" />
-              <el-option label="停用(disabled)" value="disabled" />
-            </el-select>
-          </template>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">{{ statusText(row.status) }}</template>
         </el-table-column>
         <el-table-column label="最近执行" min-width="190">
           <template #default="{ row }">
@@ -1453,21 +1530,64 @@ function jobRunTime(value?: string | null): string {
             <span v-else class="job-last-run-none">尚未运行</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="160">
+        <el-table-column label="操作" width="120" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="onRunJob(row)">运行</el-button>
             <el-button
               link
-              type="success"
-              :loading="jobSaving[row.id]"
-              :disabled="jobSaving[row.id]"
-              :aria-busy="jobSaving[row.id] ? 'true' : undefined"
-              :data-testid="`save-job-${row.id}`"
-              @click="onSaveJob(row)"
-            >保存</el-button>
+              type="primary"
+              aria-haspopup="dialog"
+              :aria-label="`编辑${jobCodeText(row.job_code)}配置`"
+              :data-testid="`edit-job-${row.id}`"
+              @click="openJobEditor(row)"
+            >编辑</el-button>
           </template>
         </el-table-column>
       </el-table>
+      <PrismOptionsDialog
+        :model-value="jobEditor !== null"
+        title="任务配置"
+        :busy="jobSaving"
+        @update:model-value="value => { if (!value) closeJobEditor() }"
+      >
+        <form v-if="jobEditor" class="job-config-form" @submit.prevent="saveJob">
+          <strong v-if="editedJob">{{ jobCodeText(editedJob.job_code) }}</strong>
+          <label for="governance-job-schedule" class="form-control">
+            计划
+            <el-input
+              id="governance-job-schedule"
+              v-model="jobEditor.schedule"
+              :disabled="jobSaving"
+              :aria-invalid="jobScheduleInvalid || undefined"
+              :class="{ 'is-cron-invalid': jobScheduleInvalid }"
+            />
+          </label>
+          <label for="governance-job-status" class="form-control">
+            状态
+            <select id="governance-job-status" v-model="jobEditor.status" class="job-config-select" :disabled="jobSaving">
+              <option value="enabled">启用</option>
+              <option value="disabled">停用</option>
+            </select>
+          </label>
+          <p v-if="!editedJob" role="alert" class="job-config-error">任务已移除</p>
+          <div v-else-if="jobHasConflict" class="job-config-conflict">
+            <p role="alert" class="job-config-error">其他操作已更改同一项配置。</p>
+            <el-button text type="primary" @click="loadLatestJobFields">载入最新</el-button>
+          </div>
+          <p v-else-if="jobSaveError" role="alert" class="job-config-error">{{ jobSaveError }}</p>
+        </form>
+        <template #footer>
+          <el-button :disabled="jobSaving" @click="closeJobEditor">取消</el-button>
+          <el-button
+            type="primary"
+            :loading="jobSaving"
+            :disabled="jobSaving || !jobHasChanges || jobHasConflict || !editedJob"
+            :aria-busy="jobSaving || undefined"
+            data-testid="save-job"
+            @click="saveJob"
+          >保存</el-button>
+        </template>
+      </PrismOptionsDialog>
     </section>
 
     <section v-else-if="mode === 'observability'" class="content-grid">
@@ -1770,11 +1890,32 @@ function jobRunTime(value?: string | null): string {
   row-gap: 8px;
 }
 
-.job-schedule-editor { display: grid; gap: 4px; }
-.job-schedule-human {
-  color: var(--gray-500);
-  font-size: 11px;
-  line-height: 1.3;
+.job-config-form {
+  display: grid;
+  gap: 16px;
+}
+
+.job-config-select {
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  font: inherit;
+  font-weight: 400;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-blank);
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base);
+}
+
+.job-config-error {
+  color: var(--el-color-danger);
+  margin: 0;
+}
+
+.job-config-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
 }
 
 .form-control {

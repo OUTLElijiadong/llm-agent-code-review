@@ -122,16 +122,22 @@ export function upsertToolPermission(
   return post<AgentToolPermission>('/admin/tools/permissions', data, { permission_id: permissionId })
 }
 
-export function listJobs(): Promise<AgentJob[]> {
-  return get<AgentJob[]>('/admin/jobs')
+export function listJobs(authTokenSnapshot?: string | null): Promise<AgentJob[]> {
+  const options = authTokenSnapshot === undefined ? undefined : { authTokenSnapshot, silentErrorToast: true }
+  return get<AgentJob[]>('/admin/jobs', undefined, undefined, false, options)
 }
 
 export function runJob(id: number): Promise<Record<string, unknown>> {
   return post<Record<string, unknown>>(`/admin/jobs/${id}/run`)
 }
 
-export function updateJob(id: number, data: { schedule?: string; status?: string; config_json?: Record<string, unknown> }): Promise<AgentJob> {
-  return put<AgentJob>(`/admin/jobs/${id}`, data)
+export function updateJob(
+  id: number,
+  data: { schedule?: string; status?: string; config_json?: Record<string, unknown> },
+  authTokenSnapshot?: string | null,
+): Promise<AgentJob> {
+  const options = authTokenSnapshot === undefined ? undefined : { authTokenSnapshot, silentErrorToast: true }
+  return put<AgentJob>(`/admin/jobs/${id}`, data, options)
 }
 
 export function getObservabilityOverview(): Promise<Record<string, unknown>> {
