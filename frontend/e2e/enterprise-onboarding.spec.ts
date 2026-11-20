@@ -1,4 +1,9 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+const isEnterpriseChatUrl = (enterpriseId: number) => (url: URL): boolean =>
+  url.pathname === "/enterprise" &&
+  url.searchParams.get("enterprise_id") === String(enterpriseId) &&
+  url.searchParams.get("section") === "chat"
 
 test('普通用户从企业空态用余额开通并进入回执对应企业', async ({ page }) => {
   const companyId = 59
@@ -90,4 +95,151 @@ test('普通用户从企业空态用余额开通并进入回执对应企业', as
   expect(purchased).toBe(true)
   await expect.poll(() => businessRequests).toContain(`/api/enterprises/${companyId}/groups`)
   expect(businessRequests.every(path => path.startsWith(`/api/enterprises/${companyId}/`))).toBe(true)
+})
+
+test('旧企业深链接接受邀请并在刷新后保留企业管理员权限', async ({ browser }) => {
+  const targetEnterpriseId = 29
+  const oldEnterpriseId = 12
+  const ownerId = 1
+  const memberId = 2
+  const invitationToken = 'e2e-enterprise-invite-29'
+  let accepted = false
+  let memberRole: 'member' | 'admin' = 'member'
+  let issuedToken = ''
+  const writeCalls: string[] = []
+
+  const company = (id: number, name: string, role: string) => ({
+    id,
+    name,
+    role,
+    status: 'active',
+    seat_limit: 5,
+    active_member_count: 2,
+    subscription_status: 'active'
+  })
+  const companiesFor = (actor: 'owner' | 'member') => actor === 'owner'
+    ? [company(targetEnterpriseId, '邀请目标企业', 'owner')]
+    : [
+        company(oldEnterpriseId, '原有企业', 'member'),
+        ...(accepted ? [company(targetEnterpriseId, '邀请目标企业', memberRole)] : [])
+      ]
+
+  const installApi = async (page: Page, actor: 'owner' | 'member') => {
+    const sessionToken = actor === 'owner' ? 'e2e-owner-session' : 'e2e-member-session'
+    await page.addInitScript((token: string) => localStorage.setItem('review_token', token), sessionToken)
+    await page.route('**/api/**', async route => {
+      const request = route.request()
+      const { pathname } = new URL(request.url())
+      const method = request.method()
+      if (method !== 'GET') writeCalls.push(`${method} ${pathname}`)
+      let data: unknown = []
+
+      if (pathname === '/api/auth/me') {
+        data = actor === 'owner'
+          ? { id: ownerId, username: '企业所有者', role: 'user', status: 1 }
+          : { id: memberId, username: '受邀成员', role: 'user', status: 1 }
+      } else if (pathname.endsWith('/roles')) {
+        data = [{ id: 2, code: 'user' }]
+      } else if (pathname.endsWith('/data-scope')) {
+        data = { scope: 'all' }
+      } else if (pathname === '/api/enterprises/mine') {
+        data = companiesFor(actor)
+      } else if (pathname === `/api/enterprises/${targetEnterpriseId}/invitations` && method === 'POST') {
+        issuedToken = invitationToken
+        data = { token: issuedToken, expires_in_hours: 24 }
+      } else if (pathname === '/api/enterprises/invitations/accept' && method === 'POST') {
+        const body = request.postDataJSON() as { token?: string }
+        expect(body.token).toBe(issuedToken)
+        accepted = true
+        data = { enterprise_id: targetEnterpriseId }
+      } else if (pathname === `/api/enterprises/${targetEnterpriseId}/members/${memberId}/role` && method === 'PUT') {
+        const body = request.postDataJSON() as { role?: 'member' | 'admin' }
+        memberRole = body.role === 'admin' ? 'admin' : 'member'
+        data = { user_id: memberId, role: memberRole, default_group_id: null }
+      } else if (pathname === `/api/enterprises/${targetEnterpriseId}/members` && method === 'GET') {
+        data = [
+          { user_id: ownerId, role: 'owner', default_group_id: null },
+          ...(accepted ? [{ user_id: memberId, role: memberRole, default_group_id: null }] : [])
+        ]
+      } else if (pathname === `/api/enterprises/${oldEnterpriseId}/members` && method === 'GET') {
+        data = [{ user_id: memberId, role: 'member', default_group_id: null }]
+      } else if (pathname.endsWith('/directory')) {
+        data = [
+          { user_id: ownerId, username: 'enterprise-owner', display_name: '企业所有者' },
+          { user_id: memberId, username: 'enterprise-member', display_name: '受邀成员' }
+        ]
+      } else if (pathname.endsWith('/groups')) {
+        data = []
+      } else if (pathname === `/api/enterprises/${targetEnterpriseId}/invitations`) {
+        data = issuedToken ? [{ id: 701, use_count: accepted ? 1 : 0, expires_at: '2099-12-31T00:00:00Z', revoked_at: null }] : []
+      } else if (pathname.endsWith('/conversations')) {
+        data = { items: [], assistant_available: false }
+      }
+
+      await route.fulfill({ json: { code: 0, message: 'ok', data } })
+    })
+  }
+
+  const ownerContext = await browser.newContext()
+  const memberContext = await browser.newContext()
+  try {
+    const ownerPage = await ownerContext.newPage()
+    const memberPage = await memberContext.newPage()
+    await installApi(ownerPage, 'owner')
+    await installApi(memberPage, 'member')
+
+    await ownerPage.goto(`/enterprise?enterprise_id=${targetEnterpriseId}&section=chat`)
+    await ownerPage.getByRole('button', { name: '组织管理', exact: true }).click()
+    await expect(ownerPage.getByRole('heading', { name: '企业组织管理' })).toBeVisible()
+    await ownerPage.getByRole('button', { name: '生成邀请口令', exact: true }).click()
+    const tokenInput = ownerPage.getByLabel('邀请口令')
+    await expect(tokenInput).toHaveValue(invitationToken)
+    expect(issuedToken).toBe(invitationToken)
+
+    await memberPage.goto(`/enterprise?enterprise_id=${oldEnterpriseId}&section=chat`)
+    await expect(memberPage.getByLabel('当前企业')).toHaveValue(String(oldEnterpriseId))
+    await memberPage.getByRole('button', { name: '加入企业', exact: true }).first().click()
+    const invitationInput = memberPage.getByLabel('邀请口令')
+    await invitationInput.fill(invitationToken)
+    await memberPage.locator('form').filter({ has: invitationInput }).getByRole('button', { name: '加入企业', exact: true }).click()
+
+    await expect(memberPage).toHaveURL(isEnterpriseChatUrl(targetEnterpriseId))
+    const memberRoot = memberPage.locator('main[data-xiaoling-page="/enterprise"]')
+    await expect(memberRoot).toHaveAttribute('data-xiaoling-enterprise', String(targetEnterpriseId))
+    await expect(memberRoot).toHaveAttribute('data-xiaoling-section', 'chat')
+    await expect(memberPage.getByRole("button", { name: "组织管理", exact: true })).toBeHidden()
+    await expect(memberPage.getByLabel('当前企业')).toHaveValue(String(targetEnterpriseId))
+
+    await memberPage.reload()
+    await expect(memberPage).toHaveURL(isEnterpriseChatUrl(targetEnterpriseId))
+    await expect(memberRoot).toHaveAttribute('data-xiaoling-enterprise', String(targetEnterpriseId))
+    await expect(memberRoot).toHaveAttribute('data-xiaoling-section', 'chat')
+
+    await ownerPage.reload()
+    const roleSelect = ownerPage.locator(`select[data-member-role="${memberId}"]`)
+    await expect(roleSelect).toHaveValue('member')
+    const roleUpdated = ownerPage.waitForResponse(response => {
+      const url = new URL(response.url())
+      return response.request().method() === 'PUT' && url.pathname === `/api/enterprises/${targetEnterpriseId}/members/${memberId}/role`
+    })
+    await roleSelect.selectOption('admin')
+    await roleUpdated
+    await expect.poll(() => memberRole).toBe('admin')
+
+    await ownerPage.reload()
+    await expect(ownerPage.locator(`select[data-member-role="${memberId}"]`)).toHaveValue('admin')
+    await memberPage.reload()
+    const memberRootAfterRoleChange = memberPage.locator('main[data-xiaoling-page="/enterprise"]')
+    await expect(memberRootAfterRoleChange).toHaveAttribute('data-xiaoling-enterprise', String(targetEnterpriseId))
+    await expect(memberPage.getByRole('button', { name: '组织管理', exact: true })).toBeVisible()
+
+    expect(writeCalls).toEqual([
+      `POST /api/enterprises/${targetEnterpriseId}/invitations`,
+      'POST /api/enterprises/invitations/accept',
+      `PUT /api/enterprises/${targetEnterpriseId}/members/${memberId}/role`
+    ])
+  } finally {
+    await ownerContext.close()
+    await memberContext.close()
+  }
 })

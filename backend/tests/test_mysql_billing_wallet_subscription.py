@@ -426,7 +426,35 @@ def test_mysql_enterprise_wallet_purchase_refund_and_auto_renewal(fresh_chain, v
                 assert invite(role)["role"] == "member"
             manager_id = actor_ids["manager"]
             assert call("PUT", f"{org}/members/{manager_id}/role", "owner", {"role": "admin"})["role"] == "admin"
+
+            # Verify persisted role and identity through a fresh HTTP client and token.
             assert len(call("GET", f"{org}/members", "manager")) == 3
+            with sessions() as db:
+                manager = db.get(User, manager_id)
+                assert manager is not None
+                fresh_manager_token = create_access_token(
+                    manager.id, manager.role, token_version=manager.token_version or 0,
+                    expires_at=int(datetime.now(timezone.utc).timestamp()) + 600,
+                )
+                fresh_manager_auth = f"Bearer {fresh_manager_token}"
+                assert fresh_manager_auth != headers["manager"]["Authorization"]
+                fresh_manager_headers = {"Authorization": fresh_manager_auth}
+            with closing(TestClient(app)) as readback_client:
+                readback_mine = readback_client.get("/api/enterprises/mine", headers=fresh_manager_headers)
+                assert readback_mine.status_code == 200, readback_mine.text
+                company_membership = next(
+                    (row for row in readback_mine.json()["data"] if row["id"] == company), None
+                )
+                assert company_membership is not None
+                assert company_membership["role"] == "admin"
+
+                readback_members = readback_client.get(f"/api{org}/members", headers=fresh_manager_headers)
+                assert readback_members.status_code == 200, readback_members.text
+                manager_membership = next(
+                    (row for row in readback_members.json()["data"] if row["user_id"] == manager_id), None
+                )
+                assert manager_membership is not None
+                assert (manager_membership["role"], manager_membership["status"]) == ("admin", "active")
             call("POST", f"{org}/invitations", "owner", {"ttl_hours": 1}, expected=409)
             call("POST", "/enterprises/invitations/accept", "outsider", {"token": invite_extra["token"]}, expected=409)
             group = call("POST", f"{org}/groups", "owner", {"name": "隔离验收小组"})
