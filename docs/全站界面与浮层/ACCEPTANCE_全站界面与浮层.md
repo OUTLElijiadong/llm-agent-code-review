@@ -272,3 +272,6 @@
 - 统一保留当前分区按钮，24 个分区按所在管理域进入 `PrismOptionsDialog`。内部链接保留既有查询和角色过滤，当前标识为 `aria-current=page`。子页失败时仍可重试、重载或回到同域默认页。
 - 旧监控用例复现指标等待挡住告警、翻页 503 清掉分页、普通翻页重复请求指标。候选对两个区域分别读取、重试和失效处理。旧指标明确标为上次读取；失败的告警页保留范围并清空旧行。
 - 候选四项隔离 Chromium 测试通过。验证 320、390、1440 像素，Enter、Escape、回焦、历史及刷新，普通管理员与超管入口范围，以及告警第二页失败后重新读回与指标独立恢复。API 使用合成读桩，四项测试均零写请求。证据 `/var/tmp/prism-admin-section-4100.FEaaKQ/`、`/var/tmp/prism-observability-reads.amRFNO/`。
+- 生产于 2026-11-20 08:49:51（UTC+8）发布完成，提交 `89867f4549e6a302ff86655264d7f29724a0d1f4`。双域就绪、运行镜像、后端 APP_RELEASE、迁移和发布账本一致。备份通过 SHA-256 与独立恢复 186 张表验证，迁移为 `126_project_enterprise_binding`。移除上版备份与未使用镜像标签，当前 SQL 备份保留 1 份。
+- 双域加载的后台入口、管理分区和监控资源链与生产镜像逐字节一致。组件模块 `AdminUnifiedCenter-Dh2M0xMH.js` SHA-256 `2f182b8d3f95a7942a39dd7b3a44bcbc7138b918f42dda2391a4380435203552`，`GovernanceWorkstation-D1xG6q1N.js` SHA-256 `5c46afaffc33d4d401d8db8fa57a83285248f986f2c40462984ca229f1a0861e`。导出实际资源后，在断网浏览器重跑 4 项并通过，API 使用回环桩和零写断言。后台组件及路由最终回归 131 项通过。证据目录 `/var/tmp/prism-admin-section-4100.FEaaKQ/`。
+- 同一冻结提交生成 macOS ARM64 测试 DMG。2,590,458 字节，SHA-256 `618f7cc73d9690dc4e3b1ffd82922fab918b6a6b96f907cb9c91ba370cf0eecf`。独立检查挂载、临时安装复制与签名均通过，应用及 Mach-O 最低系统版本均为 11.0。原生导航单测 2 项通过。壳版本 0.1.0，正式签名、公证和实际客户端业务启动待验收。
