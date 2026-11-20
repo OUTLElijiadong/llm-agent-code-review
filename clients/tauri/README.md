@@ -12,9 +12,9 @@ clients/tauri/build-linux.sh "$(mktemp -d)"
 
 ## macOS ARM64 测试安装包
 
-基于站点发布提交 `89867f4549e6a302ff86655264d7f29724a0d1f4`，用 Rust 1.100.0 和 Tauri CLI 2.12.6 在 Apple Silicon Mac 的临时目录构建。原生包版本为 `0.1.0`，最低系统版本为 macOS 11.0。项目图标用于生成 ICNS，打包时用临时配置指定图标、系统版本和临时签名。
+基于站点发布提交 `97cbf93959ddf21657e463948f4156ee1eb1a6ed`，用 Rust 1.100.0 和 Tauri CLI 2.12.6 在 Apple Silicon Mac 的隔离目录构建。客户端版本为 `0.1.0`，最低系统版本声明为 macOS 11.0。
 
-`Prism-4.10.0-macOS-arm64-test.dmg` 有 2,590,458 字节，SHA-256 为 `618f7cc73d9690dc4e3b1ffd82922fab918b6a6b96f907cb9c91ba370cf0eecf`。只读挂载、复制到临时目录、运行文件架构、图标、应用标识与严格签名校验均通过。原生导航测试 2 项通过。真实业务启动、Developer ID 签名与 Apple 公证待验收。 [Tauri macOS 签名](https://v2.tauri.app/distribute/sign/macos/)
+`Prism-0.1.0-macOS-arm64-test.dmg` 有 2,591,484 字节，SHA-256 为 `c807ee1a91deee0b1e48290ccd7a60f1880bfb01aad2c3e1c73d2d8b4e4060eb`。镜像校验、临时签名校验和两个导航测试通过。安装到 `/Applications/Prism.app` 后实际启动，应用窗口显示官网登录页和表单控件。目标为 GitHub 测试包，登录提交和业务操作仍待独立验收。
 
 ## 试用范围
 
