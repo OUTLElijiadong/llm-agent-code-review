@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
+import { useAgentChatScope } from '@/composables/useAgentChatScope'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { useUserStore } from '@/stores/user'
+import { getToken } from '@/utils/token'
 import { Check, Connection, Download, Refresh } from '@element-plus/icons-vue'
 
 import {
@@ -15,9 +19,9 @@ import {
   type LlmConfig,
   type LlmDraft,
   type ModelRegistryItem,
+  type ModelRegistryView,
 } from '@/api/llmConfig'
 import { ElMessage } from 'element-plus/es/components/message/index'
-import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 
 type AlertType = 'success' | 'warning' | 'error' | 'info'
 
@@ -27,15 +31,49 @@ const PROVIDER_PRESETS: Record<string, { base_url: string; model: string }> = {
   custom: { base_url: '', model: '' },
 }
 
-const savedFormSnapshot = ref('')
-const savedRegistrySnapshot = ref('')
-const savedAssignmentSnapshot = ref('')
 const cfg = ref<LlmConfig | null>(null)
 const loading = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const fetchingModels = ref(false)
 const restoring = ref(false)
+const restoreDialogVisible = ref(false)
+const restoreError = ref('')
+const endpointConflict = ref(false)
+const accessDenied = ref(false)
+let scopeRevision = 0
+
+const userStore = useUserStore()
+const canManage = computed(() => {
+  const profile = userStore.profile
+  return profile?.status === 1 && profile.username === 'admin' && profile.role === 'super_admin'
+    && userStore.roles.includes('super_admin')
+})
+const accountScope = useAgentChatScope(
+  () => userStore.profile?.id,
+  () => userStore.token,
+  () => canManage.value ? 'llm' : '',
+)
+
+function captureScope() {
+  const token = getToken()
+  if (!token || token !== userStore.token || !canManage.value || accessDenied.value) return
+  const isSameScope = accountScope.capture()
+  const revision = scopeRevision
+  return {
+    options: { authTokenSnapshot: token, silentErrorToast: true },
+    isCurrent: () => isSameScope() && revision === scopeRevision && getToken() === token,
+  }
+}
+
+function rejectOutOfScope(error: unknown): boolean {
+  const rejected = error as { code?: number; response?: { status?: number } } | null
+  const code = Number(rejected?.code)
+  if (rejected?.response?.status !== 403 && code !== 403 && !(code >= 40300 && code < 40400)) return false
+  accessDenied.value = true
+  resetScope()
+  return true
+}
 const loadError = ref('')
 const modelOptions = ref<string[]>([])
 const operation = ref<{
@@ -44,7 +82,7 @@ const operation = ref<{
   description: string
 } | null>(null)
 
-const form = reactive({
+const defaultForm = {
   provider: 'deepseek',
   base_url: 'https://api.deepseek.com',
   api_key: '',
@@ -53,7 +91,14 @@ const form = reactive({
   max_retries: 2,
   temperature: 0.2,
   active: false,
-})
+}
+const form = reactive({ ...defaultForm })
+const configUpdating = computed(() => saving.value || testing.value || fetchingModels.value || restoring.value)
+const configBusy = computed(() => loading.value || configUpdating.value || registrySyncing.value)
+type ConfigForm = typeof defaultForm
+const connectionFields = ['provider', 'base_url', 'api_key', 'model'] as const
+const runtimeFields = ['timeout_seconds', 'max_retries', 'temperature'] as const
+let savedForm: ConfigForm | undefined
 
 const statusLabel = computed(() => {
   if (cfg.value?.source === 'global') return `已启用全局配置 · ${cfg.value.model}`
@@ -104,30 +149,76 @@ function endpointIdentity(value: string): string {
   }
 }
 
-function applyConfig(value: LlmConfig): void {
+function applyConfig(value: LlmConfig, preserveDraft = false): void {
+  const previous = savedForm
+  const saved: ConfigForm = {
+    provider: value.provider || 'deepseek',
+    base_url: value.base_url || PROVIDER_PRESETS.deepseek.base_url,
+    api_key: '',
+    model: value.model || PROVIDER_PRESETS.deepseek.model,
+    timeout_seconds: value.timeout_seconds,
+    max_retries: value.max_retries,
+    temperature: value.temperature,
+    active: value.source === 'global',
+  }
   cfg.value = value
-  form.provider = value.provider || 'deepseek'
-  form.base_url = value.base_url || PROVIDER_PRESETS.deepseek.base_url
-  form.model = value.model || PROVIDER_PRESETS.deepseek.model
-  form.timeout_seconds = value.timeout_seconds
-  form.max_retries = value.max_retries
-  form.temperature = value.temperature
-  form.active = value.source === 'global'
-  form.api_key = ''
-  modelOptions.value = form.model ? [form.model] : []
-  savedFormSnapshot.value = JSON.stringify(form)
+  savedForm = saved
+  if (!previous || !preserveDraft) {
+    Object.assign(form, saved)
+    endpointConflict.value = false
+    modelOptions.value = [saved.model]
+    return
+  }
+
+  // 端点、模型与凭据草稿作为一组保留。
+  const localConnection = connectionFields.some(field => form[field] !== previous[field])
+  const savedEndpointChanged = saved.provider !== previous.provider || saved.base_url !== previous.base_url
+  if (!localConnection) {
+    applySavedConnection()
+  } else if (savedEndpointChanged) {
+    endpointConflict.value = form.provider !== saved.provider || form.base_url !== saved.base_url
+  } else if (form.model === previous.model && form.api_key === '' && form.provider === saved.provider && form.base_url === saved.base_url) {
+    form.model = saved.model
+    modelOptions.value = Array.from(new Set([saved.model, ...modelOptions.value]))
+  }
+  if (form.active === previous.active) form.active = saved.active
+  for (const field of runtimeFields) {
+    if (form[field] === previous[field]) form[field] = saved[field]
+  }
+}
+
+function applySavedConnection(): void {
+  if (!savedForm || !captureScope()) return
+  for (const field of connectionFields) form[field] = savedForm[field]
+  modelOptions.value = [savedForm.model]
+  endpointConflict.value = false
+}
+
+function keepDraftConnection(): void {
+  if (captureScope()) endpointConflict.value = false
 }
 
 async function load(): Promise<void> {
+  const scope = captureScope()
+  if (!scope || configBusy.value || restoreDialogVisible.value) return
   loading.value = true
-  loadError.value = ''
   try {
-    applyConfig(await getLlmConfig())
+    const config = await getLlmConfig({ ...scope.options, timeout: 15_000 })
+    if (!scope.isCurrent()) return
+    applyConfig(config, true)
+    loadError.value = ''
   } catch (error) {
-    loadError.value = errorText(error, '配置加载失败，当前表单仍可编辑')
+    if (scope.isCurrent() && !rejectOutOfScope(error)) {
+      loadError.value = errorText(error, '配置加载失败，请重试')
+    }
   } finally {
-    loading.value = false
+    if (scope.isCurrent()) loading.value = false
   }
+}
+
+function captureConfigAction() {
+  if (!cfg.value || configBusy.value || restoreDialogVisible.value || endpointConflict.value) return
+  return captureScope()
 }
 
 function draftPayload(): LlmDraft {
@@ -155,11 +246,13 @@ function validateBaseAndModel(requireModel = true): boolean {
 }
 
 async function pullModels(): Promise<void> {
-  if (!validateBaseAndModel(false)) return
+  const scope = captureConfigAction()
+  if (!scope || !validateBaseAndModel(false)) return
   fetchingModels.value = true
   operation.value = null
   try {
-    const result = await fetchLlmModels(draftPayload())
+    const result = await fetchLlmModels(draftPayload(), scope.options)
+    if (!scope.isCurrent()) return
     modelOptions.value = Array.from(new Set([
       ...result.models,
       form.model.trim(),
@@ -171,22 +264,25 @@ async function pullModels(): Promise<void> {
       description: result.next_action || `耗时 ${result.duration_ms}ms，尝试 ${result.attempts} 次`,
     }
   } catch (error) {
+    if (!scope.isCurrent() || rejectOutOfScope(error)) return
     operation.value = {
       type: 'error',
       title: errorText(error, '模型列表拉取失败'),
       description: '已保留当前模型和全部输入，可以修改配置后重试或继续手工填写模型。',
     }
   } finally {
-    fetchingModels.value = false
+    if (scope.isCurrent()) fetchingModels.value = false
   }
 }
 
 async function test(): Promise<void> {
-  if (!validateBaseAndModel()) return
+  const scope = captureConfigAction()
+  if (!scope || !validateBaseAndModel()) return
   testing.value = true
   operation.value = null
   try {
-    const result = await testLlmConfig(draftPayload())
+    const result = await testLlmConfig(draftPayload(), scope.options)
+    if (!scope.isCurrent()) return
     operation.value = {
       type: result.success ? 'success' : 'error',
       title: result.message,
@@ -195,13 +291,14 @@ async function test(): Promise<void> {
         : result.next_action || '请修改配置后重试。',
     }
   } catch (error) {
+    if (!scope.isCurrent() || rejectOutOfScope(error)) return
     operation.value = {
       type: 'error',
       title: errorText(error, '连接测试失败'),
       description: '输入未丢失，可以检查配置后再次测试。',
     }
   } finally {
-    testing.value = false
+    if (scope.isCurrent()) testing.value = false
   }
 }
 
@@ -213,7 +310,8 @@ function canReuseStoredKey(): boolean {
 }
 
 async function save(): Promise<void> {
-  if (!validateBaseAndModel()) return
+  const scope = captureConfigAction()
+  if (!scope || !validateBaseAndModel()) return
   if (form.active && !form.api_key.trim() && !canReuseStoredKey()) {
     ElMessage.warning('启用新的全局端点前，请填写该端点的 API Key')
     return
@@ -222,118 +320,166 @@ async function save(): Promise<void> {
   operation.value = null
   try {
     const payload = { ...draftPayload(), active: form.active }
-    cfg.value = await updateLlmConfig(payload)
-    applyConfig(cfg.value)
+    const saved = await updateLlmConfig(payload, scope.options)
+    if (!scope.isCurrent()) return
+    applyConfig(saved)
+    loadError.value = ''
     operation.value = {
-      type: cfg.value.source === 'global' ? 'success' : 'info',
-      title: cfg.value.source === 'global' ? '配置已保存并全局生效' : '配置已保存，继续使用系统默认',
+      type: saved.source === 'global' ? 'success' : 'info',
+      title: saved.source === 'global' ? '配置已保存并全局生效' : '配置已保存，继续使用系统默认',
       description: 'API Key 已安全处理，不会在页面回显。',
     }
     ElMessage.success('配置保存成功')
   } catch (error) {
+    if (!scope.isCurrent() || rejectOutOfScope(error)) return
     operation.value = {
       type: 'error',
       title: errorText(error, '配置保存失败'),
       description: '表单内容已保留，数据库未确认提交，可以修正后重试。',
     }
   } finally {
-    saving.value = false
+    if (scope.isCurrent()) saving.value = false
   }
 }
 
+function openRestoreDefault(): void {
+  if (!captureScope() || configBusy.value || !canRestoreDefault.value) return
+  restoreError.value = ''
+  restoreDialogVisible.value = true
+}
+
 async function restoreDefault(): Promise<void> {
-  try {
-    await ElMessageBox.confirm(
-      '恢复系统默认后会停用全局覆盖并清除已保存的全局 API Key。是否继续？',
-      '恢复系统默认',
-      { type: 'warning', confirmButtonText: '恢复默认', cancelButtonText: '取消' },
-    )
-  } catch {
-    return
-  }
+  const scope = captureScope()
+  if (!scope || !restoreDialogVisible.value || configBusy.value || !canRestoreDefault.value) return
   restoring.value = true
+  restoreError.value = ''
   operation.value = null
   try {
-    applyConfig(await updateLlmConfig({ active: false, api_key: '' }))
-    operation.value = {
-      type: 'info',
-      title: '已恢复系统默认配置',
-      description: '原全局 API Key 已清除，业务继续使用部署环境中的默认配置。',
-    }
+    const saved = await updateLlmConfig({ active: false, api_key: '' }, scope.options)
+    if (!scope.isCurrent()) return
+    applyConfig(saved)
+    loadError.value = ''
+    restoreDialogVisible.value = false
+    operation.value = { type: 'info', title: '已恢复系统默认配置', description: '原全局 API Key 已清除。' }
   } catch (error) {
-    operation.value = {
-      type: 'error',
-      title: errorText(error, '恢复默认失败'),
-      description: '当前配置未确认变更，请刷新状态后再决定是否重试。',
+    if (scope.isCurrent() && !rejectOutOfScope(error)) {
+      restoreError.value = errorText(error, '恢复默认失败，当前配置未确认变更')
     }
   } finally {
-    restoring.value = false
+    if (scope.isCurrent()) restoring.value = false
   }
 }
 
 /* ── 模型注册表与角色分配 ── */
 const registry = ref<ModelRegistryItem[]>([])
 const roleLabels = ref<Record<string, string>>({})
-const assignments = reactive<Record<string, string>>({})
+const assignments = ref<Record<string, string>>({})
+let savedRegistry: ModelRegistryItem[] = []
+let savedAssignments: Record<string, string> = {}
 const registryLoading = ref(false)
 const registryReady = ref(false)
+const registryReadError = ref('')
 const registryError = ref('')
 const registryWarnings = ref<string[]>([])
 const primaryRoleLabels = computed(() => Object.fromEntries(Object.entries(roleLabels.value).filter(([role]) => !role.startsWith('agent:'))))
 const childRoleLabels = computed(() => Object.fromEntries(Object.entries(roleLabels.value).filter(([role]) => role.startsWith('agent:'))))
-const childOverrideCount = computed(() => Object.keys(childRoleLabels.value).filter((role) => assignments[role]).length)
+const childOverrideCount = computed(() => Object.keys(childRoleLabels.value).filter((role) => assignments.value[role]).length)
 const registrySyncing = ref(false)
 const registrySaving = ref(false)
 const newModelId = ref('')
+const registryUpdating = computed(() => registrySyncing.value || registrySaving.value)
+const registryBusy = computed(() => registryLoading.value || registryUpdating.value)
+
+// 注册表保存是整表替换。回读保留本地增删和能力修改，同时接纳服务端新增。
+function applyModels(models: ModelRegistryItem[], preserveDraft: boolean): void {
+  if (preserveDraft) {
+    const savedById = new Map(savedRegistry.map(model => [model.id, model]))
+    const draftById = new Map(registry.value.map(model => [model.id, model]))
+    const changed = (model: ModelRegistryItem) => savedById.get(model.id)?.vision !== model.vision
+    const currentIds = new Set(models.map(model => model.id))
+    registry.value = [
+      ...models.filter(model => !savedById.has(model.id) || draftById.has(model.id)).map(model => {
+        const draft = draftById.get(model.id)
+        return { ...model, vision: draft && changed(draft) ? draft.vision : model.vision }
+      }),
+      ...registry.value.filter(model => !currentIds.has(model.id) && changed(model)),
+    ]
+  } else {
+    registry.value = models.map(model => ({ ...model }))
+  }
+  savedRegistry = models.map(model => ({ ...model }))
+}
+
+function applyRegistry(view: ModelRegistryView, savedArea?: 'models' | 'assignments'): void {
+  applyModels(view.models, registryReady.value && savedArea !== 'models')
+  const entries = Object.keys(view.roles).map(role => [role, view.assignments[role] ?? ''] as const)
+  assignments.value = Object.fromEntries(entries.map(([role, model]) => [
+    role,
+    registryReady.value && savedArea !== 'assignments' && Object.prototype.hasOwnProperty.call(assignments.value, role)
+      && assignments.value[role] !== savedAssignments[role]
+      ? assignments.value[role] : model,
+  ]))
+  savedAssignments = Object.fromEntries(entries)
+  roleLabels.value = view.roles
+  registryWarnings.value = view.warnings ?? []
+  registryReady.value = true
+}
 
 async function loadRegistry(): Promise<void> {
+  const scope = captureScope()
+  if (!scope || registryBusy.value) return
   registryLoading.value = true
-  registryError.value = ''
   try {
-    const view = await getModelRegistry()
-    registry.value = view.models
-    savedRegistrySnapshot.value = JSON.stringify(registry.value)
-    registryWarnings.value = view.warnings ?? []
-    registryReady.value = true
-    roleLabels.value = view.roles
-    for (const role of Object.keys(view.roles)) {
-      assignments[role] = view.assignments[role] ?? ''
-    }
-    savedAssignmentSnapshot.value = JSON.stringify(assignments)
+    const view = await getModelRegistry({ ...scope.options, timeout: 15_000 })
+    if (!scope.isCurrent()) return
+    applyRegistry(view)
+    registryReadError.value = ''
   } catch (error) {
-    registryError.value = errorText(error, '模型注册表加载失败，请重试')
+    if (scope.isCurrent() && !rejectOutOfScope(error)) {
+      registryReadError.value = errorText(error, '模型注册表加载失败，请重试')
+    }
   } finally {
-    registryLoading.value = false
+    if (scope.isCurrent()) registryLoading.value = false
   }
+}
+
+function captureRegistryAction() {
+  if (!registryReady.value || registryBusy.value || registryReadError.value) return
+  return captureScope()
 }
 
 async function syncRegistry(): Promise<void> {
-  if (!registryReady.value) return
+  const scope = captureRegistryAction()
+  if (!scope || !captureConfigAction()) return
   registrySyncing.value = true
   registryError.value = ''
   try {
-    const result = await syncModelRegistry(draftPayload())
-    if (result.success) {
-      registry.value = result.models
-      savedRegistrySnapshot.value = JSON.stringify(registry.value)
-    }
+    const result = await syncModelRegistry(draftPayload(), scope.options)
+    if (!scope.isCurrent()) return
+    if (result.success) applyModels(result.models, true)
     else registryError.value = result.message
     ElMessage[result.success ? 'success' : 'warning'](result.message)
   } catch (error) {
-    registryError.value = errorText(error, '模型注册表同步失败，当前编辑已保留')
+    if (scope.isCurrent() && !rejectOutOfScope(error)) {
+      registryError.value = errorText(error, '模型注册表同步失败，当前编辑已保留')
+    }
   } finally {
-    registrySyncing.value = false
+    if (scope.isCurrent()) registrySyncing.value = false
   }
 }
 
+function canEditRegistry(): boolean {
+  return registryReady.value && !registryUpdating.value && Boolean(captureScope())
+}
+
 function removeRegistryRow(id?: string): void {
-  if (!id) return
+  if (!id || !canEditRegistry()) return
   registry.value = registry.value.filter((item) => item.id !== id)
 }
 
 function addManualModel(): void {
   const id = newModelId.value.trim()
-  if (!id) return
+  if (!id || !canEditRegistry()) return
   if (registry.value.some((item) => item.id === id)) {
     ElMessage.warning('该模型已在注册表中')
     return
@@ -346,329 +492,388 @@ function addManualModel(): void {
 }
 
 async function persistRegistry(): Promise<void> {
-  if (!registryReady.value) return
+  const scope = captureRegistryAction()
+  if (!scope) return
   registrySaving.value = true
   registryError.value = ''
   try {
     const view = await saveModelRegistry(
       registry.value.map((item) => ({ id: item.id, label: item.label, vision: item.vision })),
+      scope.options,
     )
-    registry.value = view.models
-    savedRegistrySnapshot.value = JSON.stringify(registry.value)
-    registryWarnings.value = view.warnings ?? []
+    if (!scope.isCurrent()) return
+    applyRegistry(view, 'models')
     ElMessage.success('注册表已保存')
   } catch (error) {
-    registryError.value = errorText(error, '注册表保存失败，编辑内容已保留')
+    if (scope.isCurrent() && !rejectOutOfScope(error)) {
+      registryError.value = errorText(error, '注册表保存失败，编辑内容已保留')
+    }
   } finally {
-    registrySaving.value = false
+    if (scope.isCurrent()) registrySaving.value = false
   }
 }
 
 async function persistAssignments(): Promise<void> {
-  if (!registryReady.value) return
+  const scope = captureRegistryAction()
+  if (!scope) return
   registrySaving.value = true
   registryError.value = ''
   try {
-    const view = await saveModelAssignments({ ...assignments })
-    registryWarnings.value = view.warnings ?? []
-    roleLabels.value = view.roles
-    for (const role of Object.keys(view.roles)) {
-      assignments[role] = view.assignments[role] ?? ''
-    }
-    savedAssignmentSnapshot.value = JSON.stringify(assignments)
+    const view = await saveModelAssignments({ ...assignments.value }, scope.options)
+    if (!scope.isCurrent()) return
+    applyRegistry(view, 'assignments')
     ElMessage.success('模型分配已更新')
   } catch (error) {
-    registryError.value = errorText(error, '模型分配保存失败，编辑内容已保留')
+    if (scope.isCurrent() && !rejectOutOfScope(error)) {
+      registryError.value = errorText(error, '模型分配保存失败，编辑内容已保留')
+    }
   } finally {
-    registrySaving.value = false
+    if (scope.isCurrent()) registrySaving.value = false
   }
 }
 
-watch(
-  () => form.provider,
-  (provider, previousProvider) => {
-    const previous = PROVIDER_PRESETS[previousProvider]
-    const next = PROVIDER_PRESETS[provider]
-    if (!next) return
-    if (!form.base_url || (previous && form.base_url === previous.base_url)) {
-      form.base_url = next.base_url
-    }
-    if (!form.model || (previous && form.model === previous.model)) {
-      form.model = next.model
-    }
-  },
-)
+function resetScope(): void {
+  scopeRevision += 1
+  cfg.value = null
+  Object.assign(form, defaultForm)
+  savedForm = undefined
+  endpointConflict.value = false
+  loadError.value = ''
+  modelOptions.value = []
+  operation.value = null
+  loading.value = false
+  saving.value = false
+  testing.value = false
+  fetchingModels.value = false
+  restoring.value = false
+  restoreDialogVisible.value = false
+  restoreError.value = ''
+  registry.value = []
+  assignments.value = {}
+  roleLabels.value = {}
+  savedRegistry = []
+  savedAssignments = {}
+  registryLoading.value = false
+  registryReady.value = false
+  registryReadError.value = ''
+  registryError.value = ''
+  registryWarnings.value = []
+  registrySyncing.value = false
+  registrySaving.value = false
+  newModelId.value = ''
+}
 
-onMounted(() => {
-  void load()
-  void loadRegistry()
-})
+function changeProvider(provider: string): void {
+  const previous = PROVIDER_PRESETS[form.provider]
+  const next = PROVIDER_PRESETS[provider]
+  form.provider = provider
+  if (!next) return
+  if (!form.base_url || (previous && form.base_url === previous.base_url)) {
+    form.base_url = next.base_url
+  }
+  if (!form.model || (previous && form.model === previous.model)) {
+    form.model = next.model
+  }
+}
 
+function loadWorkspace(): Promise<void[]> {
+  return Promise.all([load(), loadRegistry()])
+}
+
+watch([() => userStore.profile?.id, () => userStore.token, canManage], () => {
+  accessDenied.value = false
+  resetScope()
+  const revision = scopeRevision
+  void nextTick().then(() => {
+    if (revision === scopeRevision) return loadWorkspace()
+  })
+}, { flush: 'sync' })
+
+onMounted(loadWorkspace)
 useAgentPageRefresh({
-  pages: ['/admin/platform'], refresh: () => Promise.all([load(), loadRegistry()]),
-  canRefresh: () => !loading.value && !saving.value && !testing.value && !restoring.value
-    && !registrySaving.value && !registrySyncing.value && !newModelId.value
-    && JSON.stringify(form) === savedFormSnapshot.value
-    && JSON.stringify(registry.value) === savedRegistrySnapshot.value
-    && JSON.stringify(assignments) === savedAssignmentSnapshot.value,
+  pages: ['/admin/platform'],
+  refresh: loadWorkspace,
+  canRefresh: () => !configBusy.value && !registryBusy.value && !restoreDialogVisible.value,
 })
 </script>
 
 <template>
-  <div class="llm-page" v-loading="loading">
-    <header class="page-header">
-      <div>
+  <div v-if="canManage && !accessDenied" class="llm-page">
+    <section :aria-busy="loading || undefined" aria-label="模型配置">
+      <header class="page-header">
         <h2>通用 AI 接口配置</h2>
-        <p>全平台默认模型配置；个人 API 配置仍保持更高优先级。</p>
-      </div>
-      <el-tag :type="statusType" effect="light" size="large">
-        {{ statusLabel }}
-      </el-tag>
-    </header>
+        <div class="read-controls">
+          <el-tag v-if="cfg" :type="statusType" effect="light" size="large">{{ statusLabel }}</el-tag>
+          <el-button :icon="Refresh" :aria-disabled="configBusy || restoreDialogVisible" @click="load">重新加载</el-button>
+        </div>
+      </header>
 
-    <el-alert
-      v-if="loadError"
-      type="error"
-      :title="loadError"
-      description="没有覆盖当前输入，可以重新加载或继续编辑。"
-      show-icon
-      :closable="false"
-      class="page-alert"
-    >
-      <template #default>
-        <el-button :icon="Refresh" size="small" @click="load">重新加载</el-button>
-      </template>
-    </el-alert>
+      <el-alert
+        v-if="loadError"
+        type="error"
+        :title="loadError"
+        :description="cfg ? '显示上次读取结果，已保留当前编辑。' : undefined"
+        show-icon
+        :closable="false"
+        class="page-alert"
+      />
+      <p v-if="loading && !cfg" class="registry-note" role="status">正在读取模型配置</p>
+      <el-alert v-if="fallbackLabel" type="warning" :title="fallbackLabel" :closable="false" show-icon class="page-alert" />
+      <el-alert v-if="endpointConflict" type="warning" title="服务器接口已更新，请确认保留哪组接口配置" :closable="false" show-icon class="page-alert">
+        <template #default>
+          <el-button size="small" @click="applySavedConnection">采用服务器接口</el-button>
+          <el-button size="small" @click="keepDraftConnection">保留当前草稿</el-button>
+        </template>
+      </el-alert>
 
-    <el-alert
-      v-if="fallbackLabel"
-      type="warning"
-      :title="fallbackLabel"
-      :closable="false"
-      show-icon
-      class="page-alert"
-    />
-
-    <el-card shadow="never" class="config-card">
-      <el-form label-position="top" class="config-form" @submit.prevent>
-        <div class="form-grid">
-          <el-form-item label="接口类型">
-            <el-select v-model="form.provider" aria-label="接口类型">
-              <el-option label="DeepSeek" value="deepseek" />
-              <el-option label="OpenAI" value="openai" />
-              <el-option label="OpenAI 兼容接口" value="custom" />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="应用状态">
-            <el-switch
-              v-model="form.active"
-              active-text="启用全局覆盖"
-              inactive-text="使用系统默认"
-            />
-          </el-form-item>
-
-          <el-form-item label="Base URL" class="span-two" required>
-            <el-input
-              v-model="form.base_url"
-              maxlength="512"
-              placeholder="https://api.example.com/v1"
-              clearable
-            />
-          </el-form-item>
-
-          <el-form-item label="API Key" class="span-two">
-            <el-input
-              v-model="form.api_key"
-              type="password"
-              show-password
-              maxlength="512"
-              autocomplete="new-password"
-              :placeholder="cfg?.source === 'global' && cfg?.is_set
-                ? `已配置 ${cfg.api_key_masked}，留空保持不变`
-                : cfg?.is_set
-                  ? `系统默认已配置 ${cfg.api_key_masked}，测试时无需重复填写`
-                  : '填写该端点的 API Key'"
-            />
-          </el-form-item>
-
-          <el-form-item label="当前模型" class="span-two" required>
-            <div class="model-control">
-              <el-select
-                v-model="form.model"
-                filterable
-                allow-create
-                default-first-option
-                placeholder="拉取或手工输入模型名称"
-                aria-label="当前模型"
-              >
-                <el-option
-                  v-for="model in modelOptions"
-                  :key="model"
-                  :label="model"
-                  :value="model"
-                />
+      <el-card v-if="cfg" shadow="never" class="config-card">
+        <el-form label-position="top" class="config-form" :disabled="configUpdating || registrySyncing" @submit.prevent>
+          <div class="form-grid">
+            <el-form-item label="接口类型">
+              <el-select :model-value="form.provider" aria-label="接口类型" @update:model-value="changeProvider">
+                <el-option label="DeepSeek" value="deepseek" />
+                <el-option label="OpenAI" value="openai" />
+                <el-option label="OpenAI 兼容接口" value="custom" />
               </el-select>
-              <el-tooltip content="从当前接口拉取可用模型" placement="top">
-                <el-button
-                  :icon="Download"
-                  :loading="fetchingModels"
-                  :disabled="testing || saving"
-                  @click="pullModels"
+            </el-form-item>
+
+            <el-form-item label="应用状态">
+              <el-switch
+                v-model="form.active"
+                active-text="启用全局覆盖"
+                inactive-text="使用系统默认"
+              />
+            </el-form-item>
+
+            <el-form-item label="Base URL" class="span-two" required>
+              <el-input
+                v-model="form.base_url"
+                maxlength="512"
+                placeholder="https://api.example.com/v1"
+                clearable
+              />
+            </el-form-item>
+
+            <el-form-item label="API Key" class="span-two">
+              <el-input
+                v-model="form.api_key"
+                type="password"
+                show-password
+                maxlength="512"
+                autocomplete="new-password"
+                :placeholder="cfg?.source === 'global' && cfg?.is_set
+                  ? `已配置 ${cfg.api_key_masked}，留空保持不变`
+                  : cfg?.is_set
+                    ? `系统默认已配置 ${cfg.api_key_masked}，测试时无需重复填写`
+                    : '填写该端点的 API Key'"
+              />
+            </el-form-item>
+
+            <el-form-item label="当前模型" class="span-two" required>
+              <div class="model-control">
+                <el-select
+                  v-model="form.model"
+                  filterable
+                  allow-create
+                  default-first-option
+                  placeholder="拉取或手工输入模型名称"
+                  aria-label="当前模型"
                 >
-                  拉取模型
-                </el-button>
-              </el-tooltip>
-            </div>
-          </el-form-item>
+                  <el-option
+                    v-for="model in modelOptions"
+                    :key="model"
+                    :label="model"
+                    :value="model"
+                  />
+                </el-select>
+                <el-tooltip content="从当前接口拉取可用模型" placement="top">
+                  <el-button
+                    :icon="Download"
+                    :loading="fetchingModels"
+                    :disabled="configBusy || endpointConflict"
+                    @click="pullModels"
+                  >
+                    拉取模型
+                  </el-button>
+                </el-tooltip>
+              </div>
+            </el-form-item>
 
-          <el-form-item label="超时时间（秒）">
-            <el-input-number
-              v-model="form.timeout_seconds"
-              :min="5"
-              :max="600"
-              :step="5"
-              controls-position="right"
-            />
-          </el-form-item>
+            <el-form-item label="超时时间（秒）">
+              <el-input-number
+                v-model="form.timeout_seconds"
+                :min="5"
+                :max="600"
+                :step="5"
+                controls-position="right"
+              />
+            </el-form-item>
 
-          <el-form-item label="最大重试次数">
-            <el-input-number
-              v-model="form.max_retries"
-              :min="0"
-              :max="5"
-              :step="1"
-              controls-position="right"
-            />
-          </el-form-item>
+            <el-form-item label="最大重试次数">
+              <el-input-number
+                v-model="form.max_retries"
+                :min="0"
+                :max="5"
+                :step="1"
+                controls-position="right"
+              />
+            </el-form-item>
 
-          <el-form-item label="温度系数">
-            <el-input-number
-              v-model="form.temperature"
-              :min="0"
-              :max="2"
-              :step="0.1"
-              :precision="1"
-              controls-position="right"
-            />
-          </el-form-item>
-        </div>
+            <el-form-item label="温度系数">
+              <el-input-number
+                v-model="form.temperature"
+                :min="0"
+                :max="2"
+                :step="0.1"
+                :precision="1"
+                controls-position="right"
+              />
+            </el-form-item>
+          </div>
 
-        <el-alert
-          v-if="operation"
-          :type="operation.type"
-          :title="operation.title"
-          :description="operation.description"
-          show-icon
-          closable
-          class="operation-alert"
-          @close="operation = null"
-        />
+          <el-alert
+            v-if="operation"
+            :type="operation.type"
+            :title="operation.title"
+            :description="operation.description"
+            show-icon
+            closable
+            class="operation-alert"
+            @close="operation = null"
+          />
 
-        <div class="actions">
-          <el-button
-            type="primary"
-            :icon="Check"
-            :loading="saving"
-            :disabled="testing || fetchingModels || restoring"
-            @click="save"
-          >
-            保存配置
-          </el-button>
-          <el-button
-            :icon="Connection"
-            :loading="testing"
-            :disabled="saving || fetchingModels || restoring"
-            @click="test"
-          >
-            测试连接
-          </el-button>
-          <el-button
-            v-if="canRestoreDefault"
-            :icon="Refresh"
-            :loading="restoring"
-            :disabled="saving || testing || fetchingModels"
-            @click="restoreDefault"
-          >
-            恢复系统默认
-          </el-button>
-        </div>
-      </el-form>
-    </el-card>
+          <div class="actions">
+            <el-button
+              type="primary"
+              :icon="Check"
+              :loading="saving"
+              :disabled="configBusy || endpointConflict"
+              @click="save"
+            >
+              保存配置
+            </el-button>
+            <el-button
+              :icon="Connection"
+              :loading="testing"
+              :disabled="configBusy || endpointConflict"
+              @click="test"
+            >
+              测试连接
+            </el-button>
+            <el-button
+              v-if="canRestoreDefault"
+              :icon="Refresh"
+              :loading="restoring"
+              :disabled="configBusy"
+              @click="openRestoreDefault"
+            >
+              恢复系统默认
+            </el-button>
+          </div>
+        </el-form>
+      </el-card>
+    </section>
+    <PrismOptionsDialog v-model="restoreDialogVisible" title="恢复系统默认" :busy="restoring">
+      <p class="restore-note">将停用全局覆盖并清除已保存的全局 API Key。未保存的配置也会清除。</p>
+      <el-alert v-if="restoreError" type="error" :title="restoreError" :closable="false" show-icon />
+      <template #footer>
+        <el-button :disabled="restoring" @click="restoreDialogVisible = false">取消</el-button>
+        <el-button type="danger" :loading="restoring" @click="restoreDefault">恢复默认</el-button>
+      </template>
+    </PrismOptionsDialog>
 
-    <!-- ══ 模型注册表与角色分配 ══ -->
-    <el-card shadow="never" class="config-card registry-card" v-loading="registryLoading">
+    <el-card shadow="never" class="config-card registry-card" :aria-busy="registryBusy || undefined">
       <template #header>
         <div class="registry-head">
-          <div>
-            <h3>模型注册表与分配</h3>
-            <p>从已配置的接口同步模型，再分配给小菱、总调度或子 Agent。纯文字保留用户自有配置优先；图片使用平台视觉配置，整轮任务结束后恢复文字默认。</p>
+          <h3>模型注册表与分配</h3>
+          <div class="read-controls">
+            <el-button :icon="Refresh" :aria-disabled="registryBusy" @click="loadRegistry">重新加载模型注册表</el-button>
+            <el-button
+              v-if="registryReady"
+              :icon="Download"
+              :loading="registrySyncing"
+              :disabled="registryBusy || !cfg || configBusy || endpointConflict || Boolean(registryReadError)"
+              @click="syncRegistry"
+            >从接口同步最新模型</el-button>
           </div>
-          <el-button :icon="Download" :loading="registrySyncing" @click="syncRegistry">从接口同步最新模型</el-button>
         </div>
       </template>
 
-      <el-alert v-for="warning in registryWarnings" :key="warning" type="warning" :closable="false" :title="warning" class="page-alert" />
-      <el-alert v-if="registryError" type="error" :closable="false" :title="registryError" class="page-alert" />
-      <el-button v-if="!registryReady" :loading="registryLoading" @click="loadRegistry">重新加载模型注册表</el-button>
-      <p class="registry-note">已核验 DeepSeek 2026 年 9 月 10 日发布的 deepseek-flash 支持图片，V4 Pro 不支持。其他模型需按提供商说明确认能力；拉取列表成功不代表已通过调用测试。</p>
-      <div class="registry-tools">
-        <el-input
-          v-model="newModelId"
-          placeholder="手工登记模型名，如 deepseek-flash"
-          clearable
-          @keydown.enter.prevent="addManualModel"
-        />
-        <el-button @click="addManualModel">添加</el-button>
-      </div>
-
-      <div v-if="registry.length" class="model-cards" aria-label="可用模型注册表">
-        <article v-for="item in registry" :key="item.id" class="model-card">
-          <div class="model-card-title"><code>{{ item.id }}</code><el-tag size="small" effect="plain">{{ item.capability_source === 'official' ? '官方能力' : item.capability_source === 'unverified' ? '能力待确认' : '管理员确认' }}</el-tag></div>
-          <div class="model-card-actions">
-            <el-switch v-model="item.vision" active-text="支持视觉输入" :aria-label="`${item.id} 支持视觉输入`" />
-            <el-button text type="danger" @click="removeRegistryRow(item.id)">移除</el-button>
-          </div>
-        </article>
-      </div>
-      <p v-else class="registry-note">尚未登记模型，可从接口同步或手工添加。</p>
-      <div class="registry-actions">
-        <el-button type="primary" :loading="registrySaving" :disabled="registrySyncing || !registryReady" @click="persistRegistry">保存注册表</el-button>
-      </div>
-
-      <el-divider />
-
-      <h4 class="assign-title">角色分配</h4>
-      <div class="assign-grid">
-        <div v-for="(label, role) in primaryRoleLabels" :key="role" class="assign-item">
-          <span class="assign-label">{{ label }}</span>
-          <el-select v-model="assignments[role]" clearable :placeholder="role === 'chat_vision' ? '使用平台默认视觉模型' : '沿用全局默认'" :aria-label="label">
-            <el-option
-              v-for="item in registry.filter((model) => role !== 'chat_vision' || model.vision)"
-              :key="item.id"
-              :label="`${item.id}${item.vision ? ' (视觉)' : ''}`"
-              :value="item.id"
-            />
-          </el-select>
+      <el-alert
+        v-if="registryReadError"
+        type="error"
+        :title="registryReadError"
+        :description="registryReady ? '显示上次读取结果。重新加载后可保存编辑。' : undefined"
+        :closable="false"
+        show-icon
+        class="page-alert"
+      />
+      <p v-if="registryLoading && !registryReady" class="registry-note" role="status">正在读取模型注册表</p>
+      <template v-if="registryReady">
+        <el-alert v-for="warning in registryWarnings" :key="warning" type="warning" :closable="false" :title="warning" class="page-alert" />
+        <el-alert v-if="registryError" type="error" :closable="false" :title="registryError" class="page-alert" />
+        <div class="registry-tools">
+          <el-input
+            v-model="newModelId"
+            placeholder="手工登记模型名"
+            aria-label="手工登记模型名"
+            :disabled="registryUpdating"
+            clearable
+            @keydown.enter.prevent="addManualModel"
+          />
+          <el-button :disabled="registryUpdating" @click="addManualModel">添加</el-button>
         </div>
-      </div>
-      <details class="child-assignments">
-        <summary>逐个子 Agent 分配 · {{ childOverrideCount }} 个覆盖 / {{ Object.keys(childRoleLabels).length }} 个可配置</summary>
-        <p class="registry-note">默认继承「子 Agent 默认」，选择模型后只覆盖对应 Agent。清空选择即可恢复继承；用户自有 API 配置仍优先。</p>
+
+        <div v-if="registry.length" class="model-cards" aria-label="可用模型注册表">
+          <article v-for="item in registry" :key="item.id" class="model-card">
+            <div class="model-card-title"><code>{{ item.id }}</code><el-tag size="small" effect="plain">{{ item.capability_source === 'official' ? '官方能力' : item.capability_source === 'unverified' ? '能力待确认' : '管理员确认' }}</el-tag></div>
+            <div class="model-card-actions">
+              <el-switch v-model="item.vision" active-text="支持视觉输入" :disabled="registryUpdating" :aria-label="`${item.id} 支持视觉输入`" />
+              <el-button text type="danger" :disabled="registryUpdating" @click="removeRegistryRow(item.id)">移除</el-button>
+            </div>
+          </article>
+        </div>
+        <p v-else class="registry-note">尚未登记模型</p>
+        <div class="registry-actions">
+          <el-button type="primary" :loading="registrySaving" :disabled="registryBusy || Boolean(registryReadError)" @click="persistRegistry">保存注册表</el-button>
+        </div>
+
+        <el-divider />
+
+        <h4 class="assign-title">角色分配</h4>
         <div class="assign-grid">
-          <div v-for="(label, role) in childRoleLabels" :key="role" class="assign-item">
-            <span class="assign-label" :title="String(role)">{{ label }}</span>
-            <el-select v-model="assignments[role]" clearable :placeholder="`继承子 Agent 默认：${assignments.subagent || '全局配置'}`" :aria-label="label">
-              <el-option v-for="item in registry" :key="item.id" :label="item.id" :value="item.id" />
+          <div v-for="(label, role) in primaryRoleLabels" :key="role" class="assign-item">
+            <span class="assign-label">{{ label }}</span>
+            <el-select v-model="assignments[role]" clearable :disabled="registryUpdating" :placeholder="role === 'chat_vision' ? '使用平台默认视觉模型' : '沿用全局默认'" :aria-label="label">
+              <el-option
+                v-for="item in registry.filter((model) => role !== 'chat_vision' || model.vision)"
+                :key="item.id"
+                :label="`${item.id}${item.vision ? ' (视觉)' : ''}`"
+                :value="item.id"
+              />
             </el-select>
-            <small class="registry-note">{{ assignments[role] ? `独立覆盖：${assignments[role]}` : '继承默认' }}</small>
           </div>
         </div>
-      </details>
-      <div class="registry-actions">
-        <el-button type="primary" :loading="registrySaving" :disabled="!registryReady || registrySyncing" @click="persistAssignments">保存分配</el-button>
-      </div>
+        <details class="child-assignments">
+          <summary>逐个子 Agent 分配 · {{ childOverrideCount }} 个覆盖 / {{ Object.keys(childRoleLabels).length }} 个可配置</summary>
+          <div class="assign-grid">
+            <div v-for="(label, role) in childRoleLabels" :key="role" class="assign-item">
+              <span class="assign-label" :title="String(role)">{{ label }}</span>
+              <el-select v-model="assignments[role]" clearable :disabled="registryUpdating" :placeholder="`继承子 Agent 默认：${assignments.subagent || '全局配置'}`" :aria-label="label">
+                <el-option v-for="item in registry" :key="item.id" :label="item.id" :value="item.id" />
+              </el-select>
+              <small class="registry-note">{{ assignments[role] ? `独立覆盖：${assignments[role]}` : '继承默认' }}</small>
+            </div>
+          </div>
+        </details>
+        <div class="registry-actions">
+          <el-button type="primary" :loading="registrySaving" :disabled="registryBusy || Boolean(registryReadError)" @click="persistAssignments">保存分配</el-button>
+        </div>
+      </template>
     </el-card>
+  </div>
+  <div v-else class="llm-page">
+    <el-alert type="error" title="没有管理模型配置的权限" :closable="false" show-icon />
   </div>
 </template>
 
@@ -692,11 +897,27 @@ useAgentPageRefresh({
     letter-spacing: 0;
   }
 
-  p {
-    margin: 7px 0 0;
-    color: var(--el-text-color-secondary);
-    font-size: 13px;
+}
+
+.read-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+
+  :deep(.el-button + .el-button) {
+    margin-left: 0;
   }
+
+  :deep(.el-button[aria-disabled='true']) {
+    color: var(--el-disabled-text-color);
+    cursor: not-allowed;
+  }
+}
+
+.restore-note {
+  margin: 0;
+  line-height: 1.65;
 }
 
 .page-alert {
@@ -753,8 +974,7 @@ useAgentPageRefresh({
 .registry-card { margin-top: 18px; }
 .registry-head {
   display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
-  h3 { margin: 0 0 6px; font-size: 16px; }
-  p { margin: 0; color: var(--el-text-color-secondary); font-size: 12.5px; max-width: 640px; line-height: 1.7; }
+  h3 { margin: 0; font-size: 16px; }
 }
 .registry-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; margin-bottom: 12px; }
 .model-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
@@ -763,7 +983,6 @@ useAgentPageRefresh({
 .model-card-title code { overflow-wrap: anywhere; font-size: 13px; }
 .model-card-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
 .registry-note { font-size: 12px; line-height: 1.7; color: var(--el-text-color-secondary); margin: 0 0 14px; }
-.mono { font-family: var(--font-mono); font-size: 12px; }
 .registry-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 .child-assignments { margin-top: 18px; summary { cursor: pointer; font-weight: 600; padding: 10px 0; } }
 .assign-title { margin: 0 0 12px; font-size: 14px; }

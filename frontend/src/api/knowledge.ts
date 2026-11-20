@@ -72,19 +72,27 @@ export function getKbStats(): Promise<KbStats> {
   return get<KbStats>('/knowledge/stats')
 }
 
-/** 一键重建全部存量切片向量(个人KB+Agent知识库, 唯一超管) */
-export function reembedAll() {
-  return post<Record<string, number>>('/knowledge/embedding-config/reembed', {})
+export type EmbeddingConfigPatch = Partial<Pick<EmbeddingConfig, 'base_url' | 'model' | 'enabled'> & {
+  api_key: string
+}>
+
+export interface EmbeddingRebuildResult {
+  kb_chunks: number
+  agent_chunks: number
+  failed_batches: number
 }
 
-/** 获取 embedding 配置 (管理员) */
-export function getEmbeddingConfig(): Promise<EmbeddingConfig> {
-  return get<EmbeddingConfig>('/knowledge/embedding-config')
+type EmbeddingRequestOptions = Parameters<typeof put>[2]
+
+/** 重建个人与 Agent 知识库的存量向量。 */
+export function reembedAll(options?: EmbeddingRequestOptions): Promise<EmbeddingRebuildResult> {
+  return post<EmbeddingRebuildResult>('/knowledge/embedding-config/reembed', {}, undefined, undefined, false, options)
 }
 
-/** 更新 embedding 配置 (管理员) */
-export function updateEmbeddingConfig(data: Partial<{
-  base_url: string; model: string; api_key: string; enabled: boolean
-}>): Promise<EmbeddingConfig> {
-  return put<EmbeddingConfig>('/knowledge/embedding-config', data)
+export function getEmbeddingConfig(options?: EmbeddingRequestOptions): Promise<EmbeddingConfig> {
+  return get<EmbeddingConfig>('/knowledge/embedding-config', undefined, undefined, false, options)
+}
+
+export function updateEmbeddingConfig(data: EmbeddingConfigPatch, options?: EmbeddingRequestOptions): Promise<EmbeddingConfig> {
+  return put<EmbeddingConfig>('/knowledge/embedding-config', data, options)
 }
