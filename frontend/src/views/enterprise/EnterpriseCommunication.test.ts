@@ -1924,6 +1924,63 @@ describe('企业沟通', () => {
     wrapper.unmount()
   })
 
+  it('接受邀请后取消离开，保留原企业未保存内容和新成员资格', async () => {
+    const mayLeave = vi.fn(() => false)
+    const assetStub = defineComponent({ setup(_props, { expose }) {
+      expose({ mayLeave })
+      return () => h('div', { 'data-test': 'asset-editor' }, '原企业草稿')
+    } })
+    const wrapper = mount(EnterpriseCommunication, { global: { stubs: { EnterpriseAssets: assetStub } } })
+    try {
+      await flushPromises()
+      await wrapper.findAll('.workspace-tabs button').find(item => item.text() === 'Agent 与 Skill')!.trigger('click')
+      await wrapper.get('[data-action="join-enterprise"]').trigger('click')
+      await wrapper.get('#invite-token').setValue('synthetic-enterprise-invitation')
+      const original = { id: 10, name: '甲公司', role: 'owner', status: 'active' }
+      mock.acceptEnterpriseInvitation.mockImplementation(async () => {
+        mock.listMyEnterprises.mockResolvedValue([original, { id: 20, name: '乙公司', role: 'member', status: 'active' }])
+        return { enterprise_id: 20 }
+      })
+
+      await wrapper.get('form.join').trigger('submit')
+      await flushPromises()
+
+      expect(mock.acceptEnterpriseInvitation).toHaveBeenCalledExactlyOnceWith('synthetic-enterprise-invitation', null)
+      expect(mayLeave).toHaveBeenCalledTimes(1)
+      expect((wrapper.get('#company-select').element as HTMLSelectElement).value).toBe('10')
+      expect(wrapper.get('#company-select').text()).toContain('乙公司')
+      expect(wrapper.get('[data-test="asset-editor"]').text()).toBe('原企业草稿')
+      expect(mock.listEnterpriseGroups).not.toHaveBeenCalledWith(20)
+    } finally { wrapper.unmount() }
+  })
+
+  it('接受邀请期间只提交一次，切换账号后忽略旧回执', async () => {
+    localStorage.setItem('review_token', 'synthetic-session-a')
+    let resolveInvite!: (value: { enterprise_id: number }) => void
+    mock.acceptEnterpriseInvitation.mockReturnValue(new Promise(resolve => { resolveInvite = resolve }))
+    const wrapper = mount(EnterpriseCommunication)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-action="join-enterprise"]').trigger('click')
+      await wrapper.get('#invite-token').setValue('synthetic-enterprise-invitation')
+      await wrapper.get('form.join').trigger('submit')
+      await wrapper.get('form.join').trigger('submit')
+      expect(mock.acceptEnterpriseInvitation)
+        .toHaveBeenCalledExactlyOnceWith('synthetic-enterprise-invitation', 'synthetic-session-a')
+
+      localStorage.setItem('review_token', 'synthetic-session-b')
+      mock.listMyEnterprises.mockResolvedValue([{ id: 20, name: '乙公司', role: 'member', status: 'active' }])
+      useUserStore().profile!.id = 2
+      await flushPromises()
+      resolveInvite({ enterprise_id: 30 })
+      await flushPromises()
+
+      expect((wrapper.get('#company-select').element as HTMLSelectElement).value).toBe('20')
+      expect(mock.listMyEnterprises.mock.calls).toEqual([['synthetic-session-a'], ['synthetic-session-b']])
+      expect(mock.listEnterpriseGroups).not.toHaveBeenCalledWith(30)
+    } finally { wrapper.unmount() }
+  })
+
   it('切换会话和返回列表后，未发送草稿只回到原会话', async () => {
     mock.listEnterpriseGroups.mockResolvedValue([{ id: 22, enterprise_id: 10, name: '研发组', status: 'active', my_role: 'member' }])
     mock.openEnterpriseConversation.mockImplementation(async (id, input) => ({

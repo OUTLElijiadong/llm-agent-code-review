@@ -204,8 +204,9 @@ export interface EnterpriseReply {
 export const listMyEnterprises = (token?: string | null) =>
   token === undefined ? get<Enterprise[]>('/enterprises/mine')
     : get<Enterprise[]>('/enterprises/mine', undefined, undefined, false, { authTokenSnapshot: token })
-export const acceptEnterpriseInvitation = (token: string) =>
-  post<{ enterprise_id: number }>('/enterprises/invitations/accept', { token })
+export const acceptEnterpriseInvitation = (token: string, authToken: string | null) =>
+  post<{ enterprise_id: number }>('/enterprises/invitations/accept', { token }, undefined, undefined, false,
+    { authTokenSnapshot: authToken })
 export const listEnterpriseGroups = (enterpriseId: number, token?: string | null) =>
   token === undefined ? get<EnterpriseGroup[]>(`/enterprises/${enterpriseId}/groups`)
     : get<EnterpriseGroup[]>(`/enterprises/${enterpriseId}/groups`, undefined, undefined, false, { authTokenSnapshot: token })

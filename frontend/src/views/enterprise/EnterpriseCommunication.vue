@@ -1066,32 +1066,40 @@ async function loadCompanies(preferRoute = !companyId.value) {
   finally { if (isCurrent()) loadingCompanies.value = false }
 }
 async function joinEnterprise() {
+  if (joining.value || !invitation.value) return
   const accountId = currentUserId.value
-  const auth = authGeneration
-  const isCurrent = () => auth === authGeneration && accountId === currentUserId.value
+  const auth = authGeneration, token = getToken(), sourceRoute = route.fullPath
+  const isCurrent = () => auth === authGeneration && accountId === currentUserId.value && token === getToken()
   joining.value = true
   pageError.value = ''
+  let accepted = false
   try {
-    const result = await acceptEnterpriseInvitation(invitation.value)
+    const result = await acceptEnterpriseInvitation(invitation.value, token)
     if (!isCurrent()) return
+    accepted = true
     invitation.value = ''; showInvitation.value = false
     await loadCompanies()
-    if (!isCurrent()) return
-    if (companies.value.some(item => item.id === result.enterprise_id)) await chooseCompany(result.enterprise_id)
-  }
-  catch { if (isCurrent()) pageError.value = '加入失败，请检查邀请是否有效或联系企业管理员。' }
-  finally { if (isCurrent()) joining.value = false }
+    if (isCurrent() && route.fullPath === sourceRoute) await enterCompany(result.enterprise_id)
+  } catch {
+    if (isCurrent()) pageError.value = accepted
+      ? '已加入企业，请从企业列表进入。'
+      : '加入失败，请检查邀请是否有效或联系企业管理员。'
+  } finally { if (isCurrent()) joining.value = false }
 }
 async function selectCompany(event: Event) {
   const input = event.target as HTMLSelectElement
   const id = readEnterpriseId(input.value)
   input.value = companyId.value === null ? '' : String(companyId.value)
-  if (confirmingEditorDeparture || id === null || id === companyId.value) return
+  if (id === null || id === companyId.value) return
+  await enterCompany(id)
+}
+
+async function enterCompany(id: number) {
   const role = activeCompanyRole(id)
-  if (!role) return
+  if (!role || confirmingEditorDeparture) return
   if (router && isEnterprisePath(route.path)) {
     await router.replace({ path: '/enterprise', query: { ...route.query, enterprise_id: String(id), section: 'chat' } })
-  } else if (await mayLeaveSection('chat', true) && activeCompanyRole(id) === role) {
+  } else if (id !== companyId.value && await mayLeaveSection('chat', true) && activeCompanyRole(id) === role) {
     await chooseCompany(id)
   }
 }
