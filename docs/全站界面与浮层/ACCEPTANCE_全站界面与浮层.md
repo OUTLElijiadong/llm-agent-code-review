@@ -282,3 +282,6 @@
 - 复用账号作用域，按 Agent 保留各 Skill 的草稿、运行状态及回执。保留绑定当前页面的状态，由最新一次读取更新技能清单与调用记录。旧请求不能替换新列表或标错结果，换账号时清空本页临时数据。
 - 移除旧版升级宣传及推算挂载数。可查的 Agent、实际近期调用和成功率保留。两个记录筛选移入同一个浮层，支持取消回焦和一次提交。保留原记录 API 与字段。
 - 候选类型检查、定向 ESLint 和组件验证通过。六项 Skill 组件用例覆盖清单竞态、旧筛选、同名合成样本、请求参数、迟到回执和换号隔离。HTTP 和相邻页面的 79 项验证通过。隔离浏览器三项通过，检查旧 HTTP 200 与 503 响应、390 像素下筛选浮层、Escape 回焦、原查询和一次读取。浏览器夹具拦截非 GET。
+- 生产于 2026-11-20 09:22:23（UTC+8）发布完成，提交 `6afa2d64dfa3efe77af7f4c86c2ac9f08de2cace`。双域就绪、镜像、APP_RELEASE 和发布账本一致。迁移 `126_project_enterprise_binding`，校验和及独立恢复 186 张表通过。服务器按保留策略只留本版一份 SQL 备份。
+- 双域从实际入口加载的 Skill 管理资源和运行镜像一致。模块 `SkillManager-D0KK5d05.js` 的 SHA-256 为 `4204c69250604953599785a0f57aa785a76d338d1e6c96f22f07babfea497561`。导出实际资源后，断网浏览器三项复验通过。夹具只提供合成读取并断言零写，调用和换号模拟由组件用例覆盖。日志 `/var/tmp/prism-skill-scope-4101.PnpiRD/`。
+- Android ARM64 构建准备采用同一冻结源码。临时环境的 JDK 17、Tauri CLI 2.12.6、Rust Android ARM64 目标和 Gradle 9.6.1 已验证。Gradle 完整 ZIP 匹配官方 SHA，断网容器中版本核验通过。Android 官方 SDK 和 NDK 的五个制品端点可达，许可等待用户确认，尚未生成 APK。证据 `/var/tmp/prism-android-arm64.xuiZZR/`。 [Google SDK 许可条款](https://developer.android.com/studio#terms) · [SDK 安装与许可流程](https://developer.android.com/tools/sdkmanager#accept-licenses)
