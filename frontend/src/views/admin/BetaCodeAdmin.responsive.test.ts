@@ -5,7 +5,7 @@ describe('BetaCodeAdmin responsive layout', () => {
     const source = (await import('./BetaCodeAdmin.vue?raw')).default as string
 
     expect(source).toContain('grid-template-columns: minmax(0, 1fr)')
-    expect(source).toMatch(/\.generator,\s*\.code-list\s*\{\s*min-width:\s*0;/)
+    expect(source).toMatch(/\.code-list\s*\{\s*min-width:\s*0;/)
   })
 
   it('renders the code list as summary cards instead of a table', async () => {

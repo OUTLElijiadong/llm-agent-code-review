@@ -193,6 +193,8 @@ export function exportReport(
 
 // ============ T12 报告模板 CRUD ============
 
+type ReportTemplateRequestOptions = NonNullable<Parameters<typeof get>[4]>
+
 /**
  * 列出全部报告模板(含内置与自定义,可按类型筛选)。
  * @param templateType - 可选类型筛选(simple/detailed/compliance/custom),为空返回全部
@@ -200,8 +202,10 @@ export function exportReport(
  */
 export function listTemplates(
   templateType?: ReportTemplateType,
+  options?: ReportTemplateRequestOptions,
 ): Promise<ReportTemplate[]> {
-  return get<ReportTemplate[]>('/reports/templates', templateType ? { template_type: templateType } : undefined)
+  const params = templateType ? { template_type: templateType } : undefined
+  return get<ReportTemplate[]>('/reports/templates', params, undefined, false, options)
 }
 
 /**
@@ -209,8 +213,8 @@ export function listTemplates(
  * @param data - 模板创建请求体(name/type/content/description)
  * @returns 已创建的模板对象
  */
-export function createTemplate(data: ReportTemplateCreateIn): Promise<ReportTemplate> {
-  return post<ReportTemplate>('/reports/templates', data)
+export function createTemplate(data: ReportTemplateCreateIn, options?: ReportTemplateRequestOptions): Promise<ReportTemplate> {
+  return post<ReportTemplate>('/reports/templates', data, undefined, undefined, false, options)
 }
 
 /**
@@ -222,14 +226,15 @@ export function createTemplate(data: ReportTemplateCreateIn): Promise<ReportTemp
 export function updateTemplate(
   id: number,
   data: ReportTemplateUpdateIn,
+  options?: ReportTemplateRequestOptions,
 ): Promise<ReportTemplate> {
-  return put<ReportTemplate>(`/reports/templates/${id}`, data)
+  return put<ReportTemplate>(`/reports/templates/${id}`, data, options)
 }
 
 /**
  * 删除报告模板(系统内置模板不可删除,后端返回 400)。
  * @param id - 模板主键 ID
  */
-export function deleteTemplate(id: number): Promise<void> {
-  return del<void>(`/reports/templates/${id}`)
+export function deleteTemplate(id: number, options?: ReportTemplateRequestOptions): Promise<void> {
+  return del<void>(`/reports/templates/${id}`, options)
 }

@@ -12,7 +12,8 @@ export function generateBetaCodes(body: GenerateBetaCodesIn, token?: string | nu
 }
 
 export function listBetaCodes(params: BetaCodeQuery, token?: string | null): Promise<BetaCodePage> {
-  return get<BetaCodePage>('/admin/beta-codes', params, undefined, false, token === undefined ? undefined : { authTokenSnapshot: token })
+  return get<BetaCodePage>('/admin/beta-codes', params, undefined, false,
+    token === undefined ? undefined : { authTokenSnapshot: token, silentErrorToast: true })
 }
 
 export function revokeBetaCode(id: number, token?: string | null): Promise<BetaInviteCode> {

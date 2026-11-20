@@ -4,122 +4,154 @@
     <div class="page-header">
       <div class="page-title">
         <h2>报告模板管理</h2>
-        <p class="page-desc">管理报告模板(Jinja2 语法),内置模板可编辑内容但不可删除</p>
       </div>
       <div class="page-actions">
         <el-button @click="$router.push('/reports')">
           <el-icon><ArrowLeft /></el-icon>返回报告列表
         </el-button>
-        <el-button type="primary" @click="openCreateDialog">
+        <el-button
+          v-if="canAccess"
+          ref="refreshButton"
+          aria-label="刷新报告模板"
+          :loading="loading"
+          @click="loadData"
+        >刷新</el-button>
+        <el-button v-if="canAccess" type="primary" @click="openCreateDialog">
           <el-icon><Plus /></el-icon>新建模板
         </el-button>
       </div>
     </div>
 
-    <!-- ============ 筛选栏 ============ -->
-    <el-card shadow="hover" class="filter-card">
-      <div class="filter-bar">
-        <el-select
-          v-model="filterType"
-          placeholder="全部类型"
-          clearable
-          style="width: 200px"
-          @change="loadData"
-        >
-          <el-option
-            v-for="opt in typeOptions"
-            :key="opt.value"
-            :label="opt.label"
-            :value="opt.value"
-          />
-        </el-select>
-        <el-input
-          v-model="keyword"
-          placeholder="搜索模板名称"
-          clearable
-          style="width: 240px"
-          @change="loadData"
-        >
-          <template #prefix>
-            <el-icon><Search /></el-icon>
-          </template>
-        </el-input>
-      </div>
-    </el-card>
-
-    <!-- ============ 模板列表 ============ -->
-    <el-card shadow="hover">
-      <el-table
-        :data="filteredTemplates"
-        v-loading="loading"
-        style="width: 100%"
+    <div v-if="canAccess" class="filter-bar">
+      <el-input
+        v-model="keyword"
+        aria-label="搜索模板名称"
+        placeholder="搜索模板名称"
+        clearable
+        class="template-search"
       >
-        <template #empty>
-          <EmptyState description="还没有自定义模板" action-text="新建模板" @action="openCreateDialog()" />
+        <template #prefix>
+          <el-icon><Search /></el-icon>
         </template>
-        <el-table-column prop="name" label="模板名称" min-width="180">
-          <template #default="{ row }">
-            <div class="cell-name">
-              <span class="name-text">{{ row.name }}</span>
-              <el-tag v-if="row.is_builtin === 1" size="small" type="info" effect="plain">内置</el-tag>
-              <el-tag v-else size="small" type="success" effect="plain">自定义</el-tag>
-            </div>
+      </el-input>
+      <el-button aria-label="筛选模板" aria-haspopup="dialog" @click="openFilters">
+        {{ filterType === 'all' ? '筛选' : typeLabel(filterType) }}
+      </el-button>
+    </div>
+
+    <PrismOptionsDialog v-model="filtersVisible" title="筛选模板">
+      <label class="template-filter-label" for="report-template-filter-type">类型</label>
+      <el-select
+        id="report-template-filter-type"
+        v-model="draftFilterType"
+        aria-label="模板类型"
+        class="template-type-select"
+      >
+        <el-option label="全部类型" value="all" />
+        <el-option
+          v-for="opt in typeOptions"
+          :key="opt.value"
+          :label="opt.label"
+          :value="opt.value"
+        />
+      </el-select>
+      <template #footer>
+        <el-button @click="filtersVisible = false">取消</el-button>
+        <el-button type="primary" @click="applyFilters">应用</el-button>
+      </template>
+    </PrismOptionsDialog>
+
+    <el-card shadow="never" class="template-list" :aria-busy="loading || undefined">
+      <p v-if="!canAccess" role="alert" class="template-list-status">没有管理报告模板的权限</p>
+      <template v-else>
+        <div v-if="loadError" class="template-list-status template-load-error" role="alert" data-testid="report-templates-load-error">
+          <span>{{ loadError }}</span>
+          <el-button
+            link
+            type="primary"
+            :disabled="loading"
+            data-testid="retry-report-templates"
+            @click="retryLoad"
+          >重试</el-button>
+        </div>
+        <p v-if="loading && !listLoaded" role="status" class="template-list-status">正在加载报告模板…</p>
+        <el-table v-if="canAccess && (listLoaded || templates.length)" :data="filteredTemplates" style="width: 100%">
+          <template #empty>
+            <EmptyState
+              v-if="templates.length"
+              description="未找到匹配的报告模板"
+              action-text="清除筛选"
+              @action="clearFilters"
+            />
+            <EmptyState v-else-if="!loadError && !loading" description="暂无报告模板" />
           </template>
-        </el-table-column>
-        <el-table-column prop="type" label="类型" width="130">
-          <template #default="{ row }">
-            <el-tag :type="typeTagType(row.type)" size="small">{{ typeLabel(row.type) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="description" label="描述" min-width="220" show-overflow-tooltip>
-          <template #default="{ row }">
-            {{ row.description || '—' }}
-          </template>
-        </el-table-column>
-        <el-table-column prop="create_time" label="创建时间" width="170">
-          <template #default="{ row }">
-            {{ formatDateTime(row.create_time) }}
-          </template>
-        </el-table-column>
-        <el-table-column prop="update_time" label="更新时间" width="170">
-          <template #default="{ row }">
-            {{ formatDateTime(row.update_time) }}
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="220" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openPreviewDialog(row)">
-              <el-icon><View /></el-icon>预览
-            </el-button>
-            <el-button link type="primary" size="small" @click="openEditDialog(row)">
-              <el-icon><Edit /></el-icon>编辑
-            </el-button>
-            <el-button
-              link
-              type="danger"
-              size="small"
-              :disabled="row.is_builtin === 1"
-              @click="handleDelete(row)"
-            >
-              <el-icon><Delete /></el-icon>删除
-            </el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+          <el-table-column prop="name" label="模板名称" min-width="180">
+            <template #default="{ row }">
+              <div class="cell-name">
+                <span class="name-text">{{ row.name }}</span>
+                <el-tag v-if="row.is_builtin === 1" size="small" type="info" effect="plain">内置</el-tag>
+                <el-tag v-else size="small" type="success" effect="plain">自定义</el-tag>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="type" label="类型" width="130">
+            <template #default="{ row }">
+              <el-tag :type="typeTagType(row.type)" size="small">{{ typeLabel(row.type) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="description" label="描述" min-width="220" show-overflow-tooltip>
+            <template #default="{ row }">
+              {{ row.description || '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="create_time" label="创建时间" width="170">
+            <template #default="{ row }">
+              {{ formatDateTime(row.create_time) }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="update_time" label="更新时间" width="170">
+            <template #default="{ row }">
+              {{ formatDateTime(row.update_time) }}
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="220" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="openPreviewDialog(row)">
+                <el-icon><View /></el-icon>预览
+              </el-button>
+              <el-button link type="primary" size="small" @click="openEditDialog(row)">
+                <el-icon><Edit /></el-icon>编辑
+              </el-button>
+              <el-button
+                link
+                type="danger"
+                size="small"
+                :disabled="row.is_builtin === 1 || deletingId !== null"
+                @click="handleDelete(row)"
+              >
+                <el-icon><Delete /></el-icon>删除
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
     </el-card>
 
     <!-- ============ 创建/编辑模板对话框 ============ -->
     <el-dialog
       v-model="formDialogVisible"
       :title="formMode === 'create' ? '新建报告模板' : '编辑报告模板'"
-      width="780px"
+      width="min(780px, calc(100vw - 24px))"
       :close-on-click-modal="false"
+      :close-on-press-escape="!submitting"
+      :show-close="!submitting"
       destroy-on-close
     >
       <el-form
         ref="formRef"
         :model="formData"
         :rules="formRules"
+        :disabled="submitting"
         label-width="90px"
         label-position="right"
       >
@@ -162,8 +194,9 @@
           </div>
         </el-form-item>
       </el-form>
+      <p v-if="formError" class="template-form-error" role="alert">{{ formError }}</p>
       <template #footer>
-        <el-button @click="formDialogVisible = false">取消</el-button>
+        <el-button :disabled="submitting" @click="formDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="submitting" @click="handleSubmit">
           {{ formMode === 'create' ? '创建' : '保存' }}
         </el-button>
@@ -174,7 +207,7 @@
     <el-dialog
       v-model="previewDialogVisible"
       :title="`模板预览: ${previewTemplate?.name ?? ''}`"
-      width="860px"
+      width="min(860px, calc(100vw - 24px))"
       destroy-on-close
     >
       <div v-if="previewTemplate" class="preview-content">
@@ -200,12 +233,16 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
 import EmptyState from '@/components/common/EmptyState.vue'
-import { ref, computed, onMounted, reactive } from 'vue'
-import { type FormInstance, type FormRules } from 'element-plus'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { ref, computed, nextTick, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
+import type { ButtonInstance, FormInstance, FormRules } from 'element-plus'
 import { ArrowLeft, Plus, Search, View, Edit, Delete } from '@element-plus/icons-vue'
 import { formatServerTime } from '@/utils/serverTime'
 import { ElMessage } from 'element-plus/es/components/message/index'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import { confirmDanger } from '@/composables/useDangerConfirm'
+import { useUserStore } from '@/stores/user'
+import { getToken } from '@/utils/token'
 import {
   listTemplates,
   createTemplate,
@@ -214,8 +251,6 @@ import {
 } from '@/api/report'
 import type {
   ReportTemplate,
-  ReportTemplateCreateIn,
-  ReportTemplateUpdateIn,
   ReportTemplateType,
 } from '@/types/report'
 
@@ -223,10 +258,25 @@ import type {
 
 /** 模板列表 */
 const templates = ref<ReportTemplate[]>([])
+const listLoaded = ref(false)
+const loadError = ref('')
+const formError = ref('')
+const refreshButton = ref<ButtonInstance>()
+const accessDenied = ref(false)
+const userStore = useUserStore()
+const hasPermission = computed(() => userStore.hasPermission('report:template_manage'))
+const canAccess = computed(() => Boolean(userStore.token && userStore.profile && hasPermission.value && !accessDenied.value))
+let scopeGeneration = 0
+let listRequest: AbortController | undefined
+let mounted = false
+let deleteConfirming = false
+const deletingId = ref<number | null>(null)
 /** 列表加载状态 */
 const loading = ref(false)
 /** 类型筛选 */
-const filterType = ref<ReportTemplateType | ''>('')
+const filterType = ref<ReportTemplateType | 'all'>('all')
+const draftFilterType = ref<ReportTemplateType | 'all'>('all')
+const filtersVisible = ref(false)
 /** 关键词搜索(模板名称) */
 const keyword = ref('')
 
@@ -286,7 +336,7 @@ const typeOptions: Array<{ label: string; value: ReportTemplateType }> = [
 /** 按类型与关键词过滤后的模板列表 */
 const filteredTemplates = computed<ReportTemplate[]>(() => {
   let list = templates.value
-  if (filterType.value) {
+  if (filterType.value !== 'all') {
     list = list.filter((t) => t.type === filterType.value)
   }
   if (keyword.value.trim()) {
@@ -333,22 +383,108 @@ function typeTagType(type: ReportTemplateType): 'primary' | 'success' | 'warning
   return map[type] ?? 'info'
 }
 
-// ============ 数据加载 ============
+// ============ 作用域与数据加载 ============
 
-/**
- * 加载模板列表。
- * 后端 listTemplates 返回全部模板(含内置与自定义),前端再做类型筛选。
- */
+function captureScope() {
+  const token = userStore.token
+  if (!mounted || !canAccess.value || token !== getToken()) return
+  const generation = scopeGeneration
+  return {
+    token,
+    isCurrent: () => mounted && generation === scopeGeneration && canAccess.value && token === getToken(),
+  }
+}
+
+function isAccessFailure(error: unknown): boolean {
+  const failure = error as { code?: number; response?: { status?: number } } | null
+  const code = Number(failure?.code)
+  return failure?.response?.status === 403 || code === 403 || (code >= 40300 && code < 40400)
+}
+
+function resetScope(): void {
+  scopeGeneration += 1
+  listRequest?.abort()
+  listRequest = undefined
+  templates.value = []
+  listLoaded.value = false
+  loadError.value = ''
+  loading.value = false
+  clearFilters()
+  filtersVisible.value = false
+  draftFilterType.value = 'all'
+  formDialogVisible.value = false
+  formError.value = ''
+  submitting.value = false
+  resetForm()
+  previewDialogVisible.value = false
+  previewTemplate.value = null
+  deletingId.value = null
+  if (deleteConfirming) {
+    deleteConfirming = false
+    ElMessageBox.close()
+  }
+}
+
+function denyAccess(): void {
+  accessDenied.value = true
+  resetScope()
+}
+
 async function loadData(): Promise<void> {
+  const scope = captureScope()
+  if (!scope) return
+  listRequest?.abort()
+  const request = new AbortController()
+  listRequest = request
+  const isCurrent = () => scope.isCurrent() && listRequest === request
   loading.value = true
   try {
-    templates.value = await listTemplates()
-  } catch {
-    // http 拦截器已统一报错
-    templates.value = []
+    const result = await listTemplates(undefined, {
+      authTokenSnapshot: scope.token,
+      signal: request.signal,
+      silentErrorToast: true,
+    })
+    if (!isCurrent()) return
+    if (!Array.isArray(result)) throw new Error('报告模板接口返回格式错误')
+    templates.value = result
+    listLoaded.value = true
+    loadError.value = ''
+  } catch (error) {
+    if (!isCurrent()) return
+    if (isAccessFailure(error)) denyAccess()
+    else loadError.value = '报告模板加载失败，请重试。'
   } finally {
-    loading.value = false
+    if (isCurrent()) {
+      listRequest = undefined
+      loading.value = false
+    }
   }
+}
+
+async function retryLoad(): Promise<void> {
+  const scope = captureScope()
+  await loadData()
+  if (scope?.isCurrent() && !loadError.value && !loading.value) {
+    await nextTick()
+    if (scope.isCurrent()) refreshButton.value?.ref?.focus()
+  }
+}
+
+function openFilters(): void {
+  if (!captureScope()) return
+  draftFilterType.value = filterType.value
+  filtersVisible.value = true
+}
+
+function applyFilters(): void {
+  if (!captureScope()) return
+  filterType.value = draftFilterType.value
+  filtersVisible.value = false
+}
+
+function clearFilters(): void {
+  keyword.value = ''
+  filterType.value = 'all'
 }
 
 // ============ 创建 / 编辑 ============
@@ -369,6 +505,8 @@ function resetForm(): void {
  * 打开创建模板对话框。
  */
 function openCreateDialog(): void {
+  if (!captureScope() || submitting.value) return
+  formError.value = ''
   formMode.value = 'create'
   resetForm()
   formDialogVisible.value = true
@@ -379,6 +517,8 @@ function openCreateDialog(): void {
  * @param row - 当前行的模板对象
  */
 function openEditDialog(row: ReportTemplate): void {
+  if (!captureScope() || submitting.value) return
+  formError.value = ''
   formMode.value = 'edit'
   editingId.value = row.id
   formData.name = row.name
@@ -394,41 +534,47 @@ function openEditDialog(row: ReportTemplate): void {
  * 先校验表单,通过后根据 formMode 调用对应 API。
  */
 async function handleSubmit(): Promise<void> {
-  if (!formRef.value) return
-  try {
-    await formRef.value.validate()
-  } catch {
-    return // 校验失败
-  }
-
+  const scope = captureScope()
+  const form = formRef.value
+  const id = editingId.value
+  const editing = formMode.value === 'edit'
+  if (!scope || !form || !formDialogVisible.value || submitting.value || (editing && id === null)) return
   submitting.value = true
+  formError.value = ''
   try {
-    if (formMode.value === 'create') {
-      const payload: ReportTemplateCreateIn = {
-        name: formData.name,
-        type: formData.type,
-        content: formData.content,
-        description: formData.description || undefined,
-      }
-      await createTemplate(payload)
-      ElMessage.success('模板创建成功')
-    } else if (editingId.value !== null) {
-      const payload: ReportTemplateUpdateIn = {
-        name: formData.name,
-        type: formData.type,
-        content: formData.content,
-        description: formData.description || undefined,
-      }
-      await updateTemplate(editingId.value, payload)
-      ElMessage.success('模板更新成功')
+    let valid = false
+    try {
+      valid = await form.validate()
+    } catch {
+      return // 字段错误已由表单展示。
     }
+    if (!valid || !scope.isCurrent() || !formDialogVisible.value) return
+    const payload = {
+      name: formData.name,
+      type: formData.type,
+      content: formData.content,
+      description: formData.description || undefined,
+    }
+    const options = { authTokenSnapshot: scope.token, silentErrorToast: true }
+    const saved = id === null ? await createTemplate(payload, options) : await updateTemplate(id, payload, options)
+    if (!scope.isCurrent()) return
+    const exists = templates.value.some(row => row.id === saved.id)
+    templates.value = exists ? templates.value.map(row => row.id === saved.id ? saved : row) : [saved, ...templates.value]
+    ElMessage.success(id === null ? '模板创建成功' : '模板更新成功')
     formDialogVisible.value = false
     await loadData()
-  } catch {
-    // http 拦截器已统一报错
+  } catch (error) {
+    if (!scope.isCurrent()) return
+    if (isAccessFailure(error)) denyAccess()
+    else formError.value = errorMessage(error, '报告模板保存失败，请重试。')
   } finally {
-    submitting.value = false
+    if (scope.isCurrent()) submitting.value = false
   }
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  const message = (error as { message?: unknown } | null)?.message
+  return typeof message === 'string' && message.trim() ? message : fallback
 }
 
 // ============ 删除 ============
@@ -438,19 +584,33 @@ async function handleSubmit(): Promise<void> {
  * @param row - 当前行的模板对象
  */
 async function handleDelete(row: ReportTemplate): Promise<void> {
-  // 防御性校验:内置模板不可删除
+  const scope = captureScope()
+  if (!scope || deletingId.value !== null) return
   if (row.is_builtin === 1) {
     ElMessage.warning('内置模板不可删除')
     return
   }
-  const ok = await confirmDanger({ target: `删除模板「${row.name}」` })
-  if (!ok) return
+  deletingId.value = row.id
+  deleteConfirming = true
   try {
-    await deleteTemplate(row.id)
+    const ok = await confirmDanger({ target: `删除模板「${row.name}」` })
+    if (!scope.isCurrent()) return
+    deleteConfirming = false
+    if (!ok) return
+    await deleteTemplate(row.id, { authTokenSnapshot: scope.token, silentErrorToast: true })
+    if (!scope.isCurrent()) return
+    templates.value = templates.value.filter(item => item.id !== row.id)
     ElMessage.success('模板已删除')
     await loadData()
-  } catch {
-    /* http 拦截器已处理 */
+  } catch (error) {
+    if (!scope.isCurrent()) return
+    if (isAccessFailure(error)) denyAccess()
+    else ElMessage.error(errorMessage(error, '报告模板删除失败，请重试。'))
+  } finally {
+    if (scope.isCurrent()) {
+      deleteConfirming = false
+      deletingId.value = null
+    }
   }
 }
 
@@ -461,17 +621,39 @@ async function handleDelete(row: ReportTemplate): Promise<void> {
  * @param row - 当前行的模板对象
  */
 function openPreviewDialog(row: ReportTemplate): void {
+  if (!captureScope()) return
   previewTemplate.value = row
   previewDialogVisible.value = true
 }
 
 // ============ 生命周期 ============
 
+watch([() => userStore.token, () => userStore.profile?.id, hasPermission], () => {
+  accessDenied.value = false
+  resetScope()
+  const generation = scopeGeneration
+  void nextTick(() => {
+    if (generation === scopeGeneration) void loadData()
+  })
+}, { flush: 'sync' })
+
 onMounted(() => {
-  loadData()
+  mounted = true
+  window.addEventListener('prism:auth-expired', denyAccess)
+  void loadData()
 })
 
-useAgentPageRefresh({ pages: ['/report/templates', '/admin/platform'], refresh: loadData, canRefresh: () => !formDialogVisible.value })
+onBeforeUnmount(() => {
+  mounted = false
+  window.removeEventListener('prism:auth-expired', denyAccess)
+  resetScope()
+})
+
+useAgentPageRefresh({
+  pages: ['/report/templates', '/admin/platform'],
+  refresh: loadData,
+  canRefresh: () => !formDialogVisible.value,
+})
 </script>
 
 <style scoped lang="scss">
@@ -497,30 +679,52 @@ useAgentPageRefresh({ pages: ['/report/templates', '/admin/platform'], refresh: 
     font-weight: 600;
     color: var(--gray-900);
   }
-
-  .page-desc {
-    margin: 6px 0 0;
-    font-size: 12.5px;
-    color: var(--gray-500);
-  }
 }
 
-.page-actions {
+.page-actions,
+.filter-bar {
   display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.page-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.template-search {
+  width: min(240px, 100%);
+}
+
+.template-filter-label {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.template-type-select {
+  width: 100%;
+}
+
+.template-list {
+  min-width: 0;
+}
+
+.template-list-status {
+  margin: 0;
+  padding: 8px 0;
+  font-size: 14px;
+}
+
+.template-load-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
-/* ============ 筛选栏 ============ */
-.filter-card {
-  :deep(.el-card__body) {
-    padding: 16px;
-  }
-}
-
-.filter-bar {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
+.template-load-error,
+.template-form-error {
+  color: var(--el-color-danger);
 }
 
 /* ============ 列表单元格 ============ */

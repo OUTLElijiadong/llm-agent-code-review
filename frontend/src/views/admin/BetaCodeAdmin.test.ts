@@ -10,7 +10,13 @@ const h = vi.hoisted(() => ({
   user: { profile: { id: 1, username: 'admin', role: 'admin', status: 1 }, roles: ['admin'], token: 'test-token-a' },
 }))
 vi.mock('@/api/betaCode', () => ({ listBetaCodes: h.list, generateBetaCodes: h.generate, revokeBetaCode: h.revoke, deleteBetaCode: h.remove }))
-vi.mock('@/stores/user', async () => { const { reactive } = await import('vue'); const user = reactive(h.user); return { useUserStore: () => user } })
+vi.mock('@/stores/user', async () => {
+  const { reactive } = await import('vue')
+  const user = reactive(Object.assign(h.user, {
+    isAdmin: (): boolean => [user.profile.role, ...user.roles].some(role => role === 'admin' || role === 'super_admin'),
+  }))
+  return { useUserStore: () => user }
+})
 vi.mock('@/composables/useAgentPageRefresh', () => ({ useAgentPageRefresh: () => undefined }))
 vi.mock('element-plus', () => ({ ElMessage: { error: h.error, success: h.success }, ElMessageBox: { confirm: h.confirm } }))
 import BetaCodeAdmin from './BetaCodeAdmin.vue'
@@ -24,13 +30,13 @@ function deferred<T>() {
 }
 function render() {
   return mount(BetaCodeAdmin, { global: { directives: { loading: () => undefined }, stubs: {
-    PrismOptionsDialog: { name: 'PrismOptionsDialog', props: ['modelValue', 'busy'], emits: ['update:modelValue'], template: '<div v-if="modelValue" data-testid="generator-dialog"><slot/><slot name="footer"/></div>' },
+    PrismOptionsDialog: { name: 'PrismOptionsDialog', props: ['modelValue', 'busy', 'title'], emits: ['update:modelValue'], template: '<div v-if="modelValue" :data-testid="title === \'筛选内测码\' ? \'filter-dialog\' : \'generator-dialog\'"><slot/><slot name="footer"/></div>' },
     'el-dialog': { props: ['modelValue'], template: '<div v-if="modelValue" data-testid="codes-dialog"><slot/><slot name="footer"/></div>' },
     'el-button': { inheritAttrs: false, emits: ['click'], template: '<button v-bind="$attrs" @click="$emit(\'click\')"><slot/></button>' },
     'el-form': { template: '<div><slot/></div>' }, 'el-form-item': { template: '<div><slot/></div>' },
-    'el-input-number': true, 'el-input': true, 'el-segmented': true, 'el-pagination': true,
+    'el-input-number': true, 'el-input': true, 'el-pagination': true,
     'el-tag': { template: '<span><slot/></span>' }, 'el-alert': true,
-    EmptyState: { template: '<div></div>' },
+    EmptyState: { props: ['description'], template: '<div data-testid="beta-empty">{{ description }}</div>' },
   } } })
 }
 function state<T extends Record<string, unknown>>(w: ReturnType<typeof render>): T {
@@ -74,7 +80,8 @@ describe('内测码操作', () => {
     expect(vm.codesDialogVisible).toBe(true)
     expect(vm.generatedCodes).toEqual(['SYNTHETIC-CODE-1'])
     expect(w.get('[data-testid="codes-dialog"]').text()).toContain('SYNTHETIC-CODE-1')
-    expect(h.error).toHaveBeenCalled()
+    expect(w.get('[data-testid="beta-code-list-error"]').text()).toContain('列表暂不可用')
+    expect(h.error).not.toHaveBeenCalled()
     w.unmount()
   })
   it('生成失败保留参数弹窗并提示，不展示成功结果', async () => {
@@ -244,6 +251,107 @@ describe('内测码操作', () => {
     h.user.profile = profile; h.user.roles = roles
     const w = render(); await flushPromises()
     expect(w.find('[data-testid="delete-beta-code"]').exists()).toBe(false)
+    w.unmount()
+  })
+})
+
+describe('内测码列表读取', () => {
+  it('读取中和读取失败分别显示状态，重试空结果才显示暂无内测码', async () => {
+    const initial = deferred<{ items: typeof row[]; total: number }>()
+    h.list.mockReturnValueOnce(initial.promise).mockResolvedValueOnce({ items: [], total: 0 })
+    const w = render()
+    await nextTick()
+    expect(w.find('[role="status"]').exists()).toBe(true)
+    expect(w.find('[data-testid="beta-empty"]').exists()).toBe(false)
+    initial.reject(new Error('本次读取失败'))
+    await flushPromises()
+    expect(w.get('[data-testid="beta-code-list-error"]').text()).toContain('本次读取失败')
+    expect(w.find('[data-testid="beta-empty"]').exists()).toBe(false)
+
+    await w.get('[data-testid="beta-code-list-error"] button').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="beta-empty"]').text()).toBe('暂无内测码')
+    expect(w.find('[data-testid="beta-code-list-error"]').exists()).toBe(false)
+    expect(h.list).toHaveBeenCalledTimes(2)
+    w.unmount()
+  })
+
+  it('翻页失败按原页重试，403 清除旧结果与打开的生成浮层', async () => {
+    h.list
+      .mockResolvedValueOnce({ items: [row], total: 45 })
+      .mockRejectedValueOnce(new Error('第 2 页暂不可用'))
+      .mockResolvedValueOnce({ items: [row], total: 45 })
+      .mockRejectedValueOnce({ response: { status: 403 }, message: '权限不足' })
+    const w = render()
+    await flushPromises()
+    const vm = state<{ changePage: (page: number) => void; page: number; loadCodes: () => Promise<void> }>(w)
+    vm.changePage(2)
+    await flushPromises()
+    expect(vm.page).toBe(2)
+    expect(w.find('.code-card').exists()).toBe(false)
+    await w.get('[data-testid="beta-code-list-error"] button').trigger('click')
+    await flushPromises()
+    expect(h.list).toHaveBeenLastCalledWith({ status: '', page: 2, page_size: 20 }, 'test-token-a')
+    expect(w.get('.code-card').text()).toContain(row.display_prefix)
+
+    await w.get('[data-testid="open-beta-generator"]').trigger('click')
+    expect(w.find('[data-testid="generator-dialog"]').exists()).toBe(true)
+    await vm.loadCodes()
+    await flushPromises()
+    expect(w.find('.code-card').exists()).toBe(false)
+    expect(w.find('[data-testid="generator-dialog"]').exists()).toBe(false)
+    expect(w.get('[data-testid="beta-code-list-error"]').text()).toContain('权限不足')
+    expect(w.get('[data-testid="open-beta-generator"]').attributes('disabled')).toBeDefined()
+    w.unmount()
+  })
+
+  it('同账号降权关闭筛选、清除列表，迟到的读取不能回写', async () => {
+    const pending = deferred<{ items: typeof row[]; total: number }>()
+    const w = render()
+    await flushPromises()
+    const vm = state<{
+      userStore: { profile: { role: string }; roles: string[] }
+      loadCodes: () => Promise<void>
+    }>(w)
+    h.list.mockReturnValueOnce(pending.promise)
+    const load = vm.loadCodes()
+    await w.get('button[aria-label="筛选内测码"]').trigger('click')
+    expect(w.find('[data-testid="filter-dialog"]').exists()).toBe(true)
+
+    vm.userStore.roles = []
+    vm.userStore.profile.role = 'reviewer'
+    await nextTick()
+    pending.resolve({ items: [row], total: 1 })
+    await load
+    expect(w.find('[data-testid="filter-dialog"]').exists()).toBe(false)
+    expect(w.find('.code-card').exists()).toBe(false)
+    expect(w.get('[data-testid="open-beta-generator"]').attributes('disabled')).toBeDefined()
+    expect(h.list).toHaveBeenCalledTimes(2)
+    w.unmount()
+  })
+
+  it('取消筛选保留原结果，应用时只请求一次并回到第 1 页', async () => {
+    h.list.mockResolvedValue({ items: [row], total: 45 })
+    const w = render()
+    await flushPromises()
+    const vm = state<{ changePage: (page: number) => void }>(w)
+    vm.changePage(2)
+    await flushPromises()
+
+    const open = () => w.get('button[aria-label="筛选内测码"]').trigger('click')
+    const action = (name: string) => w.get('[data-testid="filter-dialog"]').findAll('button').find(button => button.text() === name)!
+    await open()
+    await w.get('select[aria-label="内测码状态"]').setValue('active')
+    await action('取消').trigger('click')
+    expect(h.list).toHaveBeenCalledTimes(2)
+
+    await open()
+    expect(w.get<HTMLSelectElement>('select[aria-label="内测码状态"]').element.value).toBe('')
+    await w.get('select[aria-label="内测码状态"]').setValue('used')
+    await action('应用').trigger('click')
+    await flushPromises()
+    expect(h.list).toHaveBeenCalledTimes(3)
+    expect(h.list).toHaveBeenLastCalledWith({ status: 'used', page: 1, page_size: 20 }, 'test-token-a')
     w.unmount()
   })
 })

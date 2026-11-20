@@ -15,12 +15,19 @@ import { useUserStore } from '@/stores/user'
 import { getToken } from '@/utils/token'
 
 const userStore = useUserStore()
-const accountScope = useAgentChatScope(() => userStore.profile?.id, () => userStore.token, () => '')
+const canViewCodes = computed(() => userStore.profile?.status === 1 && userStore.isAdmin())
+const accountScope = useAgentChatScope(
+  () => userStore.profile?.id,
+  () => userStore.token,
+  () => canViewCodes.value ? 'beta-codes' : '',
+)
+let accessRevision = 0
 function captureOperation(): { token: string; isCurrent: () => boolean } | null {
   const token = getToken()
-  if (!token || token !== userStore.token || !userStore.profile) return null
-  const sameAccount = accountScope.captureAccount()
-  return { token, isCurrent: () => sameAccount() && userStore.token === token && getToken() === token }
+  if (!token || token !== userStore.token || !canViewCodes.value) return null
+  const sameScope = accountScope.capture()
+  const revision = accessRevision
+  return { token, isCurrent: () => revision === accessRevision && sameScope() && getToken() === token }
 }
 
 const canDelete = computed(() => {
@@ -34,13 +41,19 @@ const generating = ref(false)
 const rows = ref<BetaInviteCode[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(20)
+const pageSize = 20
 const status = ref<BetaCodeStatus | ''>('')
+const draftStatus = ref<BetaCodeStatus | ''>('')
+const filtersVisible = ref(false)
+const loadError = ref('')
+const hasLoaded = ref(false)
+const listDenied = ref(false)
 const generatedCodes = ref<string[]>([])
 const codesDialogVisible = ref(false)
 const generateDialogVisible = ref(false)
 const generateError = ref('')
 let listRequest = 0
+let visibleQuery = ''
 
 const generateForm = reactive({ count: 1, expiry_days: 7, label: '' })
 
@@ -56,21 +69,90 @@ async function loadCodes(): Promise<void> {
   if (!operation) return
   const { token, isCurrent } = operation
   const request = ++listRequest
+  const params = { status: status.value, page: page.value, page_size: pageSize }
+  const query = JSON.stringify(params)
+  if (visibleQuery !== query) {
+    rows.value = []
+    hasLoaded.value = false
+  }
   loading.value = true
+  loadError.value = ''
   try {
-    const data = await listBetaCodes({ status: status.value, page: page.value, page_size: pageSize.value }, token)
+    const data = await listBetaCodes(params, token)
     if (!isCurrent() || request !== listRequest) return
-    rows.value = data.items
+    listDenied.value = false
     total.value = data.total
+    const lastPage = Math.max(1, Math.ceil(data.total / pageSize))
+    if (!data.items.length && params.page > lastPage) {
+      page.value = lastPage
+      if (data.total) {
+        await loadCodes()
+        return
+      }
+    }
+    rows.value = data.items
+    visibleQuery = query
+    hasLoaded.value = true
   } catch (error) {
-    if (isCurrent() && request === listRequest) throw error
+    if (!isCurrent() || request !== listRequest) return
+    const failure = error as { code?: number; response?: { status?: number }; message?: string } | null
+    const code = Number(failure?.code)
+    if (failure?.response?.status === 403 || code === 403 || (code >= 40300 && code < 40400)) {
+      accessRevision++
+      listDenied.value = true
+      loading.value = false
+      resetList()
+      clearActions()
+    }
+    loadError.value = (typeof failure?.message === 'string' && failure.message.trim()) || '内测码加载失败'
   } finally {
     if (isCurrent() && request === listRequest) loading.value = false
   }
 }
 
+function resetList(): void {
+  rows.value = []
+  total.value = 0
+  page.value = 1
+  visibleQuery = ''
+  hasLoaded.value = false
+  status.value = ''
+  draftStatus.value = ''
+  filtersVisible.value = false
+}
+
+function clearActions(): void {
+  generating.value = false
+  generateDialogVisible.value = false
+  codesDialogVisible.value = false
+  generatedCodes.value = []
+  generateError.value = ''
+  Object.assign(generateForm, { count: 1, expiry_days: 7, label: '' })
+}
+
+function openFilters(): void {
+  if (!captureOperation()) return
+  draftStatus.value = status.value
+  filtersVisible.value = true
+}
+
+function applyFilters(): void {
+  filtersVisible.value = false
+  if (draftStatus.value === status.value || !captureOperation()) return
+  status.value = draftStatus.value
+  page.value = 1
+  total.value = 0
+  void loadCodes()
+}
+
+function changePage(next: number): void {
+  if (next === page.value) return
+  page.value = next
+  void loadCodes()
+}
+
 async function handleGenerate(): Promise<void> {
-  if (generating.value || !generateDialogVisible.value) return
+  if (generating.value || listDenied.value || !generateDialogVisible.value) return
   const operation = captureOperation()
   if (!operation) return
   const { token, isCurrent } = operation
@@ -87,11 +169,7 @@ async function handleGenerate(): Promise<void> {
     generateDialogVisible.value = false
     codesDialogVisible.value = true
     page.value = 1
-    try {
-      await loadCodes()
-    } catch {
-      if (isCurrent()) ElMessage.error('内测码已生成，列表刷新失败，请稍后重试。')
-    }
+    await loadCodes()
   } catch {
     if (isCurrent()) generateError.value = '生成结果未确认，请先查看列表后再决定是否重试。'
   } finally {
@@ -110,7 +188,7 @@ async function copyText(value: string, successMessage = '已复制'): Promise<vo
 
 async function handleRevoke(row: BetaInviteCode): Promise<void> {
   const operation = captureOperation()
-  if (!operation) return
+  if (!operation || listDenied.value) return
   const { token, isCurrent } = operation
   await ElMessageBox.confirm(`确认撤销 ${row.display_prefix}？撤销后无法恢复。`, '撤销内测码', {
     type: 'warning',
@@ -125,7 +203,7 @@ async function handleRevoke(row: BetaInviteCode): Promise<void> {
 }
 
 async function handleDelete(row: BetaInviteCode): Promise<void> {
-  if (!canDelete.value) return
+  if (!canDelete.value || listDenied.value) return
   const operation = captureOperation()
   if (!operation) return
   const { token, isCurrent } = operation
@@ -149,42 +227,26 @@ function formatTime(value?: string): string {
   return value ? formatServerTime(value, 'minute') : '-'
 }
 
-function changeFilter(): void {
-  page.value = 1
-  loadCodes()
-}
-
-watch([() => userStore.profile?.id, () => userStore.token], () => {
+watch([() => userStore.profile?.id, () => userStore.token, canViewCodes], () => {
   listRequest++
-  rows.value = []
-  total.value = 0
-  page.value = 1
-  status.value = ''
+  resetList()
+  clearActions()
   loading.value = false
-  generating.value = false
-  generateDialogVisible.value = false
-  codesDialogVisible.value = false
-  generatedCodes.value = []
-  generateError.value = ''
-  Object.assign(generateForm, { count: 1, expiry_days: 7, label: '' })
+  loadError.value = ''
+  listDenied.value = false
   const identityRequest = listRequest
   void nextTick().then(() => {
     if (identityRequest === listRequest) return loadCodes()
-  }).catch(() => undefined)
+  })
 }, { flush: 'sync' })
 
 onMounted(loadCodes)
 
-useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh: () => !generating.value && !codesDialogVisible.value })
+useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh: () => !generating.value && !codesDialogVisible.value && !generateDialogVisible.value })
 </script>
 
 <template>
   <div class="beta-code-page">
-    <section class="generator" aria-labelledby="beta-generator-title">
-      <h2 id="beta-generator-title" class="generator-title">生成内测码</h2>
-      <el-button data-testid="open-beta-generator" type="primary" :icon="Plus" @click="generateDialogVisible = true">生成内测码</el-button>
-    </section>
-
     <PrismOptionsDialog v-model="generateDialogVisible" title="生成内测码" :busy="generating">
       <el-form :model="generateForm" class="generate-form" label-position="top" @submit.prevent>
         <el-form-item label="数量">
@@ -206,23 +268,42 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
 
     <section class="code-list" aria-label="内测码列表">
       <div class="list-toolbar">
-        <el-segmented
-          v-model="status"
-          aria-label="内测码状态"
-          :options="[
-            { label: '全部', value: '' },
-            { label: '可使用', value: 'active' },
-            { label: '已使用', value: 'used' },
-            { label: '已过期', value: 'expired' },
-            { label: '已撤销', value: 'revoked' },
-          ]"
-          @change="changeFilter"
-        />
-        <el-button :icon="Refresh" :loading="loading" @click="loadCodes">刷新</el-button>
+        <div class="list-filters">
+          <el-button aria-label="筛选内测码" aria-haspopup="dialog" :disabled="!canViewCodes" @click="openFilters">
+            {{ status ? `筛选 · ${statusMeta[status].label}` : '筛选' }}
+          </el-button>
+          <el-button :icon="Refresh" :loading="loading" :disabled="!canViewCodes" @click="loadCodes">刷新</el-button>
+        </div>
+        <el-button
+          data-testid="open-beta-generator"
+          type="primary"
+          :icon="Plus"
+          :disabled="!canViewCodes || listDenied"
+          @click="generateDialogVisible = true"
+        >生成内测码</el-button>
       </div>
 
-      <div class="code-cards" v-loading="loading" role="list" data-testid="code-cards">
-        <EmptyState v-if="!rows.length" compact description="暂无内测码" />
+      <PrismOptionsDialog v-model="filtersVisible" title="筛选内测码">
+        <label class="status-filter">
+          <span>状态</span>
+          <select v-model="draftStatus" aria-label="内测码状态">
+            <option value="">全部状态</option>
+            <option v-for="(item, key) in statusMeta" :key="key" :value="key">{{ item.label }}</option>
+          </select>
+        </label>
+        <template #footer>
+          <el-button @click="filtersVisible = false">取消</el-button>
+          <el-button type="primary" @click="applyFilters">应用</el-button>
+        </template>
+      </PrismOptionsDialog>
+
+      <div v-if="loadError" class="list-error" data-testid="beta-code-list-error" role="alert">
+        <span>{{ loadError }}<template v-if="rows.length">，显示上次读取结果</template></span>
+        <el-button size="small" :disabled="loading" @click="loadCodes">重试</el-button>
+      </div>
+      <div class="code-cards" :aria-busy="loading" role="list" data-testid="code-cards">
+        <p v-if="loading && !rows.length" class="list-loading" role="status">读取中</p>
+        <EmptyState v-else-if="hasLoaded && !loadError && !rows.length" compact :description="status ? '没有匹配的内测码' : '暂无内测码'" />
         <article
           v-for="row in rows"
           :key="row.id"
@@ -267,12 +348,13 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
 
       <el-pagination
         v-if="total > pageSize"
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
+        :current-page="page"
+        :page-size="pageSize"
+        :pager-count="5"
         class="pagination"
         layout="total, prev, pager, next"
         :total="total"
-        @current-change="loadCodes"
+        @update:current-page="changePage"
       />
     </section>
 
@@ -302,15 +384,12 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
 
 <style scoped lang="scss">
 .beta-code-page { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 20px; }
-.generator,
 .code-list {
   min-width: 0;
   border: 1px solid var(--surface-border);
   border-radius: 12px;
   background: var(--surface-1);
 }
-.generator { padding: 16px 20px; }
-.generator-title { margin: 0 0 12px; font-size: 16px; font-weight: 650; }
 .generate-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -329,7 +408,30 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
   padding: 12px 16px;
   border-bottom: 1px solid var(--surface-border);
 }
-.list-toolbar :deep(.el-segmented) { max-width: 100%; overflow-x: auto; }
+.list-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.list-filters > .el-button + .el-button { margin-inline-start: 0; }
+.status-filter { display: grid; gap: 8px; }
+.status-filter select {
+  width: 100%;
+  min-height: 38px;
+  padding-inline: 8px;
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base);
+  background: var(--el-fill-color-blank);
+  color: var(--el-text-color-primary);
+  font: inherit;
+}
+.list-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--surface-border);
+  color: var(--el-color-danger);
+}
+.list-loading { margin: 0; padding: 16px; color: var(--el-text-color-secondary); }
 .code-cards { min-height: 120px; }
 .code-card {
   display: grid;
@@ -370,7 +472,6 @@ useAgentPageRefresh({ pages: ['/admin/platform'], refresh: loadCodes, canRefresh
 }
 .generated-row code { font-size: 14px; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .generator { padding: 14px; }
   .code-card { grid-template-columns: minmax(0, 1fr); }
   .bc-actions { justify-self: end; }
   .bc-remark { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
