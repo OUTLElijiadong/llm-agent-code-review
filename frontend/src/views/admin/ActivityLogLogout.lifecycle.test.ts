@@ -133,6 +133,7 @@ it.each(pages)('$page 换账号仍刷新当前账号日志', async ({ component 
   user.token = 'local-next-session'
   user.profile = { id: 202, username: 'local-next-admin', role: 'admin', status: 1 }
   await flushPromises()
+  expect(calls).toHaveLength(2)
   expect(calls.every(call => call.authenticated)).toBe(true)
   expect(wrapper.text()).toContain('新账号内容')
   expect(ui.error).not.toHaveBeenCalled()

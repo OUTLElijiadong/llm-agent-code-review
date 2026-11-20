@@ -1,40 +1,47 @@
 <template>
   <div class="ai-log-list-page">
-    <div class="page-header">
-      <h2>AI调用日志</h2>
+    <div v-if="!embedded" class="page-header">
+      <h2>AI 调用日志</h2>
     </div>
 
     <el-card shadow="hover">
       <div class="filter-bar">
-        <el-select v-model="filterStatus" placeholder="调用状态" clearable style="width: 120px" @change="loadData">
-          <el-option label="成功" value="success" />
-          <el-option label="失败" value="failed" />
-        </el-select>
-        <el-date-picker
-          v-model="dateRange"
-          type="daterange"
-          range-separator="至"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-          value-format="YYYY-MM-DD"
-          style="width: 260px"
-          @change="loadData"
-        />
-        <!-- 原 el-table 各列的本页内排序能力,改为筛选栏排序控件(仍为当前页客户端排序) -->
-        <el-select v-model="sortField" placeholder="排序" clearable style="width: 130px">
-          <el-option label="按调用时间" value="create_time" />
-          <el-option label="按输入Token" value="prompt_tokens" />
-          <el-option label="按输出Token" value="completion_tokens" />
-          <el-option label="按总Token" value="total_tokens" />
-          <el-option label="按耗时" value="duration_ms" />
-        </el-select>
-        <el-select v-if="sortField" v-model="sortOrder" style="width: 96px">
-          <el-option label="降序" value="desc" />
-          <el-option label="升序" value="asc" />
-        </el-select>
+        <el-button aria-label="筛选 AI 调用日志" aria-haspopup="dialog" @click="openFilters">筛选</el-button>
+        <el-button :disabled="loading" @click="loadData">刷新</el-button>
+        <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
       </div>
+      <PrismOptionsDialog v-model="filtersVisible" title="筛选 AI 调用日志">
+        <div class="dialog-filter-fields">
+          <label class="dialog-filter-field">
+            <span>调用状态</span>
+            <el-select v-model="draft.status" aria-label="调用状态" placeholder="全部状态" clearable>
+              <el-option label="成功" value="success" />
+              <el-option label="失败" value="failed" />
+            </el-select>
+          </label>
+          <PrismDateRangeFields v-model:start="draft.start" v-model:end="draft.end" />
+          <label class="dialog-filter-field">
+            <span>本页排序</span>
+            <el-select v-model="draft.sortField" aria-label="本页排序" placeholder="默认顺序" clearable>
+              <el-option v-for="option in sortOptions" :key="option.value" :label="option.label" :value="option.value" />
+            </el-select>
+          </label>
+          <label v-if="draft.sortField" class="dialog-filter-field">
+            <span>排序方向</span>
+            <el-select v-model="draft.sortOrder" aria-label="排序方向">
+              <el-option label="降序" value="desc" />
+              <el-option label="升序" value="asc" />
+            </el-select>
+          </label>
+          <p v-if="!dateRangeValid" class="filter-error" role="status">请填写完整且有效的日期范围</p>
+        </div>
+        <template #footer>
+          <el-button @click="filtersVisible = false">取消</el-button>
+          <el-button type="primary" :disabled="!dateRangeValid" @click="applyFilters">应用</el-button>
+        </template>
+      </PrismOptionsDialog>
 
-      <div class="log-cards" v-loading="loading" role="list" data-testid="log-cards">
+      <div class="log-cards" v-loading="loading" :aria-busy="loading" role="list" data-testid="log-cards">
         <div v-if="loadError" class="log-load-error" role="alert" data-testid="logs-error">
           <span>{{ loadError }}</span>
           <button type="button" data-testid="retry-logs" :disabled="loading" @click="loadData">
@@ -116,14 +123,19 @@
             class="tc-chevron"
             :class="{ open: expandedId === row.id }"
             :aria-expanded="expandedId === row.id"
+            :aria-controls="expandedId === row.id ? `ai-log-detail-${row.id}` : undefined"
             :aria-label="expandedId === row.id ? `收起调用 ${row.id} 详情` : `展开调用 ${row.id} 详情`"
             @click.stop="toggleExpand(row)"
           >
             <el-icon><ArrowDown /></el-icon>
           </button>
 
-          <div v-if="expandedId === row.id" class="tc-detail" @click.stop>
-            <div v-if="detailLoading && !activeDetail" class="tc-detail-loading">正在读取日志详情…</div>
+          <div v-if="expandedId === row.id" :id="`ai-log-detail-${row.id}`" class="tc-detail" @click.stop>
+            <div v-if="detailLoading" class="tc-detail-loading" role="status">正在读取日志详情…</div>
+            <div v-else-if="detailError" class="log-load-error" role="alert">
+              <span>{{ detailError }}</span>
+              <button type="button" @click="readDetail(row.id)">重试详情</button>
+            </div>
             <template v-else-if="activeDetail">
               <div class="tc-detail-grid font-mono">
                 <div class="td-item"><span class="td-k">日志ID</span><span class="td-v">{{ activeDetail.id }}</span></div>
@@ -201,12 +213,14 @@
 
       <div class="pagination-wrapper">
         <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
+          :current-page="page"
+          :page-size="pageSize"
           :total="total"
           :page-sizes="[20, 50, 100]"
+          :pager-count="5"
           layout="total, sizes, prev, pager, next"
-          @change="loadData"
+          @update:current-page="changePage"
+          @update:page-size="changePageSize"
         />
       </div>
     </el-card>
@@ -215,10 +229,14 @@
 
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, reactive, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useAgentChatScope } from '@/composables/useAgentChatScope'
+import { useActivityLogPage } from '@/composables/useActivityLogPage'
+import { getToken } from '@/utils/token'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import PrismDateRangeFields from '@/components/common/PrismDateRangeFields.vue'
 import { ArrowDown } from '@element-plus/icons-vue'
 
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -227,27 +245,64 @@ import type { AiLogOut, AiLogDetailOut } from '@/types/aiLog'
 import { formatDateTime } from '@/utils/format'
 import { ElMessage } from 'element-plus/es/components/message/index'
 
+defineProps<{ embedded?: boolean }>()
+
 const router = useRouter()
 const userStore = useUserStore()
 const logScope = useAgentChatScope(() => userStore.profile?.id, () => userStore.token, () => '')
-const loading = ref(false)
-const logs = ref<AiLogOut[]>([])
-const loadError = ref('')
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
-const filterStatus = ref('')
-const dateRange = ref<[string, string] | null>(null)
+const sortOptions = [
+  { label: '调用时间', value: 'create_time' },
+  { label: '输入 Token', value: 'prompt_tokens' },
+  { label: '输出 Token', value: 'completion_tokens' },
+  { label: '总 Token', value: 'total_tokens' },
+  { label: '耗时', value: 'duration_ms' },
+] as const
 
-/** 本页内排序(承接原 el-table 各列 sortable 的客户端排序语义)。 */
-type SortField = 'prompt_tokens' | 'completion_tokens' | 'total_tokens' | 'duration_ms' | 'create_time'
-const sortField = ref<SortField | ''>('')
-const sortOrder = ref<'asc' | 'desc'>('desc')
+type SortField = typeof sortOptions[number]['value']
+type LogFilters = { status: string; start: string; end: string; sortField: SortField | ''; sortOrder: 'asc' | 'desc' }
+
+const defaultFilters: LogFilters = { status: '', start: '', end: '', sortField: '', sortOrder: 'desc' }
+const filters = reactive({ ...defaultFilters })
+const draft = reactive({ ...defaultFilters })
+const filtersVisible = ref(false)
+const dateRangeValid = computed(() => (!draft.start && !draft.end)
+  || Boolean(draft.start && draft.end && draft.start <= draft.end))
+const filterSummary = computed(() => [
+  filters.status && (filters.status === 'success' ? '成功' : '失败'),
+  filters.start && `${filters.start} 至 ${filters.end}`,
+  sortOptions.find(option => option.value === filters.sortField)?.label,
+].filter(Boolean).join(' · '))
+
+const { rows: logs, total, page, pageSize, loading, loadError, load: loadData, reset, changePage, changePageSize, loadForCurrentAccount } = useActivityLogPage(
+  () => ({
+    status: filters.status || undefined,
+    start: filters.start || undefined,
+    end: filters.end || undefined,
+  }),
+  getAiLogs,
+  'AI 调用日志加载失败，请重试。',
+)
+
+function openFilters(): void {
+  Object.assign(draft, filters)
+  filtersVisible.value = true
+}
+
+function applyFilters(): void {
+  if (!filtersVisible.value || !dateRangeValid.value) return
+  const queryChanged = draft.status !== filters.status || draft.start !== filters.start || draft.end !== filters.end
+  Object.assign(filters, draft)
+  filtersVisible.value = false
+  if (queryChanged) {
+    page.value = 1
+    void loadData()
+  }
+}
 
 const displayLogs = computed<AiLogOut[]>(() => {
-  const field = sortField.value
+  const field = filters.sortField
   if (!field) return logs.value
-  const dir = sortOrder.value === 'asc' ? 1 : -1
+  const dir = filters.sortOrder === 'asc' ? 1 : -1
   return [...logs.value].sort((a, b) => {
     const av = a[field]
     const bv = b[field]
@@ -259,82 +314,60 @@ const displayLogs = computed<AiLogOut[]>(() => {
   })
 })
 
-/** 展开态:卡片点击展开详情,详情数据复用原 getAiLogDetail,按日志 ID 缓存。 */
 const expandedId = ref<number | null>(null)
-const detailCache = ref<Record<number, AiLogDetailOut>>({})
+const activeDetail = ref<AiLogDetailOut | null>(null)
 const detailLoading = ref(false)
+const detailError = ref('')
 let detailRequest = 0
-let listRequest = 0
 
-const activeDetail = computed<AiLogDetailOut | null>(() =>
-  expandedId.value != null ? detailCache.value[expandedId.value] ?? null : null
-)
+function clearDetail(): void {
+  detailRequest += 1
+  expandedId.value = null
+  activeDetail.value = null
+  detailLoading.value = false
+  detailError.value = ''
+}
 
-async function toggleExpand(row: AiLogOut) {
-  const isCurrent = logScope.captureAccount()
-  if (expandedId.value === row.id) {
-    expandedId.value = null
-    return
-  }
-  expandedId.value = row.id
-  if (detailCache.value[row.id]) return
+async function readDetail(id: number): Promise<void> {
+  const token = getToken()
+  if (!token || token !== userStore.token || !userStore.profile || expandedId.value !== id) return
+  const accountIsCurrent = logScope.captureAccount()
   const request = ++detailRequest
+  const isCurrent = () => accountIsCurrent() && request === detailRequest && expandedId.value === id
+  activeDetail.value = null
   detailLoading.value = true
+  detailError.value = ''
   try {
-    const data = await getAiLogDetail(row.id)
-    if (!isCurrent() || request !== detailRequest) return
-    detailCache.value = { ...detailCache.value, [row.id]: data }
+    const data = await getAiLogDetail(id, token)
+    if (isCurrent()) activeDetail.value = data
   } catch {
-    if (!isCurrent() || request !== detailRequest) return
-    ElMessage.error('获取日志详情失败')
-    if (expandedId.value === row.id) expandedId.value = null
+    if (isCurrent()) detailError.value = '日志详情加载失败'
   } finally {
-    if (isCurrent() && request === detailRequest) detailLoading.value = false
+    if (isCurrent()) detailLoading.value = false
   }
 }
+
+function toggleExpand(row: AiLogOut): void {
+  if (expandedId.value === row.id) {
+    clearDetail()
+  } else {
+    expandedId.value = row.id
+    void readDetail(row.id)
+  }
+}
+
+watch(logs, (items) => {
+  const id = expandedId.value
+  if (id === null) return
+  if (!items.some(item => item.id === id)) clearDetail()
+  else void readDetail(id)
+}, { flush: 'sync' })
 
 function formatDuration(ms?: number): string {
   if (!ms) return '-'
   if (ms < 1000) return `${ms}ms`
   if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
   return `${Math.floor(ms / 60000)}m${Math.round((ms % 60000) / 1000)}s`
-}
-
-async function loadData() {
-  // clearSession 分步清空 token/profile；同步 watcher 不能在两步之间重发匿名请求。
-  if (!userStore.token || !userStore.profile) return
-  const isCurrent = logScope.captureAccount()
-  const request = ++listRequest
-  loading.value = true
-  loadError.value = ''
-  try {
-    const params: Record<string, unknown> = {
-      page: page.value,
-      page_size: pageSize.value,
-    }
-    if (filterStatus.value) params.status = filterStatus.value
-    if (dateRange.value) {
-      params.start = dateRange.value[0]
-      params.end = dateRange.value[1]
-    }
-
-    const data = await getAiLogs(params)
-    if (!isCurrent() || request !== listRequest) return
-    logs.value = data.items
-    total.value = data.total
-    // 翻页/筛选后当前展开的日志若已不在列表中,收起展开区
-    if (expandedId.value != null && !data.items.some((item) => item.id === expandedId.value)) {
-      expandedId.value = null
-    }
-  } catch {
-    if (!isCurrent() || request !== listRequest) return
-    logs.value = []
-    total.value = 0
-    expandedId.value = null
-    loadError.value = 'AI 调用日志加载失败，请检查网络后重试。'
-  } finally {
-    if (isCurrent() && request === listRequest) loading.value = false
-  }
 }
 
 async function copyText(text: string) {
@@ -375,22 +408,15 @@ function goFile(projectId: number, fileId: number): void {
 }
 
 watch([() => userStore.profile?.id, () => userStore.token], () => {
-  detailRequest += 1
-  listRequest += 1
-  expandedId.value = null
-  detailCache.value = {}
-  detailLoading.value = false
-  logs.value = []
-  loadError.value = ''
-  total.value = 0
-  loading.value = false
-  page.value = 1
-  if (userStore.token && userStore.profile) void loadData()
+  clearDetail()
+  reset()
+  Object.assign(filters, defaultFilters)
+  Object.assign(draft, defaultFilters)
+  filtersVisible.value = false
+  loadForCurrentAccount()
 }, { flush: 'sync' })
 
-onMounted(() => {
-  loadData()
-})
+onMounted(loadData)
 
 useAgentPageRefresh({ pages: ['/admin/operations'], refresh: loadData })
 </script>
@@ -416,12 +442,25 @@ useAgentPageRefresh({ pages: ['/admin/operations'], refresh: loadData })
   gap: 12px;
   flex-wrap: wrap;
   margin-bottom: 16px;
+  align-items: center;
 }
+
+.filter-summary { color: var(--el-text-color-secondary); font-size: 13px; overflow-wrap: anywhere; }
+.dialog-filter-fields { display: grid; gap: 16px; }
+.dialog-filter-field { display: grid; gap: 6px; }
+.filter-error { margin: 0; color: var(--el-color-danger); font-size: 13px; }
 
 .pagination-wrapper {
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
+}
+
+.pagination-wrapper :deep(.el-pagination) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 8px;
+  max-width: 100%;
 }
 
 .text-muted {

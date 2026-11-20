@@ -19,8 +19,9 @@ export interface UserProfile {
 }
 
 /** 获取本人画像 */
-export function getProfile(): Promise<UserProfile> {
-  return get<UserProfile>('/me/profile')
+export function getProfile(authTokenSnapshot?: string | null): Promise<UserProfile> {
+  const options = authTokenSnapshot === undefined ? undefined : { authTokenSnapshot, silentErrorToast: true }
+  return get<UserProfile>('/me/profile', undefined, undefined, false, options)
 }
 
 /** 更新本人显式画像 */
@@ -34,13 +35,15 @@ export function updateProfile(data: Partial<{
   auto_learn: boolean
   preference_prompted: 1 | 2
   clear_learned: boolean
-}>): Promise<UserProfile> {
-  return put<UserProfile>('/me/profile', data)
+}>, authTokenSnapshot?: string | null): Promise<UserProfile> {
+  const options = authTokenSnapshot === undefined ? undefined : { authTokenSnapshot, silentErrorToast: true }
+  return put<UserProfile>('/me/profile', data, options)
 }
 
 /** 触发隐式学习(从行为重新推断画像) */
-export function relearnProfile(): Promise<UserProfile> {
-  return post<UserProfile>('/me/profile/relearn')
+export function relearnProfile(authTokenSnapshot?: string | null): Promise<UserProfile> {
+  const options = authTokenSnapshot === undefined ? undefined : { authTokenSnapshot, silentErrorToast: true }
+  return post<UserProfile>('/me/profile/relearn', undefined, undefined, undefined, false, options)
 }
 
 /** 上报小菱偏好询问结果(1=已答 2=跳过) */

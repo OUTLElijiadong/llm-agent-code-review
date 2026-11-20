@@ -1,12 +1,7 @@
 <template>
-  <div class="system-audit-page">
-    <div class="page-header">
-      <div>
-        <h2>操作审计</h2>
-        <p class="page-sub">
-          展示当前账号有权查看的登录、用户管理、规则变更、Agent 调用和项目变更记录；模型请求日志在管理员「运行与审计」中查看。
-        </p>
-      </div>
+  <div class="system-audit-page" :class="{ 'is-embedded': embedded }">
+    <div v-if="!embedded" class="page-header">
+      <h2>操作审计</h2>
     </div>
 
     <el-card shadow="hover">
@@ -20,6 +15,7 @@
           @change="reload"
         />
         <el-button aria-label="筛选操作审计" aria-haspopup="dialog" @click="openFilters">筛选</el-button>
+        <el-button :disabled="loading" @click="loadLogs">刷新</el-button>
         <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
       </div>
       <PrismOptionsDialog v-model="filtersVisible" title="筛选操作审计">
@@ -44,7 +40,7 @@
         </template>
       </PrismOptionsDialog>
 
-      <div v-loading="loading" class="audit-cards" role="list" data-testid="audit-cards">
+      <div v-loading="loading" class="audit-cards" :aria-busy="loading" role="list" data-testid="audit-cards">
         <EmptyState v-if="!loading && !loadError && !rows.length" description="暂无审计记录" />
         <article
           v-for="row in rows"
@@ -112,6 +108,7 @@
           :page-size="pageSize"
           :total="total"
           :page-sizes="[20, 50, 100]"
+          :pager-count="5"
           layout="total, sizes, prev, pager, next"
           @update:current-page="changePage"
           @update:page-size="changePageSize"
@@ -125,7 +122,7 @@
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
-import { useAgentChatScope } from '@/composables/useAgentChatScope'
+import { useActivityLogPage } from '@/composables/useActivityLogPage'
 import { useRouter } from 'vue-router'
 import { ArrowDown } from '@element-plus/icons-vue'
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -135,23 +132,28 @@ import { formatDateTime } from '@/utils/format'
 import { listAuditLogs } from '@/api/audit'
 import type { AuditLogOut } from '@/types/audit'
 
+defineProps<{ embedded?: boolean }>()
+
 const router = useRouter()
 const userStore = useUserStore()
-const auditScope = useAgentChatScope(() => userStore.profile?.id, () => userStore.token, () => '')
-const loading = ref(false)
-const rows = ref<AuditLogOut[]>([])
-const total = ref(0)
-const loadError = ref('')
-const page = ref(1)
-const pageSize = ref(20)
-let auditRequestVersion = 0
-
 const filters = reactive({
   action: '',
   keyword: '',
 })
 const dateRange = ref<[string, string] | null>(null)
 const includeSystemHeartbeat = ref(false)
+
+const { rows, total, page, pageSize, loading, loadError, load: loadLogs, reset, changePage, changePageSize, loadForCurrentAccount } = useActivityLogPage(
+  () => ({
+    action: filters.action || undefined,
+    keyword: filters.keyword || undefined,
+    start: dateRange.value?.[0],
+    end: dateRange.value?.[1],
+    include_system_heartbeat: includeSystemHeartbeat.value,
+  }),
+  listAuditLogs,
+  '审计记录加载失败，请重试。',
+)
 
 const filtersVisible = ref(false)
 const draft = reactive({ action: '', heartbeat: false, start: '', end: '' })
@@ -183,21 +185,11 @@ function applyFilters(): void {
   reload()
 }
 
-function changePage(value: number): void {
-  if (page.value === value) return
-  page.value = value
-  void loadLogs()
-}
-
-function changePageSize(value: number): void {
-  if (pageSize.value === value) return
-  pageSize.value = value
-  page.value = Math.min(page.value, Math.max(1, Math.ceil(total.value / value)))
-  void loadLogs()
-}
-
 /** 当前展开详情的日志 ID(null = 全部收起)。 */
 const expandedId = ref<number | null>(null)
+watch(rows, (items) => {
+  if (expandedId.value !== null && !items.some(item => item.id === expandedId.value)) expandedId.value = null
+}, { flush: 'sync' })
 
 function toggleExpand(id: number): void {
   expandedId.value = expandedId.value === id ? null : id
@@ -225,38 +217,6 @@ function actionTagType(action: string): 'success' | 'warning' | 'danger' | 'info
     agent: 'warning',
   }
   return map[action] ?? ''
-}
-
-async function loadLogs(): Promise<void> {
-  // 退出时旧页面尚可能挂载；只有账号与 token 都有效才允许重新查询。
-  if (!userStore.token || !userStore.profile) return
-  const scopeCurrent = auditScope.captureAccount()
-  const requestVersion = ++auditRequestVersion
-  loading.value = true
-  loadError.value = ''
-  try {
-    const data = await listAuditLogs({
-      action: filters.action || undefined,
-      keyword: filters.keyword || undefined,
-      start: dateRange.value?.[0],
-      end: dateRange.value?.[1],
-      include_system_heartbeat: includeSystemHeartbeat.value,
-      page: page.value,
-      page_size: pageSize.value,
-    })
-    if (!scopeCurrent() || requestVersion !== auditRequestVersion) return
-    rows.value = data.items
-    total.value = data.total
-  } catch (error) {
-    if (!scopeCurrent() || requestVersion !== auditRequestVersion) return
-    rows.value = []
-    total.value = 0
-    const message = error instanceof Error ? error.message
-      : error && typeof error === 'object' ? (error as { message?: unknown }).message : undefined
-    loadError.value = (typeof message === 'string' && message.trim()) || '审计记录加载失败，请重试。'
-  } finally {
-    if (scopeCurrent() && requestVersion === auditRequestVersion) loading.value = false
-  }
 }
 
 function reload(): void {
@@ -290,19 +250,15 @@ function goTrace(row: AuditLogOut): void {
 
 
 watch([() => userStore.profile?.id, () => userStore.token], () => {
-  rows.value = []
-  total.value = 0
-  loadError.value = ''
+  reset()
   expandedId.value = null
-  page.value = 1
-  loading.value = false
   filters.action = ''
   filters.keyword = ''
   dateRange.value = null
   includeSystemHeartbeat.value = false
   filtersVisible.value = false
   Object.assign(draft, { action: '', heartbeat: false, start: '', end: '' })
-  if (userStore.token && userStore.profile) void loadLogs()
+  loadForCurrentAccount()
 }, { flush: 'sync' })
 onMounted(loadLogs)
 
@@ -314,6 +270,8 @@ useAgentPageRefresh({ pages: ['/admin/operations', '/admin/access', '/admin/gove
   padding: var(--spacing-lg);
 }
 
+.system-audit-page.is-embedded { padding: 0; }
+
 .page-header {
   margin-bottom: var(--spacing-lg);
 
@@ -323,11 +281,6 @@ useAgentPageRefresh({ pages: ['/admin/operations', '/admin/access', '/admin/gove
     font-weight: 600;
   }
 
-  .page-sub {
-    margin: 0;
-    color: var(--color-text-secondary, #909399);
-    font-size: 13px;
-  }
 }
 
 .filter-bar {
@@ -364,6 +317,13 @@ useAgentPageRefresh({ pages: ['/admin/operations', '/admin/access', '/admin/gove
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
+}
+
+.pagination-wrapper :deep(.el-pagination) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 8px;
+  max-width: 100%;
 }
 
 .audit-load-error {

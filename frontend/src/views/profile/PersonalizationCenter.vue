@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 
-import { formatDate } from '@/utils/format'
 import { getProfile, updateProfile, relearnProfile, type UserProfile } from '@/api/profile'
+import { useAgentChatScope } from '@/composables/useAgentChatScope'
+import { useUserStore } from '@/stores/user'
+import { formatDate } from '@/utils/format'
+import { getToken } from '@/utils/token'
 import { ElMessage } from 'element-plus/es/components/message/index'
 
 const LEVELS: Record<string, string> = {
@@ -10,11 +13,18 @@ const LEVELS: Record<string, string> = {
 }
 const FOCUS_PRESETS = ['性能问题', '安全漏洞', '代码规范', '命名规范', '潜在Bug', '异常处理', '可维护性', '注释完整性']
 
-const form = reactive({
-  hobbies: '', goals: '', tech_stack: '',
-  focus_areas: [] as string[], preferred_language: '',
-  experience_level: '', auto_learn: true,
-})
+function emptyPreferences() {
+  return {
+    hobbies: '', goals: '', tech_stack: '',
+    focus_areas: [] as string[], preferred_language: '',
+    experience_level: '', auto_learn: true,
+  }
+}
+
+const userStore = useUserStore()
+const accountScope = useAgentChatScope(() => userStore.profile?.id, () => userStore.token, () => '')
+const accountReady = computed(() => Boolean(userStore.profile?.id && userStore.token))
+const form = reactive(emptyPreferences())
 const derived = ref<{ summary: string; stats: Record<string, unknown>; learnedAt?: string | null }>({
   summary: '', stats: {}, learnedAt: null,
 })
@@ -23,46 +33,102 @@ const loadFailed = ref(false)
 const feedback = ref('')
 const saving = ref(false)
 const learning = ref(false)
+const formDisabled = computed(() => !accountReady.value || loading.value || loadFailed.value || saving.value || learning.value)
 
-function apply(p: UserProfile) {
+function applyLearning(profile: UserProfile) {
+  derived.value = {
+    summary: profile.derived_summary,
+    stats: profile.derived_stats || {},
+    learnedAt: profile.last_learned_at,
+  }
+}
+
+function applyProfile(profile: UserProfile) {
   Object.assign(form, {
-    hobbies: p.hobbies, goals: p.goals, tech_stack: p.tech_stack,
-    focus_areas: p.focus_areas || [], preferred_language: p.preferred_language,
-    experience_level: p.experience_level, auto_learn: p.auto_learn,
+    hobbies: profile.hobbies, goals: profile.goals, tech_stack: profile.tech_stack,
+    focus_areas: [...(profile.focus_areas || [])], preferred_language: profile.preferred_language,
+    experience_level: profile.experience_level, auto_learn: profile.auto_learn,
   })
-  derived.value = { summary: p.derived_summary, stats: p.derived_stats || {}, learnedAt: p.last_learned_at }
+  applyLearning(profile)
+}
+
+function captureProfileRequest() {
+  const token = getToken()
+  if (!token || token !== userStore.token) return null
+  const accountIsCurrent = accountScope.captureAccount()
+  return { token, isCurrent: () => accountIsCurrent() && getToken() === token }
 }
 
 async function load() {
+  if (!accountReady.value || loading.value) return
+  const request = captureProfileRequest()
+  if (!request) return
+  const { token, isCurrent } = request
   loading.value = true
   loadFailed.value = false
   feedback.value = ''
-  try { apply(await getProfile()) }
-  catch { loadFailed.value = true; feedback.value = '偏好读取失败，原有数据未改变，请重新加载。' }
-  finally { loading.value = false }
+  try {
+    const profile = await getProfile(token)
+    if (isCurrent()) applyProfile(profile)
+  } catch {
+    if (!isCurrent()) return
+    loadFailed.value = true
+    feedback.value = '偏好读取失败，原有数据未改变，请重新加载。'
+  } finally {
+    if (isCurrent()) loading.value = false
+  }
 }
 
 async function save() {
+  if (formDisabled.value) return
+  const request = captureProfileRequest()
+  if (!request) return
+  const { token, isCurrent } = request
   saving.value = true
   try {
-    apply(await updateProfile({ ...form }))
+    const profile = await updateProfile({ ...form, focus_areas: [...form.focus_areas] }, token)
+    if (!isCurrent()) return
+    applyProfile(profile)
     ElMessage.success('偏好已保存')
     feedback.value = ''
-  } catch { feedback.value = '保存失败，填写内容已保留，可重试保存。' } finally {
-    saving.value = false
+  } catch {
+    if (isCurrent()) feedback.value = '保存失败，填写内容已保留，可重试保存。'
+  } finally {
+    if (isCurrent()) saving.value = false
   }
 }
 
 async function relearn() {
+  if (formDisabled.value) return
+  const request = captureProfileRequest()
+  if (!request) return
+  const { token, isCurrent } = request
   learning.value = true
   try {
-    apply(await relearnProfile())
+    const profile = await relearnProfile(token)
+    if (!isCurrent()) return
+    applyLearning(profile)
     ElMessage.success('已根据本人使用记录更新统计')
     feedback.value = ''
-  } catch { feedback.value = '学习暂不可用，原有记录已保留，可稍后重试。' } finally {
-    learning.value = false
+  } catch {
+    if (isCurrent()) feedback.value = '学习暂不可用，原有记录已保留，可稍后重试。'
+  } finally {
+    if (isCurrent()) learning.value = false
   }
 }
+
+watch([() => userStore.profile?.id, () => userStore.token], () => {
+  Object.assign(form, emptyPreferences())
+  derived.value = { summary: '', stats: {}, learnedAt: null }
+  loading.value = false
+  loadFailed.value = false
+  saving.value = false
+  learning.value = false
+  feedback.value = ''
+
+  const isCurrent = accountScope.captureAccount()
+  void nextTick(() => { if (isCurrent()) void load() })
+}, { flush: 'sync' })
 
 onMounted(load)
 </script>
@@ -81,7 +147,7 @@ onMounted(load)
     <div class="grid">
       <el-card shadow="never" class="form-card">
         <h3 class="block-title">我的偏好(显式)</h3>
-        <el-form label-width="100px" :disabled="loading || loadFailed || saving || learning">
+        <el-form label-width="100px" :disabled="formDisabled">
           <el-form-item label="爱好/兴趣">
             <el-input v-model="form.hobbies" type="textarea" :rows="2"
               placeholder="如:开源贡献、算法竞赛、独立开发…" />
@@ -120,7 +186,7 @@ onMounted(load)
       <el-card shadow="never" class="derived-card">
         <div class="derived-head">
           <h3 class="block-title">AI 学到的我(隐式)</h3>
-          <el-button size="small" :loading="learning" :disabled="loading || loadFailed || saving" @click="relearn">重新学习</el-button>
+          <el-button size="small" :loading="learning" :disabled="formDisabled" @click="relearn">重新学习</el-button>
         </div>
         <el-alert v-if="derived.summary" type="success" :closable="false" class="summary">
           {{ derived.summary }}

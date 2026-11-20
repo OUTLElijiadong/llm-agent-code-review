@@ -81,3 +81,24 @@ it('日志列表加载中不短暂显示“没有调用记录”空态', async (
   expect(wrapper.text()).toContain('当前过滤条件下没有调用记录')
   wrapper.unmount()
 })
+
+it('同账号刷新后重新读取展开的详情并按最新权限展示', async () => {
+  api.detail
+    .mockResolvedValueOnce({ ...entry, prompt: '旧的可见请求' })
+    .mockResolvedValueOnce({ ...entry, content_redacted: true, prompt: '已被隔离的请求' })
+  const wrapper = render()
+  await flushPromises()
+  await wrapper.get('[data-testid="log-card-1"]').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('旧的可见请求')
+
+  api.list.mockResolvedValueOnce({ items: [{ ...entry }], total: 1 })
+  const vm = wrapper.vm as unknown as { loadData: () => Promise<void> }
+  await vm.loadData()
+  await flushPromises()
+  expect(api.detail).toHaveBeenNthCalledWith(2, 1, 'local-privacy-fixture')
+  expect(wrapper.text()).toContain('原文按账号隔离')
+  expect(wrapper.html()).not.toContain('旧的可见请求')
+  expect(wrapper.html()).not.toContain('已被隔离的请求')
+  wrapper.unmount()
+})
