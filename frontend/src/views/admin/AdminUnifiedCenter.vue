@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch, type Component } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { useUserStore } from '@/stores/user'
 import { isKnownAdminSection, resolveAdminSection, sectionQuery, type AdminCenterDomain } from '@/utils/adminUnifiedNavigation'
 
@@ -70,9 +71,13 @@ const canReturn = computed(() => Boolean(defaultTab.value && activeTab.value !==
 const view = shallowRef<Component>()
 const loadState = ref<LoadState>('loading')
 const retries = ref(0)
+const sectionDialogVisible = ref(false)
 const showReload = computed(() => retries.value > 0 && ['error', 'timeout'].includes(loadState.value))
 
-watch(activeTab, () => { retries.value = 0 }, { flush: 'sync' })
+watch(activeTab, () => {
+  retries.value = 0
+  sectionDialogVisible.value = false
+}, { flush: 'sync' })
 watch([activeTab, retries], ([tab], _previous, onCleanup) => {
   view.value = undefined
   loadState.value = 'loading'
@@ -97,15 +102,20 @@ watch([activeTab, retries], ([tab], _previous, onCleanup) => {
   )
 }, { immediate: true })
 
-function selectTab(value: string | number): void {
-  const section = String(value)
-  if (!visibleTabs.value.some(tab => tab.name === resolveAdminSection(domain.value, section))) return
-  if (route.query.section === section) return
-  void router.push({ path: route.path, query: sectionQuery(route.query, section) })
+function sectionLocation(section: string) {
+  const requested = String(route.query.section || '')
+  if (section === activeName.value && isKnownAdminSection(domain.value, requested)) {
+    return { path: route.path, query: route.query, hash: route.hash }
+  }
+  return { path: route.path, query: sectionQuery(route.query, section) }
+}
+
+function closeCurrentSection(section: string): void {
+  if (section === activeName.value) sectionDialogVisible.value = false
 }
 
 function returnToDefault(): void {
-  if (defaultTab.value) selectTab(defaultTab.value.name)
+  if (defaultTab.value) void router.push(sectionLocation(defaultTab.value.name))
 }
 
 function reloadPage(): void {
@@ -115,15 +125,32 @@ function reloadPage(): void {
 
 <template>
   <div class="unified-center" :data-xiaoling-page="route.path" :data-xiaoling-section="activeName">
-    <header class="unified-head">
-      <el-tabs :model-value="activeName" @tab-change="selectTab">
-        <el-tab-pane v-for="tab in visibleTabs" :key="tab.name" :label="tab.label" :name="tab.name" />
-      </el-tabs>
-    </header>
-    <div v-if="activeTab" class="unified-content">
-      <button v-if="canReturn" type="button" class="return-link" @click="returnToDefault">
-        <span aria-hidden="true">←</span> {{ defaultTab?.label }}
+    <header v-if="activeTab" class="unified-head">
+      <button
+        type="button"
+        class="section-trigger"
+        :aria-label="`切换管理分区，当前：${activeTab.label}`"
+        aria-haspopup="dialog"
+        :aria-expanded="sectionDialogVisible"
+        @click="sectionDialogVisible = true"
+      >
+        {{ activeTab.label }}
+        <span aria-hidden="true" class="section-chevron" />
       </button>
+    </header>
+    <PrismOptionsDialog v-model="sectionDialogVisible" title="切换管理分区">
+      <nav class="section-links" aria-label="管理分区">
+        <RouterLink
+          v-for="tab in visibleTabs"
+          :key="tab.name"
+          class="section-link"
+          :to="sectionLocation(tab.name)"
+          :aria-current-value="tab.name === activeName ? 'page' : 'false'"
+          @click="closeCurrentSection(tab.name)"
+        >{{ tab.label }}</RouterLink>
+      </nav>
+    </PrismOptionsDialog>
+    <div v-if="activeTab" class="unified-content">
       <component :is="view" v-if="view" />
       <section v-else class="unified-state" :data-state="loadState">
         <p v-if="loadState === 'loading'" role="status">正在加载…</p>
@@ -132,6 +159,9 @@ function reloadPage(): void {
           <div class="state-actions">
             <button type="button" @click="retries++">重试</button>
             <button v-if="showReload" type="button" @click="reloadPage">重新载入</button>
+            <button v-if="canReturn" type="button" class="return-link" @click="returnToDefault">
+              返回{{ defaultTab?.label }}
+            </button>
           </div>
         </template>
       </section>
@@ -144,19 +174,51 @@ function reloadPage(): void {
 .unified-center { min-width: 0; }
 .unified-head { margin-bottom: 16px; }
 .unified-content { min-height: 16rem; }
-.return-link {
+.section-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin: 0 0 12px;
-  padding: 4px 0;
-  border: 0;
-  background: transparent;
-  color: var(--el-text-color-secondary);
+  justify-content: space-between;
+  gap: 12px;
+  max-inline-size: 100%;
+  min-height: 38px;
+  padding: 7px 12px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 8px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-primary);
   font: inherit;
+  font-weight: 600;
   cursor: pointer;
 }
-.return-link:hover { color: var(--el-color-primary); }
+.section-chevron {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin: -3px 2px 0;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.section-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 4px;
+}
+.section-link {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--el-text-color-primary);
+  text-decoration: none;
+}
+.section-link:hover, .section-trigger:hover { background: var(--el-fill-color-light); }
+.section-link[aria-current='page'] {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary-dark-2);
+  font-weight: 600;
+}
 .unified-state {
   display: grid;
   min-height: 16rem;
@@ -180,11 +242,8 @@ function reloadPage(): void {
   cursor: pointer;
 }
 .state-actions button:hover { color: var(--el-color-primary); }
-.return-link:focus-visible, .state-actions button:focus-visible {
+.section-trigger:focus-visible, .section-link:focus-visible, .state-actions button:focus-visible {
   outline: 2px solid var(--el-color-primary);
   outline-offset: 2px;
-}
-@media (max-width: 860px) {
-  .unified-head :deep(.el-tabs__nav-wrap) { overflow-x: auto; }
 }
 </style>

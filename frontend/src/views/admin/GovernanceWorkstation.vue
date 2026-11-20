@@ -70,7 +70,7 @@ const props = defineProps<{
   mode: Mode
 }>()
 const userStore = useUserStore()
-const approvalScope = useAgentChatScope(() => userStore.profile?.id, () => userStore.token, () => '')
+const accountScope = useAgentChatScope(() => userStore.profile?.id, () => userStore.token, () => '')
 
 const loading = ref(false)
 const overview = ref<GovernanceOverview | null>(null)
@@ -105,7 +105,13 @@ const alertPage = ref(1)
 const alertPageSize = ref(20)
 const alertTotal = ref<number | null>(null)
 const alertLoadError = ref('')
+const alertLoading = ref(false)
+let alertRequestVersion = 0
 const observability = ref<Record<string, unknown>>({})
+const observabilityLoaded = ref(false)
+const observabilityLoading = ref(false)
+const observabilityLoadError = ref('')
+let observabilityRequestVersion = 0
 const selectedAgent = ref('')
 const agentMemory = ref<AgentMemory[]>([])
 const agentKnowledge = ref<AgentKnowledgeDoc[]>([])
@@ -300,7 +306,7 @@ async function loadData(): Promise<void> {
   const isApprovalsRequest = requestMode === 'approvals'
   if (isAgentsRequest && loading.value) return
   const dataVersion = ++dataRequestVersion
-  const accountIsCurrent = isApprovalsRequest ? approvalScope.captureAccount() : () => true
+  const accountIsCurrent = isApprovalsRequest || requestMode === 'observability' ? accountScope.captureAccount() : () => true
   const requestVersion = isApprovalsRequest ? ++approvalRequestVersion : 0
   const requestIsCurrent = () => (
     dataVersion === dataRequestVersion &&
@@ -311,7 +317,6 @@ async function loadData(): Promise<void> {
   loading.value = true
   if (isAgentsRequest) agentLoadError.value = ''
   if (isApprovalsRequest) approvalLoadError.value = ''
-  if (requestMode === 'observability') alertLoadError.value = ''
   try {
     if (requestMode === 'overview') {
       const nextOverview = await getGovernanceOverview()
@@ -360,18 +365,7 @@ async function loadData(): Promise<void> {
         }
       }
     } else if (requestMode === 'observability') {
-      const nextObservability = await getObservabilityOverview()
-      if (!requestIsCurrent()) return
-      observability.value = nextObservability
-      let nextAlertsPage: AgentAlertPage = await listAlertsPage('open', alertPage.value, alertPageSize.value)
-      while (requestIsCurrent() && nextAlertsPage.pages > 0 && alertPage.value > nextAlertsPage.pages) {
-        alertPage.value = nextAlertsPage.pages
-        nextAlertsPage = await listAlertsPage('open', alertPage.value, alertPageSize.value)
-      }
-      if (!requestIsCurrent()) return
-      if (nextAlertsPage.pages === 0) alertPage.value = 1
-      alerts.value = nextAlertsPage.items
-      alertTotal.value = nextAlertsPage.total
+      await Promise.all([loadObservabilitySummary(), loadAlertPage()])
     } else if (requestMode === 'rewards') {
       const nextObservability = await getObservabilityOverview()
       if (!requestIsCurrent()) return
@@ -394,15 +388,91 @@ async function loadData(): Promise<void> {
     else if (isApprovalsRequest) {
       approvals.value = []
       approvalLoadError.value = readable || '审批列表加载失败，请刷新重试'
-    } else if (requestMode === 'observability') {
-      alerts.value = []
-      alertTotal.value = null
-      alertLoadError.value = readable || '监控告警加载失败，请重试'
-      ElMessage.error(alertLoadError.value)
     } else throw error
   } finally {
     if (requestIsCurrent()) loading.value = false
   }
+}
+
+function captureObservabilityRead(): () => boolean {
+  const accountIsCurrent = accountScope.captureAccount()
+  const view = dataRequestVersion
+  return () => accountIsCurrent() && view === dataRequestVersion && props.mode === 'observability'
+}
+
+function observabilityReadError(error: unknown, fallback: string): string {
+  const message = error && typeof error === 'object' && 'message' in error ? error.message : undefined
+  return typeof message === 'string' && message.trim() ? message.trim() : fallback
+}
+
+async function loadObservabilitySummary(): Promise<void> {
+  const viewIsCurrent = captureObservabilityRead()
+  const request = ++observabilityRequestVersion
+  const isCurrent = () => viewIsCurrent() && request === observabilityRequestVersion
+  observabilityLoading.value = true
+  observabilityLoadError.value = ''
+  try {
+    const result = await getObservabilityOverview()
+    if (!isCurrent()) return
+    observability.value = result
+    observabilityLoaded.value = true
+  } catch (error) {
+    if (isCurrent()) observabilityLoadError.value = observabilityReadError(error, '运行指标加载失败，请重试')
+  } finally {
+    if (isCurrent()) observabilityLoading.value = false
+  }
+}
+
+async function loadAlertPage(): Promise<void> {
+  const viewIsCurrent = captureObservabilityRead()
+  const request = ++alertRequestVersion
+  const isCurrent = () => viewIsCurrent() && request === alertRequestVersion
+  const size = alertPageSize.value
+  let page = alertPage.value
+  alertLoading.value = true
+  alertLoadError.value = ''
+  try {
+    let result: AgentAlertPage = await listAlertsPage('open', page, size)
+    while (isCurrent() && result.pages > 0 && page > result.pages) {
+      page = result.pages
+      result = await listAlertsPage('open', page, size)
+    }
+    if (!isCurrent()) return
+    alertPage.value = result.pages === 0 ? 1 : page
+    alerts.value = result.items
+    alertTotal.value = result.total
+  } catch (error) {
+    if (!isCurrent()) return
+    alerts.value = []
+    alertLoadError.value = observabilityReadError(error, '开放告警加载失败，请重试')
+  } finally {
+    if (isCurrent()) alertLoading.value = false
+  }
+}
+
+function changeAlertPage(page: number): void {
+  if (page === alertPage.value) return
+  alertPage.value = page
+  void loadAlertPage()
+}
+
+function changeAlertPageSize(size: number): void {
+  if (size === alertPageSize.value) return
+  alertPageSize.value = size
+  alertPage.value = Math.min(alertPage.value, Math.max(1, Math.ceil((alertTotal.value ?? 0) / size)))
+  void loadAlertPage()
+}
+
+function resetObservabilityReads(): void {
+  observability.value = {}
+  observabilityLoaded.value = false
+  observabilityLoading.value = false
+  observabilityLoadError.value = ''
+  alerts.value = []
+  alertTotal.value = null
+  alertPage.value = 1
+  alertLoading.value = false
+  alertLoadError.value = ''
 }
 
 /**
@@ -780,9 +850,10 @@ async function onRollbackArtifact(row: AgentArtifactVersion): Promise<void> {
   await loadData()
 }
 
-watch(() => props.mode, () => {
+watch(() => props.mode, (_mode, previous) => {
   dataRequestVersion += 1
   approvalRequestVersion += 1
+  if (previous === 'observability') resetObservabilityReads()
   loading.value = false
   if (props.mode !== 'approvals') {
     approvals.value = []
@@ -791,6 +862,12 @@ watch(() => props.mode, () => {
   void loadData()
 }, { flush: 'sync' })
 watch([() => userStore.profile?.id, () => userStore.token], () => {
+  if (props.mode === 'observability') {
+    resetObservabilityReads()
+    loading.value = false
+    if (userStore.profile && userStore.token) void loadData()
+    return
+  }
   if (props.mode !== 'approvals') return
   approvalRequestVersion += 1
   approvals.value = []
@@ -827,7 +904,7 @@ function jobRunTime(value?: string | null): string {
 </script>
 
 <template>
-  <div v-loading="loading" class="governance-page">
+  <div v-loading="mode !== 'observability' && loading" class="governance-page">
     <div class="page-head">
       <div>
         <h2>{{ pageTitle }}</h2>
@@ -1394,40 +1471,48 @@ function jobRunTime(value?: string | null): string {
     </section>
 
     <section v-else-if="mode === 'observability'" class="content-grid">
-      <div class="panel">
+      <div class="panel" :aria-busy="observabilityLoading">
         <h3>运行指标</h3>
-        <p class="observability-scope-note">工具调用、调度执行和奖惩均为累计记录；审批按事项当前状态分组；开放告警只统计当前未关闭项。</p>
-        <div class="metric-grid compact-metrics">
-          <div v-for="item in observabilityCards" :key="item.label" class="metric">
-            <span>{{ item.label }}</span><strong>{{ item.value }}</strong>
-          </div>
+        <div v-if="observabilityLoadError" class="observability-summary-error" role="alert">
+          <span>{{ observabilityLoadError }}<template v-if="observabilityLoaded">，当前显示上次读取的指标。</template></span>
+          <el-button link type="primary" :disabled="observabilityLoading" @click="loadObservabilitySummary">重试</el-button>
         </div>
-        <h4>工具执行结果（累计）</h4>
-        <el-table :data="Array.isArray(observability.tool_status) ? observability.tool_status : []" size="small">
-          <template #empty>
-            <EmptyState compact description="工具状态为空" />
-          </template>
-          <el-table-column prop="status" label="结果"><template #default="{ row }">{{ statusText(row.status) }}</template></el-table-column>
-          <el-table-column prop="count" label="次数" width="100" />
-        </el-table>
-        <h4>审批事项当前状态分布</h4>
-        <el-table :data="Array.isArray(observability.approval_status) ? observability.approval_status : []" size="small">
-          <template #empty>
-            <EmptyState compact description="暂无审批事项状态记录" />
-          </template>
-          <el-table-column prop="status" label="状态"><template #default="{ row }">{{ statusText(row.status) }}</template></el-table-column>
-          <el-table-column prop="count" label="事项数" width="100" />
-        </el-table>
-      </div>
-      <div class="panel">
-        <h3>开放告警（{{ alertTotal ?? '—' }}）</h3>
-        <el-table :data="alerts" height="360" v-loading="loading">
-          <template #empty>
-            <div v-if="alertLoadError" class="alert-list-error">
-              <span>{{ alertLoadError }}</span>
-              <el-button link type="primary" @click="loadData">重试</el-button>
+        <p v-else-if="observabilityLoading && !observabilityLoaded" role="status">正在读取运行指标…</p>
+        <template v-if="observabilityLoaded">
+          <p class="observability-scope-note">工具调用、调度执行和奖惩均为累计记录；审批按事项当前状态分组；开放告警只统计当前未关闭项。</p>
+          <div class="metric-grid compact-metrics">
+            <div v-for="item in observabilityCards" :key="item.label" class="metric">
+              <span>{{ item.label }}</span><strong>{{ item.value }}</strong>
             </div>
-            <EmptyState v-else compact description="当前没有未关闭告警。历史失败记录请查看工具执行统计。" />
+          </div>
+          <h4>工具执行结果（累计）</h4>
+          <el-table :data="Array.isArray(observability.tool_status) ? observability.tool_status : []" size="small">
+            <template #empty>
+              <EmptyState compact description="工具状态为空" />
+            </template>
+            <el-table-column prop="status" label="结果"><template #default="{ row }">{{ statusText(row.status) }}</template></el-table-column>
+            <el-table-column prop="count" label="次数" width="100" />
+          </el-table>
+          <h4>审批事项当前状态分布</h4>
+          <el-table :data="Array.isArray(observability.approval_status) ? observability.approval_status : []" size="small">
+            <template #empty>
+              <EmptyState compact description="暂无审批事项状态记录" />
+            </template>
+            <el-table-column prop="status" label="状态"><template #default="{ row }">{{ statusText(row.status) }}</template></el-table-column>
+            <el-table-column prop="count" label="事项数" width="100" />
+          </el-table>
+        </template>
+      </div>
+      <div class="panel" :aria-busy="alertLoading">
+        <h3>开放告警（{{ alertTotal ?? '—' }}）</h3>
+        <div v-if="alertLoadError" class="alert-list-error" role="alert">
+          <span>{{ alertLoadError }}</span>
+          <el-button link type="primary" :disabled="alertLoading" @click="loadAlertPage">重试</el-button>
+        </div>
+        <el-table :data="alerts" height="360" v-loading="alertLoading">
+          <template #empty>
+            <p v-if="alertLoading" role="status">正在读取开放告警…</p>
+            <EmptyState v-else-if="!alertLoadError" compact description="当前没有未关闭告警。历史失败记录请查看工具执行统计。" />
           </template>
           <el-table-column prop="title" label="告警" min-width="180" />
           <el-table-column label="级别" width="110"><template #default="{ row }">{{ alertSeverityText(row.severity) }}</template></el-table-column>
@@ -1440,12 +1525,13 @@ function jobRunTime(value?: string | null): string {
         </el-table>
         <div v-if="alertTotal !== null" class="alert-pagination-wrapper">
           <el-pagination
-            v-model:current-page="alertPage"
-            v-model:page-size="alertPageSize"
+            :current-page="alertPage"
+            :page-size="alertPageSize"
             :total="alertTotal ?? 0"
             :page-sizes="[20, 50, 100]"
             layout="total, sizes, prev, pager, next"
-            @change="loadData"
+            @update:current-page="changeAlertPage"
+            @update:page-size="changeAlertPageSize"
           />
         </div>
       </div>
@@ -1661,6 +1747,7 @@ function jobRunTime(value?: string | null): string {
   line-height: 1.5;
 }
 
+.observability-summary-error,
 .alert-list-error {
   display: flex;
   align-items: center;

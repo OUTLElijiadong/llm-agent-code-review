@@ -37,97 +37,69 @@ vi.mock('./PermissionList.vue', async (importOriginal) => {
 import AdminUnifiedCenter from './AdminUnifiedCenter.vue'
 import { ADMIN_CENTER_SECTIONS, type AdminCenterDomain } from '@/utils/adminUnifiedNavigation'
 
-describe('统一管理中心页签导航', () => {
+const domainPaths: Record<AdminCenterDomain, string> = {
+  agents: '/admin/governance',
+  operations: '/admin/operations',
+  access: '/admin/access',
+  platform: '/admin/platform',
+}
+function mountSection(domain: AdminCenterDomain, section: string, superAdmin = true) {
+  navigation.route.path = domainPaths[domain]
+  navigation.route.meta.unifiedDomain = domain
+  navigation.route.query.section = section
+  navigation.superAdmin = superAdmin
+  return shallowMount(AdminUnifiedCenter, { global: { stubs: {
+    PrismOptionsDialog: { props: ['modelValue'], template: '<div v-if="modelValue"><slot /></div>' },
+    RouterLink: { name: 'RouterLink', props: ['to', 'ariaCurrentValue'], template: '<a><slot /></a>' },
+    'el-empty': { name: 'ElEmpty', template: '<div />' },
+  } } })
+}
+
+describe('统一管理中心分区导航', () => {
   it.each(['agents', 'operations', 'access', 'platform'] as AdminCenterDomain[])(
-    '%s 页面显示的全部分区与导航确认使用同一清单', async (domain) => {
-      navigation.superAdmin = true
-      navigation.route.meta.unifiedDomain = domain
-      navigation.route.query.section = ''
-      const wrapper = shallowMount(AdminUnifiedCenter, { global: { stubs: {
-        'el-tabs': { name: 'ElTabs', template: '<div><slot /></div>' },
-        'el-tab-pane': { name: 'ElTabPane', props: ['name', 'label'], template: '<span>{{ label }}</span>' },
-        'el-empty': { name: 'ElEmpty', template: '<div />' },
-      } } })
-      expect(wrapper.findAllComponents({ name: 'ElTabPane' }).map(tab => tab.props('name')))
-        .toEqual(ADMIN_CENTER_SECTIONS[domain])
-      await flushPromises()
-      await vi.dynamicImportSettled()
-      wrapper.unmount()
-      navigation.route.meta.unifiedDomain = 'agents'
-      navigation.route.query.section = 'agents'
+    '%s 仅在浮层显示全部分区，每个分区保留同域深链', async (domain) => {
+      const wrapper = mountSection(domain, '')
+      try {
+        expect(wrapper.findAllComponents({ name: 'RouterLink' })).toHaveLength(0)
+        await wrapper.get('[aria-haspopup="dialog"]').trigger('click')
+        const links = wrapper.findAllComponents({ name: 'RouterLink' })
+        expect(links.map(link => link.props('to').query.section)).toEqual(ADMIN_CENTER_SECTIONS[domain])
+        expect(links.every(link => link.props('to').path === domainPaths[domain])).toBe(true)
+        expect(links.filter(link => link.props('ariaCurrentValue') === 'page')).toEqual([links[0]])
+        await flushPromises()
+        await vi.dynamicImportSettled()
+      } finally { wrapper.unmount() }
     }, 20_000,
   )
-  it('点击发布审批时留在治理中心路由，并切换到 releases', async () => {
-    navigation.route.path = '/admin/governance'
-    navigation.route.meta.unifiedDomain = 'agents'
-    navigation.route.query.section = 'agents'
-    navigation.push.mockClear()
-    const wrapper = shallowMount(AdminUnifiedCenter, {
-      global: {
-        stubs: {
-          'el-tabs': { name: 'ElTabs', template: '<div><slot /></div>' },
-          'el-tab-pane': { name: 'ElTabPane', template: '<div />' },
-          'el-empty': { name: 'ElEmpty', template: '<div />' },
-        },
-      },
-    })
-
-    wrapper.getComponent({ name: 'ElTabs' }).vm.$emit('tab-change', 'releases')
-
-    expect(navigation.push).toHaveBeenCalledWith({
-      path: '/admin/governance',
-      query: { section: 'releases' },
-    })
-    await flushPromises()
-    await vi.dynamicImportSettled()
-    wrapper.unmount()
+  it('发布审批旧地址保留当前分区和原查询，切到其他分区才更换 section', async () => {
+    const wrapper = mountSection('agents', 'releases')
+    try {
+      await wrapper.get('[aria-haspopup="dialog"]').trigger('click')
+      const links = wrapper.findAllComponents({ name: 'RouterLink' })
+      expect(links.find(link => link.props('ariaCurrentValue') === 'page')?.props('to'))
+        .toMatchObject({ path: '/admin/governance', query: { section: 'releases' } })
+      expect(links[0]?.props('to')).toMatchObject({ path: '/admin/governance', query: { section: 'agents' } })
+      await flushPromises()
+      await vi.dynamicImportSettled()
+    } finally { wrapper.unmount() }
   })
-
   it('渗透执行核查只向最高管理员显示', async () => {
-    navigation.route.path = '/admin/operations'
-    navigation.route.meta.unifiedDomain = 'operations'
-    navigation.route.query.section = 'pentest-evidence'
-    const options = { global: { stubs: {
-      'el-tabs': { name: 'ElTabs', template: '<div><slot /></div>' },
-      'el-tab-pane': { name: 'ElTabPane', props: ['label', 'name'], template: '<span>{{ label }}</span>' },
-      'el-empty': { name: 'ElEmpty', template: '<div />' },
-    } } }
-    navigation.superAdmin = false
-    const ordinary = shallowMount(AdminUnifiedCenter, options)
-    expect(ordinary.text()).not.toContain('渗透执行核查')
-    expect(ordinary.get('.unified-center').attributes('data-xiaoling-section')).toBe('overview')
-    await flushPromises()
-    await vi.dynamicImportSettled()
-    ordinary.unmount()
-    navigation.superAdmin = true
-    const administrator = shallowMount(AdminUnifiedCenter, options)
-    expect(administrator.text()).toContain('渗透执行核查')
-    expect(administrator.get('.unified-center').attributes('data-xiaoling-section')).toBe('pentest-evidence')
-    await flushPromises()
-    await vi.dynamicImportSettled()
-    administrator.unmount()
-    navigation.route.path = '/admin/governance'
-    navigation.route.meta.unifiedDomain = 'agents'
-    navigation.route.query.section = 'agents'
-  })
+    const ordinary = mountSection('operations', 'pentest-evidence', false)
+    try {
+      await ordinary.get('[aria-haspopup="dialog"]').trigger('click')
+      expect(ordinary.text()).not.toContain('渗透执行核查')
+      expect(ordinary.get('.unified-center').attributes('data-xiaoling-section')).toBe('overview')
+      await vi.dynamicImportSettled()
+    } finally { ordinary.unmount() }
 
-  const domainPaths: Record<AdminCenterDomain, string> = {
-    agents: '/admin/governance',
-    operations: '/admin/operations',
-    access: '/admin/access',
-    platform: '/admin/platform',
-  }
-  function mountSection(domain: AdminCenterDomain, section: string) {
-    navigation.route.path = domainPaths[domain]
-    navigation.route.meta.unifiedDomain = domain
-    navigation.route.query.section = section
-    navigation.superAdmin = true
-    return shallowMount(AdminUnifiedCenter, { global: { stubs: {
-      'el-tabs': { name: 'ElTabs', template: '<div><slot /></div>' },
-      'el-tab-pane': { name: 'ElTabPane', template: '<span />' },
-      'el-empty': { name: 'ElEmpty', template: '<div />' },
-    } } })
-  }
+    const administrator = mountSection('operations', 'pentest-evidence')
+    try {
+      await administrator.get('[aria-haspopup="dialog"]').trigger('click')
+      expect(administrator.text()).toContain('渗透执行核查')
+      expect(administrator.get('.unified-center').attributes('data-xiaoling-section')).toBe('pentest-evidence')
+      await vi.dynamicImportSettled()
+    } finally { administrator.unmount() }
+  })
 
   it('子页加载失败时保留同域返回，不跳转到另一个管理外壳', async () => {
     navigation.permissionFailure = new Error('permission chunk unavailable')
@@ -161,7 +133,7 @@ describe('统一管理中心页签导航', () => {
       await vi.advanceTimersByTimeAsync(12_000)
       expect(wrapper.get('.unified-state').attributes('data-state')).toBe('timeout')
       expect(wrapper.get('[role="alert"]').text()).toBe('页面加载超时')
-      expect(wrapper.findComponent({ name: 'ElTabs' }).exists()).toBe(true)
+      expect(wrapper.find('[aria-haspopup="dialog"]').exists()).toBe(true)
       await wrapper.get('.state-actions button').trigger('click')
       expect(wrapper.get('.unified-state').attributes('data-state')).toBe('loading')
       settleRole()
@@ -208,7 +180,7 @@ describe('统一管理中心页签导航', () => {
     await vi.dynamicImportSettled()
     await flushPromises()
     expect(wrapper.find('.unified-state').exists()).toBe(false)
-    expect(wrapper.find('.return-link').exists()).toBe(section !== ADMIN_CENTER_SECTIONS[domain][0])
+    expect(wrapper.find('.return-link').exists()).toBe(false)
     wrapper.unmount()
   }, 20_000)
 })

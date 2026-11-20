@@ -317,6 +317,84 @@ describe('admin governance interpolation in real cells and agent cards', () => {
     expect(wrapper.text()).not.toContain('审批渠道状态为空')
   })
 
+  it('汇总接口失败时告警仍可先读，重试只读取运行指标', async () => {
+    const overview = deferred<Record<string, unknown>>()
+    api.getObservabilityOverview.mockReturnValueOnce(overview.promise)
+    api.listAlertsPage.mockResolvedValue({
+      items: [{ id: 1, alert_type: 'fixture', severity: 'warning', status: 'open', title: '可独立读取的告警' }],
+      total: 21, page: 1, page_size: 20, pages: 2,
+    })
+    const wrapper = mountMode('observability')
+    await settle()
+    expect(api.listAlertsPage).toHaveBeenCalledExactlyOnceWith('open', 1, 20)
+    expect(wrapper.text()).toContain('可独立读取的告警')
+
+    overview.reject(new Error('汇总接口失败'))
+    await settle()
+    const overviewError = wrapper.get('.observability-summary-error[role="alert"]')
+    expect(overviewError.text()).toContain('汇总接口失败')
+    expect(wrapper.find('.alert-list-error').exists()).toBe(false)
+    expect(wrapper.find('.alert-pagination-wrapper').exists()).toBe(true)
+
+    await overviewError.get('button').trigger('click')
+    await settle()
+    expect(api.getObservabilityOverview).toHaveBeenCalledTimes(2)
+    expect(api.listAlertsPage).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.observability-summary-error').exists()).toBe(false)
+  })
+
+  it('告警翻页失败保留分页，重试原页且不影响运行指标', async () => {
+    const item = { id: 1, alert_type: 'fixture', severity: 'warning', status: 'open', title: '第一页告警' }
+    api.getObservabilityOverview.mockResolvedValue({ tool_status: [{ status: 'failed', count: 123 }] })
+    api.listAlertsPage
+      .mockResolvedValueOnce({ items: [item], total: 21, page: 1, page_size: 20, pages: 2 })
+      .mockRejectedValueOnce(new Error('第二页暂不可用'))
+      .mockResolvedValue({ items: [{ ...item, title: '恢复后的第二页告警' }], total: 21, page: 2, page_size: 20, pages: 2 })
+    const wrapper = mountMode('observability')
+    await settle()
+
+    await wrapper.get('.el-pager li.number:nth-child(2)').trigger('click')
+    await settle()
+    expect(wrapper.get('.alert-list-error[role="alert"]').text()).toContain('第二页暂不可用')
+    expect(wrapper.get('.alert-pagination-wrapper').text()).toContain('共 21 条')
+    expect(wrapper.getComponent(ElPagination).props('currentPage')).toBe(2)
+    expect(wrapper.text()).not.toContain('第一页告警')
+    expect(wrapper.text()).toContain('123')
+    expect(wrapper.find('.observability-summary-error').exists()).toBe(false)
+
+    await wrapper.get('.alert-list-error button').trigger('click')
+    await settle()
+    expect(api.listAlertsPage.mock.calls).toEqual([['open', 1, 20], ['open', 2, 20], ['open', 2, 20]])
+    expect(api.getObservabilityOverview).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('恢复后的第二页告警')
+  })
+
+  it('切走再返回监控时丢弃旧指标及旧告警回执', async () => {
+    const oldOverview = deferred<Record<string, unknown>>()
+    const oldAlerts = deferred<Record<string, unknown>>()
+    api.getObservabilityOverview.mockReturnValueOnce(oldOverview.promise).mockResolvedValue({
+      tool_status: [{ status: 'success', count: 84 }],
+    })
+    const newAlert = { id: 12, alert_type: 'fixture', severity: 'warning', status: 'open', title: '当前可见的告警' }
+    api.listAlertsPage.mockReturnValueOnce(oldAlerts.promise).mockResolvedValue({
+      items: [newAlert], total: 1, page: 1, page_size: 20, pages: 1,
+    })
+    const wrapper = mountMode('observability')
+    await settle()
+
+    await wrapper.setProps({ mode: 'tools' })
+    await settle()
+    await wrapper.setProps({ mode: 'observability' })
+    await settle()
+    oldOverview.resolve({ tool_status: [{ status: 'failed', count: 987654321 }] })
+    oldAlerts.resolve({ items: [{ ...newAlert, title: '已过期的告警' }], total: 1, page: 1, page_size: 20, pages: 1 })
+    await settle()
+
+    expect(wrapper.text()).toContain('当前可见的告警')
+    expect(wrapper.text()).not.toContain('已过期的告警')
+    expect(wrapper.text()).not.toContain('987654321')
+  })
+
   it('retains the empty state when the paginated alert result is empty', async () => {
     api.listAlertsPage.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
     const wrapper = mountMode('observability')
@@ -370,6 +448,8 @@ describe('admin governance interpolation in real cells and agent cards', () => {
 
     expect(api.listAlertsPage).toHaveBeenLastCalledWith('open', 2, 20)
     expect(wrapper.text()).toContain('第 2 页告警')
+    expect(api.getObservabilityOverview).toHaveBeenCalledTimes(1)
+    expect(api.listAlertsPage).toHaveBeenCalledTimes(2)
   })
 
   it('reloads the selected page size through the pagination component contract', async () => {
@@ -419,6 +499,8 @@ describe('admin governance interpolation in real cells and agent cards', () => {
 
     expect(api.listAlertsPage).toHaveBeenLastCalledWith('open', 2, 20)
     expect(wrapper.text()).toContain('有效页 2')
+    expect(api.listAlertsPage.mock.calls).toEqual([['open', 1, 20], ['open', 6, 20], ['open', 2, 20]])
+    expect(api.getObservabilityOverview).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('开放告警（25）')
   })
 
