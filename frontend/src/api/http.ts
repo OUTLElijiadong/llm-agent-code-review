@@ -31,6 +31,8 @@ declare module 'axios' {
     silentCodes?: number[]
     /** 后台轮询无 HTTP 响应时由宿主局部处理，避免每个请求各弹一次网络错误。 */
     silentTransportError?: boolean
+    /** 错误由当前页面按请求归属显示，401 仍走统一会话流程。 */
+    silentErrorToast?: boolean
     /** 可由调用方局部处理的 HTTP 状态；401 仍由统一认证失效流程处理。 */
     silentStatuses?: number[]
     /** 可选的发起时认证快照；发生切换时在发送前取消。 */
@@ -137,7 +139,7 @@ http.interceptors.response.use(
       window.__prismAuthExpiredHandled = false
       return resp
     }
-    if (!(data instanceof Blob) && !isLoginRequest(resp.config) && !isSilent(resp.config, data)) {
+    if (!resp.config.silentErrorToast && !(data instanceof Blob) && !isLoginRequest(resp.config) && !isSilent(resp.config, data)) {
       ElMessage.error(data?.message || '请求失败')
     }
     return Promise.reject(data)
@@ -178,7 +180,7 @@ http.interceptors.response.use(
       }
       return Promise.reject(data || err)
     }
-    if (!loginRequest && !isSilent(err.config, data) && !isSilentStatus(err.config, status)
+    if (!err.config?.silentErrorToast && !loginRequest && !isSilent(err.config, data) && !isSilentStatus(err.config, status)
       && !(err.config?.silentTransportError && !err.response)) {
       const message = data?.message || err.message || '网络错误'
       ElMessage.error(message)
@@ -206,8 +208,15 @@ function cleanParams(params?: object): object | undefined {
   return out
 }
 
+interface ScopedRequestOptions {
+  authTokenSnapshot: string | null
+  timeout?: number
+  signal?: AbortSignal
+  silentErrorToast?: boolean
+}
+
 export async function get<T>(url: string, params?: object, silentCodes?: number[], silentTransportError = false,
-                             requestOptions?: { authTokenSnapshot: string | null; timeout?: number; signal?: AbortSignal }): Promise<T> {
+                             requestOptions?: ScopedRequestOptions): Promise<T> {
   const r = await http.get<Resp<T>>(url, {
     params: cleanParams(params), silentCodes,
     ...(silentTransportError ? { silentTransportError: true } : {}),
@@ -218,7 +227,7 @@ export async function get<T>(url: string, params?: object, silentCodes?: number[
 
 
 export async function post<T>(url: string, body?: object, params?: object, silentCodes?: number[], silentTransportError = false,
-                              requestOptions?: { authTokenSnapshot: string | null }): Promise<T> {
+                              requestOptions?: ScopedRequestOptions): Promise<T> {
   const r = await http.post<Resp<T>>(url, body, {
     params: cleanParams(params), silentCodes,
     ...(silentTransportError ? { silentTransportError: true } : {}),

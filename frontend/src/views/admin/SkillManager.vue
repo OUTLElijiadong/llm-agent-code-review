@@ -2,13 +2,7 @@
   <div class="skill-manager-page">
     <!-- 页头 -->
     <div class="page-header">
-      <div>
-        <h2>Skill 管理中心</h2>
-        <p class="page-sub">
-          v3.0 AgentSkill 升级 · 每个 Agent 挂载 self_improvement + proactive 两类专属 Skill ·
-          支持手动调用、查看元数据、追溯调用记录
-        </p>
-      </div>
+      <h2>Skill 管理</h2>
       <div class="header-actions">
         <el-button :icon="Refresh" :loading="loading" @click="reloadAll">刷新</el-button>
       </div>
@@ -19,12 +13,6 @@
       <el-card shadow="hover" class="stat-card">
         <div class="stat-label">注册 Agent</div>
         <div class="stat-value">{{ runtimeAgents.length }}</div>
-        <div class="stat-foot">AgentRegistry 实时同步</div>
-      </el-card>
-      <el-card shadow="hover" class="stat-card">
-        <div class="stat-label">挂载 Skill</div>
-        <div class="stat-value">{{ totalSkills }}</div>
-        <div class="stat-foot">每个 Agent × 2(self_improve + proactive)</div>
       </el-card>
       <el-card shadow="hover" class="stat-card">
         <div class="stat-label">近期调用</div>
@@ -48,8 +36,8 @@
               v-model="selectedAgentName"
               placeholder="选择 Agent"
               filterable
-              style="width: 260px"
-              @change="onAgentChange"
+              aria-label="当前 Agent"
+              class="agent-select"
             >
               <el-option
                 v-for="a in runtimeAgents"
@@ -62,18 +50,17 @@
         </div>
       </template>
 
-      <PrismLoading
-        v-if="skillsLoading"
-        label="加载 Skill 元数据"
-        sublabel="从 SkillRegistry 拉取 per-Agent 专属 Skill"
-        compact
-      />
+      <div v-if="skillsError" class="read-error" role="alert">
+        <span>{{ skillsError }}</span>
+        <el-button link type="primary" @click="loadAgentSkills">重试</el-button>
+      </div>
+      <PrismLoading v-if="skillsLoading && !agentSkills.length" label="读取 Skill" compact />
 
-      <template v-else-if="selectedAgentName && agentSkills.length">
+      <template v-else-if="agentSkills.length">
         <div class="skill-grid">
           <div
-            v-for="sk in agentSkills"
-            :key="sk.name"
+            v-for="{ meta: sk, draft } in agentSkills"
+            :key="`${selectedAgentName}:${sk.name}`"
             class="skill-block"
             :class="`skill-${sk.type}`"
           >
@@ -91,24 +78,27 @@
             <!-- 手动调用表单(仅 invocable Skill 显示) -->
             <div v-if="sk.invocable" class="invoke-form">
               <el-input
-                v-model="invokeForm[sk.name].action"
+                v-model="draft.action"
                 size="small"
-                placeholder="action(可选,如 evolve / check_proactive)"
+                aria-label="Skill 动作"
+                placeholder="动作（可选）"
                 style="width: 240px"
               />
               <el-input
-                v-model="invokeForm[sk.name].paramsJson"
+                v-model="draft.paramsJson"
                 size="small"
                 type="textarea"
                 :rows="2"
-                placeholder='params JSON(可选,如 {"window_days": 90})'
+                aria-label="Skill JSON 参数"
+                placeholder="JSON 参数（可选）"
                 style="flex: 1; min-width: min(200px, 100%)"
               />
               <el-button
                 type="primary"
                 size="small"
-                :loading="invoking[sk.name]"
-                @click="onInvokeSkill(sk)"
+                :loading="draft.pending"
+                :disabled="skillsLoading"
+                @click="onInvokeSkill(sk, draft)"
               >
                 调用
               </el-button>
@@ -116,32 +106,32 @@
 
             <!-- 调用结果展示 -->
             <div
-              v-if="invokeResults[sk.name]"
+              v-if="draft.result"
               class="invoke-result"
-              :class="invokeResults[sk.name]?.success ? 'result-ok' : 'result-bad'"
+              :class="draft.result?.success ? 'result-ok' : 'result-bad'"
             >
               <div class="result-head">
-                <span class="result-status">{{ invokeResults[sk.name]?.success ? '✓ 成功' : '✗ 失败' }}</span>
-                <span v-if="invokeResults[sk.name]?.effect" class="result-effect">
-                  效果: {{ invokeResults[sk.name]?.effect }}
+                <span class="result-status">{{ draft.result?.success ? '✓ 成功' : '✗ 失败' }}</span>
+                <span v-if="draft.result?.effect" class="result-effect">
+                  效果: {{ draft.result?.effect }}
                 </span>
-                <span v-if="invokeResults[sk.name]?.duration_ms" class="result-duration">
-                  耗时 {{ invokeResults[sk.name]?.duration_ms }}ms
+                <span v-if="draft.result?.duration_ms" class="result-duration">
+                  耗时 {{ draft.result?.duration_ms }}ms
                 </span>
-                <span v-if="invokeResults[sk.name]?.record_id" class="result-record">
-                  记录 #{{ invokeResults[sk.name]?.record_id }}
+                <span v-if="draft.result?.record_id" class="result-record">
+                  记录 #{{ draft.result?.record_id }}
                 </span>
               </div>
-              <pre v-if="invokeResults[sk.name]?.data" class="result-json">{{ prettyResult(invokeResults[sk.name]?.data) }}</pre>
-              <p v-if="invokeResults[sk.name]?.error" class="result-error">{{ invokeResults[sk.name]?.error }}</p>
+              <pre v-if="draft.result?.data" class="result-json">{{ prettyResult(draft.result?.data) }}</pre>
+              <p v-if="draft.result?.error" class="result-error">{{ draft.result?.error }}</p>
             </div>
           </div>
         </div>
       </template>
 
       <EmptyState
-        v-else
-        :description="selectedAgentName ? '该 Agent 暂未挂载 Skill' : '请先选择一个 Agent'"
+        v-else-if="!skillsError"
+        :description="selectedAgentName ? '该 Agent 暂无 Skill' : '请选择 Agent'"
       />
     </el-card>
 
@@ -151,37 +141,33 @@
         <div class="card-head">
           <div class="card-title">Skill 调用记录</div>
           <div class="card-actions">
-            <el-select
-              v-model="filterAgentName"
-              placeholder="按 Agent 过滤"
-              clearable
-              filterable
-              style="width: 180px"
-              @change="loadRecords"
-            >
-              <el-option
-                v-for="a in runtimeAgents"
-                :key="a.code"
-                :label="a.name"
-                :value="a.code"
-              />
-            </el-select>
-            <el-select
-              v-model="filterTriggerType"
-              placeholder="按触发类型"
-              clearable
-              style="width: 140px"
-              @change="loadRecords"
-            >
-              <el-option label="手动" value="manual" />
-              <el-option label="定时" value="scheduled" />
-              <el-option label="事件" value="event" />
-              <el-option label="调度" value="orchestrator" />
-            </el-select>
+            <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
+            <el-button aria-label="筛选调用记录" aria-haspopup="dialog" @click="openRecordFilters">筛选</el-button>
             <el-button :icon="Refresh" :loading="recordsLoading" @click="loadRecords">刷新</el-button>
           </div>
         </div>
       </template>
+
+      <PrismOptionsDialog v-model="filtersVisible" title="筛选调用记录">
+        <div class="record-filter-fields">
+          <label>
+            <span>Agent</span>
+            <el-select v-model="filterDraft.agentName" aria-label="调用记录 Agent" placeholder="全部 Agent" clearable filterable>
+              <el-option v-for="agent in runtimeAgents" :key="agent.code" :label="agent.name" :value="agent.code" />
+            </el-select>
+          </label>
+          <label>
+            <span>触发类型</span>
+            <el-select v-model="filterDraft.triggerType" aria-label="触发类型" placeholder="全部类型" clearable>
+              <el-option v-for="type in triggerTypes" :key="type" :label="triggerTypeLabel(type)" :value="type" />
+            </el-select>
+          </label>
+        </div>
+        <template #footer>
+          <el-button @click="filtersVisible = false">取消</el-button>
+          <el-button type="primary" @click="applyRecordFilters">应用</el-button>
+        </template>
+      </PrismOptionsDialog>
 
       <el-table
         v-loading="recordsLoading"
@@ -190,12 +176,12 @@
         empty-text="暂无 Skill 调用记录"
         max-height="480"
       >
-        <el-table-column label="Agent(智能体)" width="160">
+        <el-table-column label="Agent" width="160">
           <template #default="{ row }">
             <code class="rec-agent">{{ row.agent_name }}</code>
           </template>
         </el-table-column>
-        <el-table-column label="Skill(技能)" min-width="200">
+        <el-table-column label="Skill" min-width="200">
           <template #default="{ row }">
             <code class="rec-skill">{{ row.skill_name }}</code>
           </template>
@@ -232,12 +218,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import { Refresh } from '@element-plus/icons-vue'
 import { formatDateTime } from '@/utils/format'
 import PrismLoading from '@/components/common/PrismLoading.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { useAgentChatScope } from '@/composables/useAgentChatScope'
+import { useUserStore } from '@/stores/user'
+import { getToken } from '@/utils/token'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import {
   listRuntimeAgents,
@@ -304,27 +294,38 @@ function effectClass(e?: string | null): string {
   return ''
 }
 
-const loading = ref(false)
+interface SkillDraft {
+  action: string
+  paramsJson: string
+  pending: boolean
+  result: SkillInvokeOut | null
+}
+
+const userStore = useUserStore()
+const selectedAgentName = ref('')
+const scope = useAgentChatScope(() => userStore.profile?.id, () => userStore.token, () => selectedAgentName.value)
 const runtimeAgents = ref<AgentRuntimeOut[]>([])
-
-// === Skill 元数据 ===
-const selectedAgentName = ref<string>('')
-const agentSkills = ref<SkillMetaOut[]>([])
+const loading = ref(false)
+const agentSkills = ref<Array<{ meta: SkillMetaOut; draft: SkillDraft }>>([])
+const draftsByAgent = new Map<string, Map<string, SkillDraft>>()
 const skillsLoading = ref(false)
+const skillsError = ref('')
+let skillRead = 0
+let refreshRead = 0
 
-// === 手动调用 ===
-const invokeForm = reactive<Record<string, { action: string; paramsJson: string }>>({})
-const invoking = reactive<Record<string, boolean>>({})
-const invokeResults = reactive<Record<string, SkillInvokeOut | null>>({})
-
-// === 调用记录 ===
 const records = ref<AgentSkillRecordOut[]>([])
 const recordsLoading = ref(false)
 const recordsLimit = 30
-const filterAgentName = ref<string>('')
-const filterTriggerType = ref<string>('')
+const triggerTypes = ['manual', 'scheduled', 'event', 'orchestrator']
+const filtersVisible = ref(false)
+const recordFilter = reactive({ agentName: '', triggerType: '' })
+const filterDraft = reactive({ ...recordFilter })
+const filterSummary = computed(() => [
+  runtimeAgents.value.find(agent => agent.code === recordFilter.agentName)?.name ?? recordFilter.agentName,
+  recordFilter.triggerType ? triggerTypeLabel(recordFilter.triggerType) : '',
+].filter(Boolean).join(' · '))
+let recordRead = 0
 
-const totalSkills = computed(() => runtimeAgents.value.length * 2)
 const successCount = computed(() => records.value.filter((r) => r.success).length)
 const failedCount = computed(() => records.value.filter((r) => !r.success).length)
 const successRatePct = computed(() => {
@@ -339,89 +340,71 @@ const successRateClass = computed(() => {
   return 'bad'
 })
 
-/**
- * 加载 AgentRegistry 中的所有 Agent
- */
-async function loadRuntimeAgents(): Promise<void> {
+async function loadRuntimeAgents(isCurrent: () => boolean): Promise<void> {
   try {
-    runtimeAgents.value = await listRuntimeAgents()
+    const agents = await listRuntimeAgents(getToken())
+    if (isCurrent()) runtimeAgents.value = agents
   } catch {
-    ElMessage.error('加载 Agent 列表失败')
+    if (isCurrent()) ElMessage.error('Agent 列表读取失败')
   }
 }
 
-/**
- * Agent 选择变化时加载该 Agent 的 Skill 元数据
- */
-function onAgentChange(): void {
-  if (selectedAgentName.value) {
-    loadAgentSkills()
-  } else {
-    agentSkills.value = []
-  }
-}
-
-/**
- * 加载选中 Agent 的 Skill 元数据
- */
 async function loadAgentSkills(): Promise<void> {
-  if (!selectedAgentName.value) return
+  const agent = selectedAgentName.value
+  if (!agent) return
+  const selectionIsCurrent = scope.capture()
+  const request = ++skillRead
+  const isCurrent = () => request === skillRead && selectionIsCurrent()
   skillsLoading.value = true
-  agentSkills.value = []
+  skillsError.value = ''
   try {
-    const skills = await listAgentSkills(selectedAgentName.value)
-    agentSkills.value = skills
-    // 初始化调用表单
-    for (const sk of skills) {
-      if (!(sk.name in invokeForm)) {
-        invokeForm[sk.name] = { action: '', paramsJson: '' }
-        invoking[sk.name] = false
-        invokeResults[sk.name] = null
-      }
-    }
+    const response = await listAgentSkills(agent, getToken())
+    if (!isCurrent()) return
+    const drafts = draftsByAgent.get(agent) ?? new Map<string, SkillDraft>()
+    draftsByAgent.set(agent, drafts)
+    agentSkills.value = response.filter(meta => meta.agent_name === agent).map(meta => {
+      const draft = drafts.get(meta.name) ?? reactive<SkillDraft>({
+        action: '', paramsJson: '', pending: false, result: null,
+      })
+      drafts.set(meta.name, draft)
+      return { meta, draft }
+    })
   } catch {
-    ElMessage.error('加载 Skill 元数据失败')
+    if (isCurrent()) skillsError.value = 'Skill 列表读取失败'
   } finally {
-    skillsLoading.value = false
+    if (isCurrent()) skillsLoading.value = false
   }
 }
 
-/**
- * 手动调用指定 Skill
- * 解析 paramsJson 为 JSON,调用 invokeAgentSkill,展示结果
- * @param sk - Skill 元数据
- */
-async function onInvokeSkill(sk: SkillMetaOut): Promise<void> {
-  invoking[sk.name] = true
-  invokeResults[sk.name] = null
+async function onInvokeSkill(sk: SkillMetaOut, draft: SkillDraft): Promise<void> {
+  const agent = selectedAgentName.value
+  if (agent !== sk.agent_name || !sk.invocable || skillsLoading.value || draft.pending
+      || !agentSkills.value.some(card => card.meta === sk && card.draft === draft)) return
+  let params: Record<string, unknown> = {}
+  const json = draft.paramsJson.trim()
   try {
-    let params: Record<string, unknown> = {}
-    const paramsJsonStr = invokeForm[sk.name].paramsJson.trim()
-    if (paramsJsonStr) {
-      try {
-        params = JSON.parse(paramsJsonStr)
-      } catch {
-        ElMessage.error('params JSON 解析失败,请检查格式')
-        invoking[sk.name] = false
-        return
-      }
-    }
-    const result = await invokeAgentSkill(selectedAgentName.value, sk.name, {
-      action: invokeForm[sk.name].action || undefined,
-      params,
-    })
-    invokeResults[sk.name] = result
-    if (result.success) {
-      ElMessage.success(`Skill 调用成功(${result.duration_ms ?? 0}ms)`)
-    } else {
-      ElMessage.warning(`Skill 调用失败: ${result.error || '未知错误'}`)
-    }
-    // 刷新调用记录
-    await loadRecords()
+    if (json) params = JSON.parse(json)
   } catch {
-    ElMessage.error('Skill 调用异常')
+    ElMessage.error('JSON 参数格式错误')
+    return
+  }
+  const selectionIsCurrent = scope.capture()
+  const accountIsCurrent = scope.captureAccount()
+  draft.pending = true
+  draft.result = null
+  try {
+    const result = await invokeAgentSkill(agent, sk.name, { action: draft.action || undefined, params }, getToken())
+    if (!accountIsCurrent()) return
+    draft.result = result
+    if (selectionIsCurrent()) {
+      if (result.success) ElMessage.success('Skill 调用成功')
+      else ElMessage.warning(result.error || 'Skill 调用失败')
+      void loadRecords()
+    }
+  } catch {
+    if (selectionIsCurrent()) ElMessage.error('Skill 调用异常')
   } finally {
-    invoking[sk.name] = false
+    if (accountIsCurrent()) draft.pending = false
   }
 }
 
@@ -439,38 +422,70 @@ function prettyResult(data: unknown): string {
   }
 }
 
-/**
- * 加载 Skill 调用记录(支持 agentName / triggerType 过滤)
- */
+function openRecordFilters(): void {
+  Object.assign(filterDraft, recordFilter)
+  filtersVisible.value = true
+}
+
+function applyRecordFilters(): void {
+  filtersVisible.value = false
+  const agentName = filterDraft.agentName || ''
+  const triggerType = filterDraft.triggerType || ''
+  if (recordFilter.agentName === agentName && recordFilter.triggerType === triggerType) return
+  Object.assign(recordFilter, { agentName, triggerType })
+  records.value = []
+  void loadRecords()
+}
+
 async function loadRecords(): Promise<void> {
+  const accountIsCurrent = scope.captureAccount()
+  const request = ++recordRead
+  const isCurrent = () => request === recordRead && accountIsCurrent()
   recordsLoading.value = true
   try {
-    records.value = await listSkillRecords({
-      agentName: filterAgentName.value || undefined,
-      triggerType: filterTriggerType.value || undefined,
+    const response = await listSkillRecords({
+      agentName: recordFilter.agentName || undefined,
+      triggerType: recordFilter.triggerType || undefined,
       limit: recordsLimit,
-    })
+    }, getToken())
+    if (isCurrent()) records.value = response
   } catch {
-    ElMessage.error('加载 Skill 调用记录失败')
+    if (isCurrent()) ElMessage.error('调用记录读取失败')
   } finally {
-    recordsLoading.value = false
+    if (isCurrent()) recordsLoading.value = false
   }
 }
 
-/**
- * 刷新所有数据
- */
 async function reloadAll(): Promise<void> {
+  const accountIsCurrent = scope.captureAccount()
+  const request = ++refreshRead
+  const isCurrent = () => request === refreshRead && accountIsCurrent()
   loading.value = true
   try {
-    await Promise.all([loadRuntimeAgents(), loadRecords()])
-    if (selectedAgentName.value) {
-      await loadAgentSkills()
-    }
+    await Promise.all([loadRuntimeAgents(isCurrent), loadRecords(), loadAgentSkills()])
   } finally {
-    loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
+
+watch(selectedAgentName, () => {
+  agentSkills.value = []
+  skillsError.value = ''
+  skillsLoading.value = false
+  void loadAgentSkills()
+}, { flush: 'sync' })
+
+watch([() => userStore.profile?.id, () => userStore.token], () => {
+  selectedAgentName.value = ''
+  draftsByAgent.clear()
+  runtimeAgents.value = []
+  records.value = []
+  recordsLoading.value = loading.value = false
+  Object.assign(recordFilter, { agentName: '', triggerType: '' })
+  Object.assign(filterDraft, recordFilter)
+  filtersVisible.value = false
+  if (userStore.profile && userStore.token) void reloadAll()
+}, { flush: 'sync' })
 
 onMounted(reloadAll)
 </script>
@@ -494,12 +509,6 @@ onMounted(reloadAll)
     font-weight: 600;
   }
 
-  .page-sub {
-    margin: 0;
-    color: var(--color-text-secondary, #909399);
-    font-size: 13px;
-    max-width: 760px;
-  }
 }
 
 .header-actions {
@@ -510,7 +519,7 @@ onMounted(reloadAll)
 
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   margin-bottom: 16px;
 }
@@ -557,6 +566,35 @@ onMounted(reloadAll)
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.agent-select { width: min(260px, 100%); }
+
+.filter-summary {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.record-filter-fields {
+  display: grid;
+  gap: 14px;
+
+  label {
+    display: grid;
+    gap: 6px;
+    font-size: 13px;
+  }
+
+  :deep(.el-select) { width: 100%; }
+}
+
+.read-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block-end: 12px;
 }
 
 .skill-grid {

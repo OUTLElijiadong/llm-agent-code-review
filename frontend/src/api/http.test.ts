@@ -126,6 +126,17 @@ describe('http interceptors', () => {
     expect(harness.messageError).not.toHaveBeenCalled()
   })
 
+  it('将局部请求的业务和 HTTP 错误交给页面，仍拒绝 Promise', async () => {
+    const config = { silentErrorToast: true }
+    const validation = { code: 40000, message: '合成输入无效', data: null }
+    const unavailable = { code: 50300, message: '合成服务繁忙', data: null }
+    await expect(harness.state.responseFulfilled!({ config, data: validation })).rejects.toEqual(validation)
+    await expect(harness.state.responseRejected!({
+      config, response: { status: 503, data: unavailable },
+    })).rejects.toEqual(unavailable)
+    expect(harness.messageError).not.toHaveBeenCalled()
+  })
+
   it('accepts an empty 204 response from a HEAD authorization check', () => {
     const response = { config: { method: 'head' }, status: 204, data: '' }
 

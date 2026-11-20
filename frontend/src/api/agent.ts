@@ -15,6 +15,10 @@ import type {
   SkillMetaOut,
 } from '@/types/agent'
 
+function localAgentRequest(authToken?: string | null) {
+  return authToken === undefined ? undefined : { authTokenSnapshot: authToken, silentErrorToast: true }
+}
+
 /**
  * 列出所有代理画像
  */
@@ -48,8 +52,8 @@ export function getOverview(): Promise<AgentOverviewOut> {
  *
  * @returns AgentRuntimeOut[] 与 AgentRegistry 严格同步的 Agent 元数据列表
  */
-export function listRuntimeAgents(): Promise<AgentRuntimeOut[]> {
-  return get<AgentRuntimeOut[]>('/agents/runtime')
+export function listRuntimeAgents(authToken?: string | null): Promise<AgentRuntimeOut[]> {
+  return get<AgentRuntimeOut[]>('/agents/runtime', undefined, undefined, false, localAgentRequest(authToken))
 }
 
 /**
@@ -80,8 +84,8 @@ export function getSituation(minutes = 60): Promise<AgentSituationOut> {
  * @param agentName - Agent name(如 code_reviewer)
  * @returns SkillMetaOut[] Skill 元数据列表
  */
-export function listAgentSkills(agentName: string): Promise<SkillMetaOut[]> {
-  return get<SkillMetaOut[]>(`/agents/${encodeURIComponent(agentName)}/skills`)
+export function listAgentSkills(agentName: string, authToken?: string | null): Promise<SkillMetaOut[]> {
+  return get<SkillMetaOut[]>(`/agents/${encodeURIComponent(agentName)}/skills`, undefined, undefined, false, localAgentRequest(authToken))
 }
 
 /**
@@ -93,16 +97,19 @@ export function listAgentSkills(agentName: string): Promise<SkillMetaOut[]> {
  * @param agentName - Agent name(如 code_reviewer)
  * @param skillName - Skill name(如 code_reviewer.self_improve)
  * @param payload - SkillInvokeIn 请求体,含 action 与 params
+ * @param authToken - 可选的请求发起时身份快照
  * @returns SkillInvokeOut 调用结果,含 success/data/effect/duration_ms/record_id
  */
 export function invokeAgentSkill(
   agentName: string,
   skillName: string,
   payload: SkillInvokeIn,
+  authToken?: string | null,
 ): Promise<SkillInvokeOut> {
   return post<SkillInvokeOut>(
     `/agents/${encodeURIComponent(agentName)}/skills/${encodeURIComponent(skillName)}/invoke`,
-    payload,
+    payload, undefined, undefined, false,
+    localAgentRequest(authToken),
   )
 }
 
@@ -124,13 +131,13 @@ export function listSkillRecords(params: {
   skillName?: string
   triggerType?: string
   limit?: number
-} = {}): Promise<AgentSkillRecordOut[]> {
+} = {}, authToken?: string | null): Promise<AgentSkillRecordOut[]> {
   return get<AgentSkillRecordOut[]>('/agents/skill-records', {
     agent_name: params.agentName,
     skill_name: params.skillName,
     trigger_type: params.triggerType,
     limit: params.limit,
-  })
+  }, undefined, false, localAgentRequest(authToken))
 }
 
 // =================== v2.4 MetaGPT 编排层 API ===================
