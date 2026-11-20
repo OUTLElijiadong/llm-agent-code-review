@@ -29,8 +29,14 @@ const api = vi.hoisted(() => ({
 
 vi.mock('@/api/adminGovernance', () => api)
 vi.mock('@/stores/user', () => ({
-  useUserStore: () => ({ isSuperAdmin: () => true }),
+  useUserStore: () => ({
+    profile: { id: 601 },
+    token: 'governance-test-token',
+    isAdmin: () => true,
+    isSuperAdmin: () => true,
+  }),
 }))
+vi.mock('@/utils/token', () => ({ getToken: () => 'governance-test-token' }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 import AgentGovernance from './AgentGovernance.vue'

@@ -12,16 +12,16 @@
           placeholder="搜索用户名/邮箱"
           clearable
           class="user-search-input"
-          @clear="loadData"
-          @keyup.enter="loadData"
+          @clear="applySearch"
+          @keyup.enter="applySearch"
         />
-        <el-button type="primary" @click="loadData">查询</el-button>
+        <el-button type="primary" @click="applySearch">查询</el-button>
         <el-button aria-label="筛选用户" aria-haspopup="dialog" @click="openFilters">筛选</el-button>
         <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
       </div>
 
       <!-- 用户卡片列表:替代表格,头像+名称/徽章为主行,邮箱/登录/注册等元信息降级为次行 -->
-      <div class="user-cards" v-loading="loading" role="list" data-testid="user-cards">
+      <div class="user-cards" v-loading="loading" :aria-busy="loading" role="list" data-testid="user-cards">
         <div v-if="loadError" class="user-load-error" role="alert" data-testid="users-error">
           <span>{{ loadError }}</span>
           <button type="button" data-testid="retry-users" :disabled="loading" @click="loadData">
@@ -62,14 +62,15 @@
           </div>
           <div class="uc-actions">
             <span v-if="row.username === 'admin'" class="protected-admin">唯一超级管理员</span>
-            <template v-else>
-              <el-button link type="primary" size="small" @click="onSetRole(row)">编辑角色</el-button>
-              <el-button link :type="row.status ? 'warning' : 'success'" size="small" @click="onToggleStatus(row)">
-                {{ row.status ? '禁用' : '启用' }}
-              </el-button>
-              <el-button link type="danger" size="small" @click="onResetPassword(row)">重置密码</el-button>
-              <el-button link type="danger" size="small" @click="onDelete(row)">删除</el-button>
-            </template>
+            <el-button
+              v-else
+              link
+              type="primary"
+              size="small"
+              :aria-label="`管理用户 ${row.username}`"
+              aria-haspopup="dialog"
+              @click="openUserActions(row)"
+            >管理</el-button>
           </div>
         </article>
       </div>
@@ -80,12 +81,23 @@
           :page-size="pageSize"
           :total="total"
           :page-sizes="[20, 50, 100]"
+          :pager-count="5"
           layout="total, sizes, prev, pager, next"
           @update:current-page="changePage"
           @update:page-size="changePageSize"
         />
       </div>
     </el-card>
+
+    <PrismOptionsDialog v-model="actionsVisible" title="管理用户">
+      <div v-if="managedUser" class="user-action-menu">
+        <strong>{{ managedUser.username }}</strong>
+        <el-button @click="chooseUserAction(onSetRole)">编辑角色</el-button>
+        <el-button @click="chooseUserAction(onToggleStatus)">{{ managedUser.status ? '禁用' : '启用' }}</el-button>
+        <el-button @click="chooseUserAction(onResetPassword)">重置密码</el-button>
+        <el-button type="danger" plain @click="chooseUserAction(onDelete)">删除</el-button>
+      </div>
+    </PrismOptionsDialog>
 
     <PrismOptionsDialog v-model="filtersVisible" title="筛选用户">
       <div class="user-filter-fields">
@@ -111,11 +123,19 @@
       </template>
     </PrismOptionsDialog>
 
-    <el-dialog v-model="roleDialogVisible" title="编辑角色" width="520px" append-to-body>
+    <el-dialog
+      v-model="roleDialogVisible"
+      title="编辑角色"
+      width="min(520px, calc(100vw - 24px))"
+      :close-on-click-modal="!submitting"
+      :close-on-press-escape="!submitting"
+      :show-close="!submitting"
+      append-to-body
+    >
       <el-form label-width="90px">
         <el-form-item label="用户">{{ selectedUser?.username }}</el-form-item>
         <el-form-item label="基础角色">
-          <el-radio-group v-model="selectedRole">
+          <el-radio-group v-model="selectedRole" class="role-options" :disabled="submitting">
             <el-radio value="user">普通用户(可管理自己的项目)</el-radio>
             <el-radio value="reviewer">审查员(可审查,项目操作受权限约束)</el-radio>
             <el-radio value="admin">管理员(程序内管理权限)</el-radio>
@@ -145,7 +165,7 @@
         />
       </el-form>
       <template #footer>
-        <el-button @click="roleDialogVisible = false">取消</el-button>
+        <el-button :disabled="submitting" @click="roleDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="submitting" @click="onConfirmRole">确定</el-button>
       </template>
     </el-dialog>
@@ -220,6 +240,13 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
 const keyword = ref('')
+const appliedKeyword = ref('')
+const managedUserId = ref<number | null>(null)
+const managedUser = computed(() => users.value.find(row => row.id === managedUserId.value && row.username !== 'admin'))
+const actionsVisible = computed({
+  get: () => Boolean(managedUser.value),
+  set: (visible: boolean) => { if (!visible) managedUserId.value = null },
+})
 const filtersVisible = ref(false)
 const filters = reactive<{ role: string; status: 'all' | 0 | 1 }>({ role: 'all', status: 'all' })
 const draftFilters = reactive({ ...filters })
@@ -232,6 +259,7 @@ const passwordDialogVisible = ref(false)
 const resetPasswordUsername = ref('')
 const temporaryPassword = ref('')
 let listRequest = 0
+let visibleQuery = ''
 let rolesRequest: Promise<Role[]> | null = null
 
 /** 基础角色(RBAC 内置编码,与 user.role 旧列一一对应) */
@@ -288,29 +316,71 @@ async function loadData() {
   if (!scope) return
   const { token, isCurrent } = scope
   const request = ++listRequest
+  const params: Record<string, unknown> = { page: page.value, page_size: pageSize.value }
+  if (appliedKeyword.value) params.keyword = appliedKeyword.value
+  if (filters.role !== 'all') params.role = filters.role
+  if (filters.status !== 'all') params.status = filters.status
+  const query = JSON.stringify(params)
+  if (visibleQuery !== query) clearVisibleUsers()
   loading.value = true
   loadError.value = ''
   try {
-    const params: Record<string, unknown> = {
-      page: page.value,
-      page_size: pageSize.value,
-    }
-    if (keyword.value) params.keyword = keyword.value
-    if (filters.role !== 'all') params.role = filters.role
-    if (filters.status !== 'all') params.status = filters.status
-
     const data = await getUsers(params, token)
     if (!isCurrent() || request !== listRequest) return
-    users.value = data.items
+    const lastPage = Math.max(1, Math.ceil(data.total / pageSize.value))
     total.value = data.total
-  } catch {
+    if (page.value > lastPage && !data.items.length) {
+      page.value = lastPage
+      if (total.value > 0) {
+        await loadData()
+        return
+      }
+    }
+    users.value = data.items
+    visibleQuery = query
+    if (!managedUser.value) managedUserId.value = null
+  } catch (error) {
     if (!isCurrent() || request !== listRequest) return
-    users.value = []
-    total.value = 0
-    loadError.value = '用户列表加载失败，请检查网络后重试。'
+    clearVisibleUsers()
+    const failure = error as { code?: number; response?: { status?: number }; message?: string } | null
+    const code = Number(failure?.code)
+    if (failure?.response?.status === 403 || code === 403 || (code >= 40300 && code < 40400)) {
+      page.value = 1
+      total.value = 0
+    }
+    loadError.value = (typeof failure?.message === 'string' && failure.message.trim()) || '用户列表加载失败，请重试。'
   } finally {
     if (isCurrent() && request === listRequest) loading.value = false
   }
+}
+
+function clearVisibleUsers(): void {
+  users.value = []
+  visibleQuery = ''
+  managedUserId.value = null
+}
+
+function applySearch(): void {
+  const query = keyword.value.trim()
+  if (query !== appliedKeyword.value) {
+    page.value = 1
+    appliedKeyword.value = query
+  }
+  void loadData()
+}
+
+function openUserActions(row: UserRow): void {
+  if (row.username === 'admin' || !captureUserRequest()) return
+  managedUserId.value = row.id
+}
+
+async function chooseUserAction(action: (row: UserRow) => Promise<void>): Promise<void> {
+  const row = managedUser.value
+  const scope = captureUserRequest()
+  if (!row || !scope) return
+  managedUserId.value = null
+  await nextTick()
+  if (scope.isCurrent()) await action(row)
 }
 
 function openFilters() {
@@ -321,9 +391,10 @@ function openFilters() {
 
 function applyFilters() {
   if (!canManageUsers.value || !filtersVisible.value) return
+  filtersVisible.value = false
+  if (filters.role === draftFilters.role && filters.status === draftFilters.status) return
   Object.assign(filters, draftFilters)
   page.value = 1
-  filtersVisible.value = false
   void loadData()
 }
 
@@ -360,7 +431,7 @@ async function onSetRole(row: UserRow) {
 async function onConfirmRole() {
   const row = selectedUser.value
   const scope = captureUserRequest()
-  if (!scope || !row) return
+  if (!scope || !row || submitting.value) return
   const { token, isCurrent } = scope
   const role = selectedRole.value
   submitting.value = true
@@ -471,12 +542,14 @@ function loadAccountData() {
 }
 
 watch([() => userStore.profile?.id, () => userStore.token, canManageUsers], () => {
-  users.value = []
+  clearVisibleUsers()
   total.value = 0
   loading.value = false
   loadError.value = ''
   page.value = 1
   keyword.value = ''
+  appliedKeyword.value = ''
+  pageSize.value = 20
   filtersVisible.value = false
   Object.assign(filters, { role: 'all', status: 'all' })
   Object.assign(draftFilters, filters)
@@ -501,7 +574,7 @@ useAgentPageRefresh({
   pages: ['/admin/access'],
   refresh: loadData,
   canRefresh: () => canManageUsers.value && !filtersVisible.value
-    && !roleDialogVisible.value && !passwordDialogVisible.value && !submitting.value,
+    && !actionsVisible.value && !roleDialogVisible.value && !passwordDialogVisible.value && !submitting.value,
 })
 </script>
 
@@ -534,6 +607,10 @@ useAgentPageRefresh({
 .filter-summary { color: var(--el-text-color-secondary); font-size: 0.875rem; }
 .user-filter-fields { display: grid; gap: 12px; }
 .user-filter-fields label { display: grid; gap: 6px; }
+.user-action-menu { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.user-action-menu .el-button { justify-content: flex-start; margin-inline-start: 0; }
+.role-options { display: grid; gap: 8px; }
+.role-options :deep(.el-radio) { margin-inline-end: 0; height: auto; white-space: normal; }
 
 /* ── 用户卡片列表(替代表格:头像+名称/徽章为主行,元信息降级为次行) ── */
 .user-cards { display: grid; gap: 10px; min-height: 120px; }
@@ -614,6 +691,13 @@ useAgentPageRefresh({
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
+}
+
+.pagination-wrapper :deep(.el-pagination) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 8px;
+  max-width: 100%;
 }
 
 .protected-admin {

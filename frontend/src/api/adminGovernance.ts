@@ -22,8 +22,11 @@ export function getGovernanceOverview(): Promise<GovernanceOverview> {
   return get<GovernanceOverview>('/admin/governance/overview')
 }
 
-export function listGovernanceAgents(): Promise<GovernanceAgent[]> {
-  return get<GovernanceAgent[]>('/admin/governance/agents')
+export function listGovernanceAgents(authTokenSnapshot?: string | null): Promise<GovernanceAgent[]> {
+  if (authTokenSnapshot === undefined) return get<GovernanceAgent[]>('/admin/governance/agents')
+  return get<GovernanceAgent[]>('/admin/governance/agents', undefined, undefined, false, {
+    authTokenSnapshot, silentErrorToast: true,
+  })
 }
 
 export function updateGovernanceAgent(

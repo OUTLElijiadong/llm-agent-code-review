@@ -4,7 +4,7 @@ import type { UserListItem } from '@/types/user'
 
 export function getUsers(params?: Record<string, unknown>, token?: string | null) {
   return get<Page<UserListItem>>('/users', params, undefined, false,
-    token === undefined ? undefined : { authTokenSnapshot: token })
+    token === undefined ? undefined : { authTokenSnapshot: token, silentErrorToast: true })
 }
 
 export function resetPassword(userId: number, token?: string | null) {

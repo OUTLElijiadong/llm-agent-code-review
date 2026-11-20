@@ -9,7 +9,7 @@ import { isScheduleValid } from '@/utils/cronValidate'
 import { taskDisplayTitle } from '@/utils/taskDisplayTitle'
 import { useRouter } from 'vue-router'
 const router = useRouter()
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 
@@ -79,13 +79,29 @@ const overview = ref<GovernanceOverview | null>(null)
 const agents = ref<GovernanceAgent[]>([])
 const showInternalAgents = ref(false)
 const INTERNAL_AGENT_CODES = new Set(['manager', 'orchestrator'])
-const visibleAgents = computed(() => showInternalAgents.value
-  ? agents.value
-  : agents.value.filter((agent) => !INTERNAL_AGENT_CODES.has(agent.code)))
-const hiddenInternalAgentCount = computed(() => agents.value.filter((agent) => INTERNAL_AGENT_CODES.has(agent.code)).length)
+const agentSearch = ref('')
+const agentSearchTerm = computed(() => agentSearch.value.trim().toLowerCase())
+const hiddenInternalAgentCount = computed(() => agents.value.filter(agent => INTERNAL_AGENT_CODES.has(agent.code)).length)
+const visibleAgents = computed(() => {
+  const term = agentSearchTerm.value
+  return agents.value.filter(agent => (
+    (showInternalAgents.value || !INTERNAL_AGENT_CODES.has(agent.code)) &&
+    (!term || [agent.code, agent.name, agentDisplayName(agent)].some(value => value?.toLowerCase().includes(term)))
+  ))
+})
 const agentsLoaded = ref(false)
 const agentLoadError = ref('')
 const expandedAgentCodes = ref(new Set<string>())
+const canReadAgentDirectory = computed(() => props.mode === 'agents' && Boolean(userStore.profile && userStore.token && userStore.isAdmin()))
+
+function resetAgentDirectory(): void {
+  agents.value = []
+  agentsLoaded.value = false
+  agentLoadError.value = ''
+  agentSearch.value = ''
+  showInternalAgents.value = false
+  expandedAgentCodes.value.clear()
+}
 
 function toggleAgentDetails(code: string): void {
   if (expandedAgentCodes.value.has(code)) expandedAgentCodes.value.delete(code)
@@ -207,7 +223,7 @@ const artifactForm = ref({
 const pageTitle = computed(() => {
   const titles: Record<Mode, string> = {
     overview: '运行总览',
-    agents: 'Agent 团队',
+    agents: 'Agent 目录',
     approvals: '待办审批',
     policies: '策略与权限',
     tools: '工具使用',
@@ -223,7 +239,7 @@ const pageTitle = computed(() => {
 const pageSubtitle = computed(() => {
   const subtitles: Record<Mode, string> = {
     overview: '先看运行状况、待办和风险，再进入具体处理。',
-    agents: '查看每个 Agent 的职责、能力、知识和运行优先级。',
+    agents: '',
     approvals: '只保留需要人工确认的高风险与危急事项。',
     policies: '用业务动作描述规则；内部编码仅用于高级配置。',
     tools: '查看工具实际执行结果，并控制高风险能力。',
@@ -326,9 +342,10 @@ async function loadData(): Promise<void> {
   const isAgentsRequest = requestMode === 'agents'
   const isApprovalsRequest = requestMode === 'approvals'
   const isJobsRequest = requestMode === 'jobs'
-  if (isAgentsRequest && loading.value) return
+  const agentReadToken = isAgentsRequest ? getToken() : null
+  if (isAgentsRequest && (loading.value || !canReadAgentDirectory.value || agentReadToken !== userStore.token)) return
   const dataVersion = ++dataRequestVersion
-  const accountIsCurrent = isApprovalsRequest || isJobsRequest || requestMode === 'observability'
+  const accountIsCurrent = isAgentsRequest || isApprovalsRequest || isJobsRequest || requestMode === 'observability'
     ? accountScope.captureAccount()
     : () => true
   const requestVersion = isApprovalsRequest ? ++approvalRequestVersion : 0
@@ -353,8 +370,8 @@ async function loadData(): Promise<void> {
       const nextApprovals = await listApprovals('pending', 'agent_package.publish')
       if (!requestIsCurrent()) return
       approvals.value = nextApprovals
-    } else if (requestMode === 'agents') {
-      const nextAgents = await listGovernanceAgents()
+    } else if (isAgentsRequest) {
+      const nextAgents = await listGovernanceAgents(agentReadToken)
       if (!requestIsCurrent()) return
       agents.value = nextAgents
       agentsLoaded.value = true
@@ -404,12 +421,14 @@ async function loadData(): Promise<void> {
       ? error.message
       : error && typeof error === 'object' ? (error as { message?: unknown }).message : undefined
     const readable = typeof message === 'string' && message.trim() ? message.trim() : ''
-    if (isAgentsRequest) agentLoadError.value = readable || 'Agent 列表加载失败，请刷新重试'
-    else if (isApprovalsRequest) {
+    if (isAgentsRequest) {
+      if (governanceRequestStatus(error) === 403) resetAgentDirectory()
+      agentLoadError.value = readable || 'Agent 列表加载失败，请刷新重试'
+    } else if (isApprovalsRequest) {
       approvals.value = []
       approvalLoadError.value = readable || '审批列表加载失败，请刷新重试'
     } else if (isJobsRequest) {
-      if (jobRequestStatus(error) === 403) resetJobList()
+      if (governanceRequestStatus(error) === 403) resetJobList()
       jobLoadError.value = readable || '任务列表加载失败'
     } else throw error
   } finally {
@@ -702,7 +721,7 @@ function loadLatestJobFields(): void {
   jobSaveError.value = ''
 }
 
-function jobRequestStatus(error: unknown): number | undefined {
+function governanceRequestStatus(error: unknown): number | undefined {
   const response = error as { code?: number; response?: { status?: number } } | null
   if (response?.response?.status) return response.response.status
   return response?.code && response.code >= 10000 ? Math.floor(response.code / 100) : response?.code
@@ -730,7 +749,7 @@ async function saveJob(): Promise<void> {
     if (!editorIsCurrent()) return
     jobSaving.value = false
     const message = (error as { message?: string } | null)?.message || '任务配置保存失败，请重新读取后重试'
-    const status = jobRequestStatus(error)
+    const status = governanceRequestStatus(error)
     if (status === 403 || status === 404) {
       dataRequestVersion += 1
       loading.value = false
@@ -933,12 +952,25 @@ watch(() => props.mode, (_mode, previous) => {
   approvalRequestVersion += 1
   if (previous === 'observability') resetObservabilityReads()
   if (previous === 'jobs') resetJobList()
+  if (previous === 'agents') resetAgentDirectory()
   loading.value = false
   if (props.mode !== 'approvals') {
     approvals.value = []
     approvalLoadError.value = ''
   }
   void loadData()
+}, { flush: 'sync' })
+watch([() => userStore.profile?.id, () => userStore.token, canReadAgentDirectory], () => {
+  if (props.mode !== 'agents') return
+  const requestVersion = ++dataRequestVersion
+  resetAgentDirectory()
+  loading.value = false
+  if (!canReadAgentDirectory.value) return
+  const accountIsCurrent = accountScope.captureAccount()
+  // 登录先写 token，再更新资料。等同一轮状态齐备后只读一次。
+  void nextTick(() => {
+    if (props.mode === 'agents' && accountIsCurrent() && dataRequestVersion === requestVersion) void loadData()
+  })
 }, { flush: 'sync' })
 watch([() => userStore.profile?.id, () => userStore.token], () => {
   if (props.mode === 'jobs') {
@@ -990,7 +1022,7 @@ function jobRunTime(value?: string | null): string {
 </script>
 
 <template>
-  <div v-loading="mode !== 'observability' && mode !== 'jobs' && loading" class="governance-page">
+  <div v-loading="mode !== 'observability' && mode !== 'jobs' && mode !== 'agents' && loading" class="governance-page">
     <div class="page-head">
       <div>
         <h2>{{ pageTitle }}</h2>
@@ -1050,9 +1082,12 @@ function jobRunTime(value?: string | null): string {
     </template>
 
     <section v-else-if="mode === 'agents'" class="panel agent-directory">
+      <el-input v-if="agentsLoaded" v-model="agentSearch" class="agent-directory-search" aria-label="搜索 Agent" placeholder="搜索名称或编码" clearable />
       <p class="agent-load-status" role="status" aria-live="polite" aria-atomic="true">
         <template v-if="loading">{{ agentsLoaded ? '正在刷新 Agent 列表，保留上次成功结果。' : '正在加载 Agent 列表…' }}</template>
-        <template v-else-if="agentsLoaded && !agentLoadError">已加载 {{ agents.length }} 个 Agent</template>
+        <template v-else-if="agentsLoaded && !agentLoadError">
+          {{ visibleAgents.length === agents.length ? `已加载 ${agents.length} 个 Agent` : `显示 ${visibleAgents.length} / ${agents.length} 个 Agent` }}
+        </template>
       </p>
       <el-alert
         v-if="agentLoadError"
@@ -1110,6 +1145,13 @@ function jobRunTime(value?: string | null): string {
           </div>
         </article>
       </div>
+      <EmptyState
+        v-else-if="agentsLoaded && agentSearchTerm"
+        compact
+        description="没有符合条件的 Agent"
+        action-text="清除筛选"
+        @action="agentSearch = ''"
+      />
       <EmptyState v-else compact :description="agentsLoaded ? '暂无 Agent 记录' : loading ? '正在加载 Agent 列表' : '尚未获取 Agent 列表'" />
     </section>
 
@@ -1961,6 +2003,7 @@ function jobRunTime(value?: string | null): string {
 }
 
 .agent-directory { overflow-x: visible; }
+.agent-directory-search { max-width: 25rem; margin-bottom: 12px; }
 .agent-system-disclosure {
   display: flex;
   flex-wrap: wrap;

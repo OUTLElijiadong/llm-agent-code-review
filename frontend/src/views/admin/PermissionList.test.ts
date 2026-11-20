@@ -14,7 +14,11 @@ function mountPage() {
         'el-button': true,
         'el-card': { template: '<div><slot /></div>' },
         'el-empty': { props: ['description'], template: '<div>{{ description }}</div>' },
-        'el-input': true,
+        'el-input': {
+          props: ['modelValue'],
+          emits: ['update:modelValue'],
+          template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+        },
         'el-icon': true,
         'el-tag': true,
       },
@@ -46,4 +50,20 @@ describe('PermissionList 目录状态', () => {
     expect(wrapper.text()).toContain('权限接口返回 0 个权限点')
     wrapper.unmount()
   })
+  it('搜索后显示命中数与目录总数', async () => {
+    api.listPermissions.mockResolvedValueOnce([
+      { id: 1, module: 'project', code: 'project:view', name: '查看项目' },
+      { id: 2, module: 'project', code: 'project:edit', name: '编辑项目' },
+    ])
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('input').setValue('project:view')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('筛选结果 1 / 2')
+    expect(wrapper.text()).toContain('查看项目')
+    expect(wrapper.text()).not.toContain('编辑项目')
+    wrapper.unmount()
+  })
+
 })

@@ -2,7 +2,7 @@
   <div class="permission-list-page">
     <div class="page-header">
       <h2>权限点列表</h2>
-      <div class="header-tip">系统内置权限点（只读），共 {{ permissionsLoaded ? totalCount : '—' }} 个</div>
+      <div class="header-tip">系统内置权限点（只读），{{ countSummary }}</div>
     </div>
 
     <el-alert
@@ -130,6 +130,15 @@ const filteredGroups = computed<PermGroup[]>(() => {
     }
   }
   return groups
+})
+
+const filteredCount = computed(() =>
+  filteredGroups.value.reduce((count, group) => count + group.items.length, 0),
+)
+const countSummary = computed(() => {
+  if (!permissionsLoaded.value) return '共 — 个'
+  if (!keyword.value.trim()) return `共 ${totalCount.value} 个`
+  return `筛选结果 ${filteredCount.value} / ${totalCount.value}`
 })
 
 /**

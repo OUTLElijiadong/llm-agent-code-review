@@ -62,15 +62,18 @@ function mountUserManage(): VueWrapper {
       stubs: {
         'el-card': { template: '<div><slot /></div>' },
         'el-tag': { template: '<span class="el-tag-stub"><slot /></span>' },
-        'el-input': { props: ['modelValue'], template: '<input :value="modelValue" />' },
+        'el-input': {
+          props: ['modelValue'], emits: ['update:modelValue'],
+          template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+        },
         'el-select': { name: 'TestSelect', template: '<div><slot /></div>' },
         'el-option': true,
         'el-button': { template: '<button><slot /></button>' },
         'el-pagination': { name: 'TestPagination', template: '<div />' },
         PrismOptionsDialog: {
           name: 'TestFiltersDialog',
-          props: ['modelValue'],
-          template: '<section v-if="modelValue" data-testid="user-filters"><slot /><slot name="footer" /></section>',
+          props: ['modelValue', 'title'],
+          template: '<section v-if="modelValue" :data-testid="title === \'管理用户\' ? \'user-actions\' : \'user-filters\'"><slot /><slot name="footer" /></section>',
         },
         'el-dialog': { template: '<div v-if="modelValue" class="el-dialog-stub"><slot /><slot name="footer" /></div>', props: ['modelValue'] },
         'el-form': { template: '<form><slot /></form>' },
@@ -85,6 +88,13 @@ function mountUserManage(): VueWrapper {
       },
     },
   })
+}
+
+async function chooseAction(wrapper: VueWrapper, label: string) {
+  await wrapper.get('[aria-label="管理用户 someone"]').trigger('click')
+  const action = wrapper.get('[data-testid="user-actions"]').findAll('button').find(button => button.text() === label)
+  expect(action).toBeDefined()
+  await action!.trigger('click')
 }
 
 function deferred<Value>() {
@@ -218,7 +228,7 @@ describe('UserManage 统一角色编辑(合并原用户角色分配页)', () => 
     userApi.resetPassword.mockReturnValueOnce(oldReset.promise)
     const wrapper = mountUserManage()
     await flushPromises()
-    const reset = () => wrapper.findAll('button').find((button) => button.text() === '重置密码')!.trigger('click')
+    const reset = () => chooseAction(wrapper, '重置密码')
     await reset()
     await flushPromises()
     expect(userApi.resetPassword).toHaveBeenCalledWith(42, 'fixture-account-a')
@@ -244,7 +254,7 @@ describe('UserManage 统一角色编辑(合并原用户角色分配页)', () => 
     confirm.mockReturnValueOnce(pendingConfirm.promise)
     const wrapper = mountUserManage()
     await flushPromises()
-    await wrapper.findAll('button').find((button) => button.text() === '重置密码')!.trigger('click')
+    await chooseAction(wrapper, '重置密码')
     await flushPromises()
     expect(confirm).toHaveBeenCalled()
     switchAdmin(1, 'fixture-rotated-token')
@@ -262,7 +272,7 @@ describe('UserManage 统一角色编辑(合并原用户角色分配页)', () => 
     userApi.resetPassword.mockReturnValueOnce(pendingReceipt.promise)
     const wrapper = mountUserManage()
     await flushPromises()
-    const reset = () => wrapper.findAll('button').find((button) => button.text() === '重置密码')!.trigger('click')
+    const reset = () => chooseAction(wrapper, '重置密码')
     await reset()
     await flushPromises()
     expect(userApi.resetPassword).toHaveBeenCalledTimes(1)
@@ -293,7 +303,7 @@ describe('UserManage 统一角色编辑(合并原用户角色分配页)', () => 
     await roles.listRoles(token)
     await roles.assignUserRoles(42, role, token)
 
-    expect(authHttp.get).toHaveBeenCalledWith('/users', page, undefined, false, options)
+    expect(authHttp.get).toHaveBeenCalledWith('/users', page, undefined, false, { ...options, silentErrorToast: true })
     expect(authHttp.get).toHaveBeenCalledWith('/rbac/roles', undefined, undefined, false, options)
     expect(authHttp.post).toHaveBeenCalledWith('/users/42/reset-password', undefined, undefined, undefined, false, options)
     expect(authHttp.post).toHaveBeenCalledWith('/users/42/toggle-status', { status: 0 }, undefined, undefined, false, options)
@@ -350,9 +360,7 @@ describe('UserManage 统一角色编辑(合并原用户角色分配页)', () => 
     await flushPromises()
     await flushPromises()
 
-    const editBtn = wrapper.findAll('button').find((b) => b.text().includes('编辑角色'))
-    expect(editBtn).toBeTruthy()
-    await editBtn!.trigger('click')
+    await chooseAction(wrapper, '编辑角色')
     await flushPromises()
 
     const vm = wrapper.vm as unknown as {
@@ -373,4 +381,51 @@ describe('UserManage 统一角色编辑(合并原用户角色分配页)', () => 
     }, 'fixture-account-a')
     wrapper.unmount()
   })
+})
+
+it('未提交关键词不用于翻页，提交新查询只读第 1 页', async () => {
+  userApi.getUsers.mockResolvedValue({ items: USERS, total: 45 })
+  const wrapper = mountUserManage()
+  await flushPromises()
+  const input = wrapper.get<HTMLInputElement>('[aria-label="搜索用户名或邮箱"]')
+  await input.setValue('  needle  ')
+  const pagination = wrapper.getComponent({ name: 'TestPagination' })
+  pagination.vm.$emit('update:current-page', 2)
+  await flushPromises()
+  expect(userApi.getUsers).toHaveBeenLastCalledWith({ page: 2, page_size: 20 }, 'fixture-account-a')
+
+  const query = wrapper.findAll('button').find(button => button.text() === '查询')!
+  await query.trigger('click')
+  await flushPromises()
+  expect(userApi.getUsers).toHaveBeenCalledTimes(3)
+  expect(userApi.getUsers).toHaveBeenLastCalledWith({ page: 1, page_size: 20, keyword: 'needle' }, 'fixture-account-a')
+  wrapper.unmount()
+})
+
+it('第 2 页读取失败保留分页，原页重试成功；失权后隐藏旧行与管理入口', async () => {
+  userApi.getUsers.mockResolvedValue({ items: USERS, total: 45 })
+  const wrapper = mountUserManage()
+  await flushPromises()
+  const pagination = wrapper.getComponent({ name: 'TestPagination' })
+  userApi.getUsers.mockRejectedValueOnce({ code: 50301, message: '第二页暂时无法读取' })
+  pagination.vm.$emit('update:current-page', 2)
+  await flushPromises()
+  expect(wrapper.get('[data-testid="users-error"]').text()).toContain('第二页暂时无法读取')
+  expect(pagination.attributes('total')).toBe('45')
+  expect(pagination.attributes('current-page')).toBe('2')
+  expect(wrapper.find('[aria-label="管理用户 someone"]').exists()).toBe(false)
+
+  await wrapper.get('[data-testid="retry-users"]').trigger('click')
+  await flushPromises()
+  expect(userApi.getUsers).toHaveBeenCalledTimes(3)
+  expect(userApi.getUsers).toHaveBeenLastCalledWith({ page: 2, page_size: 20 }, 'fixture-account-a')
+  expect(wrapper.find('[aria-label="管理用户 someone"]').exists()).toBe(true)
+
+  userApi.getUsers.mockRejectedValueOnce({ code: 40300, message: '权限不足' })
+  await wrapper.findAll('button').find(button => button.text() === '查询')!.trigger('click')
+  await flushPromises()
+  expect(pagination.attributes('total')).toBe('0')
+  expect(pagination.attributes('current-page')).toBe('1')
+  expect(wrapper.find('[aria-label="管理用户 someone"]').exists()).toBe(false)
+  wrapper.unmount()
 })
