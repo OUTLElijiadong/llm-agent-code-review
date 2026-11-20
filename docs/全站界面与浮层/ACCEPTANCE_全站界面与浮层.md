@@ -285,3 +285,11 @@
 - 生产于 2026-11-20 09:22:23（UTC+8）发布完成，提交 `6afa2d64dfa3efe77af7f4c86c2ac9f08de2cace`。双域就绪、镜像、APP_RELEASE 和发布账本一致。迁移 `126_project_enterprise_binding`，校验和及独立恢复 186 张表通过。服务器按保留策略只留本版一份 SQL 备份。
 - 双域从实际入口加载的 Skill 管理资源和运行镜像一致。模块 `SkillManager-D0KK5d05.js` 的 SHA-256 为 `4204c69250604953599785a0f57aa785a76d338d1e6c96f22f07babfea497561`。导出实际资源后，断网浏览器三项复验通过。夹具只提供合成读取并断言零写，调用和换号模拟由组件用例覆盖。日志 `/var/tmp/prism-skill-scope-4101.PnpiRD/`。
 - Android ARM64 构建准备采用同一冻结源码。临时环境的 JDK 17、Tauri CLI 2.12.6、Rust Android ARM64 目标和 Gradle 9.6.1 已验证。Gradle 完整 ZIP 匹配官方 SHA，断网容器中版本核验通过。Android 官方 SDK 和 NDK 的五个制品端点可达，许可等待用户确认，尚未生成 APK。证据 `/var/tmp/prism-android-arm64.xuiZZR/`。 [Google SDK 许可条款](https://developer.android.com/studio#terms) · [SDK 安装与许可流程](https://developer.android.com/tools/sdkmanager#accept-licenses)
+
+## 4.10.2 任务计划浮层与刷新
+
+- 4.10.1 正式静态资源采用隔离读取夹具复现。第二次 GET 已返回 04:00、停用，界面仍显示 03:00、启用。390 像素宽时表格右缘为 353，原操作按钮右缘为 1056。
+- 列表显示已保存的配置和最近执行。固定行操作列，同一个浮层管理计划与状态。刷新只更新未编辑字段，已有的同字段冲突显式处理。配置成功后原位更新并读回，回查失败保留已保存的显示值，账号切换、失权及已删除任务的迟到回包失效。
+- 调度组件 35 项、相邻路由和 HTTP 119 项通过，定向 ESLint 和 Vue 类型检查通过。隔离候选浏览器 3 项通过，覆盖 503 保留草稿和重试、最小字段更新、其他会话改后刷新，以及 390 像素与 Escape 回焦。
+- 生产于 2026-11-20 09:57:20（UTC+8）完成发布，提交 `8eb1365e830641010e67ce762c4e3839273bdcfc`。双域就绪、运行镜像、APP_RELEASE、迁移和发布账本一致。最新一份备份通过校验并在独立 MySQL 中恢复 186 张表，迁移为 `126_project_enterprise_binding`。服务器 SQL 备份保留 1 份。
+- 双域返回的实际前端入口、分区和工作台资源与镜像逐字节一致。模块 `GovernanceWorkstation-DdiyaSVY.js` 的 SHA-256 为 `89454d4cea482a91ce93a8e577f3682806c8918d718bb0966ad19eb85d308d21`。导出实际生产资源后，断网浏览器 3 项复验通过。修改与权限异常走合成夹具，实际调度、真实账号与支付暂缓。证据 `/var/tmp/prism-job-settings-4102.Jfl6Xp/`、`/var/tmp/prism-jobs-4102-unit.C9GQfh/`。
