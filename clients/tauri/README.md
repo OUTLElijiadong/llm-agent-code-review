@@ -16,6 +16,8 @@ clients/tauri/build-linux.sh "$(mktemp -d)"
 
 `Prism-0.1.0-macOS-arm64-test.dmg` 有 2,591,484 字节，SHA-256 为 `c807ee1a91deee0b1e48290ccd7a60f1880bfb01aad2c3e1c73d2d8b4e4060eb`。镜像校验、临时签名校验和两个导航测试通过。安装到 `/Applications/Prism.app` 后实际启动，应用窗口显示官网登录页和表单控件。目标为 GitHub 测试包，登录提交和业务操作仍待独立验收。
 
+[下载 Apple Silicon 0.1.0 测试包](https://github.com/OUTLElijiadong/prism-downloads/releases/tag/v0.1.0-test.1)。独立下载仓库只上传此 DMG，匿名下载与本机安装验证制品一致。
+
 ## 试用范围
 
 - 窗口内可在 `https://www.lijiadong.cn` 的站内路由导航。原型拒绝弹出窗口，跨站支付和外链暂用普通浏览器。支付页面的复制操作遇到剪贴板限制时，可在原订单弹窗手动复制链接。站内登录使用客户端自己的 WebView 数据，首次打开需登录。
