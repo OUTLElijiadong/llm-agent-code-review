@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-model-review"
+description = "Enables the workspace_model_review command without any pre-configured scope."
+commands.allow = ["workspace_model_review"]
+
+[[permission]]
+identifier = "deny-workspace-model-review"
+description = "Denies the workspace_model_review command without any pre-configured scope."
+commands.deny = ["workspace_model_review"]

@@ -318,6 +318,21 @@ server {
     # SPA 浏览页面与静态资源仍回落到站点页面；API location 本地覆盖错误映射以保留 HTTP/JSON 契约。
     error_page 400 401 403 404 405 408 429 500 502 503 504 = /index.html;
 
+    # 桌面客户端直链下载：不能回退到 index.html。
+    location ^~ /downloads/ {
+        root /usr/share/nginx/html;
+        types {
+            application/x-apple-diskimage dmg;
+            application/gzip gz;
+            application/json json;
+            text/plain sig sha256;
+        }
+        default_type application/octet-stream;
+        add_header Cache-Control "public, max-age=300";
+        add_header X-Content-Type-Options "nosniff";
+        try_files $uri =404;
+    }
+
     location / {
         # 扫描器 UA：返回与正常页面完全一致的 200，不给出"已被识别"的确定性反馈。
         if ($prism_scanner = "1") {

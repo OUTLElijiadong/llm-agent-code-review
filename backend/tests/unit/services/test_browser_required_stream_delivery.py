@@ -58,6 +58,7 @@ async def test_signed_browser_event_survives_complete_api_queue_and_encoding(mon
     response = await api.stream_agent_response(
         api.AgentResponsesRequest(
             surface=surface, session_id=row.session_key, run_id=run_id,
+            use_server_history=(surface == "admin"),
             messages=[{"role": "user", "content": "只读取当前页面"}],
         ),
         db=object(), user=SimpleNamespace(id=7, role="admin" if surface == "admin" else "user"),

@@ -1,39 +1,68 @@
-use tauri::{Url, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(desktop))]
+compile_error!("This package targets desktop. Use the independent iOS or Android application.");
 
-const PRISM_START: &str = "https://www.lijiadong.cn/";
-
-fn allows_navigation(start: &Url, destination: &Url) -> bool {
-    destination.scheme() == "https"
-        && destination.origin() == start.origin()
-        && destination.username().is_empty()
-        && destination.password().is_none()
-}
-
-#[cfg(mobile)]
-#[tauri::mobile_entry_point]
-fn run_mobile() {
-    run().expect("failed to run Prism");
-}
+mod desktop_account;
+mod desktop_account_wallet;
+mod desktop_account_community;
+mod desktop_account_assets;
+mod desktop_org_actions;
+mod desktop_report_templates;
+mod desktop_rate_governance;
+mod desktop_wallet_admin;
+mod desktop_account_provider;
+mod desktop_exchange_submissions;
+mod desktop_role_assignments;
+mod desktop_rbac_center;
+mod desktop_parity_ops;
+mod desktop_feedback_admin;
+mod desktop_version_actions;
+mod desktop_beta_codes;
+mod desktop_issue_actions;
+mod desktop_quality_review;
+mod desktop_personal_actions;
+mod desktop_admin_actions;
+mod desktop_sections;
+mod desktop_finance;
+mod desktop_finance_records;
+mod desktop_library;
+mod desktop_sources;
+mod desktop_knowledge;
+mod desktop_records;
+mod desktop_catalog;
+mod desktop_personal;
+mod desktop_assistant;
+mod desktop_analytics;
+mod desktop_agent_runtime;
+mod desktop_billing;
+mod desktop_billing_checkout;
+mod desktop_device;
+mod desktop_trusted_device;
+mod desktop_enterprise_activity;
+mod desktop_enterprise_assistant;
+mod desktop_enterprise_chat;
+mod desktop_enterprise_community;
+mod desktop_enterprise_directory;
+mod desktop_enterprise_workspace;
+mod desktop_hosting;
+mod desktop_model;
+mod local_assistant;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod local_edit_journal;
+mod local_git_head;
+mod local_memory;
+mod local_review_rules;
+mod local_review_store;
+mod local_workspace;
+mod local_workspace_snapshot;
+mod local_rule_sandbox;
+mod workspace_window;
 
 pub fn run() -> tauri::Result<()> {
-    tauri::Builder::default()
+    workspace_window::configure(tauri::Builder::default())
         .setup(|app| {
-            let start = Url::parse(PRISM_START)?;
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(start.clone()))
-                .title("Prism")
-                .disable_drag_drop_handler()
-                .on_navigation(move |destination| allows_navigation(&start, destination));
-
-            #[cfg(desktop)]
-            let window = window
-                .inner_size(1200.0, 800.0)
-                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
-
-            window.build()?;
+            workspace_window::open_or_focus(app.handle())?;
+            workspace_window::build_tray(app.handle())?;
             Ok(())
         })
         .run(tauri::generate_context!())
 }
-
-#[cfg(test)]
-mod navigation_tests;

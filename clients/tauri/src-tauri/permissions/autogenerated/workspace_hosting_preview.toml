@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-hosting-preview"
+description = "Enables the workspace_hosting_preview command without any pre-configured scope."
+commands.allow = ["workspace_hosting_preview"]
+
+[[permission]]
+identifier = "deny-workspace-hosting-preview"
+description = "Denies the workspace_hosting_preview command without any pre-configured scope."
+commands.deny = ["workspace_hosting_preview"]

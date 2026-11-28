@@ -54,6 +54,7 @@ READ_DEPENDENCIES = {
     "app.core.dependencies.get_current_user",
     "app.core.dependencies.require_admin",
     "app.core.dependencies.require_super_admin",
+    "app.core.dependencies.require_code_user",
     "app.core.rbac_dependency.require_admin",
     "app.core.rbac_dependency.require_permission.<locals>._dependency",
     "app.api.v1.reports._require_report_export_permission",
@@ -65,6 +66,7 @@ AUTH = "app.core.dependencies.get_current_user"
 GUARDS = READ_DEPENDENCIES - {
     AUTH,
     "app.core.database.get_db",
+    "app.core.dependencies.require_code_user",
     # 该门只隔离企业成员与公共论坛，不代表端点要求某项 RBAC 权限。
     "app.api.v1.forum._require_personal_account_forum_access",
 }

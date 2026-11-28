@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-review-reports"
+description = "Enables the workspace_review_reports command without any pre-configured scope."
+commands.allow = ["workspace_review_reports"]
+
+[[permission]]
+identifier = "deny-workspace-review-reports"
+description = "Denies the workspace_review_reports command without any pre-configured scope."
+commands.deny = ["workspace_review_reports"]

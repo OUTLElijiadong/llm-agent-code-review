@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-clear-shared-agent"
+description = "Enables the workspace_clear_shared_agent command without any pre-configured scope."
+commands.allow = ["workspace_clear_shared_agent"]
+
+[[permission]]
+identifier = "deny-workspace-clear-shared-agent"
+description = "Denies the workspace_clear_shared_agent command without any pre-configured scope."
+commands.deny = ["workspace_clear_shared_agent"]

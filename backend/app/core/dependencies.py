@@ -95,6 +95,18 @@ def require_super_admin(
     return user
 
 
+def require_code_user(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """代码/审查面专用：管理员账号不参与代码工作，只允许普通用户与评审员。"""
+    from app.services.rbac_service import is_admin_user
+
+    if is_admin_user(db, user.id):
+        raise ForbiddenError("管理员账号仅用于管理，不参与代码审查", code=40325)
+    return user
+
+
 def optional_request(request: Request) -> Request:
     """把当前请求对象暴露成可选依赖。
 

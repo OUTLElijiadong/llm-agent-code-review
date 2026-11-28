@@ -280,6 +280,7 @@ onBeforeUnmount(() => {
             <el-dropdown-item @click="openPreferenceDialog">偏好设置(小菱)</el-dropdown-item>
             <el-dropdown-item @click="restorePageGuide">重新显示页面引导</el-dropdown-item>
             <el-dropdown-item @click="goChangePassword">修改密码</el-dropdown-item>
+            <el-dropdown-item @click="router.push('/download')">下载 macOS 客户端</el-dropdown-item>
             <el-dropdown-item divided @click="handleLogout">
               <span class="logout-item">
                 <el-icon><SwitchButton /></el-icon>

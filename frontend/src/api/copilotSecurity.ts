@@ -124,3 +124,29 @@ export function blockSecOpsSource(payload: {
 export function releaseSecOpsSource(payload: { ip: string; reason: string }): Promise<SecOpsBlockOut> {
   return post<SecOpsBlockOut>('/admin/secops/release', payload)
 }
+
+export interface MyDeviceMemory {
+  enabled: boolean
+  devices: Array<{
+    id: number
+    label: string
+    enabled: boolean
+    last_ip: string
+    last_seen: string | null
+  }>
+}
+
+/** 当前账号的设备记忆状态与设备清单。 */
+export function getMyDevices(): Promise<MyDeviceMemory> {
+  return get<MyDeviceMemory>(`${BASE}/devices`)
+}
+
+/** 登记当前设备，返回一次性设备令牌。 */
+export function registerMyDevice(label: string): Promise<{ device_token: string; enabled: boolean }> {
+  return post<{ device_token: string; enabled: boolean }>(`${BASE}/devices`, { label })
+}
+
+/** 按个人账号开关设备记忆。 */
+export function setMyDeviceMemory(enabled: boolean): Promise<{ enabled: boolean }> {
+  return put<{ enabled: boolean }>(`${BASE}/devices/enabled`, { enabled })
+}

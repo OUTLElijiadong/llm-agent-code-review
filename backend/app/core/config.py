@@ -322,6 +322,23 @@ class Settings(BaseSettings):
     backup_schedule_enabled: bool = False
     backup_schedule_retention_days: int = 14
 
+    # ── AutoLoop 7×24 自主运维 ──
+    # 状态与微信密钥落 system_config，不再依赖容器内 JSON 文件。
+    autoloop_enabled: bool = True
+    autoloop_interval_seconds: int = 300
+    autoloop_auto_remediate_ops: bool = True
+    autoloop_auto_secops_defense: bool = True
+    autoloop_wechat_enabled: bool = False
+    autoloop_wechat_provider: str = "wecom_webhook"
+    autoloop_wechat_target: str = ""
+    autoloop_wechat_topic: str = ""
+    autoloop_state_path: str = "data/autoloop_state.json"
+
+    # ── 审批自动化 ──
+    # 默认自动审批所有非「删除核心生产数据 / 修改生产数据」事项。
+    approval_auto_approve_enabled: bool = True
+    approval_auto_review_enabled: bool = True
+
     max_upload_size: int = 20 * 1024 * 1024  # 20MB
     allowed_extensions: List[str] = ["*"]
 

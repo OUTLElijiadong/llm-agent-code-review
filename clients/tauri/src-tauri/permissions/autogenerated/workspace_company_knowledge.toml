@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-company-knowledge"
+description = "Enables the workspace_company_knowledge command without any pre-configured scope."
+commands.allow = ["workspace_company_knowledge"]
+
+[[permission]]
+identifier = "deny-workspace-company-knowledge"
+description = "Denies the workspace_company_knowledge command without any pre-configured scope."
+commands.deny = ["workspace_company_knowledge"]

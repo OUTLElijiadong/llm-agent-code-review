@@ -204,15 +204,20 @@ export function streamResponses(
   const done = (async (): Promise<void> => {
     if (!token) throw new Error('登录状态已失效,无法发起 Agent 请求')
 
+    const deviceToken = typeof window !== 'undefined' ? window.__PRISM_DEVICE_TOKEN__ : undefined
+    const requestBody = deviceToken && typeof body === 'object' && body !== null
+      ? { ...(body as Record<string, unknown>), device_token: deviceToken }
+      : body
     const response = await fetch(options.endpoint ?? DEFAULT_ENDPOINT, {
       method: 'POST',
       headers: {
         Accept: 'text/event-stream',
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
+        ...(deviceToken ? { 'X-Prism-Device': deviceToken } : {}),
       },
       credentials: 'same-origin',
-      body: JSON.stringify(body),
+      body: JSON.stringify(requestBody),
       signal: controller.signal,
     })
 

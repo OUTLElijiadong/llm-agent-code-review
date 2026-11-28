@@ -1,0 +1,169 @@
+(() => {
+  'use strict';
+  const preview = document.getElementById('preview');
+  const gutter = document.getElementById('code-lines');
+  const toggle = document.getElementById('tree-toggle');
+  const tree = document.getElementById('project-rail');
+  const narrow = window.matchMedia('(max-width: 620px)');
+  const paper = document.getElementById('code-paper');
+  const ink = document.getElementById('code-ink');
+  let count = 0, lines = null;
+  const tokens = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(\/\/.*$|^\s*#.*$)|\b(import|export|from|const|let|return|if|else|function|class|interface|type|async|await|new|pub|fn|use|struct|enum|impl|def|match|for|while|in|try|catch|throw|as|extends|filter|true|false|null|None|undefined)\b|\b(\d+(?:\.\d+)?)\b/g;
+  function highlight(text, host) {
+    if (text.length > 8000) { host.append(document.createTextNode(text)); return; }
+    let offset = 0;
+    for (const match of text.matchAll(tokens)) {
+      host.append(document.createTextNode(text.slice(offset,match.index)));
+      const token = document.createElement('span');
+      token.className = match[1] ? 'token-string' : match[2] ? 'token-comment' : match[3] ? 'token-keyword' : 'token-number';
+      token.textContent = match[0]; host.append(token); offset = match.index + match[0].length;
+    }
+    host.append(document.createTextNode(text.slice(offset)));
+  }
+  const glyphs = {
+    'choose':'folder', 'tree-toggle':'folder', 'workspace-source':'code', 'sections-open':'search',
+    'desktop-home':'grid', 'workspace-options':'settings', 'workspace-account':'user',
+    'workspace-activity':'tasks', 'local-review-history':'history', 'workspace-hosting':'cloud',
+    'up':'back', 'edit':'code', 'file-actions':'file', 'library-close':'close', 'library-back':'back',
+    'sections-close':'close', 'sections-back':'back', 'assistant-work-toggle':'folder',
+    'close-assistant-chat':'close', 'assistant-history':'history', 'assistant-activity':'tasks',
+  };
+  const menuGlyphs = new Map([
+    ['打开本地项目','folder'],['打开项目','folder'],['任务动态','tasks'],['本地记录','history'],
+    ['云端报告','cloud'],['本机选项','settings'],['小菱','chat'],['个人资料','user'],
+    ['我的 Token 用量','report'],['个人知识库','book'],['我的 Agent','sparkles'],['个性化画像','user'],
+    ['共享 Agent 与 Skill','grid'],['我的企业','enterprise'],['我的钱包','wallet'],['账号设置','settings'],
+    ['浏览全部分区','search'],['操作审计','history'],['管理总览','grid'],['财务查询','wallet'],['计费与退款','wallet'],
+    ['云端项目','folder'],['云端审查任务','tasks'],['审查任务','tasks'],['审查报告','report'],['支持工单','tasks'],
+    ['我的工单','tasks'],['我的反馈','chat'],['问题追踪','alert'],['开发者论坛','chat'],['账户模型配置','settings'],
+    ['报告模板','report'],['我的共享发布','layers'],['打开云端源码','code'],['登录 Prism','user'],['注册账户','plus'],
+    ['用户与权限中心','shield'],['角色权限与数据范围','key'],['治理与审批中心','tasks'],
+    ['账号角色分配','key'],['赠送积分','plus'],['历史会员赠予','history'],['处理费率复核','wallet'],
+    ['处理用户反馈','chat'],['内测码管理','key'],
+  ]);
+  function glyph(code) {
+    const namespace = 'http://www.w3.org/2000/svg';
+    const icon = document.createElementNS(namespace,'svg');
+    icon.classList.add('workbench-icon', 'prism-icon');
+    icon.setAttribute('viewBox','0 0 24 24');
+    icon.setAttribute('aria-hidden','true');
+    icon.setAttribute('focusable','false');
+    const use = document.createElementNS(namespace,'use');
+    use.setAttribute('href','#prism-glyph-'+code);
+    icon.append(use);
+    return icon;
+  }
+  function decorate(button,code) {
+    if (!button || button.querySelector(':scope > .workbench-icon')) return;
+    button.prepend(glyph(code));
+  }
+  function paintEntries() {
+    for (const marker of tree.querySelectorAll('.entry-icon[data-kind]')) {
+      if (marker.firstElementChild) continue;
+      marker.replaceChildren(glyph(marker.dataset.kind));
+    }
+  }
+  function paintMenu() {
+    for (const button of document.querySelectorAll('#desktop-library .library-grid button')) {
+      const code=menuGlyphs.get(button.textContent.trim());
+      if (code) decorate(button,code);
+    }
+  }
+  Object.entries(glyphs).forEach(([id,code])=>decorate(document.getElementById(id),code));
+  const filePicker=document.getElementById('choose');
+  filePicker.title=filePicker.textContent;
+  const entries=document.getElementById('entries');
+  new MutationObserver(paintEntries).observe(entries,{childList:true});
+  new MutationObserver(paintMenu).observe(document.getElementById('library-body'),{childList:true,subtree:true});
+  paintEntries(); paintMenu();
+  function setTree(open) {
+    tree.classList.toggle('tree-open', open);
+    toggle.setAttribute('aria-expanded', String(open));
+  }
+  function drawLines() {
+    if (preview.hidden || !preview.clientHeight) return;
+    const line = parseFloat(getComputedStyle(preview).lineHeight);
+    const first = Math.floor(preview.scrollTop / line);
+    const visible = Math.ceil(preview.clientHeight / line) + 2;
+    const nums = Array.from({ length: Math.min(visible, Math.max(0, count-first)) }, (_,i) => first+i+1);
+    gutter.textContent = nums.join('\n');
+    const shiftY = -(preview.scrollTop % line);
+    gutter.style.transform = 'translateY(' + shiftY + 'px)';
+    if (lines) {
+      const frag = document.createDocumentFragment();
+      for (const text of lines.slice(first,first+visible)) { highlight(text,frag); frag.append(document.createTextNode('\n')); }
+      ink.replaceChildren(frag);
+      ink.style.paddingLeft = getComputedStyle(preview).paddingLeft;
+      ink.style.transform = 'translate(' + -preview.scrollLeft + 'px,' + shiftY + 'px)';
+    }
+  }
+  function paint(event) {
+    const filename = document.getElementById('file').textContent;
+    const colored = /\.(?:[cm]?[jt]sx?|jsx|rs|py|java|kt|swift|css|json|yml|yaml|toml)$/i.test(filename);
+    lines = colored ? preview.value.split('\n') : null;
+    paper.classList.toggle('with-ink', colored);
+    ink.replaceChildren();
+    count = event?.detail?.lines ?? (preview.value ? preview.value.split(/\r\n|\r|\n/).length : 0);
+    document.getElementById('code-paper').style.setProperty('--digits', String(Math.max(2,String(count).length)));
+    drawLines();
+  }
+  function entryTitle() {
+    const heading = document.getElementById('file');
+    const full = heading.textContent;
+    const slash = full.lastIndexOf('/');
+    if (slash < 0 || heading.children.length) return;
+    const path = document.createElement('span');
+    path.className = 'workbench-file-path';
+    path.textContent = full.slice(0,slash+1);
+    const file = document.createElement('span');
+    file.textContent = full.slice(slash+1);
+    heading.replaceChildren(path,file);
+  }
+  new MutationObserver(entryTitle).observe(document.getElementById('file'),{childList:true});
+  preview.addEventListener('prism:source-painted',paint);
+  preview.addEventListener('scroll',drawLines,{passive:true});
+  new ResizeObserver(drawLines).observe(preview);
+  toggle.addEventListener('click', () => { setTree(!tree.classList.contains('tree-open')); });
+  document.getElementById('workspace').addEventListener('click', () => { if(narrow.matches) setTree(false); });
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || event.target.closest?.('dialog, [role="dialog"]')) return;
+    if (event.key === 'Escape' && narrow.matches && tree.classList.contains('tree-open')) {
+      setTree(false);
+      toggle.focus();
+    }
+  });
+  narrow.addEventListener('change', () => setTree(false));
+  const workspace = document.getElementById('workspace');
+  const fileHeading = document.getElementById('file');
+  fileHeading.tabIndex = -1;
+  function focusBelongsToRequest(opener) {
+    if (window.prismPageHost ? window.prismPageHost.hasTrueModal() : document.querySelector('dialog[open]')) return false;
+    const focused = document.activeElement;
+    return focused === opener || focused === document.body;
+  }
+  function showOpenedFile() {
+    setTree(false);
+    fileHeading.focus({ preventScroll: true });
+  }
+  workspace.addEventListener('prism:file-opened', event => {
+    if (narrow.matches && focusBelongsToRequest(event.detail)) showOpenedFile();
+  });
+  workspace.addEventListener('prism:project-opened', event => {
+    if (!focusBelongsToRequest(event.detail)) {
+      event.preventDefault();
+      return;
+    }
+    if (!narrow.matches) return;
+    if (preview.hidden) {
+      setTree(true);
+    } else {
+      event.preventDefault();
+      showOpenedFile();
+    }
+  });
+  const startupPicker = document.getElementById('startup-open-project');
+  new MutationObserver(() => {
+    if (!workspace.hidden && !startupPicker.hidden && preview.hidden && narrow.matches) setTree(true);
+  }).observe(workspace,{attributes:true,attributeFilter:['hidden']});
+  if (!preview.hidden) paint();
+})();

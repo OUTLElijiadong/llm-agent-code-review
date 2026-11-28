@@ -380,6 +380,32 @@ def list_approvals(
     return Resp(data=data)
 
 
+@router.post("/approvals/bulk/approve", response_model=Resp[dict])
+def bulk_approve_items(
+    payload: dict,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_super_admin),
+):
+    """最高管理员一键通过多个审批事项。"""
+    item_ids = [int(value) for value in (payload or {}).get("item_ids") or []]
+    return Resp(data=approval_service.bulk_decide(
+        db, admin, item_ids, approve=True, note=str((payload or {}).get("note") or ""),
+    ))
+
+
+@router.post("/approvals/bulk/reject", response_model=Resp[dict])
+def bulk_reject_items(
+    payload: dict,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_super_admin),
+):
+    """最高管理员一键驳回多个审批事项。"""
+    item_ids = [int(value) for value in (payload or {}).get("item_ids") or []]
+    return Resp(data=approval_service.bulk_decide(
+        db, admin, item_ids, approve=False, note=str((payload or {}).get("note") or ""),
+    ))
+
+
 @router.post("/approvals/{item_id}/approve", response_model=Resp[ApprovalItemOut])
 def approve_item(
     item_id: int,

@@ -1,0 +1,320 @@
+(() => {
+  'use strict';
+  const byId = id => document.getElementById(id);
+  const dialog = byId('sections-dialog');
+  const search = byId('sections-search');
+  const body = byId('sections-body');
+  const status = byId('sections-status');
+  const back = byId('sections-back');
+  const heading = byId('sections-title');
+  const ipc = (name, args) => window.__TAURI__.core.invoke(name, args);
+  let menu = [], scope, origin, revision = 0, enterpriseUnavailable = false, role = '';
+  const CODE_SECTION_PREFIXES = ['/projects', '/reviews', '/code', '/issues', '/reports', '/rules', '/sandboxes', '/agents', '/agent-studio', '/agent-catalog', '/knowledge', '/evolution', '/forum'];
+  function platformAdmin() { return role === 'admin' || role === 'super_admin'; }
+  function codeSection(key) { return CODE_SECTION_PREFIXES.some(prefix => key === prefix || String(key).startsWith(prefix + '/') || String(key).startsWith(prefix + '?')); }
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    return node;
+  }
+  function action(text, fn) {
+    const node = element('button', text);
+    node.type = 'button';
+    node.addEventListener('click', fn);
+    return node;
+  }
+  function reset(text) {
+    revision++;
+    body.replaceChildren();
+    status.textContent = '';
+    heading.textContent = text;
+    return revision;
+  }
+  function current(id) { return dialog.open && id === revision; }
+  function problem(error) { return typeof error === 'string' ? error : '暂时无法读取，请重试。'; }
+  function browse(focus = false) {
+    reset('功能导航');
+    back.hidden = true;
+    search.hidden = false;
+    const term = search.value.toLocaleLowerCase().trim();
+    const groups = new Map();
+    for (const section of menu) {
+      if (platformAdmin() && codeSection(section.key)) continue;
+      if (!(section.group + section.title + section.key).toLocaleLowerCase().includes(term)) continue;
+      if (!groups.has(section.group)) {
+        const group = element('section');
+        group.append(element('h3', section.group));
+        const list = element('div');
+        list.className = 'sections-options';
+        group.append(list); body.append(group); groups.set(section.group, list);
+      }
+      groups.get(section.group).append(action(section.title, () => detail(section)));
+    }
+    if (!groups.size) status.textContent = term ? '没有匹配的分区。' : '此账户暂无可用分区。';
+    if (enterpriseUnavailable) {
+      status.textContent = '暂时无法核验企业权限。';
+      body.append(action('重新核验企业分区', () => { dialog.close(); void open(origin); }));
+    }
+    if (focus) search.focus();
+  }
+  function option(control, value, label) { control.add(new Option(label, value)); }
+  function managesCompany(company) { return company.role === 'owner' || company.role === 'admin'; }
+  async function managedGroups(company) {
+    const groups = await ipc('workspace_enterprise_workspace', {scope, request:{action:'groups',enterprise:company.id}});
+    return groups.filter(g => String(g.enterprise_id) === String(company.id) && g.status === 'active'
+      && (managesCompany(company) || g.my_role === 'leader'));
+  }
+  async function sourceOptions(input, control, id, companiesById) {
+    if (input.source === 'companies') {
+      const companies = await ipc('workspace_enterprise_workspace', {scope, request:{action:'mine'}});
+      if (!current(id)) return;
+      for (const c of companies) {
+        if (c.status !== 'active' || (input.companyRoles?.length && !input.companyRoles.includes(c.role))) continue;
+        if (input.managedGroups && !managesCompany(c)) {
+          const groups = await managedGroups(c);
+          if (!current(id)) return;
+          if (!groups.length) continue;
+        }
+        companiesById.set(String(c.id), c);
+        option(control, c.id, c.name);
+      }
+    } else {
+      // Reuse the native account-scoped project reader, including its pagination.
+      let page = 1, count = 0;
+      while (current(id)) {
+        const result = await ipc('workspace_library', {scope, request:{action:'list',section:'projects',page,keyword:''}});
+        if (!current(id)) return;
+        for (const row of result.items) option(control,row.id,row.title);
+        count += result.items.length;
+        if (!result.items.length || count >= result.total) break;
+        page++;
+      }
+    }
+  }
+  function table(result, output) {
+    output.replaceChildren();
+    if (!result.rows.length) { output.append(element('p','暂无记录。')); return; }
+    const t = element('table');
+    const head = t.createTHead().insertRow();
+    result.columns.forEach(name => { const th = element('th',name); th.scope = 'col'; head.append(th); });
+    const rows = t.createTBody();
+    for (const values of result.rows) {
+      const tr = rows.insertRow();
+      for (const value of values) tr.insertCell().textContent = value ?? '—';
+    }
+    output.append(t);
+  }
+  function detail(section, index = 0) {
+    const id = reset(section.title);
+    search.hidden = true; back.hidden = false;
+    const form = element('form');
+    form.className = 'sections-fields';
+    if (section.panels.length > 1) {
+      const pick = element('select');
+      pick.setAttribute('aria-label', '查看内容');
+      section.panels.forEach((p,i) => option(pick, String(i), p.title));
+      pick.value = String(index);
+      pick.addEventListener('change', () => detail(section, Number(pick.value)));
+      form.append(pick);
+    }
+    if (section.key === '/support?section=feedback' && section.can_handle_feedback === true) {
+      body.append(action('处理用户反馈',()=> { const target=origin; dialog.close(); window.prismFeedbackAdmin.open(target); }));
+    }
+    if (section.can_assign_roles) {
+      body.append(action('分配账号角色', () => { const target=origin; dialog.close(); window.prismRoleAssignments.open(target); }));
+    }
+    if (section.key === '/admin/platform?section=report-templates') {
+      body.append(action('管理报告模板', () => { const target = origin; dialog.close(); window.prismReportTemplates.open(target); }));
+    }
+    if (section.key === '/admin/platform?section=beta-codes') {
+      body.append(action('管理内测码', () => { const target = origin; dialog.close(); window.prismBetaCodes.open(target); }));
+    }
+    if (section.key === '/enterprise?section=knowledge') {
+      body.append(action('进入企业知识库', () => { const target = origin; dialog.close(); window.prismCompanyKnowledge.open(target); }));
+    }
+    const jumpActions = [];
+    const jumpRbac = (label, tab) => {
+      if (window.prismRbacCenter) jumpActions.push(action(label, () => { const target = origin; dialog.close(); window.prismRbacCenter.open(target, tab); }));
+    };
+    const jumpOps = (label, tab) => {
+      if (window.prismParityOps) jumpActions.push(action(label, () => { const target = origin; dialog.close(); window.prismParityOps.open(target, tab); }));
+    };
+    if (section.key === '/admin/access?section=users') jumpRbac('进入用户与权限管理台', 'users');
+    if (section.key === '/admin/access?section=roles') jumpRbac('配置角色权限树与数据范围', 'roles');
+    if (section.key === '/admin/access?section=permissions') jumpRbac('打开交互式权限点字典', 'permissions');
+    if (['/reviews/start', '/reviews', '/reviews/:id', '/projects/:id?tasks'].includes(section.key) && window.prismLibrary?.openTaskStatus) {
+      jumpActions.push(action('查看已有审查任务', () => {
+        const target = origin;
+        dialog.close();
+        window.prismLibrary.openTaskStatus(target);
+      }));
+    }
+    if (section.key === '/reviews/start') jumpOps('发起云端代码审查', 'start-review');
+    if (section.key === '/security') jumpOps('运行安全扫描与管理规则', 'security');
+    if (section.key.startsWith('/pentests') || section.key.startsWith('/remote-pentests')) jumpOps('打开渗透测试与双人授权中心', 'pentest');
+    if (section.key.startsWith('/admin/governance')) jumpOps('进入治理与提案审批台', 'approvals');
+    if (section.key === '/admin/enterprise-asset-publications') jumpOps('审批企业共享资产发布', 'enterprise-publications');
+    if (section.key === '/admin/operations?section=copilot-security' || section.key === '/admin/security-center') jumpOps('配置 Copilot 安全策略', 'copilot-policy');
+    if (section.key.startsWith('/agents') && (window.prismRoleRights?.overview || (window.prismRoleRights?.permissions || []).includes('agent_asset:approve'))) {
+      jumpOps('智能体资产发布审批', 'agent-releases');
+    }
+    if (jumpActions.length) {
+      const jumpBar = element('div');
+      jumpBar.className = 'prism-section-jumpbar';
+      jumpBar.append(...jumpActions);
+      body.append(jumpBar);
+    }
+    const panel = section.panels[index], inputs = panel.inputs ?? [];
+    const controls = new Map(), needed = [], companiesById = new Map();
+    const binding = [];
+    for (const input of inputs) {
+      const label = element('label',input.label);
+      const select = input.source || input.type === 'enum';
+      const control = element(select ? 'select' : 'input');
+      control.name = input.name;
+      control.required = Boolean(input.required || input.pathParameter);
+      if (input.source) {
+        option(control,'','请选择');
+        if (input.source === 'managed_groups') control.disabled = true;
+        else needed.push([input,control]);
+      }
+      else if (input.type === 'enum') for (const [k,v] of input.choices) option(control,k,v);
+      else if (['page','id'].includes(input.type)) { control.inputMode = 'numeric'; control.pattern = '[0-9]+'; }
+      else control.maxLength = 128;
+      if (input.default != null) control.value = input.default;
+      label.append(control); form.append(label); controls.set(input.name, control);
+    }
+    const read = element('button','读取'); read.type = 'submit'; form.append(read);
+    if (section.key === '/enterprise?section=management' || section.key === '/projects/:id?members') {
+      const param = section.key.startsWith('/enterprise') ? 'enterprise' : 'project';
+      const control = controls.get(param);
+      if (control) {
+        const manage = action('组织与成员', () => {
+          if (!control.value) { control.focus(); return; }
+          window.prismOrgActions.open({scope,[param]:control.value,trigger:manage});
+        });
+        form.append(manage);
+      }
+    }
+    const community = /^\/enterprise\?section=(chat|forum|announcement|assets)$/.exec(section.key);
+    if (community && controls.has('enterprise')) {
+      const choose = controls.get('enterprise');
+      const button = action('进入' + section.title, () => {
+        if (!choose.value) { choose.focus(); return; }
+        window.prismAccountCommunity.open({section:community[1],enterprise:choose.value,
+          companyName:choose.selectedOptions[0].text,scope,trigger:button});
+      });
+      form.append(button);
+    }
+    const out = element('div'); out.className = 'sections-table'; out.tabIndex = 0;
+    out.setAttribute('aria-label',panel.title);
+    body.append(form,out);
+    let flight = 0, groupLoad = 0;
+    const companyControl = controls.get('enterprise');
+    const groupControl = inputs.some(i => i.source === 'managed_groups') ? controls.get('group') : null;
+    function parametersChanged() {
+      flight++;
+      out.replaceChildren();
+      out.removeAttribute('aria-busy');
+      status.textContent = '';
+    }
+    form.addEventListener('input', parametersChanged);
+    form.addEventListener('change', parametersChanged);
+    async function refreshGroups() {
+      const token = ++groupLoad;
+      const company = companiesById.get(companyControl.value);
+      groupControl.replaceChildren(new Option('请选择',''));
+      groupControl.disabled = true;
+      read.disabled = true;
+      if (!company) return;
+      try {
+        const groups = await managedGroups(company);
+        if (!current(id) || token !== groupLoad || companyControl.value !== String(company.id)) return;
+        groups.forEach(g => option(groupControl,g.id,g.name));
+        groupControl.disabled = !groups.length;
+        read.disabled = !groups.length;
+        if (!groups.length) status.textContent = '此企业没有可管理的小组。';
+      } catch (e) {
+        if (!current(id) || token !== groupLoad) return;
+        status.textContent = problem(e);
+        const retry = action('重新读取小组', refreshGroups);
+        out.replaceChildren(retry);
+      }
+    }
+    if (groupControl && companyControl) {
+      read.disabled = true;
+      companyControl.addEventListener('change', () => { void refreshGroups(); });
+    }
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (read.disabled || (groupControl && !groupControl.value)) return;
+      const ticket = ++flight; out.replaceChildren();
+      status.textContent = '正在读取…'; out.setAttribute('aria-busy','true');
+      try {
+        const values = Object.fromEntries([...controls].map(([k,v]) => [k,v.value]));
+        const result = await ipc('workspace_sections',{scope,request:{action:'read',key:section.key,panel:panel.index ?? index,values}});
+        if (!current(id) || flight !== ticket) return;
+        table(result,out); status.textContent = '';
+      } catch (e) {
+        if (current(id) && flight === ticket) status.textContent = problem(e);
+      } finally {
+        if (current(id) && flight === ticket) out.removeAttribute('aria-busy');
+      }
+    });
+    for (const [input,control] of needed) binding.push(sourceOptions(input,control,id,companiesById));
+    Promise.all(binding).then(() => {
+      if (current(id) && !flight && !inputs.some(i => (i.required || i.pathParameter) && !controls.get(i.name).value)) form.requestSubmit();
+    }).catch(e => { if (current(id)) { status.textContent = problem(e); body.append(action('重试',()=>detail(section,index))); } });
+    heading.focus({preventScroll:true});
+  }
+  async function open(trigger, destination) {
+    if (dialog.open) return;
+    origin = trigger || document.activeElement;
+    const id = reset('功能导航');
+    search.value = ''; search.hidden = back.hidden = true;
+    dialog.showModal(); status.textContent = '正在读取…';
+    try {
+      const account = await window.prismAccount.current();
+      if (!current(id)) return;
+      if (!account) { dialog.close(); window.prismAccount.open(origin); return; }
+      scope = account.scope;
+      role = String(account.role || '');
+      const result = await ipc('workspace_sections',{scope,request:{action:'menu'}});
+      if (current(id)) {
+        menu = Array.isArray(result) ? result : result.sections;
+        enterpriseUnavailable = !Array.isArray(result) && result.enterpriseUnavailable === true;
+        if (!destination) { browse(true); return; }
+        if (platformAdmin() && codeSection(destination)) {
+          browse(true); status.textContent = '管理员账号仅用于管理，不进入代码审查分区。'; return;
+        }
+        const section = menu.find(item => item.key === destination);
+        if (section) detail(section);
+        else { browse(true); status.textContent = '此账号没有该分区的访问权限。'; }
+      }
+    } catch (e) { if (current(id)) { status.textContent = problem(e); body.append(action('重试',()=>{ dialog.close(); open(origin,destination); })); } }
+  }
+  search.addEventListener('input', () => browse());
+  search.addEventListener('keydown', e => {
+    if (['ArrowDown','Enter'].includes(e.key) && !e.isComposing) { e.preventDefault(); body.querySelector('button')?.[e.key==='Enter'?'click':'focus'](); }
+  });
+  back.addEventListener('click', () => browse(true));
+  byId('sections-close').addEventListener('click', () => dialog.close());
+  byId('sections-open').addEventListener('click', e=>open(e.currentTarget));
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    revision++; scope = null; menu = []; role = '';
+    body.replaceChildren(); status.textContent = ''; search.value = '';
+    if (!document.querySelector('dialog[open]')) origin?.focus({preventScroll:true});
+  });
+  window.addEventListener('prism:account-changed', () => { if (dialog.open && scope) { revision++; dialog.close(); } });
+  document.addEventListener('keydown', e => {
+    const blocked = window.prismPageHost ? window.prismPageHost.hasTrueModal() : document.querySelector('dialog[open]');
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase()==='k' && !e.isComposing && !blocked) {
+      e.preventDefault();
+      if (dialog.open) return;
+      if (window.prismPageHost && !window.prismPageHost.prepareSwitch('sections', { stayOnStage: true })) return;
+      open(document.activeElement);
+    }
+  });
+  window.prismSections = Object.freeze({open});
+})();

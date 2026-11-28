@@ -1,0 +1,37 @@
+#role-home[hidden],#role-home-link[hidden]{display:none}
+#role-home-link {font:inherit;color:inherit;border:0;background:none;box-shadow:none;padding:4px 7px;cursor:pointer}
+body:not(.has-role-account) #role-home-link,body.on-role-home #role-home-link{display:none}
+body.on-role-home:has(#role-home:not([hidden])) .workbench-grid {grid-template-columns:minmax(0,1fr)}
+body.on-role-home:has(#role-home:not([hidden])) .editor-canvas {grid-column:1/-1;padding:0}
+body.on-role-home .project-rail,body.on-role-home #workspace-empty,body.on-role-home #workspace,
+body.on-role-home .canvas-status,body.on-role-home #tree-toggle,body.on-role-home #workspace-source,
+body.on-role-home #choose,body.on-role-home #desktop-home {display:none}
+body.on-role-home .editor-canvas {display:block;overflow:auto;min-width:0;background:#f7f7fa;color:#252532;scrollbar-gutter:stable}
+#role-home {box-sizing:border-box;max-width:1180px;margin:0 auto;padding:clamp(22px,5vw,72px);color-scheme:light;color:#252532;line-height:1.5}
+#role-home h2 {font:650 clamp(30px,3.2vw,46px)/1.14 -apple-system,BlinkMacSystemFont,"PingFang SC","Prism Workspace SC",sans-serif;letter-spacing:-.045em;margin:0 0 9px}
+#role-home h3 {font-size:16px;letter-spacing:-.016em;font-weight:640;margin:0 0 12px}
+.role-header,.role-session,.role-tools {display:flex;align-items:center;justify-content:space-between;gap:14px}
+.role-header {align-items:flex-end;flex-wrap:wrap}
+.role-session,.role-tools {justify-content:flex-start;flex-wrap:wrap;gap:8px}
+#role-home button {font:inherit;font-size:14px;box-sizing:border-box;min-height:38px;border:1px solid #d9d8e4;border-radius:12px;background:white;color:#39374c;padding:8px 13px;box-shadow:0 1px 2px #20203609;cursor:pointer}
+#role-home button:focus-visible {outline:2px solid #675e9d;outline-offset:3px}
+#role-home button:disabled {opacity:.55;cursor:default}
+#role-home #role-account::after {content:"⌄";color:#777188;margin-left:6px}
+#role-home #role-account {background:transparent;min-height:24px;padding:0;border:0;box-shadow:none;color:#5f5b76}
+#role-home #role-open-project {background:#575281;border-color:#575281;color:white}
+#role-home [data-status] {height:1.5em;font-size:13px;color:#676376;margin:5px 0}
+.role-links {display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 22px}
+.role-links svg,.role-rows svg {width:17px;height:17px;flex:none;vertical-align:middle;margin-right:7px;color:#646087}
+.role-block {margin:14px 0;padding:clamp(16px,2.6vw,28px);border:1px solid #dcdae5;background:#fff;border-radius:18px}
+.role-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:12px 18px;min-height:65px;margin:0}
+.role-metrics dt {font-size:13px;color:#605e72}
+.role-metrics dd {margin:6px 0 0;font-weight:580;font-variant-numeric:tabular-nums;line-height:1.2;font-size:clamp(20px,2.1vw,31px);overflow-wrap:anywhere}
+.role-values[aria-busy="true"] {min-height:64px}
+.role-values>h3 {border-top:1px solid #e9e8ef;padding-top:18px;margin-top:16px!important}
+.role-rows {list-style:none;padding:0;margin:0}
+.role-rows li {padding:10px 0;display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #eeedf2;min-width:0}
+.role-rows li:last-child {border-bottom:0}
+#role-home .role-rows button {text-align:left;border:0;box-shadow:none;background:transparent;padding:2px;overflow-wrap:anywhere}
+.role-rows small,.role-note {font-size:13px;color:#625f73;overflow-wrap:anywhere}
+@media(max-width:640px){#role-home{padding:20px 14px}.role-header{align-items:start}.role-rows li{align-items:start;flex-wrap:wrap}.role-links{gap:6px}.role-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.role-tools{gap:6px}}
+@media(prefers-reduced-motion:no-preference){#role-home button{transition:background-color .14s,transform .14s,box-shadow .14s}#role-home button:hover{background:#efedf7}#role-home button:active{transform:scale(.98)}.role-block{animation:role-enter .18s ease-out}@keyframes role-enter{from{opacity:.6;transform:translateY(4px)}to{opacity:1;transform:none}}}

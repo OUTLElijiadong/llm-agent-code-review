@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-review-history"
+description = "Enables the workspace_review_history command without any pre-configured scope."
+commands.allow = ["workspace_review_history"]
+
+[[permission]]
+identifier = "deny-workspace-review-history"
+description = "Denies the workspace_review_history command without any pre-configured scope."
+commands.deny = ["workspace_review_history"]

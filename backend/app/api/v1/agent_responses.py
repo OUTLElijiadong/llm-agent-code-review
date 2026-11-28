@@ -210,6 +210,16 @@ def _is_admin_actor(db: Session, user: User) -> bool:
     return rbac_service.is_admin_user(db, int(user.id))
 
 
+def _device_header(request: Optional[Request]) -> str:
+    """读取原生客户端注入的设备令牌；浏览器请求默认没有该头。"""
+    if request is None:
+        return ""
+    try:
+        return str(request.headers.get("x-prism-device") or "").strip()[:128]
+    except (AttributeError, TypeError):
+        return ""
+
+
 class AgentResponseMessage(StrictInputModel):
     role: Literal["user", "assistant"]
     content: str = Field(max_length=100_000)
@@ -270,6 +280,8 @@ class AgentResponsesRequest(StrictInputModel):
     cancel_reason: str = Field(default="", max_length=500)
     mesh_message_id: str = Field(default="", max_length=80)
     page_context: Optional[AgentPageContext] = None
+    # 原生客户端设备令牌；仅用于已登记设备的换网放行。
+    device_token: str = Field(default="", max_length=128)
 
     @field_validator("session_id")
     @classmethod
@@ -385,6 +397,7 @@ def _guard_copilot_request(
         client_ip=copilot_security_service.resolve_client_ip(request, policy=policy),
         user_agent=user_agent,
         policy=policy,
+        device_token=payload.device_token or _device_header(request),
     )
 
 

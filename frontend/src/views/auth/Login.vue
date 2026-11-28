@@ -247,6 +247,7 @@ async function handleLogin(): Promise<void> {
 
         <p class="login-status" role="status" aria-live="polite" aria-atomic="true">{{ statusText }}</p>
         <div v-if="loginError" class="login-error" role="alert">{{ loginError }}</div>
+        <p class="client-download-entry"><RouterLink to="/download">下载 macOS 原生客户端 ↓</RouterLink></p>
       </section>
     </main>
   </div>
@@ -443,6 +444,21 @@ async function handleLogin(): Promise<void> {
   font-size: 13px;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.client-download-entry {
+  margin: 14px 0 0;
+  text-align: center;
+  font-size: 12px;
+}
+
+.client-download-entry a {
+  color: var(--primary, #5b58e8);
+  text-decoration: none;
+}
+
+.client-download-entry a:hover {
+  text-decoration: underline;
 }
 
 @media (max-width: 480px) {

@@ -35,6 +35,8 @@ import { shouldRefreshAgentTeamDetail } from '@/utils/agentTeamPolling'
 import { agentTeamReceiptKey, isScopedTerminalAgentTeam, terminalTeamReceiptsForFailedRun } from '@/utils/agentTeamFallback'
 import { createProject, updateProject, deleteProject } from '@/api/project'
 import { upload as uploadCodeFile } from '@/api/codeFile'
+import { createWechatBindQr } from '@/api/adminAutoloop'
+import QRCode from 'qrcode'
 import AgentSessionSwitcher from '@/components/ai/AgentSessionSwitcher.vue'
 import AuthenticatedChatImage from '@/components/ai/AuthenticatedChatImage.vue'
 import PrismMascot from '@/components/ai/PrismMascot.vue'
@@ -595,8 +597,14 @@ function now(): string {
   return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date())
 }
 
-function assistantEntry(payload: AdminCopilotMessage): ChatEntry {
-  return { id: crypto.randomUUID(), role: 'assistant', time: now(), payload }
+function assistantEntry(payload: AdminCopilotMessage, images?: string[]): ChatEntry {
+  return {
+    id: crypto.randomUUID(),
+    role: 'assistant',
+    time: now(),
+    images: images?.length ? images : undefined,
+    payload,
+  }
 }
 
 /** 错误留在消息流:失败/停止时追加带操作入口的错误卡片,Toast 之外留痕。 */
@@ -1957,6 +1965,39 @@ function onComposerPaste(event: ClipboardEvent): void {
   }
 }
 
+/** 管理小菱微信绑定：识别指令后直接在对话框返回二维码图片。 */
+async function handleWechatBindIntent(content: string): Promise<boolean> {
+  if (!/微信/.test(content) || !/(绑定|配置|二维码|推送)/.test(content)) return false
+  try {
+    const binding = await createWechatBindQr()
+    const qrImage = await QRCode.toDataURL(binding.qr_content, {
+      width: 360,
+      margin: 1,
+      color: { dark: '#151827', light: '#ffffff' },
+    })
+    messages.value.push(assistantEntry({
+      type: 'text',
+      status: 'completed',
+      content: [
+        '已生成一次性微信绑定二维码，请用手机扫码，在打开的页面粘贴 Webhook 地址或推送 Token。',
+        `二维码 10 分钟内有效，绑定成功后立即失效。也可以直接打开：${binding.qr_content}`,
+      ].join('\n\n'),
+    }, [qrImage]))
+    persistSnapshot()
+    await forceScrollToBottom()
+    return true
+  } catch (error: unknown) {
+    messages.value.push(assistantEntry({
+      type: 'text',
+      status: 'failed',
+      content: `微信绑定二维码生成失败：${error instanceof Error ? error.message : '请确认已配置 SECOPS_PUBLIC_BASE_URL 后重试。'}`,
+    }))
+    persistSnapshot()
+    await forceScrollToBottom()
+    return true
+  }
+}
+
 async function sendMessage(): Promise<void> {
   const scopeCurrent = chatScope.capture()
   const content = inputText.value.trim()
@@ -1972,6 +2013,8 @@ async function sendMessage(): Promise<void> {
   }
   await forceScrollToBottom()
   if (!scopeCurrent()) return
+
+  if (!images.length && await handleWechatBindIntent(content)) return
 
   const currentUserMessage = [...conversationHistory()].reverse().find((item) => item.role === 'user')
   await runResponse({
@@ -2410,11 +2453,18 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
           </div>
           <div class="message-stack" :class="{ 'has-response-control': entry.toolCalls?.length || entry.approval || entry.inputRequest }">
             <div
-              v-if="entry.payload.type === 'text' && entry.payload.content && entry.role === 'assistant'"
+              v-if="entry.payload.type === 'text' && entry.role === 'assistant' && (entry.payload.content || entry.images?.length)"
               class="message-bubble markdown-body"
-              :class="{ 'is-conclusion': isTeamConclusion(entry.payload.content) }"
-              v-html="renderAuthorizedAgentMarkdown(entry.payload.content, router, userStore)"
-            />
+              :class="{ 'is-conclusion': isTeamConclusion(entry.payload.content || '') }"
+            >
+              <div v-if="entry.images?.length" class="msg-images">
+                <img v-for="(img, imgIndex) in entry.images" :key="imgIndex" :src="img" alt="小菱发送的图片">
+              </div>
+              <div
+                v-if="entry.payload.content"
+                v-html="renderAuthorizedAgentMarkdown(entry.payload.content, router, userStore)"
+              />
+            </div>
             <!-- 助手消息 hover 复制按钮(与用户端对齐) -->
             <button
               v-if="entry.payload.type === 'text' && entry.payload.content && entry.role === 'assistant'"

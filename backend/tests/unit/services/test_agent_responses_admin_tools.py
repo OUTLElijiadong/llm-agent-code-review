@@ -468,12 +468,12 @@ def test_admin_release_tool_rejects_mismatched_approval_target(db, admin_user) -
 
 
 @pytest.mark.asyncio
-async def test_release_detail_and_approve_reject_are_responses_approved(db, admin_user) -> None:
+async def test_release_detail_and_approve_reject_are_responses_approved(db, super_admin_user) -> None:
     reviewer = User(username="release_reviewer", password="x", role="reviewer", status=1)
     db.add(reviewer)
     db.commit()
     _, version, release_approval = _submitted_agent(db, reviewer, "approve")
-    executor = _executor(db, admin_user, "run_release_approve")
+    executor = _executor(db, super_admin_user, "run_release_approve")
 
     detail_call = ToolCall(
         "call_release_detail",
@@ -500,7 +500,7 @@ async def test_release_detail_and_approve_reject_are_responses_approved(db, admi
     assert db.query(CustomAgentRelease).filter(CustomAgentRelease.approval_id == release_approval.id).count() == 1
 
     _, rejected_version, reject_approval = _submitted_agent(db, reviewer, "reject")
-    reject_executor = _executor(db, admin_user, "run_release_reject")
+    reject_executor = _executor(db, super_admin_user, "run_release_reject")
     reject_call = ToolCall(
         "call_release_reject",
         "admin_decide_agent_release",
@@ -752,7 +752,7 @@ def _grant_custom_agent_invoke(db, user: User) -> None:
 
 
 @pytest.mark.asyncio
-async def test_normal_chatagent_can_fuzzy_search_and_delegate_published_agent(db, admin_user, monkeypatch) -> None:
+async def test_normal_chatagent_can_fuzzy_search_and_delegate_published_agent(db, admin_user, super_admin_user, monkeypatch) -> None:
     reviewer = User(username="delegate_reviewer", password="x", role="reviewer", status=1)
     member = User(username="delegate_member", password="x", role="user", status=1)
     db.add_all([reviewer, member])
@@ -760,7 +760,7 @@ async def test_normal_chatagent_can_fuzzy_search_and_delegate_published_agent(db
     agent, _, approval = _submitted_agent(db, reviewer, "delegate")
     from app.services import approval_service
 
-    approval_service.decide_item(db, admin_user, approval.id, approve=True)
+    approval_service.decide_item(db, super_admin_user, approval.id, approve=True)
     _grant_custom_agent_invoke(db, member)
     executor = _executor(db, member, "run_delegate")
     schemas = await executor.tool_schemas()

@@ -85,7 +85,7 @@ def _test_and_submit(db, reviewer: User, version: CustomAgentVersion) -> Approva
     return agent_studio_service.submit_agent_version(db, reviewer, version.id, "ready")
 
 
-def test_create_test_submit_and_atomic_publish(db, admin_user):
+def test_create_test_submit_and_atomic_publish(db, admin_user, super_admin_user):
     reviewer = _user(db, "reviewer_one", "reviewer")
     agent, version, skill, skill_version = _create_package(db, reviewer)
 
@@ -94,8 +94,8 @@ def test_create_test_submit_and_atomic_publish(db, admin_user):
     assert duplicate.id == approval.id
     assert db.get(CustomAgentVersion, version.id).status == "pending_approval"
 
-    approval_service.decide_item(db, admin_user, approval.id, approve=True, note="approved")
-    assert approval_service.decide_item(db, admin_user, approval.id, approve=True).id == approval.id
+    approval_service.decide_item(db, super_admin_user, approval.id, approve=True, note="approved")
+    assert approval_service.decide_item(db, super_admin_user, approval.id, approve=True).id == approval.id
     release = db.query(CustomAgentRelease).one()
     assert release.status == "published"
     assert db.get(CustomAgent, agent.id).current_published_version_id == version.id
@@ -110,7 +110,7 @@ def test_create_test_submit_and_atomic_publish(db, admin_user):
 
 
 @pytest.mark.parametrize("corruption", ["resource", "owner", "agent_code", "version", "missing", "invalid_json"])
-def test_admin_revise_pending_rejects_mismatched_or_missing_release_target(db, admin_user, corruption):
+def test_admin_revise_pending_rejects_mismatched_or_missing_release_target(db, admin_user, super_admin_user, corruption):
     reviewer = _user(db, f"reviewer_revise_{corruption}", "reviewer")
     agent, version, _, _ = _create_package(db, reviewer, f"revise_{corruption}")
     approval = _test_and_submit(db, reviewer, version)
@@ -145,11 +145,11 @@ def test_admin_revise_pending_rejects_mismatched_or_missing_release_target(db, a
     assert db.query(CustomAgentVersion).filter(CustomAgentVersion.agent_id == agent.id).count() == 1
 
 
-def test_published_catalog_response_is_global_but_does_not_expose_owner_id(db, admin_user):
+def test_published_catalog_response_is_global_but_does_not_expose_owner_id(db, admin_user, super_admin_user):
     reviewer = _user(db, "reviewer_catalog_visibility", "reviewer")
     agent, version, _, _ = _create_package(db, reviewer, "visibility")
     approval = _test_and_submit(db, reviewer, version)
-    approval_service.decide_item(db, admin_user, approval.id, approve=True)
+    approval_service.decide_item(db, super_admin_user, approval.id, approve=True)
 
     rows = agent_studio_service.list_catalog(db)
     row = next(item for item in rows if item["code"] == agent.code)
@@ -159,11 +159,11 @@ def test_published_catalog_response_is_global_but_does_not_expose_owner_id(db, a
     assert "owner_id" not in serialized
 
 
-def test_published_release_remains_callable_by_team_during_draft_and_pending_revision(db, admin_user):
+def test_published_release_remains_callable_by_team_during_draft_and_pending_revision(db, admin_user, super_admin_user):
     reviewer = _user(db, "reviewer_live_revision", "reviewer")
     agent, first, _, _ = _create_package(db, reviewer, "live_revision")
     approval = _test_and_submit(db, reviewer, first)
-    approval_service.decide_item(db, admin_user, approval.id, approve=True)
+    approval_service.decide_item(db, super_admin_user, approval.id, approve=True)
     release = db.query(CustomAgentRelease).one()
 
     def create_team(session_id: str):
@@ -224,7 +224,7 @@ def test_published_release_remains_callable_by_team_during_draft_and_pending_rev
     assert resolve_first_release() is not None
     assert create_team("release_pending")["members"][0]["capabilities"]["release_id"] == release.id
 
-    approval_service.decide_item(db, admin_user, second_approval.id, approve=True)
+    approval_service.decide_item(db, super_admin_user, second_approval.id, approve=True)
     second_release = db.query(CustomAgentRelease).filter(CustomAgentRelease.status == "published").one()
     assert second_release.agent_version_id == second.id
     assert db.get(CustomAgentRelease, release.id).status == "superseded"
@@ -244,11 +244,11 @@ def test_published_release_remains_callable_by_team_during_draft_and_pending_rev
     assert resolve_first_release() is None
 
 
-def test_published_shared_skill_keeps_published_state(db, admin_user):
+def test_published_shared_skill_keeps_published_state(db, admin_user, super_admin_user):
     reviewer = _user(db, "reviewer_shared", "reviewer")
     _, first, skill, skill_version = _create_package(db, reviewer, "shared_first")
     approval = _test_and_submit(db, reviewer, first)
-    approval_service.decide_item(db, admin_user, approval.id, approve=True)
+    approval_service.decide_item(db, super_admin_user, approval.id, approve=True)
 
     _, second = agent_studio_service.create_agent(
         db,
@@ -397,7 +397,7 @@ def test_sequence_cycle_is_rejected_by_test(db):
     assert skill_a.id and skill_b.id and agent.id
 
 
-def test_admin_revision_requires_retest_and_reapproval(db, admin_user):
+def test_admin_revision_requires_retest_and_reapproval(db, admin_user, super_admin_user):
     reviewer = _user(db, "reviewer_revise", "reviewer")
     agent, version, _, _ = _create_package(db, reviewer, "revise")
     approval = _test_and_submit(db, reviewer, version)
@@ -421,11 +421,11 @@ def test_admin_revision_requires_retest_and_reapproval(db, admin_user):
     assert db.get(CustomAgent, agent.id).status == "draft"
 
 
-def test_reject_disable_rollback_and_snapshot_are_idempotent(db, admin_user):
+def test_reject_disable_rollback_and_snapshot_are_idempotent(db, admin_user, super_admin_user):
     reviewer = _user(db, "reviewer_lifecycle", "reviewer")
     agent, first, _, _ = _create_package(db, reviewer, "lifecycle")
     first_approval = _test_and_submit(db, reviewer, first)
-    approval_service.decide_item(db, admin_user, first_approval.id, approve=True)
+    approval_service.decide_item(db, super_admin_user, first_approval.id, approve=True)
     first_release = db.query(CustomAgentRelease).one()
     snapshots = agent_studio_service.snapshot_active_releases(db, 501)
     assert len(snapshots) == 1
@@ -444,7 +444,7 @@ def test_reject_disable_rollback_and_snapshot_are_idempotent(db, admin_user):
         model_config={},
     )
     second_approval = _test_and_submit(db, reviewer, second)
-    approval_service.decide_item(db, admin_user, second_approval.id, approve=True)
+    approval_service.decide_item(db, super_admin_user, second_approval.id, approve=True)
     second_release = db.query(CustomAgentRelease).filter(CustomAgentRelease.status == "published").one()
     rollback = agent_studio_service.rollback_agent(db, admin_user, agent.id, first_release.id)
     assert rollback.agent_version_id == first.id
@@ -463,7 +463,7 @@ def test_reject_disable_rollback_and_snapshot_are_idempotent(db, admin_user):
         model_config={},
     )
     rejected_approval = _test_and_submit(db, reviewer, rejected_version)
-    approval_service.decide_item(db, admin_user, rejected_approval.id, approve=False)
+    approval_service.decide_item(db, super_admin_user, rejected_approval.id, approve=False)
     assert db.get(CustomAgentVersion, rejected_version.id).status == "rejected"
 
 
@@ -503,12 +503,12 @@ def test_sequence_workflow_expands_exact_skill_versions_at_runtime(db):
     assert "Normalize the evidence" in rendered
 
 
-def test_published_delegate_uses_frozen_release_after_target_is_updated(db, admin_user, monkeypatch):
+def test_published_delegate_uses_frozen_release_after_target_is_updated(db, admin_user, super_admin_user, monkeypatch):
     reviewer = _user(db, "reviewer_frozen_delegate", "reviewer")
 
     def publish(version):
         approval = _test_and_submit(db, reviewer, version)
-        approval_service.decide_item(db, admin_user, approval.id, approve=True, note="fixture publish")
+        approval_service.decide_item(db, super_admin_user, approval.id, approve=True, note="fixture publish")
         return db.query(CustomAgentRelease).filter_by(approval_id=approval.id).one()
 
     target, target_v1 = agent_studio_service.create_agent(

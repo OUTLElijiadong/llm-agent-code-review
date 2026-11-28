@@ -1,0 +1,25 @@
+#desktop-account-dialog { width: min(440px, calc(100vw - 28px)); max-height: min(92dvh, 780px); padding: 0; overflow: hidden; }
+#desktop-account-dialog[open] { display: flex; flex-direction: column; }
+#desktop-account-dialog .dialog-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 0 20px 24px; }
+.desktop-account-heading { position: sticky; top: 0; z-index: 2; padding: 16px 20px 12px; margin: 0 -20px 8px; background: var(--prism-glass, var(--panel)); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid var(--prism-border, var(--line)); }
+.desktop-account-heading, .desktop-account-captcha-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#desktop-account-form, #desktop-account-form fieldset, #desktop-account-form label, #desktop-account-identity { display: grid; gap: 8px; }
+#desktop-account-identity .desktop-account-device {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+#desktop-account-identity .desktop-account-device input {
+  width: auto;
+  margin-top: 2px;
+}
+#desktop-account-form { gap: 14px; }
+#desktop-account-form fieldset { padding: 0; border: 0; margin: 0; gap: 12px; min-width: 0; }
+#desktop-account-form legend { position: absolute; clip-path: inset(50%); height: 1px; width: 1px; overflow: hidden; }
+#desktop-account-form input { min-width: 0; width: 100%; }
+#desktop-account-image { max-width: 58%; object-fit: contain; }
+#desktop-account-form [hidden], #desktop-account-dialog [hidden], #login-inline [hidden] { display: none; }
+#desktop-account-message:empty { display: none; }

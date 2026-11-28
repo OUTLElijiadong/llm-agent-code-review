@@ -18,6 +18,7 @@ export interface Resp<T = unknown> {
 declare global {
   interface Window {
     __prismAuthExpiredHandled?: boolean
+    __PRISM_DEVICE_TOKEN__?: string
   }
 }
 
@@ -126,6 +127,8 @@ http.interceptors.request.use((config) => {
     throw new axios.CanceledError('登录状态已变化，请重新发起操作')
   }
   if (token) config.headers.Authorization = `Bearer ${token}`
+  const deviceToken = typeof window !== 'undefined' ? window.__PRISM_DEVICE_TOKEN__ : undefined
+  if (deviceToken) config.headers['X-Prism-Device'] = deviceToken
   return config
 })
 

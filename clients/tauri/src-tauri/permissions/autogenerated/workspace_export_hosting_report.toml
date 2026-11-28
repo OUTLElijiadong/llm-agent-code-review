@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-export-hosting-report"
+description = "Enables the workspace_export_hosting_report command without any pre-configured scope."
+commands.allow = ["workspace_export_hosting_report"]
+
+[[permission]]
+identifier = "deny-workspace-export-hosting-report"
+description = "Denies the workspace_export_hosting_report command without any pre-configured scope."
+commands.deny = ["workspace_export_hosting_report"]

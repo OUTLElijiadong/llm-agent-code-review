@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-report-templates"
+description = "Enables the workspace_report_templates command without any pre-configured scope."
+commands.allow = ["workspace_report_templates"]
+
+[[permission]]
+identifier = "deny-workspace-report-templates"
+description = "Denies the workspace_report_templates command without any pre-configured scope."
+commands.deny = ["workspace_report_templates"]

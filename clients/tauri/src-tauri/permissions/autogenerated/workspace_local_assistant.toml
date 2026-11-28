@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-local-assistant"
+description = "Enables the workspace_local_assistant command without any pre-configured scope."
+commands.allow = ["workspace_local_assistant"]
+
+[[permission]]
+identifier = "deny-workspace-local-assistant"
+description = "Denies the workspace_local_assistant command without any pre-configured scope."
+commands.deny = ["workspace_local_assistant"]

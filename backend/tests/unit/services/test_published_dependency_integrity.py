@@ -14,7 +14,7 @@ from app.services import agent_studio_service, approval_service, published_agent
 from app.services.declarative_agent_runtime import DeclarativeReviewAgentFactory
 
 
-def _published_package(db, admin_user):
+def _published_package(db, super_admin_user):
     reviewer = User(username="integrity_reviewer", password="local-only", role="reviewer", status=1)
     db.add(reviewer)
     db.flush()
@@ -31,14 +31,14 @@ def _published_package(db, admin_user):
     agent_studio_service.bind_skill(db, reviewer, version.id, skill_version_id=skill_version.id, position=0, config={})
     agent_studio_service.test_agent_version(db, reviewer, version.id, {"issues": []})
     approval = agent_studio_service.submit_agent_version(db, reviewer, version.id, "local fixture")
-    approval_service.decide_item(db, admin_user, approval.id, approve=True)
+    approval_service.decide_item(db, super_admin_user, approval.id, approve=True)
     release = db.query(CustomAgentRelease).filter_by(approval_id=approval.id).one()
     return asset, version, skill_version, release
 
 
 @pytest.mark.parametrize("field", ["prompt", "review_focus", "model_config_json"])
-def test_runtime_revalidates_published_template_payload_checksum(db, admin_user, field):
-    asset, version, _, release = _published_package(db, admin_user)
+def test_runtime_revalidates_published_template_payload_checksum(db, admin_user, super_admin_user, field):
+    asset, version, _, release = _published_package(db, super_admin_user)
     expected_checksum = version.checksum
     setattr(version, field, '{"max_tokens":2048}' if field == "model_config_json" else "Mutated after approval")
     db.commit()
@@ -50,8 +50,8 @@ def test_runtime_revalidates_published_template_payload_checksum(db, admin_user,
         )
 
 
-def test_runtime_revalidates_published_skill_payload_checksum(db, admin_user):
-    asset, version, skill, release = _published_package(db, admin_user)
+def test_runtime_revalidates_published_skill_payload_checksum(db, admin_user, super_admin_user):
+    asset, version, skill, release = _published_package(db, super_admin_user)
     skill.definition_json = json.dumps({"prompt": "Mutated after approval"})
     db.commit()
 
@@ -62,8 +62,8 @@ def test_runtime_revalidates_published_skill_payload_checksum(db, admin_user):
         )
 
 
-def test_recomputed_template_checksum_still_must_match_frozen_manifest(db, admin_user):
-    asset, version, _, release = _published_package(db, admin_user)
+def test_recomputed_template_checksum_still_must_match_frozen_manifest(db, admin_user, super_admin_user):
+    asset, version, _, release = _published_package(db, super_admin_user)
     version.prompt = "Mutated with its digest after approval"
     version.checksum = agent_studio_service._checksum(agent_studio_service._agent_payload(
         version.prompt, version.review_focus, json.loads(version.model_config_json),
@@ -74,8 +74,8 @@ def test_recomputed_template_checksum_still_must_match_frozen_manifest(db, admin
         DeclarativeReviewAgentFactory.resolve_published(db, asset.code)
 
 
-def test_recomputed_skill_checksum_still_must_match_frozen_dependency(db, admin_user):
-    asset, _, skill, _ = _published_package(db, admin_user)
+def test_recomputed_skill_checksum_still_must_match_frozen_dependency(db, admin_user, super_admin_user):
+    asset, _, skill, _ = _published_package(db, super_admin_user)
     definition = {"prompt": "Mutated with its digest after approval"}
     skill.definition_json = json.dumps(definition)
     skill.checksum = agent_studio_service._checksum(agent_studio_service._skill_payload(
@@ -88,7 +88,7 @@ def test_recomputed_skill_checksum_still_must_match_frozen_dependency(db, admin_
 
 
 @pytest.mark.parametrize("edge_limit,depth", [(1, 1), (2, 2)], ids=["edge-depth-one", "global-depth-two"])
-def test_exhausted_delegation_depth_does_not_silently_claim_complete(db, admin_user, monkeypatch, edge_limit, depth):
+def test_exhausted_delegation_depth_does_not_silently_claim_complete(db, admin_user, super_admin_user, monkeypatch, edge_limit, depth):
     profile = GENERAL_AGENT.__class__(**{
         **GENERAL_AGENT.__dict__, "code": "depth_agent", "release_id": 10, "version_id": 100,
     })
@@ -127,7 +127,7 @@ def test_exhausted_delegation_depth_does_not_silently_claim_complete(db, admin_u
     assert calls == []
 
 
-def test_real_frozen_release_chain_beyond_depth_is_rejected_before_model(db, admin_user, monkeypatch):
+def test_real_frozen_release_chain_beyond_depth_is_rejected_before_model(db, admin_user, super_admin_user, monkeypatch):
     reviewer = User(username="depth_reviewer", password="local-only", role="reviewer", status=1)
     db.add(reviewer)
     db.flush()
@@ -148,7 +148,7 @@ def test_real_frozen_release_chain_beyond_depth_is_rejected_before_model(db, adm
             agent_studio_service.bind_skill(db, reviewer, version.id, skill_version_id=skill.id, position=0, config={})
         agent_studio_service.test_agent_version(db, reviewer, version.id, {"issues": []})
         approval = agent_studio_service.submit_agent_version(db, reviewer, version.id, "local fixture")
-        approval_service.decide_item(db, admin_user, approval.id, approve=True)
+        approval_service.decide_item(db, super_admin_user, approval.id, approve=True)
         child = asset
 
     class UnexpectedModel:

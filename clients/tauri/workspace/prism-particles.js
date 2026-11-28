@@ -1,0 +1,457 @@
+(() => {
+  'use strict';
+
+  const THEME_KEY = 'prism.ux.theme';
+  const PARTICLE_KEY = 'prism.ux.particles';
+  const SPACE_KEY = 'prism.ux.space';
+  const quiet = matchMedia('(prefers-reduced-motion: reduce)');
+  const sysDark = matchMedia('(prefers-color-scheme: dark)');
+
+  function readStorage(key, fallback) {
+    try {
+      return localStorage.getItem(key) || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  function writeStorage(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function applyTheme() {
+    const pref = readStorage(THEME_KEY, 'system');
+    const resolved = pref === 'system' ? (sysDark.matches ? 'dark' : 'light') : pref;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.themePref = pref;
+    document.documentElement.dataset.particles = readStorage(PARTICLE_KEY, 'vivid');
+  }
+  applyTheme();
+  sysDark.addEventListener('change', applyTheme);
+
+  function createIcon(code, cls = 'prism-icon') {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    if (cls) svg.setAttribute('class', cls);
+    const use = document.createElementNS(ns, 'use');
+    use.setAttribute('href', '#prism-glyph-' + code);
+    svg.append(use);
+    return svg;
+  }
+
+  // Toast feedback helper
+  const toastEl = document.createElement('div');
+  toastEl.id = 'prism-toast';
+  toastEl.setAttribute('aria-live', 'polite');
+  document.body.append(toastEl);
+  let toastTimer = 0;
+  function toast(message, tone = 'info') {
+    if (!message) return;
+    const host = document.activeElement?.closest('dialog[open]') || document.body;
+    if (toastEl.parentElement !== host) host.append(toastEl);
+    toastEl.textContent = String(message);
+    toastEl.dataset.tone = tone;
+    toastEl.classList.add('is-visible');
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toastEl.classList.remove('is-visible');
+      toastEl.textContent = '';
+    }, 2600);
+  }
+
+  function spaceKey() {
+    const scope = window.prismAccount?.scope?.();
+    return scope && window.prismRoleRights?.scope === scope && window.prismRoleRights.enterprise_member === true
+      ? SPACE_KEY + '.' + scope : null;
+  }
+  function getSpace() {
+    const key = spaceKey();
+    return key && readStorage(key, 'personal') === 'enterprise' ? 'enterprise' : 'personal';
+  }
+  window.prismUX = Object.freeze({
+    icon: createIcon,
+    toast,
+    getTheme: () => readStorage(THEME_KEY, 'system'),
+    setTheme(mode) {
+      if (!['system', 'light', 'dark'].includes(mode)) return;
+      writeStorage(THEME_KEY, mode);
+      applyTheme();
+      window.dispatchEvent(new Event('prism:ux-prefs-changed'));
+    },
+    getParticles: () => document.documentElement.dataset.particles,
+    setParticles(mode) {
+      if (!['vivid', 'subtle', 'off'].includes(mode)) return;
+      writeStorage(PARTICLE_KEY, mode);
+      applyTheme();
+      window.dispatchEvent(new Event('prism:ux-prefs-changed'));
+    },
+    getSpace,
+    setSpace(space) {
+      const key = spaceKey();
+      if (!key || !['personal', 'enterprise'].includes(space) || space === getSpace()) return;
+      writeStorage(key, space);
+      document.body.dataset.workspaceSpace = space;
+      window.dispatchEvent(new CustomEvent('prism:space-changed', { detail: space }));
+    },
+  });
+  function syncSpace() { document.body.dataset.workspaceSpace = getSpace(); }
+  window.addEventListener('prism:role-rights', syncSpace);
+  window.addEventListener('prism:account-changed', syncSpace);
+  syncSpace();
+
+  // Mount Theme & Particle Controls into #workspace-options-dialog without stealing initial focus
+  function mountPreferences() {
+    const dialog = document.getElementById('workspace-options-dialog');
+    const host = dialog?.querySelector('.dialog-content');
+    const footer = dialog?.querySelector('.dialog-actions');
+    if (!host || !footer || dialog.querySelector('.prism-ux-prefs')) return;
+
+    const section = document.createElement('section');
+    section.className = 'prism-ux-prefs';
+    section.setAttribute('aria-label', '外观与动效偏好');
+
+    function segmented(title, options, currentFn, updateFn) {
+      const row = document.createElement('div');
+      row.className = 'prism-pref-row';
+      const label = document.createElement('span');
+      label.className = 'prism-pref-label';
+      label.textContent = title;
+      const group = document.createElement('div');
+      group.className = 'prism-segmented';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', title);
+      const buttons = [];
+      const sync = () => {
+        const active = currentFn();
+        for (const [val, b] of buttons) b.setAttribute('aria-pressed', String(val === active));
+      };
+      for (const [val, caption] of options) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = caption;
+        b.addEventListener('click', () => {
+          updateFn(val);
+          sync();
+        });
+        buttons.push([val, b]);
+        group.append(b);
+      }
+      sync();
+      window.addEventListener('prism:ux-prefs-changed', sync);
+      row.append(label, group);
+      return row;
+    }
+
+    section.append(
+      segmented(
+        '界面主题',
+        [
+          ['system', '跟随系统'],
+          ['light', '浅色'],
+          ['dark', '深色'],
+        ],
+        window.prismUX.getTheme,
+        window.prismUX.setTheme,
+      ),
+      segmented(
+        '棱镜粒子特效',
+        [
+          ['vivid', '灵动折射'],
+          ['subtle', '静谧微光'],
+          ['off', '关闭'],
+        ],
+        window.prismUX.getParticles,
+        window.prismUX.setParticles,
+      ),
+    );
+    host.insertBefore(section, footer);
+
+    const exportBtn = document.getElementById('export-local-diagnostics');
+    if (exportBtn && !exportBtn.dataset.diagBound) {
+      exportBtn.dataset.diagBound = '1';
+      exportBtn.addEventListener('click', async () => {
+        const statusEl = document.getElementById('workspace-resume-status');
+        const payload = {
+          app_version: '0.27.0',
+          exported_at: new Date().toISOString(),
+          account_scope: window.prismAccount?.scope?.() || null,
+          role: window.prismRoleRights?.role || 'guest',
+          workspace_space: window.prismUX?.getSpace?.() || 'personal',
+          theme: window.prismUX?.getTheme?.() || 'system',
+          particles: window.prismUX?.getParticles?.() || 'vivid',
+          cache_stats: window.prismCache?.stats?.() || null,
+          autoloop_major_count: Number(document.getElementById('prism-super-alert-bell')?.querySelector('.prism-super-alert-count')?.textContent || 0),
+          viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 },
+        };
+        const text = JSON.stringify(payload, null, 2);
+        try {
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+        } catch {
+          /* Clipboard may be restricted in headless mode. */
+        }
+        try {
+          const blob = new Blob([text], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'prism-diagnostics.json';
+          document.body.append(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        } catch {
+          /* Ignore download block in restricted environments. */
+        }
+        if (statusEl) statusEl.textContent = '已导出本地诊断信息（不含令牌或密钥）。';
+        window.prismUX?.toast?.('已导出本地诊断信息');
+      });
+    }
+  }
+  mountPreferences();
+
+  // Ambient Spectral Hero Particle Canvas inside #role-home
+  const ROLE_SPECTRA = {
+    user: [[99, 91, 255], [56, 189, 248], [167, 139, 250]],
+    reviewer: [[16, 185, 129], [99, 91, 255], [56, 189, 248]],
+    admin: [[79, 70, 229], [14, 165, 233], [168, 85, 247]],
+    super_admin: [[124, 58, 237], [236, 72, 153], [245, 158, 11]],
+    enterprise: [[14, 165, 233], [99, 91, 255], [45, 212, 191]],
+  };
+
+  function initHeroParticles() {
+    const roleHome = document.getElementById('role-home');
+    const roleHeader = roleHome?.querySelector('.role-header');
+    if (!roleHome || !roleHeader || roleHeader.querySelector('.prism-hero-canvas')) return;
+    roleHeader.classList.add('prism-hero-banner');
+    const canvas = document.createElement('canvas');
+    canvas.className = 'prism-hero-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    roleHeader.prepend(canvas);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const motes = Array.from({ length: 42 }, (_, i) => ({
+      u: (i * 0.61803398875) % 1,
+      v: (i * 0.27182818 + (i % 5) * 0.16) % 1,
+      r: i % 7 === 0 ? 2.8 : 1.1 + (i % 3) * 0.55,
+      vx: (i % 2 === 0 ? 1 : -1) * (0.008 + (i % 5) * 0.003),
+      vy: -0.009 - (i % 4) * 0.0035,
+      phase: i * 1.9,
+      idx: i,
+    }));
+
+    let raf = 0, w = 0, h = 0, t = 0, last = 0, focused = document.hasFocus();
+    let px = 0.5, py = 0.5, hover = false, visible = false;
+
+    function activePalette() {
+      const role = roleHome.dataset.role || 'user';
+      return ROLE_SPECTRA[role] || ROLE_SPECTRA.user;
+    }
+
+    function draw(now = 0) {
+      raf = 0;
+      const mode = window.prismUX.getParticles();
+      const rect = roleHeader.getBoundingClientRect();
+      const inView = visible || (rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight);
+      const canAnimate = inView && !roleHome.hidden && !document.hidden && focused && !quiet.matches && mode !== 'off';
+      if (canAnimate && mode === 'subtle' && now - last < 32) {
+        raf = requestAnimationFrame(draw);
+        return;
+      }
+      const dt = canAnimate && last ? Math.min(50, now - last) / 1000 : 0;
+      last = now;
+      t += dt * (mode === 'subtle' ? 0.45 : 1);
+      ctx.clearRect(0, 0, w, h);
+      if (mode === 'off' || !w || !h) return;
+
+      const palette = activePalette();
+      const dark = document.documentElement.dataset.theme === 'dark';
+
+      // Soft refractive aurora ribbon
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      const [c0, c1, c2] = palette;
+      const baseAlpha = dark ? 0.17 : 0.12;
+      grad.addColorStop(0, `rgba(${c0[0]},${c0[1]},${c0[2]},${baseAlpha})`);
+      grad.addColorStop(0.55, `rgba(${c1[0]},${c1[1]},${c1[2]},${baseAlpha * 0.78})`);
+      grad.addColorStop(1, `rgba(${c2[0]},${c2[1]},${c2[2]},${baseAlpha * 0.92})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      const limit = mode === 'subtle' ? 20 : motes.length;
+      const coords = [];
+      for (let i = 0; i < limit; i++) {
+        const m = motes[i];
+        const u = ((m.u + t * m.vx) % 1 + 1) % 1;
+        const v = ((m.v + t * m.vy + Math.sin(t + m.phase) * 0.03) % 1 + 1) % 1;
+        let x = u * w;
+        let y = v * h;
+        if (hover && mode === 'vivid') {
+          const dx = px * w - x, dy = py * h - y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 120 && dist > 1) {
+            x += (dx / dist) * (1 - dist / 120) * 10;
+            y += (dy / dist) * (1 - dist / 120) * 10;
+          }
+        }
+        const rgb = palette[i % palette.length];
+        const alpha = (dark ? 0.36 : 0.32) + 0.25 * (0.5 + 0.5 * Math.sin(t * 1.8 + m.phase));
+        coords.push({ x, y, r: m.r, rgb, alpha, halo: i % 7 === 0 });
+      }
+
+      if (mode === 'vivid') {
+        ctx.lineWidth = 0.75;
+        for (let i = 0; i < coords.length; i++) {
+          const a = coords[i];
+          for (let j = i + 1; j < Math.min(coords.length, i + 7); j++) {
+            const b = coords[j];
+            const d = Math.hypot(a.x - b.x, a.y - b.y);
+            if (d < 78) {
+              const la = (1 - d / 78) * (dark ? 0.2 : 0.15);
+              ctx.strokeStyle = `rgba(${a.rgb[0]},${a.rgb[1]},${a.rgb[2]},${la.toFixed(3)})`;
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.stroke();
+            }
+          }
+        }
+      }
+
+      for (const p of coords) {
+        const [r, g, b] = p.rgb;
+        if (p.halo) {
+          const rg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 4.5);
+          rg.addColorStop(0, `rgba(${r},${g},${b},${p.alpha.toFixed(3)})`);
+          rg.addColorStop(1, `rgba(${r},${g},${b},0)`);
+          ctx.fillStyle = rg;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r * 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = `rgba(${r},${g},${b},${p.alpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (canAnimate) raf = requestAnimationFrame(draw);
+    }
+
+    function resize() {
+      cancelAnimationFrame(raf);
+      last = 0;
+      const rect = roleHeader.getBoundingClientRect();
+      w = rect.width;
+      h = rect.height;
+      if (!w || !h) return;
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      draw();
+    }
+
+    roleHeader.addEventListener('pointermove', e => {
+      if (!focused || quiet.matches || window.prismUX.getParticles() !== 'vivid' || e.pointerType === 'touch' || !w || !h) return;
+      const rect = roleHeader.getBoundingClientRect();
+      px = (e.clientX - rect.left) / w;
+      py = (e.clientY - rect.top) / h;
+      hover = true;
+      if (!raf) raf = requestAnimationFrame(draw);
+    }, { passive: true });
+    roleHeader.addEventListener('pointerleave', () => { hover = false; });
+
+    new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; resize(); }).observe(roleHeader);
+    new ResizeObserver(resize).observe(roleHeader);
+    new MutationObserver(resize).observe(roleHome, { attributes: true, attributeFilter: ['hidden', 'data-role'] });
+    new MutationObserver(resize).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    window.addEventListener('focus', () => { focused = true; resize(); });
+    window.addEventListener('blur', () => { focused = false; cancelAnimationFrame(raf); raf = 0; });
+    document.addEventListener('visibilitychange', resize);
+    quiet.addEventListener('change', resize);
+    window.addEventListener('prism:ux-prefs-changed', resize);
+  }
+
+  // Xiaoling Orbital Spectral Particle Ring
+  function initXiaolingOrb() {
+    const trigger = document.getElementById('workspace-chat');
+    const panel = document.getElementById('assistant-chat-panel');
+    if (!trigger || trigger.querySelector('.prism-orb-canvas')) return;
+    const canvas = document.createElement('canvas');
+    canvas.className = 'prism-orb-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    trigger.prepend(canvas);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let raf = 0, w = 0, h = 0, angle = 0, last = 0, focused = document.hasFocus();
+    let visible = false;
+    const ORBITERS = 12;
+
+    function draw(now = 0) {
+      raf = 0;
+      const mode = window.prismUX.getParticles();
+      const expanded = trigger.getAttribute('aria-expanded') === 'true';
+      const busy = panel?.querySelector('[aria-busy="true"]') != null || !document.getElementById('assistant-chat-stop')?.hidden;
+      const active = visible && !document.hidden && focused && !quiet.matches && mode !== 'off' && w > 0;
+      if (active && mode === 'subtle' && now - last < 32) {
+        raf = requestAnimationFrame(draw);
+        return;
+      }
+      const dt = active && last ? Math.min(50, now - last) / 1000 : 0;
+      last = now;
+      angle += dt * (busy ? 2.8 : expanded ? 1.4 : 0.65);
+      ctx.clearRect(0, 0, w, h);
+      if (mode === 'off' || !w || !h) return;
+
+      const cx = 22, cy = h / 2;
+      const rx = 14.5, ry = 14.5;
+      const count = mode === 'subtle' ? 6 : ORBITERS;
+      for (let i = 0; i < count; i++) {
+        const theta = angle + (i * Math.PI * 2) / count;
+        const r = rx + Math.sin(angle * 1.6 + i) * 1.8;
+        const x = cx + Math.cos(theta) * r;
+        const y = cy + Math.sin(theta) * ry;
+        const palette = i % 3 === 0 ? '99,91,255' : i % 3 === 1 ? '56,189,248' : '236,72,153';
+        const alpha = (busy ? 0.72 : 0.42) * (0.45 + 0.55 * Math.sin(theta + angle));
+        ctx.fillStyle = `rgba(${palette},${Math.max(0.12, alpha).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, i % 3 === 0 ? 1.7 : 1.15, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (active) raf = requestAnimationFrame(draw);
+    }
+
+    function resize() {
+      cancelAnimationFrame(raf);
+      last = 0;
+      const rect = trigger.getBoundingClientRect();
+      w = rect.width;
+      h = rect.height;
+      if (!w || !h) return;
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      draw();
+    }
+
+    new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; resize(); }).observe(trigger);
+    new ResizeObserver(resize).observe(trigger);
+    window.addEventListener('focus', () => { focused = true; resize(); });
+    window.addEventListener('blur', () => { focused = false; cancelAnimationFrame(raf); raf = 0; });
+    document.addEventListener('visibilitychange', resize);
+    quiet.addEventListener('change', resize);
+    window.addEventListener('prism:ux-prefs-changed', resize);
+  }
+
+  initHeroParticles();
+  initXiaolingOrb();
+})();

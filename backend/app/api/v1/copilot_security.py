@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.dependencies import require_admin, require_super_admin
+from app.core.dependencies import get_current_user, require_admin, require_super_admin
 from app.core.permission_codes import PermissionCode
 from app.core.rbac_dependency import require_permission
 from app.models.user import User
@@ -42,13 +42,80 @@ from app.schemas.copilot_security import (
     CopilotSecurityScanIn,
     CopilotSecurityScanOut,
     CopilotSecuritySessionBindingResetIn,
+    DeviceMemoryIn,
+    DeviceRegisterIn,
     EventKindOptionOut,
     PresetOptionOut,
 )
 from app.services import copilot_security_rules as rules
 from app.services import copilot_security_service as service
+from app.services import device_memory_service
 
 router = APIRouter()
+
+
+# ▎个人设备记忆：仅当前账号可用，不需要管理员权限。
+@router.get("/devices", response_model=Resp[dict])
+def list_my_devices(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """查询当前账号的设备记忆开关与设备列表。"""
+    return Resp(data={
+        "enabled": device_memory_service.enabled_for(db, int(user.id)),
+        "devices": device_memory_service.list_devices(db, int(user.id)),
+    })
+
+
+@router.post("/devices", response_model=Resp[dict])
+def register_my_device(
+    payload: DeviceRegisterIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """登记当前设备，返回一次性设备令牌。"""
+    return Resp(data=device_memory_service.register_device(db, user, label=payload.label))
+
+
+@router.post("/devices/verify", response_model=Resp[dict])
+def verify_my_device(
+    request: Request,
+    payload: Optional[DeviceRegisterIn] = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """原生客户端用本机令牌核对是否已登记；未登记时由客户端重新登记。"""
+    token = str(
+        (payload.device_token if payload is not None else "")
+        or request.headers.get("x-prism-device")
+        or ""
+    ).strip()
+    registered = device_memory_service.registered_device(db, int(user.id), token) if token else False
+    return Resp(data={
+        "registered": registered,
+        "enabled": device_memory_service.enabled_for(db, int(user.id)),
+    })
+
+
+@router.put("/devices/enabled", response_model=Resp[dict])
+def set_my_device_memory(
+    payload: DeviceMemoryIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """按个人账号开关设备记忆。"""
+    return Resp(data=device_memory_service.set_enabled(db, int(user.id), bool(payload.enabled)))
+
+
+@router.delete("/devices/{device_id}", response_model=Resp[dict])
+def remove_my_device(
+    device_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """移除当前账号的一台设备。"""
+    device_memory_service.remove_device(db, int(user.id), int(device_id))
+    return Resp(data={"removed": True})
 
 
 def _presets() -> list[PresetOptionOut]:

@@ -920,6 +920,7 @@ def guard_request(
     client_ip: str = "",
     user_agent: str = "",
     policy: Optional[dict] = None,
+    device_token: str = "",
 ) -> dict:
     """入站守卫：停机开关 / IP 白名单 / 会话绑定 / 超时 / 消息长度 / 注入检测。
 
@@ -970,10 +971,17 @@ def guard_request(
         return result
 
     guarded = surface in (active.get("session_guard_surfaces") or [])
+    device_trusted = False
+    if guarded and actor is not None and device_token:
+        from app.services import device_memory_service
+
+        device_trusted = device_memory_service.trusted_device(
+            db, actor=actor, device_token=device_token, client_ip=client_ip
+        )
 
     # 2) IP 白名单（仅守卫面生效；白名单为空表示不限来源）。
     allowlist = list(active.get("ip_allowlist") or [])
-    if guarded and allowlist and not rules.ip_allowed(client_ip, allowlist):
+    if guarded and allowlist and not device_trusted and not rules.ip_allowed(client_ip, allowlist):
         record_event(
             db, kind="ip_denied", actor=actor, client_ip=client_ip,
             status="failed", target=session_id, detail={"surface": surface, "allowlist_size": len(allowlist)},
@@ -1001,7 +1009,7 @@ def guard_request(
             raise CopilotSecurityError(timeout_reason, reason_code="session_timeout")
 
     # 4) 会话绑定按账号与页面隔离；白名单内的可信换网允许重新绑定。
-    if guarded and active.get("bind_session_to_ip") and session_id and client_ip:
+    if guarded and active.get("bind_session_to_ip") and session_id and client_ip and not device_trusted:
         binding, binding_expired, binding_legacy = _session_binding_state(
             db, session_id, actor=actor, surface=surface
         )

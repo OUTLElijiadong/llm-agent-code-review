@@ -305,3 +305,13 @@ class CopilotSecurityPolicySavedOut(BaseModel):
     policy: CopilotSecurityPolicyOut
     changed: List[str] = Field(default_factory=list)
     posture: CopilotSecurityPostureOut
+
+
+# ▎个人设备记忆：每个账号独立开关，用于原生客户端换网后免 IP 白名单拦截。
+class DeviceRegisterIn(StrictInputModel):
+    label: str = Field(default="", max_length=80)
+    device_token: str = Field(default="", max_length=128)
+
+
+class DeviceMemoryIn(StrictInputModel):
+    enabled: bool

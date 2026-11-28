@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-issue-actions"
+description = "Enables the workspace_issue_actions command without any pre-configured scope."
+commands.allow = ["workspace_issue_actions"]
+
+[[permission]]
+identifier = "deny-workspace-issue-actions"
+description = "Denies the workspace_issue_actions command without any pre-configured scope."
+commands.deny = ["workspace_issue_actions"]

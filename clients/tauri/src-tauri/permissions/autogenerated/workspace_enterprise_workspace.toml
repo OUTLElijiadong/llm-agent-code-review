@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-enterprise-workspace"
+description = "Enables the workspace_enterprise_workspace command without any pre-configured scope."
+commands.allow = ["workspace_enterprise_workspace"]
+
+[[permission]]
+identifier = "deny-workspace-enterprise-workspace"
+description = "Denies the workspace_enterprise_workspace command without any pre-configured scope."
+commands.deny = ["workspace_enterprise_workspace"]

@@ -32,6 +32,11 @@ FRONTEND_API_CAPABILITY = {
     "copilotSecurity:resetCopilotSecuritySessionBinding": "copilot_security.session_binding.reset",
     "copilotSecurity:scanCopilotSecurityText": "copilot_security.scan",
     "copilotSecurity:listCopilotSecurityEvents": "copilot_security.events.list",
+    "copilotSecurity:getMyDevices": "copilot_security.devices.list",
+    "copilotSecurity:registerMyDevice": "copilot_security.devices.register",
+    "copilotSecurity:setMyDeviceMemory": "copilot_security.devices.enabled",
+    "adminApproval:listPendingApprovals": "approvals.list",
+    "adminApproval:bulkApproveApprovals": "approvals.approve",
     "copilotSecurity:getSecOpsDigest": "secops.threat_digest",
     "copilotSecurity:getSecOpsBaseline": "secops.baseline_check",
     "copilotSecurity:getSecOpsPatrol": "secops.patrol_status",
@@ -231,7 +236,7 @@ def test_all_registered_capabilities_bind_existing_openapi_operations() -> None:
     # 小菱安全中心新增 10 条（读 7 + 写/停机 3），基线 145 → 155。
     # 小菱安全运营新增 8 条，基线 155 → 163。
     # 会话绑定重置沿用已有的超管权限与高风险约束，基线 163 → 164。
-    assert len(ADMIN_CAPABILITIES) == 164
+    assert len(ADMIN_CAPABILITIES) == 173
     assert len(CAPABILITY_BY_CODE) == len(ADMIN_CAPABILITIES)
     for spec in ADMIN_CAPABILITIES:
         contract = operation_contract(spec, openapi)

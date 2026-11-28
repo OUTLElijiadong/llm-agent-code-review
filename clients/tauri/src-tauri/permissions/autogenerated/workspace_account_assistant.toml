@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-account-assistant"
+description = "Enables the workspace_account_assistant command without any pre-configured scope."
+commands.allow = ["workspace_account_assistant"]
+
+[[permission]]
+identifier = "deny-workspace-account-assistant"
+description = "Denies the workspace_account_assistant command without any pre-configured scope."
+commands.deny = ["workspace_account_assistant"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-finance"
+description = "Enables the workspace_finance command without any pre-configured scope."
+commands.allow = ["workspace_finance"]
+
+[[permission]]
+identifier = "deny-workspace-finance"
+description = "Denies the workspace_finance command without any pre-configured scope."
+commands.deny = ["workspace_finance"]

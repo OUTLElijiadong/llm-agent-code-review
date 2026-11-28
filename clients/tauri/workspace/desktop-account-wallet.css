@@ -1,0 +1,273 @@
+#desktop-account-wallet .desktop-wallet-content,
+#desktop-account-wallet form,
+#desktop-account-wallet label,
+#desktop-account-wallet form > div { display: grid; gap: 10px; min-width: 0; }
+#desktop-account-wallet form { gap: 14px; }
+#desktop-account-wallet label { gap: 5px; }
+#desktop-account-wallet input,
+#desktop-account-wallet select,
+#desktop-account-wallet textarea { width: 100%; box-sizing: border-box; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 6px; font: inherit; }
+#desktop-account-wallet .sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#desktop-account-wallet .sheet-actions:empty, #desktop-account-wallet .status:empty { display: none; }
+#desktop-account-wallet .desktop-finance-facts { font-variant-numeric: tabular-nums; }
+#desktop-account-wallet .desktop-wallet-content > button,
+#desktop-account-wallet form > button { justify-self: start; }
+#desktop-account-wallet .desktop-wallet-content > .desktop-finance-row { justify-self: stretch; }
+
+/* ==================== USER WALLET & ADMIN TOP-UP CENTER ==================== */
+.prism-wallet-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--selection) 75%, var(--panel)), var(--panel));
+  flex-wrap: wrap;
+}
+.prism-wallet-hero-main,
+.prism-wallet-hero-meta {
+  display: grid;
+  gap: 4px;
+}
+.prism-wallet-hero-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.prism-wallet-hero-balance {
+  font-size: clamp(22px, 3vw, 28px);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.prism-wallet-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--rail);
+}
+.prism-wallet-badge.is-active {
+  color: #047857;
+  border-color: color-mix(in srgb, #10b981 45%, var(--line));
+  background: color-mix(in srgb, #10b981 14%, var(--panel));
+}
+.prism-wallet-notice {
+  display: grid;
+  gap: 6px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--rail);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.prism-wallet-notice p {
+  margin: 0;
+  color: var(--muted);
+}
+.prism-wallet-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.prism-wallet-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.prism-wallet-action-card {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  align-content: start;
+}
+.prism-wallet-action-card.is-primary {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--selection) 40%, var(--panel));
+}
+.prism-wallet-action-btn {
+  justify-self: start;
+}
+.prism-wallet-action-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.prism-plan-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.prism-plan-card {
+  display: grid;
+  gap: 5px;
+  padding: 11px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.prism-plan-card.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--selection) 55%, var(--panel));
+}
+.prism-plan-pick {
+  justify-self: start;
+  font-weight: 620;
+}
+.prism-plan-card small,
+.prism-plan-note {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.prism-wallet-shortage-tip {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--rail);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.prism-wallet-rates {
+  display: grid;
+  gap: 8px;
+}
+.prism-wallet-rates h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.prism-wallet-rate-list {
+  display: grid;
+  gap: 6px;
+}
+.prism-wallet-rate-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Admin Wallet Top-Up */
+.prism-wa-shell,
+.prism-wa-picker,
+.prism-wa-receipt-card,
+.prism-wa-confirm-card {
+  display: grid;
+  gap: 12px;
+}
+.prism-wa-top-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.prism-wa-tab {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--rail);
+  font-size: 12.5px;
+}
+.prism-wa-tab.is-active {
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+.prism-wa-guide {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--rail);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.prism-wa-picker {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.prism-wa-picker-row {
+  display: flex;
+  gap: 8px;
+}
+.prism-wa-picker-row input {
+  flex: 1;
+  min-width: 0;
+}
+.prism-wa-picker-results,
+.prism-wa-presets,
+.prism-wa-reasons,
+.prism-wa-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.prism-wa-user-chip,
+.prism-wa-preset-chip {
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  background: var(--rail);
+}
+.prism-wa-user-chip:hover,
+.prism-wa-preset-chip:hover {
+  background: var(--selection);
+}
+.prism-wa-selected-tip {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.prism-wa-facts {
+  margin: 0;
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--rail);
+  font-variant-numeric: tabular-nums;
+}
+.prism-wa-fact-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.prism-wa-fact-row dt {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.prism-wa-fact-row dd {
+  margin: 0;
+  font-weight: 600;
+}
+.prism-wa-amount-hero {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 640px) {
+  .prism-wallet-action-grid,
+  .prism-plan-cards {
+    grid-template-columns: 1fr;
+  }
+}

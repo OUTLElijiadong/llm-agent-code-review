@@ -49,12 +49,15 @@ def _walk_strings(value: Any, path: str = ""):
 
 
 @pytest.fixture
-def api():
-    """真实 app + 内存 SQLite；管理员身份；播种任务 #231 及渗透委托。"""
+def api(monkeypatch):
+    """真实 app + 内存 SQLite；普通代码账号；播种任务 #231 及渗透委托。"""
+    # 本测试只验证时间序列化，不重复构造整套 RBAC 种子；权限门禁单独由权限矩阵覆盖。
+    monkeypatch.setattr("app.core.rbac_dependency.check_permission", lambda *_args, **_kwargs: True)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(bind=engine)
     session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
-    admin = User(id=1, username="admin", password="x", email="a@b.c", nickname="管理员", role="admin", status=1)
+    # 代码/审查面只允许普通用户与评审员；管理员账号不参与代码工作区。
+    admin = User(id=1, username="admin", password="x", email="a@b.c", nickname="审查员", role="user", status=1)
     session.add(admin)
     session.add(Project(
         id=1, user_id=1, project_name="时间口径项目", status="active",

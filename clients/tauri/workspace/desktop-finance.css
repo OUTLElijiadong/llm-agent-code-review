@@ -1,0 +1,6 @@
+.desktop-finance-dialog { width: min(580px,calc(100vw - 24px)); max-height: 88dvh; overflow: auto; }
+.desktop-finance-row { display:grid; gap:5px; width:100%; text-align:start; padding:12px; }
+.desktop-finance-row small, .desktop-finance-facts dt { color:var(--muted); }
+.desktop-finance-row small, .desktop-finance-facts dd { overflow-wrap:anywhere; }
+.desktop-finance-facts { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:10px 16px; margin:0; }
+.desktop-finance-facts dd { margin:0; white-space:pre-wrap; }

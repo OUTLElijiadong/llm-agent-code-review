@@ -16,6 +16,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '注册', public: true },
   },
   {
+    path: '/download',
+    name: 'DownloadCenter',
+    component: () => import('@/views/public/DownloadCenter.vue'),
+    meta: { title: '下载 macOS 客户端', public: true },
+  },
+  {
     path: '/',
     component: WorkspaceLayout,
     children: [

@@ -1,0 +1,1906 @@
+[
+  {
+    "key": "/admin/governance?section=agents",
+    "group": "Agent 治理",
+    "title": "Agent 目录",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "治理目录",
+        "path": "/api/admin/governance/agents",
+        "items": "",
+        "fields": [
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "标识",
+            "code"
+          ],
+          [
+            "职责",
+            "description"
+          ],
+          [
+            "分类",
+            "category"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "已启用",
+            "is_enabled"
+          ],
+          [
+            "优先级",
+            "priority"
+          ],
+          [
+            "日预算Token",
+            "budget_tokens_daily"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?section=studio",
+    "group": "Agent 治理",
+    "title": "创建与测试",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "我的 Agent 草稿与发布状态",
+        "path": "/api/agent-studio/agents",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "标识",
+            "code"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "已发布版本编号",
+            "current_published_version_id"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ]
+      },
+      {
+        "title": "我的 Skill 草稿与发布状态",
+        "path": "/api/agent-studio/skills",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "标识",
+            "code"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "已发布版本编号",
+            "current_published_version_id"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ]
+      },
+      {
+        "title": "Agent 版本与测试状态",
+        "path": "/api/agent-studio/agents/{agent_id}/versions",
+        "items": "",
+        "fields": [
+          [
+            "版本编号",
+            "id"
+          ],
+          [
+            "版本",
+            "version_number"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "原作者编号",
+            "original_author_id"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "agent_id",
+            "label": "Agent 编号",
+            "type": "id"
+          }
+        ]
+      },
+      {
+        "title": "Skill 版本与测试状态",
+        "path": "/api/agent-studio/skills/{skill_id}/versions",
+        "items": "",
+        "fields": [
+          [
+            "版本编号",
+            "id"
+          ],
+          [
+            "版本",
+            "version_number"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "原作者编号",
+            "original_author_id"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "skill_id",
+            "label": "Skill 编号",
+            "type": "id"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?section=approvals",
+    "group": "Agent 治理",
+    "title": "审批中心",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "Agent 发布申请",
+        "path": "/api/admin/agent-releases",
+        "items": "",
+        "fields": [
+          [
+            "审批编号",
+            "id"
+          ],
+          [
+            "申请",
+            "title"
+          ],
+          [
+            "Agent",
+            "agent.name"
+          ],
+          [
+            "版本",
+            "version.version_number"
+          ],
+          [
+            "变更",
+            "diff.kind"
+          ],
+          [
+            "风险",
+            "risk.level"
+          ],
+          [
+            "状态",
+            "status"
+          ]
+        ]
+      },
+      {
+        "title": "执行与其他审批",
+        "path": "/api/admin/approvals",
+        "items": "",
+        "fields": [
+          [
+            "审批编号",
+            "id"
+          ],
+          [
+            "事项",
+            "title"
+          ],
+          [
+            "Agent",
+            "agent_code"
+          ],
+          [
+            "动作",
+            "action"
+          ],
+          [
+            "风险",
+            "risk_level"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "决定时间",
+            "decided_at"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "status",
+            "label": "审批状态",
+            "type": "enum",
+            "query": "status",
+            "choices": [
+              [
+                "pending",
+                "待审批"
+              ],
+              [
+                "approved",
+                "已通过"
+              ],
+              [
+                "rejected",
+                "已驳回"
+              ],
+              [
+                "auto_approved",
+                "自动通过"
+              ],
+              [
+                "",
+                "全部"
+              ]
+            ],
+            "default": "pending"
+          },
+          {
+            "name": "exclude_action",
+            "label": "事项范围",
+            "type": "enum",
+            "query": "exclude_action",
+            "choices": [
+              [
+                "agent_package.publish",
+                "排除单列的发布申请"
+              ]
+            ],
+            "default": "agent_package.publish"
+          }
+        ]
+      },
+      {
+        "title": "规则提案",
+        "path": "/api/evolution/proposals",
+        "items": "",
+        "fields": [
+          [
+            "提案编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "类型",
+            "proposal_type"
+          ],
+          [
+            "提案状态",
+            "status"
+          ],
+          [
+            "目标规则",
+            "target_rule_id"
+          ],
+          [
+            "生效规则",
+            "applied_rule_id"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "status",
+            "label": "提案状态",
+            "type": "enum",
+            "query": "status",
+            "choices": [
+              [
+                "",
+                "全部"
+              ],
+              [
+                "pending",
+                "待评估"
+              ],
+              [
+                "eval_passed",
+                "评估通过"
+              ],
+              [
+                "eval_failed",
+                "评估未通过"
+              ],
+              [
+                "promoted",
+                "已应用"
+              ],
+              [
+                "rejected",
+                "已驳回"
+              ],
+              [
+                "rolled_back",
+                "已回退"
+              ]
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?section=evolution",
+    "group": "Agent 治理",
+    "title": "自进化",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "反馈汇总",
+        "path": "/api/evolution/feedback",
+        "items": null,
+        "fields": [
+          [
+            "窗口天数",
+            "window_days"
+          ],
+          [
+            "已决",
+            "total_decided"
+          ],
+          [
+            "已修复",
+            "total_fixed"
+          ],
+          [
+            "已忽略",
+            "total_ignored"
+          ],
+          [
+            "采纳率",
+            "overall_acceptance_rate"
+          ],
+          [
+            "疑似误报率",
+            "overall_false_positive_rate"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "window_days",
+            "label": "反馈时间范围",
+            "type": "enum",
+            "query": "window_days",
+            "choices": [
+              [
+                "7",
+                "近7天"
+              ],
+              [
+                "30",
+                "近30天"
+              ],
+              [
+                "90",
+                "近90天"
+              ]
+            ],
+            "default": "90"
+          }
+        ]
+      },
+      {
+        "title": "规则提案",
+        "path": "/api/evolution/proposals",
+        "items": "",
+        "fields": [
+          [
+            "提案编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "类型",
+            "proposal_type"
+          ],
+          [
+            "提案状态",
+            "status"
+          ],
+          [
+            "目标规则",
+            "target_rule_id"
+          ],
+          [
+            "生效规则",
+            "applied_rule_id"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "status",
+            "label": "提案状态",
+            "type": "enum",
+            "query": "status",
+            "choices": [
+              [
+                "",
+                "全部"
+              ],
+              [
+                "pending",
+                "待评估"
+              ],
+              [
+                "eval_passed",
+                "评估通过"
+              ],
+              [
+                "eval_failed",
+                "评估未通过"
+              ],
+              [
+                "promoted",
+                "已应用"
+              ],
+              [
+                "rejected",
+                "已驳回"
+              ],
+              [
+                "rolled_back",
+                "已回退"
+              ]
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?section=knowledge",
+    "group": "Agent 治理",
+    "title": "知识与记忆",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "各 Agent 的知识与记忆数量",
+        "path": "/api/admin/governance/agents",
+        "items": "",
+        "fields": [
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "标识",
+            "code"
+          ],
+          [
+            "知识条数",
+            "knowledge_count"
+          ],
+          [
+            "记忆条数",
+            "memory_count"
+          ]
+        ]
+      },
+      {
+        "title": "知识来源",
+        "path": "/api/admin/governance/knowledge/sources",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "Agent",
+            "agent_code"
+          ],
+          [
+            "来源类型",
+            "source_type"
+          ],
+          [
+            "白名单",
+            "whitelist"
+          ],
+          [
+            "已启用",
+            "enabled"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "agent_code",
+            "label": "按 Agent 标识筛选",
+            "type": "text",
+            "query": "agent_code"
+          }
+        ]
+      },
+      {
+        "title": "代码审查员的知识文档",
+        "path": "/api/admin/governance/agents/code_reviewer/knowledge",
+        "items": "",
+        "fields": [
+          [
+            "文档编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "来源类型",
+            "source_type"
+          ],
+          [
+            "风险",
+            "risk_level"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "分块数",
+            "chunk_count"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ]
+        ]
+      },
+      {
+        "title": "代码审查员的记忆",
+        "path": "/api/admin/governance/agents/code_reviewer/memory",
+        "items": "",
+        "fields": [
+          [
+            "记忆编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "类型",
+            "memory_type"
+          ],
+          [
+            "权重",
+            "weight"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "记录时间",
+            "create_time"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?section=skills",
+    "group": "Agent 治理",
+    "title": "Skill 管理",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "Skill 调用记录",
+        "path": "/api/agents/skill-records",
+        "items": "",
+        "fields": [
+          [
+            "技能",
+            "skill_name"
+          ],
+          [
+            "Agent",
+            "agent_name"
+          ],
+          [
+            "触发类型",
+            "trigger_type"
+          ],
+          [
+            "执行效果",
+            "effect"
+          ],
+          [
+            "用时毫秒",
+            "duration_ms"
+          ],
+          [
+            "执行时间",
+            "create_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "agent_name",
+            "label": "Agent 标识",
+            "type": "text",
+            "query": "agent_name"
+          },
+          {
+            "name": "skill_name",
+            "label": "Skill 名称",
+            "type": "text",
+            "query": "skill_name"
+          },
+          {
+            "name": "trigger_type",
+            "label": "触发类型",
+            "type": "enum",
+            "query": "trigger_type",
+            "choices": [
+              [
+                "",
+                "全部"
+              ],
+              [
+                "manual",
+                "手动"
+              ],
+              [
+                "scheduled",
+                "定时"
+              ],
+              [
+                "event",
+                "事件"
+              ],
+              [
+                "proactive",
+                "主动"
+              ],
+              [
+                "orchestrator",
+                "调度"
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "title": "代码审查员挂载的 Skill",
+        "path": "/api/agents/code_reviewer/skills",
+        "items": "",
+        "fields": [
+          [
+            "技能",
+            "name"
+          ],
+          [
+            "职责",
+            "description"
+          ],
+          [
+            "类型",
+            "type"
+          ],
+          [
+            "支持手动调用",
+            "invocable"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?section=approvals&approvalType=agent-release",
+    "group": "Agent 治理",
+    "title": "Agent 发布审批",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "Agent 发布申请",
+        "path": "/api/admin/agent-releases",
+        "items": "",
+        "fields": [
+          [
+            "审批编号",
+            "id"
+          ],
+          [
+            "申请",
+            "title"
+          ],
+          [
+            "Agent",
+            "agent.name"
+          ],
+          [
+            "版本",
+            "version.version_number"
+          ],
+          [
+            "变更",
+            "diff.kind"
+          ],
+          [
+            "风险",
+            "risk.level"
+          ],
+          [
+            "状态",
+            "status"
+          ]
+        ]
+      },
+      {
+        "title": "自定义 Agent 的发布状态",
+        "path": "/api/admin/agent-releases/agents",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "agent.id"
+          ],
+          [
+            "名称",
+            "agent.name"
+          ],
+          [
+            "状态",
+            "agent.status"
+          ],
+          [
+            "当前发布版本编号",
+            "agent.current_published_version_id"
+          ],
+          [
+            "已启用",
+            "agent.is_enabled"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?section=approvals&approvalType=execution",
+    "group": "Agent 治理",
+    "title": "执行与其他审批",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "执行与其他审批",
+        "path": "/api/admin/approvals",
+        "items": "",
+        "fields": [
+          [
+            "审批编号",
+            "id"
+          ],
+          [
+            "事项",
+            "title"
+          ],
+          [
+            "Agent",
+            "agent_code"
+          ],
+          [
+            "动作",
+            "action"
+          ],
+          [
+            "风险",
+            "risk_level"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "决定时间",
+            "decided_at"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "status",
+            "label": "审批状态",
+            "type": "enum",
+            "query": "status",
+            "choices": [
+              [
+                "pending",
+                "待审批"
+              ],
+              [
+                "approved",
+                "已通过"
+              ],
+              [
+                "rejected",
+                "已驳回"
+              ],
+              [
+                "auto_approved",
+                "自动通过"
+              ],
+              [
+                "",
+                "全部"
+              ]
+            ],
+            "default": "pending"
+          },
+          {
+            "name": "exclude_action",
+            "label": "事项范围",
+            "type": "enum",
+            "query": "exclude_action",
+            "choices": [
+              [
+                "agent_package.publish",
+                "排除单列的发布申请"
+              ]
+            ],
+            "default": "agent_package.publish"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?section=approvals&approvalType=rules",
+    "group": "Agent 治理",
+    "title": "规则提案审批",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "规则提案",
+        "path": "/api/evolution/proposals",
+        "items": "",
+        "fields": [
+          [
+            "提案编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "类型",
+            "proposal_type"
+          ],
+          [
+            "提案状态",
+            "status"
+          ],
+          [
+            "目标规则",
+            "target_rule_id"
+          ],
+          [
+            "生效规则",
+            "applied_rule_id"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "status",
+            "label": "提案状态",
+            "type": "enum",
+            "query": "status",
+            "choices": [
+              [
+                "",
+                "全部"
+              ],
+              [
+                "pending",
+                "待评估"
+              ],
+              [
+                "eval_passed",
+                "评估通过"
+              ],
+              [
+                "eval_failed",
+                "评估未通过"
+              ],
+              [
+                "promoted",
+                "已应用"
+              ],
+              [
+                "rejected",
+                "已驳回"
+              ],
+              [
+                "rolled_back",
+                "已回退"
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "title": "规则提案详情",
+        "path": "/api/evolution/proposals/{proposal_id}",
+        "items": null,
+        "fields": [
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "评估通过",
+            "eval_score.passed"
+          ],
+          [
+            "评估原因",
+            "eval_score.reason"
+          ],
+          [
+            "评估前召回率",
+            "eval_score.recall_before"
+          ],
+          [
+            "评估后召回率",
+            "eval_score.recall_after"
+          ],
+          [
+            "审核时间",
+            "reviewed_at"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "proposal_id",
+            "label": "提案编号",
+            "type": "id"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?evolution/proposals",
+    "group": "Agent 治理",
+    "title": "进化提案",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "规则提案",
+        "path": "/api/evolution/proposals",
+        "items": "",
+        "fields": [
+          [
+            "提案编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "类型",
+            "proposal_type"
+          ],
+          [
+            "提案状态",
+            "status"
+          ],
+          [
+            "目标规则",
+            "target_rule_id"
+          ],
+          [
+            "生效规则",
+            "applied_rule_id"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "status",
+            "label": "提案状态",
+            "type": "enum",
+            "query": "status",
+            "choices": [
+              [
+                "",
+                "全部"
+              ],
+              [
+                "pending",
+                "待评估"
+              ],
+              [
+                "eval_passed",
+                "评估通过"
+              ],
+              [
+                "eval_failed",
+                "评估未通过"
+              ],
+              [
+                "promoted",
+                "已应用"
+              ],
+              [
+                "rejected",
+                "已驳回"
+              ],
+              [
+                "rolled_back",
+                "已回退"
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "title": "规则提案详情",
+        "path": "/api/evolution/proposals/{proposal_id}",
+        "items": null,
+        "fields": [
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "评估通过",
+            "eval_score.passed"
+          ],
+          [
+            "评估原因",
+            "eval_score.reason"
+          ],
+          [
+            "评估前召回率",
+            "eval_score.recall_before"
+          ],
+          [
+            "评估后召回率",
+            "eval_score.recall_after"
+          ],
+          [
+            "审核时间",
+            "reviewed_at"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "proposal_id",
+            "label": "提案编号",
+            "type": "id"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?evolution/experiences",
+    "group": "Agent 治理",
+    "title": "经验记忆",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "历史审查经验",
+        "path": "/api/evolution/experiences",
+        "items": "",
+        "fields": [
+          [
+            "经验编号",
+            "id"
+          ],
+          [
+            "问题",
+            "title"
+          ],
+          [
+            "类型",
+            "issue_type"
+          ],
+          [
+            "语言",
+            "language"
+          ],
+          [
+            "采纳次数",
+            "accepted_count"
+          ],
+          [
+            "拒绝次数",
+            "rejected_count"
+          ],
+          [
+            "权重",
+            "weight"
+          ],
+          [
+            "最近出现",
+            "last_seen"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "limit",
+            "label": "显示条数",
+            "type": "enum",
+            "query": "limit",
+            "choices": [
+              [
+                "20",
+                "20条"
+              ],
+              [
+                "50",
+                "50条"
+              ],
+              [
+                "100",
+                "100条"
+              ]
+            ],
+            "default": "50"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?evolution/eval",
+    "group": "Agent 治理",
+    "title": "黄金回归集",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "黄金回归用例",
+        "path": "/api/evolution/eval-cases",
+        "items": "",
+        "fields": [
+          [
+            "用例编号",
+            "id"
+          ],
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "语言",
+            "language"
+          ],
+          [
+            "标签",
+            "tags"
+          ],
+          [
+            "来源",
+            "source"
+          ],
+          [
+            "纳入评估",
+            "enabled"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/governance?evolution/feedback",
+    "group": "Agent 治理",
+    "title": "反馈明细",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "反馈汇总",
+        "path": "/api/evolution/feedback",
+        "items": null,
+        "fields": [
+          [
+            "窗口天数",
+            "window_days"
+          ],
+          [
+            "已决",
+            "total_decided"
+          ],
+          [
+            "已修复",
+            "total_fixed"
+          ],
+          [
+            "已忽略",
+            "total_ignored"
+          ],
+          [
+            "采纳率",
+            "overall_acceptance_rate"
+          ],
+          [
+            "疑似误报率",
+            "overall_false_positive_rate"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "window_days",
+            "label": "反馈时间范围",
+            "type": "enum",
+            "query": "window_days",
+            "choices": [
+              [
+                "7",
+                "近7天"
+              ],
+              [
+                "30",
+                "近30天"
+              ],
+              [
+                "90",
+                "近90天"
+              ]
+            ],
+            "default": "90"
+          }
+        ]
+      },
+      {
+        "title": "按问题类型查看反馈",
+        "path": "/api/evolution/feedback",
+        "items": "by_issue_type",
+        "fields": [
+          [
+            "问题类型",
+            "issue_type"
+          ],
+          [
+            "规则分类",
+            "rule_type"
+          ],
+          [
+            "已修复",
+            "fixed"
+          ],
+          [
+            "已忽略",
+            "ignored"
+          ],
+          [
+            "涉及任务",
+            "distinct_tasks"
+          ],
+          [
+            "疑似误报率",
+            "false_positive_rate"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "window_days",
+            "label": "反馈时间范围",
+            "type": "enum",
+            "query": "window_days",
+            "choices": [
+              [
+                "7",
+                "近7天"
+              ],
+              [
+                "30",
+                "近30天"
+              ],
+              [
+                "90",
+                "近90天"
+              ]
+            ],
+            "default": "90"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/agents?section=directory",
+    "group": "Agent 工作台",
+    "title": "Agent 目录",
+    "access": "agent:view",
+    "panels": [
+      {
+        "title": "当前账号可见的 Agent",
+        "path": "/api/agents/runtime",
+        "items": "",
+        "fields": [
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "标识",
+            "code"
+          ],
+          [
+            "职责",
+            "description"
+          ],
+          [
+            "分类",
+            "category"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "累计调用",
+            "call_count"
+          ],
+          [
+            "最近调用",
+            "last_called_at"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/agents?section=studio",
+    "group": "Agent 工作台",
+    "title": "创建与测试",
+    "access": "agent_asset:create",
+    "panels": [
+      {
+        "title": "我的 Agent 草稿与发布状态",
+        "path": "/api/agent-studio/agents",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "标识",
+            "code"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "已发布版本编号",
+            "current_published_version_id"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ]
+      },
+      {
+        "title": "我的 Skill 草稿与发布状态",
+        "path": "/api/agent-studio/skills",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "标识",
+            "code"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "已发布版本编号",
+            "current_published_version_id"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ]
+      },
+      {
+        "title": "Agent 版本与测试状态",
+        "path": "/api/agent-studio/agents/{agent_id}/versions",
+        "items": "",
+        "fields": [
+          [
+            "版本编号",
+            "id"
+          ],
+          [
+            "版本",
+            "version_number"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "原作者编号",
+            "original_author_id"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "agent_id",
+            "label": "Agent 编号",
+            "type": "id"
+          }
+        ]
+      },
+      {
+        "title": "Skill 版本与测试状态",
+        "path": "/api/agent-studio/skills/{skill_id}/versions",
+        "items": "",
+        "fields": [
+          [
+            "版本编号",
+            "id"
+          ],
+          [
+            "版本",
+            "version_number"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "原作者编号",
+            "original_author_id"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "skill_id",
+            "label": "Skill 编号",
+            "type": "id"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/agents?directory/office",
+    "group": "Agent 工作台",
+    "title": "Agent 办公室",
+    "access": "agent:view",
+    "panels": [
+      {
+        "title": "运行态势",
+        "path": "/api/agents/situation",
+        "items": null,
+        "fields": [
+          [
+            "在线",
+            "online"
+          ],
+          [
+            "工作中",
+            "working"
+          ],
+          [
+            "空闲",
+            "idle"
+          ],
+          [
+            "今日调用",
+            "today_calls"
+          ]
+        ]
+      },
+      {
+        "title": "当前账号可见的 Agent",
+        "path": "/api/agents/runtime",
+        "items": "",
+        "fields": [
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "标识",
+            "code"
+          ],
+          [
+            "职责",
+            "description"
+          ],
+          [
+            "分类",
+            "category"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "累计调用",
+            "call_count"
+          ],
+          [
+            "最近调用",
+            "last_called_at"
+          ]
+        ]
+      },
+      {
+        "title": "审查类型与画像组合",
+        "path": "/api/agents/type-mappings",
+        "items": "",
+        "fields": [
+          [
+            "审查类型",
+            "label"
+          ],
+          [
+            "画像标识",
+            "agent_codes"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/agents?directory/metagpt",
+    "group": "Agent 工作台",
+    "title": "Agent 协作方案",
+    "access": "agent:view",
+    "panels": [
+      {
+        "title": "可编排的内置 Agent",
+        "path": "/api/agents/metagpt/info",
+        "items": "adaptable_agents",
+        "fields": [
+          [
+            "角色标识",
+            "name"
+          ],
+          [
+            "职责",
+            "description"
+          ],
+          [
+            "分类",
+            "category"
+          ]
+        ]
+      },
+      {
+        "title": "协作方案角色预览",
+        "path": "/api/agents/metagpt/preview",
+        "items": "roles",
+        "fields": [
+          [
+            "角色",
+            "name"
+          ],
+          [
+            "职责",
+            "profile"
+          ],
+          [
+            "目标",
+            "goal"
+          ],
+          [
+            "当前状态",
+            "state"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "mode",
+            "label": "协作类型",
+            "type": "enum",
+            "query": "mode",
+            "choices": [
+              [
+                "review",
+                "代码审查"
+              ],
+              [
+                "discussion",
+                "圆桌讨论"
+              ]
+            ],
+            "default": "review"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/security?section=posture",
+    "group": "安全与审查规则",
+    "title": "安全态势",
+    "access": "security:view",
+    "panels": [
+      {
+        "title": "可见项目的安全态势",
+        "path": "/api/security/dashboard-summary",
+        "items": null,
+        "fields": [
+          [
+            "项目总数",
+            "project_count"
+          ],
+          [
+            "已扫描项目",
+            "scanned_project_count"
+          ],
+          [
+            "平均风险分",
+            "avg_risk_score"
+          ],
+          [
+            "严重问题",
+            "severe_issues_total"
+          ],
+          [
+            "高风险问题",
+            "high_issues_total"
+          ],
+          [
+            "中风险问题",
+            "medium_issues_total"
+          ],
+          [
+            "低风险问题",
+            "low_issues_total"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "days",
+            "label": "统计范围",
+            "type": "enum",
+            "query": "days",
+            "choices": [
+              [
+                "7",
+                "近7天"
+              ],
+              [
+                "30",
+                "近30天"
+              ],
+              [
+                "90",
+                "近90天"
+              ]
+            ],
+            "default": "30"
+          }
+        ]
+      },
+      {
+        "title": "高风险项目",
+        "path": "/api/security/dashboard-summary",
+        "items": "top_risky_projects",
+        "fields": [
+          [
+            "项目编号",
+            "project_id"
+          ],
+          [
+            "项目",
+            "project_name"
+          ],
+          [
+            "风险分",
+            "risk_score"
+          ],
+          [
+            "严重问题",
+            "severe_issues"
+          ],
+          [
+            "高风险问题",
+            "high_issues"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "days",
+            "label": "统计范围",
+            "type": "enum",
+            "query": "days",
+            "choices": [
+              [
+                "7",
+                "近7天"
+              ],
+              [
+                "30",
+                "近30天"
+              ],
+              [
+                "90",
+                "近90天"
+              ]
+            ],
+            "default": "30"
+          }
+        ]
+      },
+      {
+        "title": "静态审查覆盖",
+        "path": "/api/security/checklist",
+        "items": "static_rules",
+        "fields": [
+          [
+            "规则",
+            "code"
+          ],
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "弱点编号",
+            "cwe"
+          ],
+          [
+            "分类",
+            "owasp"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/security?section=rules",
+    "group": "安全与审查规则",
+    "title": "审查规则",
+    "access": "rule:view",
+    "panels": [
+      {
+        "title": "当前账号的内置与自定义审查规则",
+        "path": "/api/rules",
+        "items": "",
+        "fields": [
+          [
+            "规则编号",
+            "id"
+          ],
+          [
+            "名称",
+            "rule_name"
+          ],
+          [
+            "编码",
+            "rule_code"
+          ],
+          [
+            "类型",
+            "rule_type"
+          ],
+          [
+            "语言",
+            "language"
+          ],
+          [
+            "严重度",
+            "severity"
+          ],
+          [
+            "内置",
+            "is_builtin"
+          ],
+          [
+            "已启用",
+            "enabled"
+          ]
+        ]
+      }
+    ]
+  }
+]

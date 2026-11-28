@@ -138,6 +138,11 @@
                 placeholder="一行一个 IP 或 CIDR，合法性由后端校验"
               />
             </el-form-item>
+            <el-form-item label="记住这台设备">
+              <el-switch v-model="deviceMemoryEnabled" @change="saveDeviceMemory" />
+              <span class="hint">开启后，这台电脑换网也不再被 IP 白名单锁住，只对当前账号生效。</span>
+              <el-button size="small" @click="registerThisDevice">登记这台设备</el-button>
+            </el-form-item>
             <el-form-item label="会话绑定 IP">
               <el-switch v-model="form.bind_session_to_ip" />
             </el-form-item>
@@ -503,6 +508,9 @@ import {
   applyCopilotSecurityPreset,
   blockSecOpsSource,
   getCopilotSecurityCenter,
+  getMyDevices,
+  registerMyDevice,
+  setMyDeviceMemory,
   getSecOpsBaseline,
   getSecOpsDigest,
   getSecOpsPatrol,
@@ -917,11 +925,45 @@ async function onScan(): Promise<void> {
   }
 }
 
+const deviceMemoryEnabled = ref(false)
+
+async function loadDeviceMemory(): Promise<void> {
+  try {
+    const data = await getMyDevices()
+    deviceMemoryEnabled.value = data.enabled
+  } catch {
+    deviceMemoryEnabled.value = false
+  }
+}
+
+async function saveDeviceMemory(enabled: boolean): Promise<void> {
+  try {
+    await setMyDeviceMemory(enabled)
+    ElMessage.success(enabled ? '已开启设备记忆' : '已关闭设备记忆')
+  } catch (error) {
+    deviceMemoryEnabled.value = !enabled
+    ElMessage.error(actionableError(error))
+  }
+}
+
+async function registerThisDevice(): Promise<void> {
+  try {
+    const data = await registerMyDevice(navigator.platform || '这台设备')
+    const desktop = (window as Window & { __PRISM_DEVICE_TOKEN__?: string }).__PRISM_DEVICE_TOKEN__
+    if (!desktop) localStorage.setItem('prism_device_token', data.device_token)
+    ElMessage.success('已登记这台设备')
+    await loadDeviceMemory()
+  } catch (error) {
+    ElMessage.error(actionableError(error))
+  }
+}
+
 onMounted(() => {
   // 安全运营数据与主数据并行加载；单点失败不影响页面主体。
   void loadSecOps()
   void loadCenter()
   void loadEvents()
+  void loadDeviceMemory()
 })
 </script>
 

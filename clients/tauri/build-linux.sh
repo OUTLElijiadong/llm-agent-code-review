@@ -7,7 +7,6 @@ if [[ $# != 1 ]]; then
 fi
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
-icon_dir=$(cd -- "$source_dir/../../frontend/public/icons" && pwd)
 mkdir -p -- "$1"
 output_dir=$(cd -- "$1" && pwd)
 if [[ "$output_dir/" == "$source_dir/"* ]]; then
@@ -25,15 +24,16 @@ docker run --rm --platform linux/amd64 --cpus 2 --memory 6g \
     --user "$(id -u):$(id -g)" --env HOME=/tmp --env CARGO_HOME=/tmp \
     --env CARGO_TARGET_DIR=/out/target \
     --mount "type=bind,src=$source_dir/src-tauri,dst=/input,readonly" \
-    --mount "type=bind,src=$icon_dir/prism-512.png,dst=/icon.png,readonly" \
+    --mount "type=bind,src=$source_dir/workspace,dst=/workspace,readonly" \
     --mount "type=bind,src=$output_dir,dst=/out" \
     --mount "type=bind,src=$output_dir/cargo,dst=/tmp/registry" \
     "$builder" bash -euc '
         cd "$(mktemp -d /tmp/prism-source.XXXXXX)"
         mkdir -p src-tauri/icons
-        cp -R /input/src src-tauri/
+        cp -R /input/src /input/assets src-tauri/
+        cp -R /workspace ./workspace
         cp /input/Cargo.toml /input/Cargo.lock /input/tauri.conf.json /input/build.rs src-tauri/
-        cp /icon.png src-tauri/icons/icon.png
+        cp /input/assets/prism.png src-tauri/icons/icon.png
         cargo test --manifest-path src-tauri/Cargo.toml --release --locked --features custom-protocol
         tauri build --bundles deb -- --locked
         shopt -s nullglob
