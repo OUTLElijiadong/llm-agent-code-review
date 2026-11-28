@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-rbac-center"
+description = "Enables the workspace_rbac_center command without any pre-configured scope."
+commands.allow = ["workspace_rbac_center"]
+
+[[permission]]
+identifier = "deny-workspace-rbac-center"
+description = "Denies the workspace_rbac_center command without any pre-configured scope."
+commands.deny = ["workspace_rbac_center"]

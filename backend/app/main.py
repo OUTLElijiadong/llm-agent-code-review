@@ -175,6 +175,9 @@ async def lifespan(app: FastAPI):
     start_agent_governance_scheduler()
     start_jarvis_patrol()
     start_project_import_dispatcher()
+    from app.services.autoloop_service import start_autoloop_scheduler, stop_autoloop_scheduler
+
+    start_autoloop_scheduler()
     from app.services.pentest_service import (
         start_pentest_retention_sweeper,
         stop_pentest_retention_sweeper,
@@ -197,6 +200,7 @@ async def lifespan(app: FastAPI):
         stop_agent_governance_scheduler()
         stop_jarvis_patrol()
         stop_project_import_dispatcher()
+        stop_autoloop_scheduler()
         stop_pentest_retention_sweeper()
 
 

@@ -370,11 +370,10 @@ def test_admin_governance_api_business_loop(admin_api_client):
             "confidence": 0.3,
         },
     )
-    assert risk_doc["status"] == "pending_approval"
+    assert risk_doc["status"] == "active"
     approvals = _ok(client, "get", "/api/admin/approvals")
-    pending = next(item for item in approvals if item["resource"] == f"agent_knowledge_doc:{risk_doc['id']}")
-    approved = _ok(client, "post", f"/api/admin/approvals/{pending['id']}/approve", json={"note": "通过"})
-    assert approved["status"] == "approved"
+    auto = next(item for item in approvals if item["resource"] == f"agent_knowledge_doc:{risk_doc['id']}")
+    assert auto["status"] == "auto_approved"
 
     policy = _ok(
         client,

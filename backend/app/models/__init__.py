@@ -18,6 +18,7 @@ _MODEL_MODULES = (
     "code_file",
     "code_version",
     "custom_agent",
+    "device_memory",
     "eval_case",
     "evolution_proposal",
     "forum_post",

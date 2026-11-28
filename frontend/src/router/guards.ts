@@ -73,8 +73,17 @@ export function setupGuards(router: Router): void {
       return { path: '/403' }
     }
 
-    // admin 角色绕过后续普通 RBAC 检查
     const isAdmin = user.isAdmin()
+
+    // 管理账号与代码工作区隔离：管理员只访问管理面，不进入代码审查页面。
+    const codeWorkspaces = [
+      '/review', '/projects', '/code-files', '/rules', '/issues', '/reports',
+      '/sandboxes', '/agents', '/agent-studio', '/agent-catalog', '/knowledge',
+      '/evolution', '/security', '/forum', '/feedback', '/maintenance',
+    ]
+    if (isAdmin && codeWorkspaces.some((prefix) => to.path === prefix || to.path.startsWith(`${prefix}/`))) {
+      return { path: getRoleHomePath(user.profile?.role), replace: true }
+    }
 
     // 历史单角色字段检查(向后兼容)
     if (!isAdmin && to.meta.role && to.meta.role !== user.profile?.role) {

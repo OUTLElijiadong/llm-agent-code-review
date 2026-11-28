@@ -1,0 +1,112 @@
+[
+  {
+    "key": "/support?section=maintenance",
+    "title": "支持工单",
+    "group": "社区与支持",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "我的工单",
+        "path": "/api/maintenance",
+        "items": "items",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "主题",
+            "title"
+          ],
+          [
+            "优先级",
+            "priority"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "scope",
+            "label": "范围",
+            "type": "enum",
+            "query": "scope",
+            "choices": [
+              [
+                "mine",
+                "本人"
+              ]
+            ],
+            "default": "mine"
+          },
+          {
+            "name": "page",
+            "label": "页码",
+            "type": "page",
+            "query": "page",
+            "default": "1"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/support?section=feedback",
+    "title": "意见反馈",
+    "group": "社区与支持",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "我的反馈",
+        "path": "/api/feedback",
+        "items": "items",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "内容",
+            "content"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "scope",
+            "label": "范围",
+            "type": "enum",
+            "query": "scope",
+            "choices": [
+              [
+                "mine",
+                "本人"
+              ]
+            ],
+            "default": "mine"
+          },
+          {
+            "name": "page",
+            "label": "页码",
+            "type": "page",
+            "query": "page",
+            "default": "1"
+          }
+        ]
+      }
+    ]
+  }
+]

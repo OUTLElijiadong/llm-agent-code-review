@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-quality-review"
+description = "Enables the workspace_quality_review command without any pre-configured scope."
+commands.allow = ["workspace_quality_review"]
+
+[[permission]]
+identifier = "deny-workspace-quality-review"
+description = "Denies the workspace_quality_review command without any pre-configured scope."
+commands.deny = ["workspace_quality_review"]

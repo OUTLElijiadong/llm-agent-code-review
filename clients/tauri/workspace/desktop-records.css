@@ -1,0 +1,20 @@
+#desktop-records {
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(720px, calc(100dvh - 32px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 18px;
+}
+#desktop-records [data-body] {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+}
+#desktop-records [data-status]:empty { display: none; }
+#desktop-records h2, #desktop-records pre { overflow-wrap: anywhere; }
+#desktop-records pre {
+  margin: 0;
+  white-space: pre-wrap;
+  user-select: text;
+  font-family: inherit;
+}

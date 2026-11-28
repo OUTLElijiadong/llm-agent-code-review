@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import time
 import uuid
@@ -53,19 +54,40 @@ ACTION_RISKS = {
     "db_threat_signals": "low",
     "db_health": "low",
     "ip_attribution": "low",
+    "security_block_status": "low",
+    "security_block_configure": "medium",
+    "security_block_reconcile": "medium",
+    "security_block_release": "medium",
+    "security_block_candidates": "low",
+    "security_block_apply_anomalies": "medium",
+    "security_ip_trace": "low",
+    "security_surface_audit": "low",
+    "security_traffic_summary": "low",
+    "security_decoy_status": "low",
+    "security_decoy_apply": "medium",
+    "security_decoy_install": "medium",
 }
+# 仅由安全中心/固定巡检使用，不进入模型工具枚举。
+INTERNAL_SECURITY_ACTIONS = frozenset({
+    "security_block_status", "security_block_configure", "security_block_reconcile",
+    "security_block_release", "security_block_candidates", "security_block_apply_anomalies",
+    "security_ip_trace", "security_surface_audit", "security_traffic_summary",
+    "security_decoy_status", "security_decoy_apply", "security_decoy_install",
+})
 # 无交互系统身份只服务于固定健康巡检。其他只读动作同样可能泄露
 # 目录、日志或主机拓扑，必须由唯一超级管理员在交互会话中发起。
 AUTO_ACTIONS = frozenset({"status", "certificate_status"})
 READ_ONLY_ACTIONS = frozenset({
     "status", "certificate_status", "host_inventory", "list_directory", "read_text_file", "journal_query",
     "ssh_login_events", "flytrap_attack_events", "nginx_attack_events", "backup_audit", "db_threat_signals",
-    "db_health", "ip_attribution",
+    "db_health", "ip_attribution", "security_block_status", "security_block_candidates", "security_ip_trace",
+    "security_surface_audit", "security_traffic_summary", "security_decoy_status",
 })
 # 无交互安全监控调度可自动执行的只读安全动作；交互调用仍要求唯一超级管理员。
 SCHEDULER_READ_ACTIONS = frozenset({
     "ssh_login_events", "flytrap_attack_events", "nginx_attack_events", "backup_audit", "db_threat_signals",
-    "db_health", "ip_attribution",
+    "db_health", "ip_attribution", "security_block_status", "security_block_candidates", "security_ip_trace",
+    "security_surface_audit", "security_traffic_summary", "security_decoy_status",
 })
 ACTION_PARAM_KEYS = {
     "status": set(),
@@ -98,6 +120,21 @@ ACTION_PARAM_KEYS = {
     "db_threat_signals": {"since_hours", "limit"},
     "db_health": set(),
     "ip_attribution": {"ip"},
+    "security_block_status": set(),
+    "security_block_configure": {
+        "enabled", "ai_anomaly_enabled", "duration_seconds", "window_seconds", "ssh_threshold", "web_threshold",
+        "allowlist_cidrs", "auto_escalate", "protected_ip",
+    },
+    "security_block_reconcile": set(),
+    "security_block_release": {"ip", "reason"},
+    "security_block_candidates": set(),
+    "security_block_apply_anomalies": {"decisions"},
+    "security_ip_trace": {"ip"},
+    "security_surface_audit": set(),
+    "security_traffic_summary": {"since_hours"},
+    "security_decoy_status": set(),
+    "security_decoy_install": set(),
+    "security_decoy_apply": {"reason"},
 }
 ACTION_REQUIRED_PARAMS = {
     "restart_service": {"service"},
@@ -114,6 +151,10 @@ ACTION_REQUIRED_PARAMS = {
     "account_action": {"operation", "username"},
     "ssh_authorized_key_action": {"operation", "username"},
     "ip_attribution": {"ip"},
+    "security_block_configure": {"enabled"},
+    "security_block_release": {"ip", "reason"},
+    "security_block_apply_anomalies": {"decisions"},
+    "security_ip_trace": {"ip"},
 }
 ACTION_PARAM_TYPES = {
     "file": str,
@@ -143,6 +184,17 @@ ACTION_PARAM_TYPES = {
     "since_hours": int,
     "focus": str,
     "ip": str,
+    "enabled": bool,
+    "ai_anomaly_enabled": bool,
+    "auto_escalate": bool,
+    "duration_seconds": int,
+    "window_seconds": int,
+    "ssh_threshold": int,
+    "web_threshold": int,
+    "allowlist_cidrs": list,
+    "protected_ip": str,
+    "reason": str,
+    "decisions": list,
 }
 
 
@@ -187,6 +239,30 @@ ACTION_PARAM_SCHEMAS = {
     "db_threat_signals": _object_schema({"since_hours": {"type": "integer", "minimum": 1, "maximum": 720}, "limit": {"type": "integer", "minimum": 1, "maximum": 20000}}),  # noqa: E501
     "db_health": _object_schema({}),
     "ip_attribution": _object_schema({"ip": {"type": "string", "maxLength": 64}}, {"ip"}),  # noqa: E501
+    "security_block_status": _object_schema({}),
+    "security_block_configure": _object_schema({
+        "enabled": {"type": "boolean"}, "ai_anomaly_enabled": {"type": "boolean"},
+        "duration_seconds": {"type": "integer", "minimum": 60, "maximum": 3600},
+        "window_seconds": {"type": "integer", "minimum": 60, "maximum": 900},
+        "ssh_threshold": {"type": "integer", "minimum": 20, "maximum": 200},
+        "web_threshold": {"type": "integer", "minimum": 30, "maximum": 500},
+        "allowlist_cidrs": {"type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 32},
+        "auto_escalate": {"type": "boolean"}, "protected_ip": {"type": "string", "maxLength": 64},
+    }, {"enabled"}),
+    "security_block_reconcile": _object_schema({}),
+    "security_block_release": _object_schema({
+        "ip": {"type": "string", "maxLength": 64}, "reason": {"type": "string", "maxLength": 200},
+    }, {"ip", "reason"}),
+    "security_block_candidates": _object_schema({}),
+    "security_block_apply_anomalies": _object_schema({
+        "decisions": {"type": "array", "items": {"type": "object"}, "minItems": 1, "maxItems": 3},
+    }, {"decisions"}),
+    "security_ip_trace": _object_schema({"ip": {"type": "string", "maxLength": 64}}, {"ip"}),
+    "security_surface_audit": _object_schema({}),
+    "security_traffic_summary": _object_schema({"since_hours": {"type": "integer", "minimum": 1, "maximum": 72}}),
+    "security_decoy_status": _object_schema({}),
+    "security_decoy_install": _object_schema({}),
+    "security_decoy_apply": _object_schema({"reason": {"type": "string", "maxLength": 200}}),
 }
 
 # 每个运维动作给模型看的一句话说明(含常见意图示例),帮助小菱把用户意图
@@ -225,6 +301,18 @@ ACTION_DESCRIPTIONS = {
     "db_threat_signals": "查询数据库内部威胁信号",
     "db_health": "查询数据库健康状态",
     "ip_attribution": "查询 IP 归属地信息(ip=IP 地址)",
+    "security_block_status": "查询自动封禁当前状态与生效配置",
+    "security_block_configure": "配置自动封禁阈值与保护网段（仅安全中心）",
+    "security_block_reconcile": "核对封禁列表与租约，清理过期项",
+    "security_block_release": "解封指定 IP(reason=原因)",
+    "security_block_candidates": "查询多源传感器聚合出的攻击源候选",
+    "security_block_apply_anomalies": "对高置信攻击源执行批量封禁(decisions=候选列表)",
+    "security_ip_trace": "查询单个 IP 的溯源画像(ip=IP 地址)",
+    "security_surface_audit": "审计本机对外监听面与安全基线",
+    "security_traffic_summary": "查询流量元数据摘要(since_hours=窗口小时)",
+    "security_decoy_status": "查询诱饵服务状态",
+    "security_decoy_apply": "应用诱饵服务变更(reason=原因)",
+    "security_decoy_install": "安装或更新诱饵服务",
 }
 
 
@@ -350,12 +438,33 @@ def execute(
     safe_params = validate_action_params(action, params or {})
     if actor is not None and not rbac_service.is_super_admin_user(db, actor.id):
         raise PermissionError("仅超级管理员 admin 可执行运维动作")
+    if action in INTERNAL_SECURITY_ACTIONS:
+        automatic = actor is None and source in {"security_response", "scheduler"} and action in {
+            "security_block_status", "security_block_reconcile", "security_block_candidates",
+            "security_block_apply_anomalies", "security_ip_trace", "security_surface_audit",
+            "security_traffic_summary", "security_decoy_status", "security_decoy_apply",
+            "security_decoy_install",
+        }
+        interactive = actor is not None and source == "security_center" and action in {
+            "security_block_status", "security_block_configure", "security_block_release",
+            "security_ip_trace", "security_surface_audit", "security_traffic_summary",
+            "security_decoy_status", "security_decoy_apply",
+        }
+        if not automatic and not interactive:
+            raise PermissionError("安全封禁动作只能由固定巡检或最高管理员安全中心调用")
     if actor is None and action not in AUTO_ACTIONS and not (
         source == "scheduler" and action in SCHEDULER_READ_ACTIONS
     ) and not (
         # 自动备份：仅当最高管理员显式开启 backup_schedule_enabled 时，
         # 无交互调度身份才允许触发 backup_database（中等风险写动作）。
         source == "scheduler" and action == "backup_database" and settings.backup_schedule_enabled
+    ) and not (
+        action in {
+            "security_block_status", "security_block_reconcile", "security_block_candidates",
+            "security_block_apply_anomalies", "security_ip_trace", "security_surface_audit",
+            "security_traffic_summary", "security_decoy_status", "security_decoy_apply",
+        }
+        and source in {"security_response", "scheduler"}
     ):
         raise PermissionError("无交互调度只允许运维只读动作")
     request_id = request_id or uuid.uuid4().hex
@@ -509,6 +618,58 @@ def validate_action_params(action: str, params: dict[str, Any]) -> dict[str, Any
         required_key = "public_key" if operation == "add" else "fingerprint"
         if not params.get(required_key):
             raise ValueError(f"动作 ssh_authorized_key_action 缺少必填参数: ['{required_key}']")
+    if action == "security_block_configure":
+        bounds = {
+            "duration_seconds": (60, 3600), "window_seconds": (60, 900),
+            "ssh_threshold": (20, 200), "web_threshold": (30, 500),
+        }
+        for key, (lower, upper) in bounds.items():
+            if key in params and not lower <= params[key] <= upper:
+                raise ValueError(f"参数 {key} 必须在 {lower} 到 {upper} 之间")
+        allowlist = params.get("allowlist_cidrs", [])
+        if len(allowlist) > 32:
+            raise ValueError("自动封禁保护网段最多 32 条")
+        for raw in allowlist:
+            try:
+                network = ipaddress.ip_network(raw, strict=False)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("自动封禁保护网段格式不合法") from exc
+            if network.prefixlen < (24 if network.version == 4 else 64):
+                raise ValueError("IPv4 保护网段不能宽于 /24，IPv6 不能宽于 /64")
+        protected_ip = str(params.get("protected_ip") or "")
+        if protected_ip:
+            try:
+                ipaddress.ip_address(protected_ip)
+            except ValueError as exc:
+                raise ValueError("管理员可信来源 IP 不合法") from exc
+    elif action in {"security_block_release", "security_ip_trace"}:
+        try:
+            ipaddress.ip_address(params["ip"])
+        except ValueError as exc:
+            raise ValueError("IP 地址不合法") from exc
+        if action == "security_block_release" and not 1 <= len(str(params["reason"]).strip()) <= 200:
+            raise ValueError("解封原因长度必须在 1 到 200 之间")
+    elif action == "security_traffic_summary":
+        if not 1 <= int(params["since_hours"]) <= 72:
+            raise ValueError("流量元数据窗口必须在 1 到 72 小时之间")
+    elif action == "security_block_apply_anomalies":
+        import re
+        decisions = params["decisions"]
+        if not isinstance(decisions, list) or not 1 <= len(decisions) <= 3:
+            raise ValueError("异常处置每批只能包含 1 到 3 个候选")
+        ids: set[str] = set()
+        for row in decisions:
+            if (
+                not isinstance(row, dict)
+                or set(row) != {"candidate_id", "reason"}
+                or not isinstance(row["candidate_id"], str)
+                or not re.fullmatch(r"[a-f0-9]{32}", row["candidate_id"])
+                or row["candidate_id"] in ids
+                or not isinstance(row["reason"], str)
+                or not 1 <= len(row["reason"].strip()) <= 200
+            ):
+                raise ValueError("异常处置必须引用唯一的有效候选编号与 1 到 200 字原因")
+            ids.add(row["candidate_id"])
     return dict(params)
 
 

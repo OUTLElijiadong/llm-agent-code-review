@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-wallet-admin"
+description = "Enables the workspace_wallet_admin command without any pre-configured scope."
+commands.allow = ["workspace_wallet_admin"]
+
+[[permission]]
+identifier = "deny-workspace-wallet-admin"
+description = "Denies the workspace_wallet_admin command without any pre-configured scope."
+commands.deny = ["workspace_wallet_admin"]

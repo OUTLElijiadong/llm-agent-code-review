@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-load-shared-agent"
+description = "Enables the workspace_load_shared_agent command without any pre-configured scope."
+commands.allow = ["workspace_load_shared_agent"]
+
+[[permission]]
+identifier = "deny-workspace-load-shared-agent"
+description = "Denies the workspace_load_shared_agent command without any pre-configured scope."
+commands.deny = ["workspace_load_shared_agent"]

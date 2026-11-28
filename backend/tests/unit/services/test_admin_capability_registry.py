@@ -135,6 +135,21 @@ FRONTEND_API_CAPABILITY = {
     "report:createTemplate": "report_templates.create",
     "report:updateTemplate": "report_templates.update",
     "report:deleteTemplate": "report_templates.delete",
+    "adminApproval:listPendingApprovals": "approvals.list",
+    "adminApproval:bulkApproveApprovals": "approvals.approve",
+    "copilotSecurity:getCopilotSecurityCenter": "copilot_security.center.get",
+    "copilotSecurity:applyCopilotSecurityPreset": "copilot_security.preset.apply",
+    "copilotSecurity:listCopilotSecurityEvents": "copilot_security.events.list",
+    "copilotSecurity:scanCopilotSecurityText": "copilot_security.scan",
+    "copilotSecurity:toggleCopilotSecurityKillSwitch": "copilot_security.kill_switch.set",
+    "copilotSecurity:updateCopilotSecurityPolicy": "copilot_security.policy.update",
+    "copilotSecurity:getMyDevices": "copilot_security.devices.list",
+    "copilotSecurity:registerMyDevice": "copilot_security.devices.register",
+    "copilotSecurity:setMyDeviceMemory": "copilot_security.devices.enabled",
+    "copilotSecurity:getSecOpsDigest": "secops.threat_digest",
+    "copilotSecurity:getSecOpsBaseline": "secops.baseline_check",
+    "copilotSecurity:getSecOpsPatrol": "secops.patrol_status",
+    "copilotSecurity:blockSecOpsSource": "secops.block_apply",
 }
 
 
@@ -185,7 +200,7 @@ def test_every_admin_route_and_menu_entry_has_agent_capabilities() -> None:
 def test_all_registered_capabilities_bind_existing_openapi_operations() -> None:
     openapi = app.openapi()
     # 固定角色模型移除新建角色与页面未使用的逐用户角色查询能力。
-    assert len(ADMIN_CAPABILITIES) == 126
+    assert len(ADMIN_CAPABILITIES) == 150
     assert len(CAPABILITY_BY_CODE) == len(ADMIN_CAPABILITIES)
     for spec in ADMIN_CAPABILITIES:
         contract = operation_contract(spec, openapi)

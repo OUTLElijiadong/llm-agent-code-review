@@ -1,0 +1,2400 @@
+use super::{
+    desktop_account::{AccountReply, AccountRequest, DesktopAccount, LocalIdentityReader},
+    desktop_assistant::{AssistantRequest, AssistantResponse, AssistantResume, AssistantResumeRequest},
+    desktop_device::{
+        DesktopDevice, DispatchFailure, DispatchJob, DispatchOutcome, DispatchResult, LocalDevice,
+        Pairing, RequestFailure, RunnerProof,
+    },
+    local_assistant::{self, LocalAssistantHistory, LocalAssistantRequest, ResolvedSource, SourceOperation},
+    local_memory::{sample_local_memory, LocalMemorySample},
+    local_rule_sandbox,
+    local_review_store::{
+        hosting_export, LocalReviewFailure, LocalReviewHistory, LocalReviewReport, LocalReviewStore,
+        LocalReviewTaskHistory, ReviewTaskBinding,
+    },
+    local_workspace::{DirectoryView, Workspace},
+    local_workspace_snapshot::{
+        RestoredWorkspaceView, ReviewDraftState, WorkspaceResumeHint, WorkspaceSnapshotStore,
+    },
+    desktop_model::{self, ModelMode, ModelReview, SharedMetadata, SharedReference},
+};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::local_edit_journal::{LocalEditJournal, UndoReceipt};
+use sha2::{Digest, Sha256};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+use tauri::{
+    async_runtime::spawn_blocking,
+    menu::{Menu, MenuItem, MenuItemBuilder, SubmenuBuilder},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Builder, Manager, State, Url, WebviewUrl, Webview, WebviewWindowBuilder,
+    WindowEvent, Wry,
+};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+const WINDOW_LABEL: &str = "workspace";
+const MENU_ID: &str = "prism-workspace";
+#[cfg(target_os = "windows")]
+const LOCAL_ORIGIN: (&str, &str) = ("http", "tauri.localhost");
+#[cfg(not(target_os = "windows"))]
+const LOCAL_ORIGIN: (&str, &str) = ("tauri", "localhost");
+const CLOSED_SCOPE: &str = "工作区已更改，请重试。";
+
+#[derive(Default)]
+struct WorkspaceSession {
+    identity: ReviewIdentity,
+    epoch: u64,
+    choosing: bool,
+    exporting: bool,
+    directory: Option<Arc<Workspace>>,
+    remote_review: Option<RemoteReview>,
+    selected_shared: Option<SharedSelection>,
+    pending_shared: Option<PendingShared>,
+}
+
+impl WorkspaceSession {
+    fn bind_identity(&mut self, identity: ReviewIdentity) {
+        if self.identity != identity {
+            self.clear();
+            self.identity = identity;
+        }
+    }
+
+    fn begin_selection(&mut self) -> Result<u64, String> {
+        if self.choosing {
+            return Err("目录选择窗口已打开。".into());
+        }
+        if self.exporting {
+            return Err("请先完成正在确认的修改。".into());
+        }
+        self.choosing = true;
+        Ok(self.epoch)
+    }
+
+    fn finish_selection(&mut self, epoch: u64) -> Result<(), String> {
+        self.ensure_current(epoch)?;
+        self.choosing = false;
+        Ok(())
+    }
+
+    fn workspace_for_snapshot(&self, epoch: u64) -> Result<&Workspace, String> {
+        self.ensure_current(epoch)?;
+        if self.choosing {
+            return Err("请先完成目录选择。".into());
+        }
+        self.directory.as_deref().ok_or_else(|| "请先选择一个工作区目录。".into())
+    }
+
+    fn ensure_current(&self, epoch: u64) -> Result<(), String> {
+        if self.epoch == epoch {
+            Ok(())
+        } else {
+            Err(CLOSED_SCOPE.into())
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn invalidate_file_bindings(&mut self, relative: &str) {
+        if self.remote_review.as_ref().is_some_and(|review| review.relative == relative) {
+            self.remote_review = None;
+        }
+        if self.selected_shared.as_ref().is_some_and(|selection| selection.relative == relative) {
+            self.selected_shared = None;
+        }
+        if self.pending_shared.as_ref().is_some_and(|pending| pending.selection.relative == relative) {
+            self.pending_shared = None;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.choosing = false;
+        self.directory = None;
+        self.remote_review = None;
+        self.selected_shared = None;
+        self.pending_shared = None;
+        self.exporting = false;
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WorkspaceState {
+    identity: LocalIdentityReader,
+    session: Mutex<WorkspaceSession>,
+    opening_window: Mutex<()>,
+}
+
+impl WorkspaceState {
+    fn session(&self) -> Result<MutexGuard<'_, WorkspaceSession>, String> {
+        let mut session = self.session.lock().map_err(|_| "无法读取本地工作区状态。")?;
+        // Validate on both sides of asynchronous reads, even if the webview has missed logout.
+        session.bind_identity(self.identity.read()?);
+        Ok(session)
+    }
+
+    fn current(&self) -> Result<(u64, Arc<Workspace>), String> {
+        let session = self.session()?;
+        let directory = session
+            .directory
+            .clone()
+            .ok_or_else(|| "请先选择一个工作区目录。".to_string())?;
+        Ok((session.epoch, directory))
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ChosenWorkspace {
+    pub(crate) label: String,
+    pub(crate) resume: Option<RestoredWorkspaceView>,
+}
+
+pub(crate) fn bind_local_workspace(
+    window: &Webview,
+    state: &WorkspaceState,
+    path: &Path,
+) -> Result<ChosenWorkspace, String> {
+    let app = window.app_handle().clone();
+    let identity = review_identity(&app)?;
+    let directory = Workspace::open(path)?;
+    check_review_identity(&app, identity)?;
+    let resume = open_workspace_snapshot(&app, identity.0)
+        .ok()
+        .and_then(|store| store.resume(&directory));
+    check_review_identity(&app, identity)?;
+    let mut session = state.session()?;
+    if session.choosing {
+        return Err("目录选择窗口已打开。".into());
+    }
+    if session.exporting {
+        return Err("请先完成正在确认的修改。".into());
+    }
+    let label = directory.label().to_owned();
+    session.epoch = session.epoch.wrapping_add(1);
+    session.directory = Some(Arc::new(directory));
+    session.remote_review = None;
+    session.selected_shared = None;
+    session.pending_shared = None;
+    Ok(ChosenWorkspace { label, resume })
+}
+
+fn local_navigation(url: &Url) -> bool {
+    url.scheme() == LOCAL_ORIGIN.0
+        && url.host_str() == Some(LOCAL_ORIGIN.1)
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.path(), "" | "/" | "/index.html")
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+pub(crate) fn require_workspace(window: &Webview) -> Result<(), String> {
+    if window.label() == WINDOW_LABEL && window.window().label() == WINDOW_LABEL
+        && window.url().is_ok_and(|url| local_navigation(&url))
+    {
+        Ok(())
+    } else {
+        Err("此窗口无法访问本地工作区。".into())
+    }
+}
+
+#[tauri::command]
+async fn workspace_choose(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+) -> Result<Option<ChosenWorkspace>, String> {
+    require_workspace(&window)?;
+    let epoch = state.session()?.begin_selection()?;
+    let app = window.app_handle().clone();
+    let identity = review_identity(&app)?;
+    let dialog = window
+        .dialog()
+        .file()
+        .set_parent(&window.window())
+        .set_title("选择本地工作区")
+        .set_can_create_directories(false);
+    let opened = spawn_blocking(move || -> Result<Option<(Workspace, Option<RestoredWorkspaceView>)>, String> {
+        let Some(selected) = dialog.blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let path = selected
+            .into_path()
+            .map_err(|_| "请选择一个本机目录。".to_string())?;
+        let directory = Workspace::open(&path)?;
+        check_review_identity(&app, identity)?;
+        let resume = open_workspace_snapshot(&app, identity.0).ok().and_then(|store| store.resume(&directory));
+        check_review_identity(&app, identity)?;
+        Ok(Some((directory, resume)))
+    })
+    .await
+    .map_err(|_| "无法打开工作区目录。".to_string());
+
+    let mut session = state.session()?;
+    session.finish_selection(epoch)?;
+    let Some((directory, resume)) = opened?? else {
+        return Ok(None);
+    };
+    let label = directory.label().to_owned();
+    session.epoch = session.epoch.wrapping_add(1);
+    session.directory = Some(Arc::new(directory));
+    session.remote_review = None;
+    session.selected_shared = None;
+    session.pending_shared = None;
+    Ok(Some(ChosenWorkspace { label, resume }))
+}
+
+type ReviewIdentity = (Option<i64>, Option<Uuid>);
+
+fn review_identity(app: &AppHandle) -> Result<ReviewIdentity, String> {
+    app.state::<DesktopAccount>().local_identity()
+}
+
+fn check_review_identity(app: &AppHandle, original: ReviewIdentity) -> Result<(), String> {
+    verify_review_session(original, review_identity(app)?)
+}
+
+fn verify_review_session(original: ReviewIdentity, current: ReviewIdentity) -> Result<(), String> {
+    if current == original { Ok(()) }
+    else { Err("账户已变化，请重新打开本地审查。".into()) }
+}
+
+fn open_workspace_snapshot(app: &AppHandle, owner: Option<i64>) -> Result<WorkspaceSnapshotStore, String> {
+    let directory = app.path().app_local_data_dir()
+        .map_err(|_| "无法定位本机应用数据目录。".to_owned())?;
+    WorkspaceSnapshotStore::for_owner(directory, owner).map_err(|_| "无法读取当前账户的工作区记录。".into())
+}
+
+#[tauri::command]
+async fn workspace_resume_hint(window: Webview) -> Result<Option<WorkspaceResumeHint>, String> {
+    require_workspace(&window)?;
+    let app = window.app_handle().clone();
+    spawn_blocking(move || {
+        let account = app.state::<DesktopAccount>();
+        let identity = account.local_identity()?;
+        // A guest may pick a folder explicitly, but the login screen cannot read a previous snapshot.
+        let Some(owner) = identity.0 else { return Ok(None) };
+        let result = open_workspace_snapshot(&app, Some(owner)).ok().and_then(|store| store.hint(Some(owner)));
+        require_workspace(&window)?;
+        if account.local_identity()? != identity {
+            return Err("账户已变化，请重新读取工作区。".into());
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|_| "无法读取已记住的位置。".to_owned())?
+}
+
+#[tauri::command]
+async fn workspace_remember_view(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    folder: String,
+    selected_file: Option<String>,
+    restore_on_launch: Option<bool>,
+) -> Result<(), String> {
+    require_workspace(&window)?;
+    let epoch = state.session()?.epoch;
+    let app = window.app_handle().clone();
+    let identity = review_identity(&app)?;
+    spawn_blocking(move || {
+        require_workspace(&window)?;
+        check_review_identity(&app, identity)?;
+        let state = app.state::<WorkspaceState>();
+        let session = state.session()?;
+        let directory = session.workspace_for_snapshot(epoch)?;
+        let store = open_workspace_snapshot(&app, identity.0)?;
+        if restore_on_launch == Some(true) {
+            store.remember_for_startup(directory, &folder, selected_file.as_deref())
+        } else {
+            store.remember(directory, &folder, selected_file.as_deref())
+        }
+    })
+    .await
+    .map_err(|_| "无法记住此工作区的位置。".to_owned())?
+}
+
+#[tauri::command]
+async fn workspace_forget_view(window: Webview) -> Result<(), String> {
+    require_workspace(&window)?;
+    let app = window.app_handle().clone();
+    let identity = review_identity(&app)?;
+    spawn_blocking(move || {
+        require_workspace(&window)?;
+        check_review_identity(&app, identity)?;
+        let state = app.state::<WorkspaceState>();
+        let session = state.session()?;
+        if session.choosing {
+            return Err("请先完成目录选择。".into());
+        }
+        open_workspace_snapshot(&app, identity.0)?.forget()
+            .map_err(|_| "无法清除已记住的位置。".to_owned())
+    })
+    .await
+    .map_err(|_| "无法清除已记住的位置。".to_owned())?
+}
+
+async fn access_review_draft<T: Send + 'static>(
+    window: Webview,
+    state: &WorkspaceState,
+    access: impl FnOnce(&WorkspaceSnapshotStore, &Workspace) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    require_workspace(&window)?;
+    let epoch = state.session()?.epoch;
+    let app = window.app_handle().clone();
+    let identity = review_identity(&app)?;
+    spawn_blocking(move || {
+        require_workspace(&window)?;
+        check_review_identity(&app, identity)?;
+        let state = app.state::<WorkspaceState>();
+        let session = state.session()?;
+        if session.exporting {
+            return Err("请先完成工作区中的当前操作。".into());
+        }
+        let workspace = session.workspace_for_snapshot(epoch)?;
+        let result = access(&open_workspace_snapshot(&app, identity.0)?, workspace);
+        check_review_identity(&app, identity)?;
+        result
+    })
+    .await
+    .map_err(|_| "无法读取或保存本机草稿。".to_owned())?
+}
+
+#[tauri::command]
+async fn workspace_save_review_draft(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    expected: String,
+    replacement: String,
+) -> Result<(), String> {
+    access_review_draft(window, state.inner(), move |store, workspace| {
+        store.save_review_draft(workspace, &relative, &expected, &replacement)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_read_review_draft(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    expected: String,
+) -> Result<Option<ReviewDraftState>, String> {
+    access_review_draft(window, state.inner(), move |store, workspace| {
+        store.read_review_draft(workspace, &relative, &expected)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_forget_review_draft(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+) -> Result<(), String> {
+    access_review_draft(window, state.inner(), move |store, workspace| {
+        store.forget_review_draft(workspace, &relative)
+    })
+    .await
+}
+
+async fn read_workspace<T: Send + 'static>(
+    window: &Webview,
+    state: &WorkspaceState,
+    read: impl FnOnce(&Workspace) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    require_workspace(window)?;
+    let (epoch, directory) = state.current()?;
+    let data = spawn_blocking(move || read(&directory))
+        .await
+        .map_err(|_| "无法读取本地文件。".to_string())?;
+    state.session()?.ensure_current(epoch)?;
+    data
+}
+
+#[tauri::command]
+async fn workspace_list(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+) -> Result<DirectoryView, String> {
+    read_workspace(&window, state.inner(), move |directory| directory.list(&relative)).await
+}
+
+#[tauri::command]
+async fn workspace_read(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+) -> Result<String, String> {
+    read_workspace(&window, state.inner(), move |directory| directory.read(&relative)).await
+}
+
+#[tauri::command]
+async fn workspace_account(
+    window: Webview,
+    account: State<'_, DesktopAccount>,
+    request: AccountRequest,
+) -> Result<AccountReply, String> {
+    require_workspace(&window)?;
+    let changes_identity = matches!(request, AccountRequest::Login { .. } | AccountRequest::Logout { .. });
+    let _gate = if changes_identity { Some(account.identity_gate.lock().await) } else { None };
+    let reply = account.run(request).await;
+    if changes_identity {
+        // Revoke the old directory before acknowledging an explicit identity transition.
+        drop(window.state::<WorkspaceState>().session()?);
+    }
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_device_status(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    device: State<'_, DesktopDevice>,
+) -> Result<LocalDevice, String> {
+    require_workspace(&window)?;
+    let granted = state.session()?.remote_review.as_ref().map(|review| review.device_digest);
+    device.local_status(&device_directory(window.app_handle())?, granted)
+}
+
+#[tauri::command]
+async fn workspace_knowledge(window: Webview, account: State<'_, super::desktop_account::DesktopAccount>, scope: String, request: super::desktop_knowledge::Request) -> Result<super::desktop_knowledge::Reply,String>{
+    require_workspace(&window)?;
+    let reply = request.execute(&account,&scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_enterprise_workspace(
+    window: Webview, account: State<'_, super::desktop_account::DesktopAccount>,
+    scope: String, request: super::desktop_enterprise_workspace::Request,
+) -> Result<super::desktop_enterprise_workspace::Reply,String> {
+    require_workspace(&window)?;
+    let reply = request.read(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_report_templates(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_report_templates::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_rate_governance(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_rate_governance::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_wallet_admin(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_wallet_admin::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_account_provider(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_account_provider::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_exchange_submissions(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_exchange_submissions::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_role_assignments(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_role_assignments::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_rbac_center(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_rbac_center::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_parity_ops(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_parity_ops::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_feedback_admin(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_feedback_admin::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_version_actions(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_version_actions::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_beta_codes(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_beta_codes::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.execute(&account,&scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_quality_review(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_quality_review::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_issue_actions(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_issue_actions::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.run(&account,&scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_source_transfers(
+    window: Webview,
+    account: State<'_, DesktopAccount>,
+    workspace: State<'_, WorkspaceState>,
+    scope: String,
+    request: super::desktop_account::source_transfers::Request,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.execute(&window, &account, &workspace, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_review_reports(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_account::review_reports::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.execute(&window,&account,&scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_company_knowledge(window: Webview, account: State<'_, DesktopAccount>, scope: String, request: super::desktop_account::company_knowledge::Request) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.execute(&account,&scope,&window).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_org_actions(
+    window: Webview, account: State<'_, DesktopAccount>,
+    scope: String, request: super::desktop_org_actions::Request,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let result = request.execute(&account, &scope).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_personal_actions(
+    window: Webview, account: State<'_, DesktopAccount>,
+    scope: String, request: super::desktop_personal_actions::Request,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let result = super::desktop_personal_actions::execute(&account, &scope, request).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_admin_actions(
+    window: Webview, account: State<'_, DesktopAccount>,
+    scope: String, request: super::desktop_admin_actions::AdminActionRequest,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let result = super::desktop_admin_actions::run(&account, &scope, request).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_sections(
+    window: Webview, account: State<'_, DesktopAccount>,
+    scope: String, request: super::desktop_sections::Request,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let result = request.read(&account, &scope).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_account_assistant(
+    window: Webview, account: State<'_, DesktopAccount>, scope: String,
+    request: super::desktop_assistant::AssistantRequest,
+) -> Result<super::desktop_assistant::AssistantResponse, String> {
+    require_workspace(&window)?;
+    let result=account.assistant(&scope,request).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_analytics(
+    window: Webview, account: State<'_, DesktopAccount>, scope: String,
+    request: super::desktop_analytics::AnalyticsRequest,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let result = request.execute(&account, &scope).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_agent_runtime(
+    window: Webview, account: State<'_, DesktopAccount>, scope: String,
+    request: super::desktop_agent_runtime::AgentRuntimeRequest,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let device_token =
+        super::desktop_trusted_device::ensure_registered(window.app_handle(), &account, &scope).await?;
+    let result = request.execute(&account, &scope, &device_token).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_account_community(
+    window: Webview, account: State<'_, DesktopAccount>,
+    scope: String, request: super::desktop_account_community::Request,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let result = request.execute(&account, &scope).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_account_wallet(
+    window: Webview, account: State<'_, DesktopAccount>,
+    scope: String, request: super::desktop_account_wallet::WalletRequest,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let result = request.execute(&account, &scope).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_records(
+    window: Webview, account: State<'_, super::desktop_account::DesktopAccount>,
+    scope: String, request: super::desktop_records::RecordsRequest,
+) -> Result<serde_json::Value,String> {
+    require_workspace(&window)?;
+    let reply=request.read(&account,&scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_shared_catalog(
+    window: Webview,
+    account: State<'_, super::desktop_account::DesktopAccount>,
+    scope: String,
+    request: super::desktop_catalog::CatalogRequest,
+) -> Result<super::desktop_catalog::CatalogReply,String> {
+    require_workspace(&window)?;
+    let result=request.read(&account,&scope).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_finance_records(
+    window: Webview,
+    account: State<'_,super::desktop_account::DesktopAccount>,
+    scope: String,
+    request: super::desktop_finance_records::FinanceRecordsRequest,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = request.read(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_finance(
+    window: Webview,
+    account: State<'_, super::desktop_account::DesktopAccount>,
+    scope: String,
+    request: super::desktop_finance::FinanceRequest,
+) -> Result<Vec<super::desktop_finance::FinanceRow>,String> {
+    require_workspace(&window)?;
+    let reply=request.read(&account,&scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_library(
+    window: Webview, account: State<'_, super::desktop_account::DesktopAccount>, scope: String,
+    request: super::desktop_library::LibraryRequest,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let reply = super::desktop_library::handle(&account, &scope, request).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_personal(
+    window: Webview,
+    account: State<'_, super::desktop_account::DesktopAccount>,
+    scope: String,
+    request: super::desktop_personal::PersonalRequest,
+) -> Result<super::desktop_personal::PersonalReply, String> {
+    require_workspace(&window)?;
+    let reply = request.read(&account, &scope).await;
+    require_workspace(&window)?;
+    reply
+}
+
+#[tauri::command]
+async fn workspace_context(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+    resume: State<'_, AssistantResume>,
+    include_shared_agents: Option<bool>,
+) -> Result<Option<super::desktop_device::WorkspaceContext>, String> {
+    require_workspace(&window)?;
+    let root = device_directory(window.app_handle())?;
+    let proof = RunnerProof::load(&root)?;
+    let result = device.workspace_context(&root, include_shared_agents.unwrap_or(false)).await;
+    require_workspace(&window)?;
+    if let (Some(proof), Err(error)) = (proof.as_ref(), &result) {
+        if [RequestFailure::Unauthorized, RequestFailure::Forbidden]
+            .into_iter()
+            .any(|failure| error == &failure.feedback())
+        {
+            resume.revoke(&root, proof);
+        }
+    }
+    result
+}
+
+#[tauri::command]
+async fn workspace_enterprise_directory(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+    expected_device_id: Uuid,
+    expected_account_id: String,
+    request: super::desktop_enterprise_directory::Request,
+) -> Result<super::desktop_enterprise_directory::DirectoryPage, String> {
+    require_workspace(&window)?;
+    let root = device_directory(window.app_handle())?;
+    let result = device.enterprise_directory(&root, expected_device_id, &expected_account_id, request).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_enterprise_activity(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+    expected_device_id: Uuid,
+    expected_account_id: String,
+    request: super::desktop_enterprise_activity::Request,
+) -> Result<super::desktop_enterprise_activity::Activity, String> {
+    require_workspace(&window)?;
+    let root = device_directory(window.app_handle())?;
+    let result = device.enterprise_activity(&root, expected_device_id, &expected_account_id, request).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_enterprise_community(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+    expected_device_id: Uuid,
+    expected_account_id: String,
+    request: super::desktop_enterprise_community::Request,
+) -> Result<super::desktop_enterprise_community::Community, String> {
+    require_workspace(&window)?;
+    let root = device_directory(window.app_handle())?;
+    let result = device.enterprise_community(&root, expected_device_id, &expected_account_id, request).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_enterprise_chat(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+    expected_device_id: Uuid,
+    expected_account_id: String,
+    request: super::desktop_enterprise_chat::Request,
+) -> Result<super::desktop_enterprise_chat::Chat, String> {
+    require_workspace(&window)?;
+    let root = device_directory(window.app_handle())?;
+    let result = device.enterprise_chat(&root, expected_device_id, &expected_account_id, request).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_enterprise_assistant(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+    expected_device_id: Uuid,
+    expected_account_id: String,
+    request: super::desktop_enterprise_assistant::Request,
+) -> Result<super::desktop_enterprise_assistant::Reply, String> {
+    require_workspace(&window)?;
+    let root = device_directory(window.app_handle())?;
+    let result = device.enterprise_assistant(&root, expected_device_id, &expected_account_id, request).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_billing_checkout(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+    expected_device_id: Uuid,
+    expected_account_id: String,
+    request: super::desktop_billing_checkout::Request,
+) -> Result<super::desktop_billing_checkout::Reply, String> {
+    require_workspace(&window)?;
+    let root = device_directory(window.app_handle())?;
+    let result = device.billing_checkout(&root, expected_device_id, &expected_account_id, request).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_billing(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+    expected_device_id: Uuid,
+    expected_account_id: String,
+    request: super::desktop_billing::Request,
+) -> Result<super::desktop_billing::Wallet, String> {
+    require_workspace(&window)?;
+    let root = device_directory(window.app_handle())?;
+    let result = device.billing(&root, expected_device_id, &expected_account_id, request).await;
+    require_workspace(&window)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_assistant(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    device: State<'_, DesktopDevice>,
+    resume: State<'_, AssistantResume>,
+    expected_device_id: Uuid,
+    request: AssistantRequest,
+) -> Result<AssistantResponse, String> {
+    require_workspace(&window)?;
+    let epoch = state.session()?.epoch;
+    let root = device_directory(window.app_handle())?;
+    let proof = RunnerProof::load(&root)?;
+    let session_read_id = match &request {
+        AssistantRequest::Session { session_id } => Some(*session_id),
+        _ => None,
+    };
+    let result = device.assistant(&root, expected_device_id, request).await;
+    require_workspace(&window)?;
+    let session = state.session()?;
+    session.ensure_current(epoch)?;
+    resume.observe(&root, expected_device_id, proof.as_ref(), &result, session_read_id);
+    result
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalSourceAttachment {
+    relative: String,
+    expected: String,
+    operation: SourceOperation,
+}
+
+fn resolve_local_source(
+    workspace: &Workspace,
+    relative: String,
+    expected: &str,
+) -> Result<ResolvedSource, String> {
+    let contents = workspace.read(&relative)?;
+    if contents != expected {
+        return Err("源码已变化，请刷新预览。".into());
+    }
+    Ok(ResolvedSource { relative, contents })
+}
+
+#[tauri::command]
+async fn workspace_local_assistant(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    account: State<'_, DesktopAccount>,
+    expected_scope: Option<Uuid>,
+    request: LocalAssistantRequest,
+    attachment: Option<LocalSourceAttachment>,
+) -> Result<LocalAssistantHistory, String> {
+    require_workspace(&window)?;
+    let identity = account.local_identity()?;
+    if identity.1 != expected_scope {
+        return Err("账户已变化，请重新打开本机小菱。".into());
+    }
+    let (epoch, directory) = state.current()?;
+    let workspace_scope = directory.snapshot_identity()?;
+    let (request, source) = match (request, attachment) {
+        (LocalAssistantRequest::Send { turn_id, model, text }, Some(attachment)) => {
+            let selected = directory.clone();
+            let operation = attachment.operation;
+            let source = spawn_blocking(move || {
+                let source = resolve_local_source(&selected, attachment.relative, &attachment.expected)?;
+                if matches!(operation, SourceOperation::Propose) {
+                    selected.validate_edit_base(&source.relative, &source.contents)?;
+                }
+                Ok::<_, String>(source)
+            }).await.map_err(|_| "无法读取所引用的本机源码。".to_owned())??;
+            let relative = source.relative.clone();
+            let expected_sha256 = hex::encode(Sha256::digest(source.contents.as_bytes()));
+            (LocalAssistantRequest::SendWithSource { turn_id, model, text, relative, expected_sha256, operation }, Some(source))
+        }
+        (LocalAssistantRequest::SendWithSource { .. }, _) | (_, Some(_)) => {
+            return Err("请在本机工作区引用当前文件后发送。".into());
+        }
+        (request, None) => (request, None),
+    };
+    let source_guard = source.as_ref().map(|source| (
+        source.relative.clone(), Sha256::digest(source.contents.as_bytes())
+    ));
+    let app = window.app_handle();
+    let app_data = app.path().app_local_data_dir()
+        .map_err(|_| "无法定位本机应用数据目录。".to_owned())?;
+    local_assistant::handle_with_source(&app_data, identity.0, &workspace_scope, request, source, || {
+        require_workspace(&window)?;
+        if account.local_identity()? != identity {
+            return Err("账户已变化，请重新打开本机小菱。".into());
+        }
+        let session = state.session()?;
+        let workspace = session.workspace_for_snapshot(epoch)?;
+        if workspace.snapshot_identity()? != workspace_scope {
+            return Err(CLOSED_SCOPE.into());
+        }
+        if let Some((relative, sha256)) = &source_guard {
+            if !workspace.read(relative).is_ok_and(|current| Sha256::digest(current.as_bytes()) == *sha256) {
+                return Err("引用文件已变化，请刷新后重新发送。".into());
+            }
+        }
+        Ok(())
+    }).await
+}
+
+#[tauri::command]
+async fn workspace_local_assistant_proposal(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    expected_scope: Option<Uuid>,
+    turn_id: Uuid,
+    relative: String,
+    expected: String,
+) -> Result<String, String> {
+    require_workspace(&window)?;
+    let identity = window.app_handle().state::<DesktopAccount>().local_identity()?;
+    if identity.1 != expected_scope {
+        return Err("账户已变化，请重新打开本机小菱。".into());
+    }
+    let (epoch, directory) = state.current()?;
+    let workspace_scope = directory.snapshot_identity()?;
+    let app = window.app_handle().clone();
+    spawn_blocking(move || {
+        require_workspace(&window)?;
+        let store = app.state::<WorkspaceState>();
+        let session = store.session()?;
+        let workspace = session.workspace_for_snapshot(epoch)?;
+        if workspace.snapshot_identity()? != workspace_scope {
+            return Err(CLOSED_SCOPE.into());
+        }
+        let source = resolve_local_source(workspace, relative, &expected)?;
+        let app_data = app.path().app_local_data_dir()
+            .map_err(|_| "无法定位本机应用数据目录。".to_owned())?;
+        let replacement = local_assistant::read_proposal(&app_data, identity.0,
+            &workspace_scope, turn_id, &source)?.ok_or("此修改建议已不可用。")?;
+        workspace.validate_text_change(&source.relative, &source.contents, &replacement)?;
+        if app.state::<DesktopAccount>().local_identity()? != identity {
+            return Err("账户已变化，请重新打开本机小菱。".into());
+        }
+        Ok(replacement)
+    }).await.map_err(|_| "无法读取本机修改建议。".to_owned())?
+}
+
+#[tauri::command]
+async fn workspace_assistant_resume(
+    window: Webview,
+    resume: State<'_, AssistantResume>,
+    expected_device_id: Uuid,
+    request: AssistantResumeRequest,
+) -> Result<Option<Uuid>, String> {
+    require_workspace(&window)?;
+    resume.handle(&device_directory(window.app_handle())?, expected_device_id, request)
+}
+
+#[tauri::command]
+async fn workspace_device_start(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+    display_name: String,
+) -> Result<Pairing, String> {
+    require_workspace(&window)?;
+    device.start(&device_directory(window.app_handle())?, &display_name).await
+}
+
+#[tauri::command]
+async fn workspace_device_poll(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+    account: State<'_, DesktopAccount>,
+) -> Result<bool, String> {
+    require_workspace(&window)?;
+    let _gate = account.identity_gate.lock().await;
+    let person = account.current().await.map(|s| s.id.parse::<i64>())
+        .transpose().map_err(|_| "无法核对登录账户。".to_owned())?;
+    device.poll(&device_directory(window.app_handle())?, person).await
+}
+
+#[tauri::command]
+async fn workspace_device_cancel(
+    window: Webview,
+    device: State<'_, DesktopDevice>,
+) -> Result<(), String> {
+    require_workspace(&window)?;
+    device.cancel().await;
+    Ok(())
+}
+
+fn device_directory(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path().app_local_data_dir().map(|path| path.join("desktop-device"))
+        .map_err(|_| "无法定位本机设备目录。".into())
+}
+
+#[allow(dead_code)]
+#[derive(Clone)]
+struct RemoteReview {
+    ticket: Uuid,
+    relative: String,
+    digest: [u8; 32],
+    device_digest: [u8; 32],
+}
+
+impl RemoteReview {
+    fn ticket_for(&self, device_digest: [u8; 32]) -> Option<Uuid> {
+        (self.device_digest == device_digest).then_some(self.ticket)
+    }
+}
+
+#[tauri::command]
+async fn workspace_allow_mobile_review(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    expected: String,
+) -> Result<(), String> {
+    require_workspace(&window)?;
+    let credentials = device_directory(window.app_handle())?;
+    let proof = RunnerProof::load(&credentials)?
+        .ok_or_else(|| "请先在「我的电脑」完成设备配对。".to_owned())?;
+    let (epoch, directory) = state.current()?;
+    let app = window.app_handle().clone();
+    spawn_blocking(move || {
+        require_workspace(&window)?;
+        let state = app.state::<WorkspaceState>();
+        let mut session = state.session()?;
+        session.ensure_current(epoch)?;
+        let contents = directory.read(&relative)?;
+        if contents != expected {
+            return Err("源码已发生变化，请刷新预览后再授权。".into());
+        }
+        if !proof.is_current(&credentials) {
+            return Err("电脑配对已变化，请重新授权审查文件。".into());
+        }
+        session.remote_review = Some(RemoteReview {
+            ticket: Uuid::new_v4(),
+            relative,
+            digest: Sha256::digest(contents).into(),
+            device_digest: proof.fingerprint(),
+        });
+        Ok(())
+    }).await.map_err(|_| "无法授权本机审查。".to_owned())?
+}
+
+#[tauri::command]
+fn workspace_stop_mobile_review(
+    window: Webview, state: State<'_, WorkspaceState>,
+) -> Result<(), String> {
+    require_workspace(&window)?;
+    state.session()?.remote_review = None;
+    Ok(())
+}
+
+#[allow(dead_code)]
+fn mobile_review_target(app: &AppHandle, proof: &RunnerProof) -> Option<Uuid> {
+    let state = app.state::<WorkspaceState>();
+    let session = state.session().ok()?;
+    session.remote_review.as_ref()?.ticket_for(proof.fingerprint())
+}
+
+#[allow(dead_code)]
+fn disable_mobile_review(app: &AppHandle, ticket: Uuid) {
+    let state = app.state::<WorkspaceState>();
+    if let Ok(mut session) = state.session() {
+        if session.remote_review.as_ref().is_some_and(|target| target.ticket == ticket) {
+            session.remote_review = None;
+        }
+    };
+}
+
+#[allow(dead_code)]
+fn review_dispatched_file(
+    app: &AppHandle, credentials: &std::path::Path, proof: &RunnerProof, ticket: Uuid, until: Instant,
+) -> Result<DispatchResult, DispatchFailure> {
+    let state = app.state::<WorkspaceState>();
+    let (directory, target) = {
+        let session = state.session().map_err(|_| DispatchFailure::Unavailable)?;
+        if !proof.is_current(credentials) {
+            return Err(DispatchFailure::TargetChanged);
+        }
+        let target = session.remote_review.clone()
+            .filter(|target| target.ticket_for(proof.fingerprint()) == Some(ticket))
+            .ok_or(DispatchFailure::TargetChanged)?;
+        let directory = session.directory.clone().ok_or(DispatchFailure::TargetChanged)?;
+        (directory, target)
+    };
+    let contents = directory.read(&target.relative).map_err(|_| DispatchFailure::TargetChanged)?;
+    if <[u8; 32]>::from(Sha256::digest(&contents)) != target.digest {
+        return Err(DispatchFailure::TargetChanged);
+    }
+    let findings = local_rule_sandbox::inspect(&contents).map_err(|_| DispatchFailure::ReviewFailed)?;
+    let result = DispatchResult::from_findings(&findings).ok_or(DispatchFailure::ReviewFailed)?;
+    if directory.read(&target.relative).ok().as_deref() != Some(contents.as_str()) {
+        return Err(DispatchFailure::TargetChanged);
+    }
+    let session = state.session().map_err(|_| DispatchFailure::Unavailable)?;
+    if !proof.is_current(credentials)
+        || session.remote_review.as_ref().and_then(|current| current.ticket_for(proof.fingerprint())) != Some(ticket)
+    {
+        return Err(DispatchFailure::TargetChanged);
+    }
+    if Instant::now() >= until {
+        return Err(DispatchFailure::ReviewFailed);
+    }
+    let area = app.path().app_local_data_dir().map_err(|_| DispatchFailure::ReviewFailed)?;
+    let device_area = format!("local-review-device-{}", proof.device_id());
+    super::local_workspace_snapshot::private_app_directory(&area, &device_area, true)
+        .map_err(|_| DispatchFailure::ReviewFailed)?;
+    LocalReviewStore::open(&area.join(device_area)).map_err(|_| DispatchFailure::ReviewFailed)?
+        .save(directory.label().to_owned(), target.relative, &contents, findings)
+        .map_err(|_| DispatchFailure::ReviewFailed)?;
+    Ok(result)
+}
+
+#[allow(dead_code)]
+struct OutboxEntry {
+    job: DispatchJob,
+    outcome: DispatchOutcome,
+    retry_until: Instant,
+}
+
+#[allow(dead_code)]
+pub(crate) fn watch_device_connection(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Ok(directory) = device_directory(&app) else { return; };
+        let device = app.state::<DesktopDevice>();
+        let mut timer = tokio::time::interval(Duration::from_secs(5));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut published = None;
+        let mut last_proof = None;
+        let mut heartbeat_due = Instant::now();
+        let mut target_due = Instant::now();
+        let mut outbox: Option<OutboxEntry> = None;
+        let one_review = Arc::new(tokio::sync::Semaphore::new(1));
+        loop {
+            timer.tick().await;
+            let now = Instant::now();
+            let Ok(proof) = RunnerProof::load(&directory) else { continue; };
+            let proof_digest = proof.as_ref().map(RunnerProof::fingerprint);
+            if proof_digest != last_proof {
+                last_proof = proof_digest;
+                published = None;
+                outbox = None;
+                heartbeat_due = now;
+            }
+            let Some(proof) = proof else { continue; };
+            let target = mobile_review_target(&app, &proof);
+            if published.is_none() && target.is_none() {
+                continue;
+            }
+            if published != Some(target) || now >= heartbeat_due {
+                match device.heartbeat(&directory, &proof, target.is_some()).await {
+                    Ok(connection) if connection.online => {
+                        heartbeat_due = Instant::now() + Duration::from_secs(25);
+                    }
+                    _ => continue,
+                }
+            }
+            if mobile_review_target(&app, &proof) != target {
+                continue;
+            }
+            if published != Some(target) || (target.is_some() && now >= target_due) {
+                match device.set_target(&directory, &proof, target).await {
+                    Ok(()) => {
+                        published = Some(target);
+                        target_due = Instant::now() + Duration::from_secs(30);
+                    }
+                    Err(RequestFailure::Conflict) => {
+                        if let Some(ticket) = target {
+                            disable_mobile_review(&app, ticket);
+                        }
+                        continue;
+                    }
+                    Err(_) => continue,
+                }
+            }
+            if let Some(entry) = outbox.take() {
+                if Instant::now() < entry.retry_until
+                    && device.receipt(&directory, &proof, &entry.job, &entry.outcome).await
+                        .is_err_and(|error| matches!(error, RequestFailure::Unavailable | RequestFailure::RateLimited))
+                {
+                    outbox = Some(entry);
+                }
+                continue;
+            }
+            let Some(ticket) = target.filter(|ticket| mobile_review_target(&app, &proof) == Some(*ticket)) else { continue; };
+            let Ok(permit) = one_review.clone().try_acquire_owned() else { continue; };
+            let Ok(Some(job)) = device.claim(&directory, &proof).await else { continue; };
+            let started = Instant::now();
+            let outcome = if job.target_ticket == ticket {
+                let app = app.clone();
+                let until = started + Duration::from_secs(20);
+                let proof = proof.clone();
+                let credentials = directory.clone();
+                let operation = spawn_blocking(move || {
+                    let _permit = permit;
+                    review_dispatched_file(&app, &credentials, &proof, ticket, until)
+                });
+                match tokio::time::timeout(Duration::from_secs(20), operation).await {
+                    Ok(Ok(Ok(result))) => DispatchOutcome::Succeeded { result },
+                    Ok(Ok(Err(reason))) => DispatchOutcome::Failed { reason },
+                    _ => DispatchOutcome::Failed { reason: DispatchFailure::ReviewFailed },
+                }
+            } else {
+                DispatchOutcome::Failed { reason: DispatchFailure::TargetChanged }
+            };
+            if device.receipt(&directory, &proof, &job, &outcome).await
+                .is_err_and(|error| matches!(error, RequestFailure::Unavailable | RequestFailure::RateLimited))
+            {
+                outbox = Some(OutboxEntry { job, outcome, retry_until: started + Duration::from_secs(38) });
+            }
+        }
+    });
+}
+
+#[tauri::command]
+async fn workspace_sample_memory(window: Webview) -> Result<LocalMemorySample, String> {
+    require_workspace(&window)?;
+    spawn_blocking(sample_local_memory)
+        .await
+        .map_err(|_| "无法读取本机内存。".into())
+}
+
+#[tauri::command]
+async fn workspace_review_file(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    expected: String,
+) -> Result<LocalReviewReport, String> {
+    require_workspace(&window)?;
+    let (epoch, directory) = state.current()?;
+    let app = window.app_handle().clone();
+    let identity = review_identity(&app)?;
+    spawn_blocking(move || {
+        check_review_identity(&app, identity)?;
+        let store = open_review_store(&app, identity.0)?;
+        let binding = directory.snapshot_identity().ok().map(|scope_sha256| ReviewTaskBinding {
+            scope_sha256,
+            git_head: directory.git_head(),
+        });
+        let task = store
+            .begin_task(directory.label(), &relative, &expected, binding.clone())
+            .map_err(|_| "无法记录本地审查任务。".to_owned())?;
+        let review = || -> Result<LocalReviewReport, (LocalReviewFailure, String)> {
+            let source_changed = || (
+                LocalReviewFailure::SourceChanged,
+                "源码已发生变化，请刷新预览后再审查。".to_owned(),
+            );
+            directory.reveal_path("")
+                .map_err(|message| (LocalReviewFailure::ScopeChanged, message))?;
+            let contents = directory.read(&relative).map_err(|_| source_changed())?;
+            if contents != expected {
+                return Err(source_changed());
+            }
+            {
+                require_workspace(&window)
+                    .map_err(|message| (LocalReviewFailure::ScopeChanged, message))?;
+                let state = app.state::<WorkspaceState>();
+                let session = state.session()
+                    .map_err(|message| (LocalReviewFailure::ScopeChanged, message))?;
+                session.workspace_for_snapshot(epoch)
+                    .map_err(|message| (LocalReviewFailure::ScopeChanged, message))?;
+                if let (Some(binding), Ok(snapshot)) = (binding.as_ref(), open_workspace_snapshot(&app, identity.0)) {
+                    let _ = snapshot.note_started_task(&directory, &relative, &contents, binding, task.task_key());
+                }
+            }
+            let findings = local_rule_sandbox::inspect(&contents)
+                .map_err(|message| (LocalReviewFailure::ReviewFailed, message))?;
+            require_workspace(&window)
+                .map_err(|message| (LocalReviewFailure::ScopeChanged, message))?;
+            let state = app.state::<WorkspaceState>();
+            let session = state.session()
+                .map_err(|message| (LocalReviewFailure::ScopeChanged, message))?;
+            session.ensure_current(epoch)
+                .map_err(|message| (LocalReviewFailure::ScopeChanged, message))?;
+            directory.reveal_path("")
+                .map_err(|message| (LocalReviewFailure::ScopeChanged, message))?;
+            if directory.read(&relative).map_err(|_| source_changed())? != contents {
+                return Err(source_changed());
+            }
+            store.complete_task(&task, findings).map_err(|_| (
+                LocalReviewFailure::StorageUnavailable, "无法保存本地审查报告。".to_owned()
+            ))
+        };
+        match review() {
+            Ok(report) => { check_review_identity(&app, identity)?; Ok(report) },
+            Err((reason, message)) => {
+                // A write failure leaves the start record recoverable as interrupted.
+                let _ = store.fail_task(&task, reason);
+                Err(message)
+            }
+        }
+    })
+    .await
+    .map_err(|_| "本地规则审查未完成。".to_owned())?
+}
+
+#[derive(Clone)]
+struct SharedSelection {
+    id: Uuid,
+    relative: String,
+    source_digest: [u8; 32],
+    account_digest: [u8; 32],
+    reference: SharedReference,
+}
+
+impl SharedSelection {
+    fn matches(
+        &self,
+        id: Uuid,
+        relative: &str,
+        source: &str,
+        proof: &reqwest::header::HeaderValue,
+    ) -> bool {
+        let source_digest: [u8; 32] = Sha256::digest(source.as_bytes()).into();
+        let account_digest: [u8; 32] = Sha256::digest(proof.as_bytes()).into();
+        self.id == id && self.relative == relative && self.source_digest == source_digest
+            && self.account_digest == account_digest
+    }
+}
+
+struct PendingShared {
+    request_id: Uuid,
+    selection: SharedSelection,
+}
+
+impl WorkspaceSession {
+    fn consume_shared(
+        &mut self,
+        id: Uuid,
+        request_id: Uuid,
+        main: bool,
+        relative: &str,
+        source: &str,
+        proof: &reqwest::header::HeaderValue,
+    ) -> Result<SharedReference, String> {
+        let unavailable = "共享配置选择已失效，请重新载入。";
+        if let Some(pending) = self.pending_shared.as_ref() {
+            if pending.request_id == request_id || pending.selection.id == id {
+                if !main || pending.request_id != request_id
+                    || !pending.selection.matches(id, relative, source, proof)
+                {
+                    return Err(unavailable.into());
+                }
+                return Ok(pending.selection.reference.clone());
+            }
+        }
+        let selection = self.selected_shared.take()
+            .filter(|selection| selection.matches(id, relative, source, proof))
+            .ok_or(unavailable)?;
+        let reference = selection.reference.clone();
+        if main {
+            self.pending_shared = Some(PendingShared { request_id, selection });
+        }
+        Ok(reference)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct LoadedShared {
+    selection: Uuid,
+    metadata: SharedMetadata,
+}
+
+#[tauri::command]
+async fn workspace_load_shared_agent(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    expected: String,
+    account: State<'_, DesktopAccount>,
+    account_scope: String,
+    reference: Option<desktop_model::CatalogSelection>,
+) -> Result<Option<LoadedShared>, String> {
+    require_workspace(&window)?;
+    let (epoch, directory) = state.current()?;
+    let proof = account.proof(&account_scope).await?;
+    let uses_picker = reference.is_none();
+    if uses_picker {
+        state.session()?.begin_selection()?;
+    }
+    let dialog = window.dialog().file()
+        .set_parent(&window.window())
+        .set_title("选择共享配置清单")
+        .add_filter("JSON", &["json"]);
+    let path_to_source = relative.clone();
+    let prepared = spawn_blocking(move || {
+        let reference = match reference {
+            Some(reference) => reference.reference()?,
+            None => {
+                let Some(file) = dialog.blocking_pick_file() else { return Ok(None) };
+                let path = file.into_path().map_err(|_| "请选择普通的 JSON 文件。".to_owned())?;
+                desktop_model::read_shared_manifest(&path)?
+            }
+        };
+        let source = directory.read(&path_to_source)?;
+        if source != expected {
+            return Err("源码已发生变化，请刷新预览后再审查。".into());
+        }
+        let digest: [u8; 32] = Sha256::digest(source.as_bytes()).into();
+        Ok::<_, String>(Some((reference, digest)))
+    }).await.map_err(|_| "无法读取待审查文件。".to_owned());
+    {
+        let mut session = state.session()?;
+        session.ensure_current(epoch)?;
+        if uses_picker {
+            session.choosing = false;
+        }
+    }
+    let Some((reference, source_digest)) = prepared?? else { return Ok(None) };
+    account.proof(&account_scope).await?;
+    let configuration = desktop_model::shared_configuration(&reference, proof.clone()).await?;
+    let _identity = account.identity_gate.lock().await;
+    account.proof(&account_scope).await?;
+    let app = window.app_handle().clone();
+    spawn_blocking(move || {
+        require_workspace(&window)?;
+        let state = app.state::<WorkspaceState>();
+        let mut session = state.session()?;
+        session.ensure_current(epoch)?;
+        let directory = session.directory.as_ref().ok_or_else(|| CLOSED_SCOPE.to_owned())?;
+        let current_digest: [u8; 32] = Sha256::digest(directory.read(&relative)?).into();
+        if current_digest != source_digest {
+            return Err("源码已发生变化，请刷新预览后再审查。".into());
+        }
+        let selection = Uuid::new_v4();
+        session.selected_shared = Some(SharedSelection {
+            id: selection,
+            relative,
+            source_digest,
+            account_digest: Sha256::digest(proof.as_bytes()).into(),
+            reference,
+        });
+        Ok(Some(LoadedShared { selection, metadata: configuration.metadata }))
+    }).await.map_err(|_| "无法读取待审查文件。".to_owned())?
+}
+
+#[tauri::command]
+fn workspace_clear_shared_agent(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    selection: Uuid,
+) -> Result<(), String> {
+    require_workspace(&window)?;
+    let mut session = state.session()?;
+    if session.selected_shared.as_ref().is_some_and(|entry| entry.id == selection) {
+        session.selected_shared = None;
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct ModelReviewReply {
+    result: ModelReview,
+    report: Option<LocalReviewReport>,
+}
+
+#[tauri::command]
+async fn workspace_model_review(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    expected: String,
+    request_id: Uuid,
+    mode: ModelMode,
+    shared_selection: Option<Uuid>,
+    account: State<'_, DesktopAccount>,
+    account_scope: Option<String>,
+) -> Result<ModelReviewReply, String> {
+    require_workspace(&window)?;
+    let identity = review_identity(window.app_handle())?;
+    let (epoch, directory) = state.current()?;
+    let path = relative.clone();
+    let source_directory = directory.clone();
+    let source = spawn_blocking(move || {
+        let source = source_directory.read(&path)?;
+        if source != expected {
+            return Err("源码已发生变化，请刷新预览后再审查。".to_owned());
+        }
+        Ok(source)
+    }).await.map_err(|_| "无法读取本地预览。".to_owned())??;
+    require_workspace(&window)?;
+    let app = window.app_handle().clone();
+    let main = matches!(&mode, ModelMode::Main {});
+    let needed_scope = if main || shared_selection.is_some() {
+        Some(account_scope.as_deref().ok_or(super::desktop_account::EXPIRED)?)
+    } else { None };
+    let proof = match needed_scope {
+        Some(scope) => Some(account.proof(scope).await?),
+        None => None,
+    };
+    let shared = {
+        let mut session = state.session()?;
+        session.ensure_current(epoch)?;
+        if let Some(id) = shared_selection {
+            let proof = proof.as_ref().ok_or(super::desktop_account::EXPIRED)?;
+            let reference = session.consume_shared(id, request_id, main, &relative, &source, proof)?;
+            Some((reference, proof.clone()))
+        } else {
+            if session.pending_shared.as_ref().is_some_and(|entry| entry.request_id == request_id) {
+                return Err("请使用原共享配置核对这次请求。".into());
+            }
+            None
+        }
+    };
+    check_review_identity(&app, identity)?;
+    let result = desktop_model::run(
+        proof,
+        request_id,
+        mode,
+        &source,
+        shared.as_ref().map(|(reference, proof)| (reference, proof.clone())),
+    ).await?;
+    let _gate = account.identity_gate.lock().await;
+    check_review_identity(&app, identity)?;
+    if let Some(scope) = needed_scope { account.proof(scope).await?; }
+    {
+        require_workspace(&window)?;
+        let mut session = state.session()?;
+        session.ensure_current(epoch)?;
+        if shared.is_some() {
+            if main && !result.is_pending()
+                && session.pending_shared.as_ref().is_some_and(|entry| entry.request_id == request_id)
+            {
+                session.pending_shared = None;
+            }
+        }
+    }
+    if !result.is_succeeded() {
+        return Ok(ModelReviewReply { result, report: None });
+    }
+
+    let findings = result.local_findings();
+    let report = spawn_blocking(move || {
+        require_workspace(&window)?;
+        let state = app.state::<WorkspaceState>();
+        let session = state.session()?;
+        session.ensure_current(epoch)?;
+        open_review_store(&app, identity.0)?
+            .save_model(directory.label().to_owned(), relative, &source, findings)
+            .map_err(|_| "无法保存本地模型报告。".to_owned())
+    }).await.map_err(|_| "无法保存本地模型报告。".to_owned())??;
+    verify_review_session(identity, account.local_identity()?)?;
+    Ok(ModelReviewReply { result, report: Some(report) })
+}
+
+#[tauri::command]
+async fn workspace_review_history(window: Webview) -> Result<LocalReviewHistory, String> {
+    read_account_reports(&window, |store| store.recent().map_err(|_| "无法读取本地审查记录。".into())).await
+}
+
+#[tauri::command]
+async fn workspace_local_review_tasks(window: Webview) -> Result<LocalReviewTaskHistory, String> {
+    read_account_reports(&window, |store| store.recent_tasks().map_err(|_| "无法读取本地审查任务。".into())).await
+}
+
+#[tauri::command]
+async fn workspace_local_review_task_report(window: Webview, task_key: Uuid) -> Result<LocalReviewReport, String> {
+    read_account_reports(&window, move |store| {
+        store.task_report(task_key).map_err(|_| "无法读取该任务的报告。")?
+            .ok_or_else(|| "该任务没有可读取的本地报告。".into())
+    }).await
+}
+
+async fn read_account_reports<T: Send + 'static>(
+    window: &Webview,
+    read: impl FnOnce(&LocalReviewStore) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    require_workspace(window)?;
+    let app = window.app_handle().clone();
+    let identity = review_identity(&app)?;
+    let result = spawn_blocking(move || read(&open_review_store(&app, identity.0)?))
+        .await.map_err(|_| "无法读取本地审查记录。".to_owned())?;
+    check_review_identity(window.app_handle(), identity)?;
+    result
+}
+
+#[tauri::command]
+async fn workspace_resumed_task_report(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    task_key: Uuid,
+    report_key: Uuid,
+) -> Result<LocalReviewReport, String> {
+    let app = window.app_handle().clone();
+    let identity = review_identity(&app)?;
+    let result = read_workspace(&window, state.inner(), move |workspace| {
+        open_workspace_snapshot(&app, identity.0)?.resumed_report(workspace, task_key, report_key)
+            .ok_or_else(|| "文件或 Git 提交已变化，请在任务历史中查看旧报告。".to_owned())
+    }).await;
+    check_review_identity(window.app_handle(), identity)?;
+    result
+}
+
+fn open_review_store(app: &AppHandle, owner: Option<i64>) -> Result<LocalReviewStore, String> {
+    let area = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "无法定位本机应用数据目录。".to_owned())?;
+    let area = super::local_review_store::review_owner_area(&area, owner)
+        .map_err(|_| "无法读取当前账户的审查目录。")?;
+    LocalReviewStore::open(&area).map_err(|_| "无法打开本地审查记录。".into())
+}
+
+async fn read_hosting_report(window: &Webview, scope: &str, report_key: Uuid) -> Result<LocalReviewReport, String> {
+    let account = window.app_handle().state::<DesktopAccount>();
+    account.proof(scope).await?;
+    let report = read_account_reports(window, move |store| find_hosting_report(store, report_key)).await?;
+    account.proof(scope).await?;
+    Ok(report)
+}
+
+fn find_hosting_report(store: &LocalReviewStore, report_key: Uuid) -> Result<LocalReviewReport, String> {
+    store.report_by_key(report_key)
+        .map_err(|_| "无法读取本地审查记录。".to_owned())?
+        .ok_or_else(|| "找不到当前账户的这份本地报告。".to_owned())
+}
+
+#[tauri::command]
+async fn workspace_hosting_preview(
+    window: Webview, scope: String, report_key: Uuid,
+) -> Result<super::desktop_hosting::ReportPayload, String> {
+    let report = read_hosting_report(&window, &scope, report_key).await?;
+    require_workspace(&window)?;
+    hosting_payload(&report)
+}
+
+fn hosting_payload(report: &LocalReviewReport) -> Result<super::desktop_hosting::ReportPayload, String> {
+    #[derive(serde::Deserialize)]
+    struct HostingExport {
+        payload: super::desktop_hosting::ReportPayload,
+    }
+    let raw = hosting_export(report).map_err(|_| "无法生成托管报告。".to_owned())?;
+    serde_json::from_slice::<HostingExport>(&raw)
+        .map(|export| export.payload).map_err(|_| "无法生成托管报告。".to_owned())
+}
+
+#[tauri::command]
+async fn workspace_report_hosting(
+    window: Webview,
+    account: State<'_, super::desktop_account::DesktopAccount>,
+    scope: String,
+    request: super::desktop_hosting::Request,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let payload = match request.upload_key() {
+        Some(key) => Some(hosting_payload(&read_hosting_report(&window, &scope, key).await?)?),
+        None => None,
+    };
+    require_workspace(&window)?;
+    let receipt = request.execute(&account, &scope, payload).await?;
+    require_workspace(&window)?;
+    Ok(receipt)
+}
+
+#[tauri::command]
+async fn workspace_export_hosting_report(
+    window: Webview,
+    report_key: uuid::Uuid,
+) -> Result<bool, String> {
+    require_workspace(&window)?;
+    let app = window.app_handle().clone();
+    let identity = review_identity(&app)?;
+    spawn_blocking(move || {
+        let report = find_hosting_report(&open_review_store(&app, identity.0)?, report_key)?;
+        let payload = hosting_export(&report).map_err(|_| "无法生成报告文件。".to_owned())?;
+        let file = window
+            .dialog().file()
+            .set_parent(&window.window())
+            .set_title("导出托管报告")
+            .set_file_name("Prism-Report.json")
+            .add_filter("JSON", &["json"])
+            .blocking_save_file();
+        let Some(file) = file else { return Ok(false); };
+        require_workspace(&window)?;
+        let path = file.into_path()
+            .map_err(|_| "请选择本机保存位置。".to_owned())?;
+        let directory = path.parent()
+            .filter(|parent| parent.is_absolute())
+            .ok_or_else(|| "请选择本机保存位置。".to_owned())?;
+        use std::io::Write;
+        let mut output = tempfile::NamedTempFile::new_in(directory)
+            .map_err(|_| "无法写入报告文件。".to_owned())?;
+        output.write_all(&payload)
+            .and_then(|_| output.as_file().sync_all())
+            .map_err(|_| "无法写入报告文件。".to_owned())?;
+        check_review_identity(&app, identity)?;
+        output.persist_noclobber(path).map_err(|error| {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                "文件名已存在，请使用新文件名。".to_owned()
+            } else {
+                "无法写入报告文件。".to_owned()
+            }
+        })?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "无法导出托管报告。".to_owned())?
+}
+
+#[tauri::command]
+async fn workspace_export(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    expected: String,
+    replacement: String,
+) -> Result<Option<String>, String> {
+    require_workspace(&window)?;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return Err("当前系统暂不可保存修改副本。".into());
+    }
+    let (epoch, directory) = {
+        let mut session = state.session()?;
+        if session.choosing || session.exporting {
+            return Err("请先完成工作区中的当前操作。".into());
+        }
+        let directory = session
+            .directory
+            .clone()
+            .ok_or_else(|| "请先选择一个工作区目录。".to_string())?;
+        session.exporting = true;
+        (session.epoch, directory)
+    };
+    let handle = window.app_handle().clone();
+    let result = spawn_blocking(move || {
+        directory.validate_text_change(&relative, &expected, &replacement)?;
+        handle.state::<WorkspaceState>().session()?.ensure_current(epoch)?;
+        let confirmed = window
+            .dialog()
+            .message(format!("将「{relative}」的修改保存到同目录的独立副本。"))
+            .title("保存修改副本")
+            .parent(&window.window())
+            .buttons(MessageDialogButtons::OkCancelCustom("保存副本".into(), "取消".into()))
+            .blocking_show();
+        if !confirmed {
+            return Ok(None);
+        }
+        require_workspace(&window)?;
+        let state = handle.state::<WorkspaceState>();
+        let session = state.session()?;
+        session.ensure_current(epoch)?;
+        directory
+            .export_text_change(&relative, &expected, &replacement)
+            .map(Some)
+    })
+    .await;
+    let mut session = state.session()?;
+    session.ensure_current(epoch)?;
+    session.exporting = false;
+    result.map_err(|_| "无法保存修改副本。".to_string())?
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn edit_workspace(
+    session: &WorkspaceSession,
+    epoch: u64,
+) -> Result<Arc<Workspace>, String> {
+    session.ensure_current(epoch)?;
+    if session.choosing || session.exporting {
+        return Err("请先完成工作区中的当前操作。".into());
+    }
+    session.directory.clone().ok_or_else(|| "请先选择一个工作区目录。".into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_edit_journal(app: &AppHandle) -> Result<LocalEditJournal, String> {
+    let directory = app.path().app_local_data_dir()
+        .map_err(|_| "无法定位本机应用数据目录。".to_owned())?;
+    Ok(LocalEditJournal::new(directory))
+}
+
+#[tauri::command]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn workspace_undo_status(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    expected: String,
+) -> Result<Option<UndoReceipt>, String> {
+    require_workspace(&window)?;
+    let epoch = state.session()?.epoch;
+    let app = window.app_handle().clone();
+    spawn_blocking(move || {
+        require_workspace(&window)?;
+        let state = app.state::<WorkspaceState>();
+        let session = state.session()?;
+        let workspace = edit_workspace(&session, epoch)?;
+        open_edit_journal(&app)?.status(&workspace, &relative, &expected)
+    })
+    .await
+    .map_err(|_| "无法读取本机撤销信息。".to_owned())?
+}
+
+#[tauri::command]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn workspace_undo_status(
+    window: Webview,
+    relative: String,
+    expected: String,
+) -> Result<Option<()>, String> {
+    require_workspace(&window)?;
+    let _ = (relative, expected);
+    Ok(None)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppliedEditReceipt {
+    edit_id: Uuid,
+    recovery_relative: String,
+    draft_cleanup_failed: bool,
+}
+
+#[tauri::command]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn workspace_apply_edit(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    expected: String,
+    replacement: String,
+) -> Result<AppliedEditReceipt, String> {
+    require_workspace(&window)?;
+    let epoch = state.session()?.epoch;
+    let app = window.app_handle().clone();
+    let identity = review_identity(&app)?;
+    spawn_blocking(move || {
+        require_workspace(&window)?;
+        let state = app.state::<WorkspaceState>();
+        let mut session = state.session()?;
+        let workspace = edit_workspace(&session, epoch)?;
+        let journal = open_edit_journal(&app)?;
+        let receipt = match journal.apply(&workspace, &relative, &expected, &replacement) {
+            Ok(receipt) => receipt,
+            Err(problem) => {
+                // An error found after the exchange can leave a new file at the project path.
+                if !workspace.read(&relative).is_ok_and(|current| current == expected) {
+                    session.invalidate_file_bindings(&relative);
+                }
+                return Err(problem);
+            }
+        };
+        session.invalidate_file_bindings(&relative);
+        let draft_cleanup_failed = open_workspace_snapshot(&app, identity.0)
+            .and_then(|store| store.forget_applied_review_draft(&workspace, &relative, &expected))
+            .is_err();
+        Ok(AppliedEditReceipt {
+            edit_id: receipt.edit_id,
+            recovery_relative: receipt.recovery_relative,
+            draft_cleanup_failed,
+        })
+    })
+    .await
+    .map_err(|_| "无法应用文件修改。".to_owned())?
+}
+
+#[tauri::command]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn workspace_apply_edit(
+    window: Webview,
+    relative: String,
+    expected: String,
+    replacement: String,
+) -> Result<AppliedEditReceipt, String> {
+    require_workspace(&window)?;
+    let _ = (relative, expected, replacement);
+    Err("当前系统暂不可原地应用修改。".into())
+}
+
+#[tauri::command]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn workspace_undo_edit(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    edit_id: Uuid,
+) -> Result<(), String> {
+    require_workspace(&window)?;
+    let epoch = state.session()?.epoch;
+    let app = window.app_handle().clone();
+    spawn_blocking(move || {
+        require_workspace(&window)?;
+        let state = app.state::<WorkspaceState>();
+        let mut session = state.session()?;
+        let workspace = edit_workspace(&session, epoch)?;
+        let journal = open_edit_journal(&app)?;
+        let before = workspace.read(&relative);
+        if let Err(problem) = journal.undo(&workspace, &relative, edit_id) {
+            let after = workspace.read(&relative);
+            if !matches!((before, after), (Ok(before), Ok(after)) if before == after) {
+                session.invalidate_file_bindings(&relative);
+            }
+            return Err(problem);
+        }
+        session.invalidate_file_bindings(&relative);
+        Ok(())
+    })
+    .await
+    .map_err(|_| "无法撤销文件修改。".to_owned())?
+}
+
+#[tauri::command]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn workspace_undo_edit(
+    window: Webview,
+    relative: String,
+    edit_id: Uuid,
+) -> Result<(), String> {
+    require_workspace(&window)?;
+    let _ = (relative, edit_id);
+    Err("当前系统暂不可撤销文件修改。".into())
+}
+
+#[tauri::command]
+async fn workspace_reveal(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+) -> Result<(), String> {
+    require_workspace(&window)?;
+    let (epoch, directory) = state.current()?;
+    let handle = window.app_handle().clone();
+    spawn_blocking(move || {
+        let path = directory.reveal_path(&relative)?;
+        handle.state::<WorkspaceState>().session()?.ensure_current(epoch)?;
+        tauri_plugin_opener::reveal_item_in_dir(path)
+            .map_err(|_| "无法在文件管理器中定位。".to_string())
+    })
+    .await
+    .map_err(|_| "无法在文件管理器中定位。".to_string())?
+}
+
+pub(crate) fn open_or_focus(app: &AppHandle) -> tauri::Result<()> {
+    let state = app.state::<WorkspaceState>();
+    let Ok(_opening) = state.opening_window.lock() else {
+        return Ok(());
+    };
+    if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+        window.unminimize()?;
+        window.show()?;
+        return window.set_focus();
+    }
+    WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+        .title("Prism")
+        .inner_size(960.0, 640.0)
+        .min_inner_size(560.0, 400.0)
+        .disable_drag_drop_handler()
+        .on_navigation(local_navigation)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .build()?;
+    Ok(())
+}
+
+pub(crate) fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "打开 Prism", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 Prism", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    TrayIconBuilder::new()
+        .icon(tauri::include_image!("assets/tray.png"))
+        .tooltip("Prism · 棱镜")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => {
+                let _ = open_or_focus(app);
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = open_or_focus(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
+    let account = DesktopAccount::default();
+    let workspace = WorkspaceState { identity: account.local_identity_reader(), ..Default::default() };
+    builder
+        .plugin(tauri_plugin_dialog::init())
+        .manage(workspace)
+        .manage(account)
+        .manage(DesktopDevice::default())
+        .manage(AssistantResume::default())
+        .menu(|app| {
+            let menu = Menu::default(app)?;
+            let title = if cfg!(target_os = "linux") { "Local Workspace" } else { "本地工作区" };
+            let item = MenuItemBuilder::with_id(MENU_ID, title)
+                .accelerator("CmdOrCtrl+Shift+O")
+                .build(app)?;
+            let section = SubmenuBuilder::new(app, "Prism").item(&item).build()?;
+            menu.append(&section)?;
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            if event.id() != MENU_ID {
+                return;
+            }
+            let app = app.clone();
+            // 窗口创建放在菜单回调之外，避免 WebView2 在同步事件中死锁。
+            let _ = spawn_blocking(move || {
+                if open_or_focus(&app).is_err() {
+                    eprintln!("无法打开本地工作区。");
+                }
+            });
+        })
+        .on_window_event(|window, event| {
+            if window.label() != WINDOW_LABEL {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    // 关闭主窗口只隐藏，进程留在菜单栏继续接收重大审批通知。
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                WindowEvent::Destroyed => {
+                    let state = window.state::<WorkspaceState>();
+                    if let Ok(mut session) = state.session() {
+                        session.clear();
+                    };
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            workspace_choose,
+            workspace_resume_hint,
+            workspace_remember_view,
+            workspace_forget_view,
+            workspace_save_review_draft,
+            workspace_read_review_draft,
+            workspace_forget_review_draft,
+            workspace_list,
+            workspace_read,
+            workspace_sample_memory,
+            workspace_account,
+            workspace_device_status,
+            workspace_device_start,
+            workspace_device_poll,
+            workspace_device_cancel,
+            workspace_allow_mobile_review,
+            workspace_stop_mobile_review,
+            workspace_review_file,
+            workspace_model_review,
+            workspace_load_shared_agent,
+            workspace_clear_shared_agent,
+            workspace_review_history,
+            workspace_local_review_tasks,
+            workspace_local_review_task_report,
+            workspace_resumed_task_report,
+            workspace_export_hosting_report,
+            workspace_hosting_preview,
+            workspace_report_hosting,
+            workspace_export,
+            workspace_apply_edit,
+            workspace_undo_status,
+            workspace_undo_edit,
+            workspace_reveal,
+            workspace_finance,
+            workspace_finance_records,
+            workspace_library,
+            workspace_knowledge,
+            workspace_org_actions,
+            workspace_beta_codes,
+            workspace_version_actions,
+            workspace_report_templates,
+            workspace_rate_governance,
+            workspace_wallet_admin,
+            workspace_account_provider,
+            workspace_exchange_submissions,
+            workspace_role_assignments,
+            workspace_rbac_center,
+            workspace_parity_ops,
+            workspace_feedback_admin,
+            workspace_issue_actions,
+            workspace_quality_review,
+            workspace_source_transfers,
+            workspace_review_reports,
+            workspace_company_knowledge,
+            workspace_personal_actions,
+            workspace_admin_actions,
+            workspace_sections,
+            workspace_account_assistant,
+            workspace_analytics,
+            workspace_agent_runtime,
+            workspace_account_community,
+            workspace_account_wallet,
+            workspace_records,
+            workspace_enterprise_workspace,
+            workspace_shared_catalog,
+            workspace_personal,
+            workspace_context,
+            workspace_enterprise_directory,
+            workspace_enterprise_activity,
+            workspace_enterprise_community,
+            workspace_enterprise_chat,
+            workspace_enterprise_assistant,
+            workspace_billing,
+            workspace_billing_checkout,
+            workspace_assistant,
+            workspace_assistant_resume,
+            workspace_local_assistant,
+            workspace_local_assistant_proposal,
+        ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{local_navigation, Sha256, SharedSelection, WorkspaceSession, LOCAL_ORIGIN};
+    use sha2::Digest;
+    use uuid::Uuid;
+    use tauri::Url;
+
+    #[test]
+    fn changing_workspace_identity_revokes_the_directory_and_outstanding_picker() {
+        let mut session = WorkspaceSession::default();
+        let guest = (None, None);
+        let login = (Some(17), Some(Uuid::new_v4()));
+        let second_login = (Some(17), Some(Uuid::new_v4()));
+        let other_user = (Some(18), Some(Uuid::new_v4()));
+        for (current, next) in [(guest, login), (login, second_login), (second_login, other_user), (other_user, guest)] {
+            session.bind_identity(current);
+            let directory = tempfile::tempdir().unwrap();
+            let project = directory.path().join("project");
+            std::fs::create_dir(&project).unwrap();
+            session.directory = Some(std::sync::Arc::new(super::Workspace::open(&project).unwrap()));
+            let read_epoch = session.begin_selection().unwrap();
+            session.bind_identity(current);
+            assert!(session.directory.is_some());
+            session.bind_identity(next);
+            assert!(session.directory.is_none());
+            assert!(session.ensure_current(read_epoch).is_err());
+            assert!(session.finish_selection(read_epoch).is_err());
+            assert!(!session.choosing);
+        }
+    }
+
+    #[test]
+    fn private_report_inflight_reply_requires_the_same_login_epoch() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let first = (Some(17), Some(Uuid::new_v4()));
+        for next in [(Some(18), Some(Uuid::new_v4())), (Some(17), Some(Uuid::new_v4())), (None, None)] {
+            let state = Arc::new(Mutex::new(first));
+            let (ready, completed) = mpsc::channel();
+            let (release, switched) = mpsc::channel();
+            let worker = state.clone();
+            let read = std::thread::spawn(move || {
+                let captured = *worker.lock().unwrap();
+                ready.send(()).unwrap();
+                switched.recv().unwrap();
+                super::verify_review_session(captured, *worker.lock().unwrap())
+            });
+            completed.recv().unwrap();
+            *state.lock().unwrap() = next;
+            release.send(()).unwrap();
+            assert!(read.join().unwrap().is_err());
+        }
+        assert!(super::verify_review_session(first, first).is_ok());
+    }
+
+    #[test]
+    fn shared_selection_is_single_use_and_main_rechecks_bind_to_exact_file_and_account() {
+        use reqwest::header::HeaderValue;
+        let proof = HeaderValue::from_static("fixture-account-a");
+        let other_account = HeaderValue::from_static("fixture-account-b");
+        let selection = Uuid::new_v4();
+        let request = Uuid::new_v4();
+        let make_selection = || SharedSelection {
+            id: selection,
+            relative: "notes.txt".into(),
+            source_digest: Sha256::digest(b"original source").into(),
+            account_digest: Sha256::digest(proof.as_bytes()).into(),
+            reference: serde_json::from_value(serde_json::json!({
+                "publication_id": 17, "version_id": 23, "content_sha256": "b".repeat(64)
+            })).unwrap(),
+        };
+        let mut session = WorkspaceSession {
+            selected_shared: Some(make_selection()),
+            ..WorkspaceSession::default()
+        };
+        for (path, source, device) in [
+            ("other.txt", "original source", &proof),
+            ("notes.txt", "modified source", &proof),
+            ("notes.txt", "original source", &other_account),
+        ] {
+            assert!(session.consume_shared(selection, request, true, path, source, device).is_err());
+            session.selected_shared = Some(make_selection());
+        }
+        assert!(session.consume_shared(selection, request, false, "notes.txt", "original source", &proof).is_ok());
+        assert!(session.consume_shared(selection, request, false, "notes.txt", "original source", &proof).is_err());
+
+        session.selected_shared = Some(make_selection());
+        assert!(session.consume_shared(selection, request, true, "notes.txt", "original source", &proof).is_ok());
+        assert!(session.selected_shared.is_none());
+        assert!(session.consume_shared(selection, request, true, "notes.txt", "original source", &proof).is_ok());
+        assert!(session.consume_shared(selection, Uuid::new_v4(), true, "notes.txt", "original source", &proof).is_err());
+        assert!(session.consume_shared(selection, request, true, "notes.txt", "original source", &other_account).is_err());
+        session.clear();
+        assert!(session.consume_shared(selection, request, true, "notes.txt", "original source", &proof).is_err());
+    }
+
+    #[test]
+    fn runner_mobile_ticket_is_scoped_to_the_device_proof() {
+        let ticket = Uuid::new_v4();
+        let permitted = super::RemoteReview {
+            ticket,
+            relative: "sample.rs".into(),
+            digest: [7_u8; 32],
+            device_digest: [1_u8; 32],
+        };
+        assert_eq!(permitted.ticket_for([1_u8; 32]), Some(ticket));
+        assert_eq!(permitted.ticket_for([2_u8; 32]), None);
+    }
+
+    #[test]
+    fn workspace_accepts_only_bundled_entry() {
+        let origin = format!("{}://{}", LOCAL_ORIGIN.0, LOCAL_ORIGIN.1);
+        for path in ["", "/", "/index.html"] {
+            assert!(local_navigation(&Url::parse(&format!("{origin}{path}")).unwrap()));
+        }
+        for path in ["/other.html", "/?path=secrets", "/#unexpected"] {
+            assert!(!local_navigation(&Url::parse(&format!("{origin}{path}")).unwrap()));
+        }
+        for destination in [
+            "https://www.lijiadong.cn/",
+            "https://tauri.localhost.example.com/",
+            "https://tauri.localhost:444/",
+            "tauri://user@localhost/",
+            "file:///tmp/index.html",
+        ] {
+            assert!(!local_navigation(&Url::parse(destination).unwrap()));
+        }
+    }
+
+    #[test]
+    fn remembering_a_view_rejects_pending_selection_and_a_replaced_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut session = WorkspaceSession {
+            directory: Some(std::sync::Arc::new(super::Workspace::open(&project).unwrap())),
+            ..WorkspaceSession::default()
+        };
+        let epoch = session.begin_selection().unwrap();
+        assert!(session.workspace_for_snapshot(epoch).is_err());
+
+        // Cancel only ends the picker and preserves the old directory and epoch.
+        session.finish_selection(epoch).unwrap();
+        assert!(session.workspace_for_snapshot(epoch).is_ok());
+
+        session.clear();
+        session.directory = Some(std::sync::Arc::new(super::Workspace::open(&project).unwrap()));
+        assert!(session.workspace_for_snapshot(epoch).is_err());
+        assert!(session.workspace_for_snapshot(session.epoch).is_ok());
+    }
+
+    #[test]
+    fn closing_workspace_invalidates_pending_selection() {
+        let mut session = WorkspaceSession::default();
+        let original = session.begin_selection().unwrap();
+        assert!(session.begin_selection().is_err());
+        session.clear();
+        let reopened = session.begin_selection().unwrap();
+        assert!(session.ensure_current(original).is_err());
+        assert!(session.ensure_current(reopened).is_ok());
+    }
+}

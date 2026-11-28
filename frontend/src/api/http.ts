@@ -18,6 +18,7 @@ export interface Resp<T = unknown> {
 declare global {
   interface Window {
     __prismAuthExpiredHandled?: boolean
+    __PRISM_DEVICE_TOKEN__?: string
   }
 }
 
@@ -111,6 +112,8 @@ const http = axios.create({
 http.interceptors.request.use((config) => {
   const token = getToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
+  const deviceToken = typeof window !== 'undefined' ? window.__PRISM_DEVICE_TOKEN__ : undefined
+  if (deviceToken) config.headers['X-Prism-Device'] = deviceToken
   return config
 })
 

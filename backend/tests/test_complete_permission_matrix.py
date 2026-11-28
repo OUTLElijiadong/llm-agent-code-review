@@ -71,7 +71,7 @@ def route_inventory():
                 "line": inspect.getsourcelines(endpoint)[1],
             })
     # 参数化收集阶段即拒绝空/缩小清单，不能以 empty parameter set 的 skip 冒充验收。
-    assert len(rows) == 332, "完整路由基线变化，需逐项复核后显式更新矩阵"
+    assert len(rows) == 368, "完整路由基线变化，需逐项复核后显式更新矩阵"
     return rows
 
 
@@ -81,11 +81,11 @@ GUARDED_ROUTES = [row for row in AUTHENTICATED_ROUTES if row["guards"]]
 
 
 def test_route_inventory_is_complete_and_studio_guard_is_included():
-    assert len(ROUTES) == 332
-    assert len({(row["method"], row["path"]) for row in ROUTES}) == 332
-    assert len({row["source"] for row in ROUTES}) == 42
-    assert len(AUTHENTICATED_ROUTES) == 318
-    assert len(GUARDED_ROUTES) == 251
+    assert len(ROUTES) == 368
+    assert len({(row["method"], row["path"]) for row in ROUTES}) == 368
+    assert len({row["source"] for row in ROUTES}) == 48
+    assert len(AUTHENTICATED_ROUTES) == 355
+    assert len(GUARDED_ROUTES) == 279
     studio = [row for row in ROUTES if row["source"].endswith("/api/v1/agent_studio.py")]
     assert len(studio) == 15
     assert all("require_studio_role" in row["guards"] for row in studio)

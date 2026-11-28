@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-beta-codes"
+description = "Enables the workspace_beta_codes command without any pre-configured scope."
+commands.allow = ["workspace_beta_codes"]
+
+[[permission]]
+identifier = "deny-workspace-beta-codes"
+description = "Denies the workspace_beta_codes command without any pre-configured scope."
+commands.deny = ["workspace_beta_codes"]

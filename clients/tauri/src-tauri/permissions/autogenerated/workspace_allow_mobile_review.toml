@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-allow-mobile-review"
+description = "Enables the workspace_allow_mobile_review command without any pre-configured scope."
+commands.allow = ["workspace_allow_mobile_review"]
+
+[[permission]]
+identifier = "deny-workspace-allow-mobile-review"
+description = "Denies the workspace_allow_mobile_review command without any pre-configured scope."
+commands.deny = ["workspace_allow_mobile_review"]

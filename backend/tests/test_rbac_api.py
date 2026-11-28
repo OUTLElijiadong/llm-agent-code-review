@@ -761,12 +761,10 @@ class TestBusinessRoutePermission:
         client = client_factory(seed["normal"])
         _forbidden(client.post("/api/projects", json={}))
 
-    def test_admin_list_projects_ok(self, db, seed, client_factory):
-        """admin 用户访问项目列表应 200(权限绕过)"""
+    def test_admin_list_projects_forbidden(self, db, seed, client_factory):
+        """管理账号只负责管理，不进入项目/代码工作区"""
         client = client_factory(seed["admin"])
-        data = _ok(client.get("/api/projects"))
-        # 空数据库,项目列表为空
-        assert "items" in data or "list" in data or isinstance(data, dict)
+        _forbidden(client.get("/api/projects"))
 
     def test_normal_no_perm_list_agents_forbidden(self, db, seed, client_factory):
         """普通用户无 agent:view 权限访问 Agent 列表应 403"""
@@ -788,12 +786,10 @@ class TestBusinessRoutePermission:
         client = client_factory(seed["normal"])
         _forbidden(client.get("/api/code-files?project_id=1"))
 
-    def test_admin_list_agents_ok(self, db, seed, client_factory):
-        """admin 用户访问 Agent 列表应 200(权限绕过)"""
+    def test_admin_list_agents_forbidden(self, db, seed, client_factory):
+        """管理账号不参与 Agent 工坊代码工作区"""
         client = client_factory(seed["admin"])
-        # admin 绕过权限,即使 Agent 服务返回空列表也应 200
-        response = client.get("/api/agents")
-        assert response.status_code == 200
+        _forbidden(client.get("/api/agents"))
 
     def test_normal_with_perm_list_projects_ok(self, db, seed, client_factory):
         """普通用户有 project:view 权限访问项目列表应 200"""

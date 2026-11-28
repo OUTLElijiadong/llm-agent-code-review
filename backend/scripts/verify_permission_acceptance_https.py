@@ -54,13 +54,19 @@ READ_DEPENDENCIES = {
     "app.core.dependencies.get_current_user",
     "app.core.dependencies.require_admin",
     "app.core.dependencies.require_super_admin",
+    "app.core.dependencies.require_code_user",
     "app.core.rbac_dependency.require_admin",
     "app.core.rbac_dependency.require_permission.<locals>._dependency",
     "app.api.v1.reports._require_report_export_permission",
     "app.api.v1.agent_studio.require_studio_role",
 }
 AUTH = "app.core.dependencies.get_current_user"
-GUARDS = READ_DEPENDENCIES - {AUTH, "app.core.database.get_db"}
+GUARDS = READ_DEPENDENCIES - {
+    AUTH,
+    "app.core.database.get_db",
+    # 代码工作区隔离不是权限码守卫，不能替代 require_permission 的否定测试。
+    "app.core.dependencies.require_code_user",
+}
 
 
 def sha(data):

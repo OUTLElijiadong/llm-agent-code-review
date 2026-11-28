@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-device-status"
+description = "Enables the workspace_device_status command without any pre-configured scope."
+commands.allow = ["workspace_device_status"]
+
+[[permission]]
+identifier = "deny-workspace-device-status"
+description = "Denies the workspace_device_status command without any pre-configured scope."
+commands.deny = ["workspace_device_status"]

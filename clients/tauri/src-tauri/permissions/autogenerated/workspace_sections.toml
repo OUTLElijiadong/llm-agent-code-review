@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-sections"
+description = "Enables the workspace_sections command without any pre-configured scope."
+commands.allow = ["workspace_sections"]
+
+[[permission]]
+identifier = "deny-workspace-sections"
+description = "Denies the workspace_sections command without any pre-configured scope."
+commands.deny = ["workspace_sections"]

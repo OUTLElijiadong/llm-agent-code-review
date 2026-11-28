@@ -217,7 +217,10 @@ async function handleLogin(): Promise<void> {
         <p class="login-status" role="status" aria-live="polite" aria-atomic="true">{{ statusText }}</p>
         <div v-if="loginError" class="login-error" role="alert">{{ loginError }}</div>
 
-        <div class="footer-mini font-mono">© 2026 Prism · 棱镜智能代码审查</div>
+        <div class="footer-mini font-mono">
+          <span>© 2026 Prism · 棱镜智能代码审查</span>
+          <RouterLink class="download-entry" to="/download">下载 macOS 客户端 ↓</RouterLink>
+        </div>
       </div>
     </main>
   </div>
@@ -554,10 +557,23 @@ async function handleLogin(): Promise<void> {
 }
 
 .footer-mini {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
   text-align: center;
   font-size: 12px;
   color: var(--gray-400);
   margin-top: 32px;
+}
+
+.footer-mini .download-entry {
+  color: var(--primary, #5b58e8);
+  text-decoration: none;
+}
+
+.footer-mini .download-entry:hover {
+  text-decoration: underline;
 }
 
 @media (max-width: 900px) {

@@ -1,0 +1,850 @@
+[
+  {
+    "key": "/admin/operations?section=overview",
+    "group": "运行与审计",
+    "title": "运行总览",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "平台安全态势",
+          "path": "/api/admin/overview/security",
+          "items": null,
+          "fields": [
+            ["采集时间", "collected_at"],
+            ["态势等级", "level"],
+            ["近 24 小时登录成功", "login_success_24h"],
+            ["近 24 小时登录失败", "login_failed_24h"],
+            ["近 24 小时感染数", "malware_infected_24h"],
+            ["累计感染数", "malware_infected_total"]
+          ]
+        },
+        {
+          "title": "Agent 活跃状态",
+          "path": "/api/admin/overview/agents-activity",
+          "items": "",
+          "fields": [
+            ["名称", "name"],
+            ["编码", "agent_code"],
+            ["状态", "status"],
+            ["今日模型调用", "model_calls_today"],
+            ["今日模型 Token", "model_tokens_today"],
+            ["用量未知的调用", "model_unknown_usage_calls_today"],
+            ["今日工具调用", "tool_calls_today"],
+            ["最近活动", "last_seen_at"]
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=policies",
+    "group": "运行与审计",
+    "title": "策略",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "策略规则",
+          "path": "/api/admin/policies",
+          "items": "",
+          "fields": [
+            ["规则编号", "id"],
+            ["名称", "name"],
+            ["编码", "rule_code"],
+            ["主体", "subject"],
+            ["动作", "action"],
+            ["资源", "resource"],
+            ["效果", "effect"],
+            ["风险等级", "risk_level"],
+            ["优先级", "priority"],
+            ["启用标记", "enabled"]
+          ]
+        },
+        {
+          "title": "最近决策",
+          "path": "/api/admin/policies/decisions",
+          "items": "",
+          "fields": [
+            ["编号", "id"],
+            ["时间", "create_time"],
+            ["主体", "subject"],
+            ["动作", "action"],
+            ["命中规则", "matched_rule_id"],
+            ["决策", "decision"],
+            ["风险等级", "risk_level"],
+            ["风险分数", "risk_score"]
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=copilot-security",
+    "group": "运行与审计",
+    "title": "小菱安全",
+    "access": "security:view",
+    "panels": [
+        {
+          "title": "防护态势",
+          "path": "/api/admin/copilot-security/posture",
+          "items": null,
+          "fields": [
+            ["更新时间", "generated_at"],
+            ["评分", "score"],
+            ["等级", "grade"],
+            ["启用状态", "policy.enabled"],
+            ["当前预设", "policy.preset"],
+            ["紧急停机", "policy.kill_switch"],
+            ["统计时段（小时）", "events.window_hours"],
+            ["事件数", "events.total"],
+            ["已拦截", "events.blocked"]
+          ]
+        },
+        {
+          "title": "防护检查",
+          "path": "/api/admin/copilot-security/posture",
+          "items": "checks",
+          "fields": [
+            ["检查项", "title"],
+            ["通过", "passed"],
+            ["重要检查", "critical"],
+            ["权重", "weight"],
+            ["整改建议", "remediation"]
+          ]
+        },
+        {
+          "title": "有效策略",
+          "path": "/api/admin/copilot-security/policy",
+          "items": null,
+          "fields": [
+            ["启用", "enabled"],
+            ["预设", "preset"],
+            ["绑定会话来源", "bind_session_to_ip"],
+            ["注入扫描", "injection_scan_enabled"],
+            ["写操作需审批", "require_approval_for_writes"],
+            ["记录审计", "audit_events_enabled"],
+            ["审计脱敏", "redact_in_audit"]
+          ]
+        },
+        {
+          "title": "安全事件",
+          "path": "/api/admin/copilot-security/events",
+          "items": "items",
+          "fields": [
+            ["时间", "create_time"],
+            ["编号", "id"],
+            ["类型", "kind"],
+            ["状态", "status"],
+            ["操作者编号", "actor_id"]
+          ],
+          "inputs": [
+            {"name": "kind", "label": "事件类型", "type": "text", "query": "kind"},
+            {"name": "days", "label": "统计天数", "type": "enum", "choices": [["1", "1 天"], ["7", "7 天"], ["30", "30 天"]], "query": "days", "default": "7"},
+            {"name": "page", "label": "页码", "type": "page", "query": "page", "default": "1"}
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=tools",
+    "group": "运行与审计",
+    "title": "工具权限",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "工具授权",
+          "path": "/api/admin/tools/permissions",
+          "items": "",
+          "fields": [
+            ["编号", "id"],
+            ["Agent 编码", "agent_code"],
+            ["工具", "tool_code"],
+            ["权限", "permission"],
+            ["风险等级", "risk_level"],
+            ["启用标记", "enabled"],
+            ["创建时间", "create_time"]
+          ]
+        },
+        {
+          "title": "工具调用记录",
+          "path": "/api/admin/tools/calls",
+          "items": "",
+          "fields": [
+            ["调用编号", "id"],
+            ["时间", "create_time"],
+            ["Agent 编码", "agent_code"],
+            ["工具", "tool_code"],
+            ["状态", "status"],
+            ["风险等级", "risk_level"],
+            ["决策", "decision"],
+            ["耗时（毫秒）", "duration_ms"],
+            ["审批编号", "approval_id"]
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=jobs",
+    "group": "运行与审计",
+    "title": "任务调度",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "调度计划",
+          "path": "/api/admin/jobs",
+          "items": "",
+          "fields": [
+            ["编号", "id"],
+            ["任务编码", "job_code"],
+            ["任务类型", "job_type"],
+            ["Agent 编码", "agent_code"],
+            ["计划", "schedule"],
+            ["状态", "status"],
+            ["最近结果", "last_run_status"],
+            ["最近结束", "last_run_finished_at"]
+          ]
+        },
+        {
+          "title": "最近调度记录",
+          "path": "/api/admin/jobs/runs",
+          "items": "",
+          "fields": [
+            ["运行编号", "id"],
+            ["任务编号", "job_id"],
+            ["状态", "status"],
+            ["开始时间", "started_at"],
+            ["结束时间", "finished_at"]
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=observability",
+    "group": "运行与审计",
+    "title": "监控告警",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "运行指标",
+          "path": "/api/admin/observability/overview",
+          "items": null,
+          "fields": [
+            ["未处理告警", "open_alerts"],
+            ["累计调度次数", "job_runs"],
+            ["累计奖惩分", "reward_score_total"]
+          ]
+        },
+        {
+          "title": "治理告警",
+          "path": "/api/admin/observability/alerts/page",
+          "items": "items",
+          "fields": [
+            ["告警编号", "id"],
+            ["时间", "create_time"],
+            ["标题", "title"],
+            ["类别", "alert_type"],
+            ["严重程度", "severity"],
+            ["状态", "status"]
+          ],
+          "inputs": [
+            {"name": "status", "label": "状态", "type": "enum", "choices": [["open", "未处理"], ["resolved", "已处理"], ["", "全部"]], "query": "status", "default": "open"},
+            {"name": "page", "label": "页码", "type": "page", "query": "page", "default": "1"}
+          ]
+        },
+        {
+          "title": "工具调用结果分布",
+          "path": "/api/admin/observability/overview",
+          "items": "tool_status",
+          "fields": [
+            ["状态", "status"],
+            ["次数", "count"]
+          ]
+        },
+        {
+          "title": "审批状态分布",
+          "path": "/api/admin/observability/overview",
+          "items": "approval_status",
+          "fields": [
+            ["状态", "status"],
+            ["事项数", "count"]
+          ]
+        },
+        {
+          "title": "策略风险分布",
+          "path": "/api/admin/observability/overview",
+          "items": "risk_distribution",
+          "fields": [
+            ["风险等级", "risk_level"],
+            ["决策数", "count"]
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=logs",
+    "group": "运行与审计",
+    "title": "日志与审计",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "操作审计记录",
+          "path": "/api/admin/audit",
+          "items": "items",
+          "fields": [
+            ["编号", "id"],
+            ["时间", "create_time"],
+            ["操作者", "actor_name"],
+            ["动作", "action"],
+            ["对象类型", "target_type"],
+            ["结果", "status"]
+          ],
+          "inputs": [
+            {"name": "keyword", "label": "关键词", "type": "text", "query": "keyword"},
+            {"name": "action", "label": "动作编码", "type": "text", "query": "action"},
+            {"name": "actor_id", "label": "操作者编号", "type": "id", "query": "actor_id"},
+            {"name": "page", "label": "页码", "type": "page", "query": "page", "default": "1"}
+          ]
+        },
+        {
+          "title": "AI 调用记录",
+          "path": "/api/ai-logs",
+          "items": "items",
+          "fields": [
+            ["日志编号", "id"],
+            ["时间", "create_time"],
+            ["任务编号", "task_id"],
+            ["模型", "model_name"],
+            ["Token 总数", "total_tokens"],
+            ["耗时（毫秒）", "duration_ms"],
+            ["状态", "status"]
+          ],
+          "inputs": [
+            {"name": "status", "label": "状态", "type": "enum", "choices": [["", "全部"], ["success", "成功"], ["failed", "失败"]], "query": "status", "default": ""},
+            {"name": "task_id", "label": "任务编号", "type": "id", "query": "task_id"},
+            {"name": "user_id", "label": "用户编号", "type": "id", "query": "user_id"},
+            {"name": "page", "label": "页码", "type": "page", "query": "page", "default": "1"}
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=logs&logType=operations",
+    "group": "运行与审计",
+    "title": "操作审计",
+    "access": "audit:view",
+    "panels": [
+        {
+          "title": "操作审计记录",
+          "path": "/api/admin/audit",
+          "items": "items",
+          "fields": [
+            ["编号", "id"],
+            ["时间", "create_time"],
+            ["操作者", "actor_name"],
+            ["动作", "action"],
+            ["对象类型", "target_type"],
+            ["结果", "status"]
+          ],
+          "inputs": [
+            {"name": "keyword", "label": "关键词", "type": "text", "query": "keyword"},
+            {"name": "action", "label": "动作编码", "type": "text", "query": "action"},
+            {"name": "actor_id", "label": "操作者编号", "type": "id", "query": "actor_id"},
+            {"name": "page", "label": "页码", "type": "page", "query": "page", "default": "1"}
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=logs&logType=ai",
+    "group": "运行与审计",
+    "title": "AI 调用日志",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "AI 调用记录",
+          "path": "/api/ai-logs",
+          "items": "items",
+          "fields": [
+            ["日志编号", "id"],
+            ["时间", "create_time"],
+            ["任务编号", "task_id"],
+            ["模型", "model_name"],
+            ["Token 总数", "total_tokens"],
+            ["耗时（毫秒）", "duration_ms"],
+            ["状态", "status"]
+          ],
+          "inputs": [
+            {"name": "status", "label": "状态", "type": "enum", "choices": [["", "全部"], ["success", "成功"], ["failed", "失败"]], "query": "status", "default": ""},
+            {"name": "task_id", "label": "任务编号", "type": "id", "query": "task_id"},
+            {"name": "user_id", "label": "用户编号", "type": "id", "query": "user_id"},
+            {"name": "page", "label": "页码", "type": "page", "query": "page", "default": "1"}
+          ]
+        },
+        {
+          "title": "按编号查询调用详情",
+          "path": "/api/ai-logs/{log_id}",
+          "items": null,
+          "fields": [
+            ["编号", "id"],
+            ["创建时间", "create_time"],
+            ["任务编号", "task_id"],
+            ["项目编号", "project_id"],
+            ["用户编号", "user_id"],
+            ["模型", "model_name"],
+            ["状态", "status"],
+            ["输入 Token", "prompt_tokens"],
+            ["输出 Token", "completion_tokens"],
+            ["Token 总数", "total_tokens"],
+            ["耗时（毫秒）", "duration_ms"]
+          ],
+          "inputs": [
+            {"name": "log_id", "label": "日志编号", "type": "id"}
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=pentest-evidence",
+    "group": "运行与审计",
+    "title": "渗透执行核查",
+    "access": "super",
+    "panels": [
+        {
+          "title": "委托留存状态",
+          "path": "/api/pentest/admin/evidence/{public_id}",
+          "items": null,
+          "fields": [
+            ["委托编号", "public_id"],
+            ["委托状态", "status"],
+            ["证据状态", "evidence_state"],
+            ["开始时间", "started_at"],
+            ["完成时间", "completed_at"],
+            ["快照可能过期", "snapshot_may_be_stale"]
+          ],
+          "inputs": [
+            {"name": "public_id", "label": "委托编号（pt- 开头的 16 位十六进制编号）", "type": "evidence_id"}
+          ]
+        },
+        {
+          "title": "留存的执行记录",
+          "path": "/api/pentest/admin/evidence/{public_id}",
+          "items": "executions",
+          "fields": [
+            ["执行编号", "id"],
+            ["执行代次", "generation"],
+            ["状态", "status"],
+            ["工作进程退出时间", "worker_exited_at"],
+            ["已记录父进程退出证据", "parent_exit_observed"]
+          ],
+          "inputs": [
+            {"name": "public_id", "label": "委托编号（pt- 开头的 16 位十六进制编号）", "type": "evidence_id"},
+            {"name": "after_id", "label": "从执行编号之后读取", "type": "id", "query": "after_id"}
+          ]
+        },
+        {
+          "title": "留存的活动记录",
+          "path": "/api/pentest/admin/evidence/{public_id}/executions/{execution_id}/activities",
+          "items": "items",
+          "fields": [
+            ["活动编号", "id"],
+            ["活动类型", "kind"],
+            ["状态", "status"],
+            ["账务关联", "reservation.link_state"],
+            ["用量状态", "reservation.usage_state"],
+            ["沙箱关联", "sandbox.link_state"],
+            ["停止回执已记录", "sandbox.receipt_recorded"]
+          ],
+          "inputs": [
+            {"name": "public_id", "label": "委托编号（pt- 开头的 16 位十六进制编号）", "type": "evidence_id"},
+            {"name": "execution_id", "label": "执行编号", "type": "id"},
+            {"name": "after_id", "label": "从活动编号之后读取", "type": "id", "query": "after_id"}
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=rewards",
+    "group": "运行与审计",
+    "title": "奖惩趋势",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "累计奖惩",
+          "path": "/api/admin/observability/overview",
+          "items": null,
+          "fields": [
+            ["奖惩总分", "reward_score_total"]
+          ]
+        },
+        {
+          "title": "最近奖惩事件",
+          "path": "/api/admin/rewards/events",
+          "items": "",
+          "fields": [
+            ["事件编号", "id"],
+            ["时间", "create_time"],
+            ["Agent 编码", "agent_code"],
+            ["事件类型", "event_type"],
+            ["分值", "score"]
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/operations?section=rollback",
+    "group": "运行与审计",
+    "title": "版本回退",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "可核查的历史版本",
+          "path": "/api/admin/rollback/versions",
+          "items": "",
+          "fields": [
+            ["版本编号", "id"],
+            ["Agent 编码", "agent_code"],
+            ["制品类型", "artifact_type"],
+            ["版本", "version"],
+            ["状态", "status"],
+            ["创建时间", "create_time"]
+          ],
+          "inputs": [
+            {"name": "agent_code", "label": "Agent 编码", "type": "text", "query": "agent_code"},
+            {"name": "artifact_type", "label": "制品类型", "type": "text", "query": "artifact_type"}
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/security-center?overview",
+    "group": "安全中心",
+    "title": "安全概览",
+    "access": "super",
+    "panels": [
+        {
+          "title": "巡检与告警",
+          "path": "/api/admin/security-center/overview",
+          "items": null,
+          "fields": [
+            ["生成时间", "generated_at"],
+            ["已启用巡检", "monitoring.enabled"],
+            ["巡检周期", "monitoring.schedule_label"],
+            ["上次状态", "monitoring.last_run.status"],
+            ["上次完成", "monitoring.last_run.finished_at"],
+            ["采集失败来源数", "monitoring.last_run.failed_sources"],
+            ["近 24 小时未处理告警", "open_alerts_24h"],
+            ["全部未处理告警", "open_alerts_total"]
+          ]
+        },
+        {
+          "title": "数据来源",
+          "path": "/api/admin/security-center/overview",
+          "items": "monitoring.sources",
+          "fields": [
+            ["来源", "label"],
+            ["标识", "code"],
+            ["采集状态", "status"]
+          ]
+        },
+        {
+          "title": "服务器资源",
+          "path": "/api/admin/overview/system",
+          "items": null,
+          "fields": [
+            ["可用", "available"],
+            ["采集时间", "collected_at"],
+            ["CPU 使用率（%）", "cpu_percent"],
+            ["内存使用率（%）", "memory_percent"],
+            ["磁盘使用率（%）", "disk_percent"],
+            ["运行时间（秒）", "uptime_seconds"]
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/security-center?events",
+    "group": "安全中心",
+    "title": "事件记录",
+    "access": "super",
+    "panels": [
+        {
+          "title": "安全事件",
+          "path": "/api/admin/security-center/events",
+          "items": "items",
+          "fields": [
+            ["时间", "recorded_at"],
+            ["事件编号", "id"],
+            ["事件类型", "event_type"],
+            ["层级", "layer"],
+            ["严重程度", "severity"],
+            ["状态", "status"],
+            ["动作", "action_code"],
+            ["处理时间", "resolution.resolved_at"]
+          ],
+          "inputs": [
+            {"name": "event_group", "label": "记录类型", "type": "enum", "choices": [["activity", "安全活动"], ["inspection", "巡检"], ["all", "全部"]], "query": "event_group", "default": "activity"},
+            {"name": "hours", "label": "统计时段", "type": "enum", "choices": [["1", "1 小时"], ["24", "24 小时"], ["72", "72 小时"], ["168", "168 小时"], ["720", "720 小时"]], "query": "hours", "default": "24"},
+            {"name": "page", "label": "页码", "type": "page", "query": "page", "default": "1"}
+          ]
+        },
+        {
+          "title": "查询范围与完整性",
+          "path": "/api/admin/security-center/events",
+          "items": null,
+          "fields": [
+            ["统计时长（小时）", "hours"],
+            ["记录类型", "event_group"],
+            ["记录总数", "total"],
+            ["总页数", "pages"],
+            ["来源记录被截断", "truncated"]
+          ],
+          "inputs": [
+            {"name": "event_group", "label": "记录类型", "type": "enum", "choices": [["activity", "安全活动"], ["inspection", "巡检"], ["all", "全部"]], "query": "event_group", "default": "activity"},
+            {"name": "hours", "label": "统计时段", "type": "enum", "choices": [["1", "1 小时"], ["24", "24 小时"], ["72", "72 小时"], ["168", "168 小时"], ["720", "720 小时"]], "query": "hours", "default": "24"},
+            {"name": "page", "label": "页码", "type": "page", "query": "page", "default": "1"}
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/security-center?strategies",
+    "group": "安全中心",
+    "title": "防御策略",
+    "access": "super",
+    "panels": [
+        {
+          "title": "当前监控策略",
+          "path": "/api/admin/security-center/policy",
+          "items": null,
+          "fields": [
+            ["策略版本", "revision"],
+            ["更新时间", "updated_at"],
+            ["监控模式", "monitoring_mode"],
+            ["SSH 失败阈值", "ssh_failed_threshold"],
+            ["SSH 统计时长（小时）", "ssh_window_hours"],
+            ["Web 失败阈值", "nginx_failure_threshold"],
+            ["Web 统计时长（小时）", "nginx_window_hours"],
+            ["通知最低级别", "popup_min_severity"]
+          ]
+        },
+        {
+          "title": "自动封禁执行状态",
+          "path": "/api/admin/security-center/automatic-blocking",
+          "items": null,
+          "fields": [
+            ["可用", "available"],
+            ["回执已核验", "verified"],
+            ["启用", "enabled"],
+            ["结果未知", "outcome_unknown"],
+            ["最近评估", "last_evaluated_at"],
+            ["有效期（秒）", "policy.duration_seconds"],
+            ["统计时长（秒）", "policy.window_seconds"],
+            ["重复触发时延长", "policy.auto_escalate"]
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/security-center?trace",
+    "group": "安全中心",
+    "title": "溯源与响应",
+    "access": "super",
+    "panels": [
+        {
+          "title": "流量与日志汇总",
+          "path": "/api/admin/security-center/traffic",
+          "items": null,
+          "fields": [
+            ["可用", "available"],
+            ["已核验", "verified"],
+            ["生成时间", "generated_at"],
+            ["统计时长（小时）", "window_hours"],
+            ["连接数", "current_connections"],
+            ["来源数", "peer_total"],
+            ["SSH 失败来源", "recent_ssh_failed_sources"],
+            ["探测来源", "recent_probe_sources"]
+          ],
+          "inputs": [
+            {"name": "since_hours", "label": "统计时段", "type": "enum", "choices": [["1", "1 小时"], ["6", "6 小时"], ["24", "24 小时"], ["48", "48 小时"], ["72", "72 小时"]], "query": "since_hours", "default": "24"}
+          ]
+        },
+        {
+          "title": "防御面核查",
+          "path": "/api/admin/security-center/surface",
+          "items": null,
+          "fields": [
+            ["可用", "available"],
+            ["已核验", "verified"],
+            ["生成时间", "generated_at"],
+            ["公开监听数", "public_listener_count"],
+            ["封禁启用", "blocking.enabled"],
+            ["有效租约数", "blocking.active_leases"]
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/security-center?decoy",
+    "group": "安全中心",
+    "title": "诱捕层",
+    "access": "super",
+    "panels": [
+        {
+          "title": "诱捕服务与命中统计",
+          "path": "/api/admin/security-center/decoy",
+          "items": null,
+          "fields": [
+            ["可用", "available"],
+            ["已核验", "verified"],
+            ["生成时间", "generated_at"],
+            ["容器运行中", "container_running"],
+            ["命中数", "hit_total"],
+            ["来源数", "source_total"],
+            ["引流数", "redirect_total"],
+            ["规则链顺序正确", "chain_order_ok"]
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/access?section=users",
+    "group": "用户与权限",
+    "title": "用户管理",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "用户列表",
+          "path": "/api/users",
+          "items": "items",
+          "fields": [
+            ["用户编号", "id"],
+            ["账号名", "username"],
+            ["昵称", "nickname"],
+            ["角色", "role"],
+            ["启用标记", "status"],
+            ["最近登录", "last_login"],
+            ["创建时间", "create_time"]
+          ],
+          "inputs": [
+            {"name": "keyword", "label": "用户名关键词", "type": "text", "query": "keyword"},
+            {"name": "role", "label": "角色", "type": "enum", "choices": [["", "全部"], ["admin", "管理员"], ["reviewer", "审查员"], ["user", "普通用户"]], "query": "role", "default": ""},
+            {"name": "status", "label": "状态", "type": "enum", "choices": [["", "全部"], ["1", "启用"], ["0", "禁用"]], "query": "status", "default": ""},
+            {"name": "page", "label": "页码", "type": "page", "query": "page", "default": "1"}
+          ]
+        },
+        {
+          "title": "用户的角色",
+          "path": "/api/rbac/users/{user_id}/roles",
+          "items": "",
+          "fields": [
+            ["角色编号", "id"],
+            ["名称", "name"],
+            ["编码", "code"],
+            ["状态", "status"],
+            ["说明", "description"]
+          ],
+          "inputs": [
+            {"name": "user_id", "label": "用户编号", "type": "id"}
+          ]
+        },
+        {
+          "title": "用户的数据范围",
+          "path": "/api/rbac/users/{user_id}/data-scope",
+          "items": null,
+          "fields": [
+            ["范围类型", "scope_type"],
+            ["角色编号", "role_id"],
+            ["创建时间", "create_time"]
+          ],
+          "inputs": [
+            {"name": "user_id", "label": "用户编号", "type": "id"}
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/access?section=roles",
+    "group": "用户与权限",
+    "title": "角色管理",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "角色目录",
+          "path": "/api/rbac/roles",
+          "items": "",
+          "fields": [
+            ["编号", "id"],
+            ["角色", "name"],
+            ["编码", "code"],
+            ["内置标记", "is_builtin"],
+            ["状态", "status"],
+            ["说明", "description"],
+            ["更新时间", "update_time"]
+          ]
+        },
+        {
+          "title": "角色拥有的权限",
+          "path": "/api/rbac/roles/{role_id}/permissions",
+          "items": "",
+          "fields": [
+            ["权限编号", "id"],
+            ["权限名称", "name"],
+            ["编码", "code"],
+            ["模块", "module"],
+            ["类型", "type"],
+            ["说明", "description"]
+          ],
+          "inputs": [
+            {"name": "role_id", "label": "角色编号", "type": "id"}
+          ]
+        },
+        {
+          "title": "角色的数据范围",
+          "path": "/api/rbac/roles/{role_id}/data-scope",
+          "items": null,
+          "fields": [
+            ["范围类型", "scope_type"],
+            ["角色编号", "role_id"],
+            ["创建时间", "create_time"]
+          ],
+          "inputs": [
+            {"name": "role_id", "label": "角色编号", "type": "id"}
+          ]
+        }
+    ]
+  },
+  {
+    "key": "/admin/access?section=permissions",
+    "group": "用户与权限",
+    "title": "权限点",
+    "access": "admin",
+    "panels": [
+        {
+          "title": "可见权限点目录",
+          "path": "/api/rbac/permissions",
+          "items": "",
+          "fields": [
+            ["权限编号", "id"],
+            ["权限名称", "name"],
+            ["编码", "code"],
+            ["模块", "module"],
+            ["类型", "type"],
+            ["说明", "description"]
+          ]
+        },
+        {
+          "title": "按角色核查权限点",
+          "path": "/api/rbac/roles/{role_id}/permissions",
+          "items": "",
+          "fields": [
+            ["权限编号", "id"],
+            ["权限名称", "name"],
+            ["编码", "code"],
+            ["模块", "module"],
+            ["类型", "type"],
+            ["说明", "description"]
+          ],
+          "inputs": [
+            {"name": "role_id", "label": "角色编号", "type": "id"}
+          ]
+        }
+    ]
+  }
+]

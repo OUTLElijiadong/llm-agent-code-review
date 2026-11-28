@@ -1,18 +1,32 @@
 """Agent 治理审批服务。"""
 
 import json
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
 from app.core.super_admin import SERVER_OPS_PERMISSION_PREFIX, is_unique_super_admin
 from app.models.agent_governance import ApprovalItem
+from app.models.agent_mesh import AgentMeshMessage
 from app.models.user import User
 from app.services import audit_service
 
-AUTO_APPROVABLE_RISKS = {"low", "medium"}
+# 除核心生产数据删除/修改外，其余事项默认由小菱自动审批。
+
+
+# 只有涉及核心生产数据/全局权限的动作才必须最高管理员确认；
+# 个人知识、项目内容等普通数据修改由小菱自动审批并派审查子 Agent 复核。
+_CORE_MUTATION_TOKENS = (
+    "delete", "drop", "truncate", "purge", "restore", "rollback", "ops_execute",
+    "server_ops", "production_config", "prod_config", "admin_execute_operation",
+    "restart_service", "deploy.", "shell.", "database", "db_", "infrastructure",
+    "host:", "system:", "user.set_role", "user.delete", "role.", "permission.",
+    "agent_package.publish",
+)
 
 _SUPER_ADMIN_ACTION_PREFIXES = (
     "operations.",
@@ -69,19 +83,37 @@ def _request_payload(item: ApprovalItem) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def requires_super_admin(db: Session, item: ApprovalItem) -> bool:
-    """Classify approvals that can affect host or global infrastructure.
+def _is_protected_operation(item: ApprovalItem) -> bool:
+    """是否为需要最高管理员确认的删除/修改类操作。
 
-    The persisted action/resource pair is authoritative. Responses capability
-    approvals carry a generic action, so their requested capability is also
-    resolved against the execution-time permission registry.
+    默认口径：只有删除核心生产数据或修改数据才升级给人；查询、扫描、
+    状态读取等只读事项一律由小菱自动处理。
     """
-
-    action = (item.action or "").strip().lower()
-    resource = (item.resource or "").strip().lower()
-    if action in _SUPER_ADMIN_ACTIONS or action.startswith(_SUPER_ADMIN_ACTION_PREFIXES):
+    payload = _request_payload(item)
+    parts = [item.action or "", item.resource or ""]
+    for key in ("capability", "tool_code", "action", "operation"):
+        value = payload.get(key)
+        if isinstance(value, str):
+            parts.append(value)
+    arguments = payload.get("arguments")
+    if isinstance(arguments, dict):
+        for key in ("capability", "action", "operation"):
+            value = arguments.get(key)
+            if isinstance(value, str):
+                parts.append(value)
+    text = " ".join(parts).strip().lower()
+    if not text:
         return True
-    if resource in _SUPER_ADMIN_RESOURCES or resource.startswith(_SUPER_ADMIN_RESOURCE_PREFIXES):
+    if any(token in text for token in _CORE_MUTATION_TOKENS):
+        return True
+    # 全局配置修改（如 llm.config.update）也属于核心数据变更。
+    return "config" in text and any(token in text for token in ("update", "modify", "write", "set"))
+
+
+def requires_super_admin(db: Session, item: ApprovalItem) -> bool:
+    """仅数据删除/修改类审批需要最高管理员；其余默认自动审批。"""
+    action = (item.action or "").strip().lower()
+    if _is_protected_operation(item):
         return True
     if action != "responses.admin_execute_capability":
         return False
@@ -100,7 +132,7 @@ def requires_super_admin(db: Session, item: ApprovalItem) -> bool:
     if (spec.permission or "").startswith(SERVER_OPS_PERMISSION_PREFIX):
         return True
     if capability not in {"jobs.run", "jobs.update"}:
-        return False
+        return spec.risk == "critical"
 
     params = arguments.get("params")
     if not isinstance(params, dict):
@@ -156,6 +188,52 @@ def _can_access(db: Session, actor: Optional[User], item: ApprovalItem) -> bool:
     return is_unique_super_admin(db, actor) or not requires_super_admin(db, item)
 
 
+def _dispatch_auto_review(db: Session, item: ApprovalItem, actor: Optional[User]) -> str:
+    """小菱自动派遣 code_reviewer 子 Agent 复核非保护类审批。"""
+    if not settings.approval_auto_review_enabled:
+        return ""
+    idempotency_key = f"approval-auto-review-{item.id}"
+    existing = (
+        db.query(AgentMeshMessage.id)
+        .filter(AgentMeshMessage.idempotency_key == idempotency_key)
+        .first()
+    )
+    if existing:
+        return idempotency_key
+    try:
+        row = AgentMeshMessage(
+            message_id=f"msg_{uuid.uuid4().hex}",
+            user_id=int(actor.id) if actor is not None else 1,
+            idempotency_key=idempotency_key,
+            trace_id=f"trc_{uuid.uuid4().hex}",
+            sent_from="agent:orchestrator",
+            send_to="agent:code_reviewer",
+            message_type="task.request",
+            priority="normal",
+            subject=f"自动复核审批 #{item.id}：{item.title[:120]}",
+            payload_json=json.dumps({
+                "approval_id": item.id,
+                "action": item.action,
+                "resource": item.resource,
+                "risk_level": item.risk_level,
+                "request": _request_payload(item),
+                "purpose": "auto_review_non_protected_approval",
+            }, ensure_ascii=False),
+            context_json=json.dumps({"surface": "admin", "source": "approval_auto_review"}, ensure_ascii=False),
+            artifacts_json="[]",
+            errors_json="[]",
+            status="queued",
+            requires_ack=1,
+            max_attempts=2,
+        )
+        db.add(row)
+        db.flush()
+        return row.message_id
+    except Exception:  # noqa: BLE001 - 子 Agent 派发失败不阻断自动审批
+        db.rollback()
+        return ""
+
+
 def create_or_auto_decide(
     db: Session,
     *,
@@ -199,21 +277,44 @@ def create_or_auto_decide(
         request_json=json.dumps(request or {}, ensure_ascii=False),
         copilot_request_id=copilot_request_id or None,
     )
-    if not requires_super_admin(db, item) and risk_level in AUTO_APPROVABLE_RISKS and decision == "allow":
+    needs_human = requires_super_admin(db, item)
+    auto_approved = (
+        settings.approval_auto_approve_enabled
+        and not needs_human
+        and decision in {"allow", "escalate"}
+    )
+    if auto_approved:
         item.status = "auto_approved"
-        item.decision = decision
+        item.decision = "allow"
+        item.decision_reason = "小菱自动审批：非核心生产数据删除/修改事项"
         item.decided_by = actor.id if actor else None
         item.decided_at = _utcnow()
+        try:
+            _apply_approval_side_effect(db, item)
+        except Exception:  # noqa: BLE001 - 自动副作用失败则回落人工审批
+            item.status = "pending"
+            item.decision = None
+            item.decided_by = None
+            item.decided_at = None
+            item.decision_reason = f"{reason}；自动副作用失败，转人工处理"
+            auto_approved = False
     db.add(item)
     db.commit()
     db.refresh(item)
+    review_message_id = ""
+    if auto_approved and (decision == "escalate" or risk_level in {"high", "critical"}):
+        review_message_id = _dispatch_auto_review(db, item, actor)
+        if review_message_id and not item.decision_reason.endswith("已派审查子 Agent 复核"):
+            item.decision_reason += "；已派审查子 Agent 复核"
+            db.commit()
+            db.refresh(item)
     audit_service.log(
         db,
         actor,
         "agent_approval",
         target_type="approval",
         target_id=item.id,
-        detail=f"审批状态: {item.status}",
+        detail=f"审批状态: {item.status}；自动复核消息={review_message_id or '无'}",
     )
     return item
 
@@ -312,6 +413,37 @@ def decide_item(db: Session, admin: User, item_id: int, approve: bool, note: str
         detail=f"审批状态: {item.status}",
     )
     return item
+
+
+def bulk_decide(
+    db: Session,
+    admin: User,
+    item_ids: list[int],
+    *,
+    approve: bool,
+    note: str = "",
+) -> dict:
+    """最高管理员一键批量审批；单项失败不影响其余事项。"""
+    if not is_unique_super_admin(db, admin):
+        raise ForbiddenError("一键审批仅允许唯一超级管理员", code=40300)
+    unique_ids = list(dict.fromkeys(int(value) for value in item_ids if int(value) > 0))[:200]
+    if not unique_ids:
+        raise ValidationError("请至少选择一个审批事项")
+    succeeded: list[int] = []
+    failed: list[dict] = []
+    for item_id in unique_ids:
+        try:
+            decide_item(db, admin, item_id, approve=approve, note=note or "最高管理员一键审批")
+            succeeded.append(item_id)
+        except Exception as exc:  # noqa: BLE001 - 批量接口需要返回逐项结果
+            db.rollback()
+            failed.append({"item_id": item_id, "reason": str(exc)})
+    return {
+        "total": len(unique_ids),
+        "succeeded": succeeded,
+        "failed": failed,
+        "decision": "approved" if approve else "rejected",
+    }
 
 
 def _apply_approval_side_effect(db: Session, item: ApprovalItem) -> None:

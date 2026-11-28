@@ -26,6 +26,8 @@ import {
 import { getAgentTeam, listAgentTeams, type AgentTeamDetail } from '@/api/agentTeams'
 import { createProject, updateProject, deleteProject } from '@/api/project'
 import { upload as uploadCodeFile } from '@/api/codeFile'
+import { createWechatBindQr } from '@/api/adminAutoloop'
+import QRCode from 'qrcode'
 import AgentSessionSwitcher from '@/components/ai/AgentSessionSwitcher.vue'
 import AuthenticatedChatImage from '@/components/ai/AuthenticatedChatImage.vue'
 import PrismMascot from '@/components/ai/PrismMascot.vue'
@@ -401,7 +403,7 @@ function welcomeEntry(): ChatEntry {
 }
 
 /** 空状态快捷问题:点击填入并直接发送,降低首次使用成本。 */
-const QUICK_QUESTIONS = ['查看系统运行状态', '检查待审批事项', '生成平台报表']
+const QUICK_QUESTIONS = ['查看系统运行状态', '检查待审批事项', '绑定微信推送', '生成平台报表']
 function askQuickQuestion(question: string): void {
   if (loading.value || sessionRestoring.value || sessionBusy.value) return
   inputText.value = question
@@ -499,8 +501,14 @@ function now(): string {
   return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date())
 }
 
-function assistantEntry(payload: AdminCopilotMessage): ChatEntry {
-  return { id: crypto.randomUUID(), role: 'assistant', time: now(), payload }
+function assistantEntry(payload: AdminCopilotMessage, images?: string[]): ChatEntry {
+  return {
+    id: crypto.randomUUID(),
+    role: 'assistant',
+    time: now(),
+    images: images?.length ? images : undefined,
+    payload,
+  }
 }
 
 /** 错误留在消息流:失败/停止时追加带操作入口的错误卡片,Toast 之外留痕。 */
@@ -1502,6 +1510,37 @@ function onComposerPaste(event: ClipboardEvent): void {
   }
 }
 
+/** 管理小菱微信绑定：识别「绑定微信」类指令，直接生成二维码图片发到对话框。 */
+async function handleWechatBindIntent(content: string): Promise<boolean> {
+  if (!/微信/.test(content) || !/(绑定|配置|二维码|推送)/.test(content)) return false
+  try {
+    const binding = await createWechatBindQr()
+    const qrImage = await QRCode.toDataURL(binding.qr_content, {
+      width: 360,
+      margin: 1,
+      color: { dark: '#151827', light: '#ffffff' },
+    })
+    messages.value.push(assistantEntry({
+      type: 'text',
+      status: 'completed',
+      content: [
+        '已生成一次性微信绑定二维码，请用手机扫码，在打开的页面里粘贴 Webhook 地址或推送 Token。',
+        `二维码 10 分钟内有效，绑定成功后立即失效。也可以直接打开：${binding.qr_content}`,
+      ].join('\n\n'),
+    }, [qrImage]))
+    await scrollToBottom()
+    return true
+  } catch (error: unknown) {
+    messages.value.push(assistantEntry({
+      type: 'text',
+      status: 'failed',
+      content: `微信绑定二维码生成失败：${error instanceof Error ? error.message : '请确认已配置 SECOPS_PUBLIC_BASE_URL 后重试。'}`,
+    }))
+    await scrollToBottom()
+    return true
+  }
+}
+
 async function sendMessage(): Promise<void> {
   const scopeCurrent = chatScope.capture()
   const content = inputText.value.trim()
@@ -1516,6 +1555,8 @@ async function sendMessage(): Promise<void> {
   }
   await scrollToBottom()
   if (!scopeCurrent()) return
+
+  if (!images.length && await handleWechatBindIntent(content)) return
 
   // 纯页面导航是确定性本地动作,不必为“打开某页”启动付费 Responses 循环。
   // 仍复用同一权限守卫,并交给全局虚拟鼠标执行真实点击和路由跳转。
@@ -1912,10 +1953,17 @@ onMounted(() => {
           </div>
           <div class="message-stack" :class="{ 'has-response-control': entry.toolCalls?.length || entry.approval || entry.inputRequest }">
             <div
-              v-if="entry.payload.type === 'text' && entry.payload.content && entry.role === 'assistant'"
+              v-if="entry.payload.type === 'text' && entry.role === 'assistant' && (entry.payload.content || entry.images?.length)"
               class="message-bubble markdown-body"
-              v-html="renderAuthorizedAgentMarkdown(entry.payload.content, router, userStore)"
-            />
+            >
+              <div v-if="entry.images?.length" class="msg-images">
+                <img v-for="(img, imgIndex) in entry.images" :key="imgIndex" :src="img" alt="小菱发送的图片">
+              </div>
+              <div
+                v-if="entry.payload.content"
+                v-html="renderAuthorizedAgentMarkdown(entry.payload.content, router, userStore)"
+              />
+            </div>
             <!-- 助手消息 hover 复制按钮(与用户端对齐) -->
             <button
               v-if="entry.payload.type === 'text' && entry.payload.content && entry.role === 'assistant'"
@@ -2833,8 +2881,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .tray-hint { font-size: 11px; color: var(--brand-500, #5B58E8); }
 .msg-images { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
 .msg-images img {
-  max-width: 168px; max-height: 126px; border-radius: 9px; object-fit: cover;
-  border: 1px solid rgba(255, 255, 255, .5);
+  max-width: 220px; max-height: 220px; border-radius: 9px; object-fit: contain;
+  background: #fff; border: 1px solid rgba(21, 24, 39, .08);
 }
 
 .composer textarea { min-height: 38px; max-height: 84px; resize: none; padding: 9px 12px; border: 1px solid #d8dade; border-radius: 10px; color: var(--agent-text); outline: none; line-height: 18px; background: rgba(255, 255, 255, 0.85); transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease; }

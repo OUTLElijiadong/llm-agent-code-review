@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-parity-ops"
+description = "Enables the workspace_parity_ops command without any pre-configured scope."
+commands.allow = ["workspace_parity_ops"]
+
+[[permission]]
+identifier = "deny-workspace-parity-ops"
+description = "Denies the workspace_parity_ops command without any pre-configured scope."
+commands.deny = ["workspace_parity_ops"]

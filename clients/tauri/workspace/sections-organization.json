@@ -1,0 +1,1845 @@
+[
+  {
+    "key": "/enterprise?section=chat",
+    "group": "企业",
+    "title": "企业聊天",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "会话",
+        "path": "/api/enterprises/{enterprise}/conversations",
+        "items": "items",
+        "fields": [
+          [
+            "会话编号",
+            "id"
+          ],
+          [
+            "类型",
+            "kind"
+          ],
+          [
+            "小组编号",
+            "group_id"
+          ],
+          [
+            "最新消息",
+            "last_message_preview"
+          ],
+          [
+            "消息时间",
+            "last_message_at"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          }
+        ]
+      },
+      {
+        "title": "聊天记录",
+        "path": "/api/enterprises/{enterprise}/conversations/{conversation}/messages",
+        "items": "items",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "发送者",
+            "sender_type"
+          ],
+          [
+            "成员编号",
+            "sender_id"
+          ],
+          [
+            "消息",
+            "content"
+          ],
+          [
+            "发送时间",
+            "create_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "conversation",
+            "label": "会话编号",
+            "type": "id"
+          },
+          {
+            "name": "before",
+            "label": "读取此编号之前的记录",
+            "type": "id",
+            "query": "before_id"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/enterprise?section=forum",
+    "group": "企业",
+    "title": "企业论坛",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "企业帖子",
+        "path": "/api/enterprises/{enterprise}/forum/posts",
+        "items": "items",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "作者编号",
+            "author_id"
+          ],
+          [
+            "内容",
+            "content"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "before",
+            "label": "读取此编号之前的记录",
+            "type": "id",
+            "query": "before_id"
+          }
+        ]
+      },
+      {
+        "title": "帖子回复",
+        "path": "/api/enterprises/{enterprise}/forum/posts/{post}",
+        "items": "replies",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "作者编号",
+            "author_id"
+          ],
+          [
+            "回复",
+            "content"
+          ],
+          [
+            "时间",
+            "create_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "post",
+            "label": "帖子编号",
+            "type": "id"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/enterprise?section=announcement",
+    "group": "企业",
+    "title": "企业公告",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "公告列表",
+        "path": "/api/enterprises/{enterprise}/announcements",
+        "items": "items",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "作者编号",
+            "author_id"
+          ],
+          [
+            "内容",
+            "content"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "before",
+            "label": "读取此编号之前的记录",
+            "type": "id",
+            "query": "before_id"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/enterprise?section=knowledge",
+    "group": "企业",
+    "title": "企业知识库",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "知识条目",
+        "path": "/api/enterprises/{enterprise}/knowledge/entries",
+        "items": "items",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "版本",
+            "version"
+          ],
+          [
+            "更新人编号",
+            "updated_by"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "before",
+            "label": "读取此编号之前的记录",
+            "type": "id",
+            "query": "before_id"
+          }
+        ]
+      },
+      {
+        "title": "搜索知识条目",
+        "path": "/api/enterprises/{enterprise}/knowledge/search",
+        "items": "items",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "版本",
+            "version"
+          ],
+          [
+            "更新人编号",
+            "updated_by"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "q",
+            "label": "检索词",
+            "type": "text",
+            "query": "q",
+            "required": true
+          },
+          {
+            "name": "before",
+            "label": "读取此编号之前的记录",
+            "type": "id",
+            "query": "before_id"
+          }
+        ]
+      },
+      {
+        "title": "条目正文",
+        "path": "/api/enterprises/{enterprise}/knowledge/entries/{entry}",
+        "items": null,
+        "fields": [
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "正文",
+            "content"
+          ],
+          [
+            "版本",
+            "version"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "entry",
+            "label": "条目编号",
+            "type": "id"
+          }
+        ]
+      },
+      {
+        "title": "知识附件",
+        "path": "/api/enterprises/{enterprise}/knowledge/attachments",
+        "items": "items",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "文件",
+            "file_name"
+          ],
+          [
+            "字节数",
+            "file_size"
+          ],
+          [
+            "分块数",
+            "chunk_count"
+          ],
+          [
+            "版本",
+            "version"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "before",
+            "label": "读取此编号之前的记录",
+            "type": "id",
+            "query": "before_id"
+          }
+        ]
+      },
+      {
+        "title": "搜索附件内容",
+        "path": "/api/enterprises/{enterprise}/knowledge/attachments/search",
+        "items": "items",
+        "fields": [
+          [
+            "附件编号",
+            "attachment_id"
+          ],
+          [
+            "文件",
+            "file_name"
+          ],
+          [
+            "匹配片段",
+            "excerpt"
+          ],
+          [
+            "版本",
+            "version"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "q",
+            "label": "检索词",
+            "type": "text",
+            "query": "q",
+            "required": true
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/enterprise?section=assets",
+    "group": "企业",
+    "title": "企业 Agent 与 Skill",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "我的草稿",
+        "path": "/api/enterprises/{enterprise}/asset-drafts",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "类型",
+            "kind"
+          ],
+          [
+            "当前版本",
+            "current_version"
+          ],
+          [
+            "状态",
+            "status"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "offset",
+            "label": "跳过条数",
+            "query": "offset",
+            "type": "page"
+          }
+        ]
+      },
+      {
+        "title": "企业目录",
+        "path": "/api/enterprises/{enterprise}/asset-catalog",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "类型",
+            "kind"
+          ],
+          [
+            "版本",
+            "version_number"
+          ],
+          [
+            "发布范围",
+            "scope"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "offset",
+            "label": "跳过条数",
+            "query": "offset",
+            "type": "page"
+          }
+        ]
+      },
+      {
+        "title": "我的发布申请",
+        "path": "/api/enterprises/{enterprise}/asset-publications/mine",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "版本",
+            "version_number"
+          ],
+          [
+            "发布范围",
+            "scope"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "审批时间",
+            "decided_at"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "offset",
+            "label": "跳过条数",
+            "query": "offset",
+            "type": "page"
+          }
+        ]
+      },
+      {
+        "title": "待企业审批的发布申请",
+        "path": "/api/enterprises/{enterprise}/asset-publications/pending",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "版本",
+            "version_number"
+          ],
+          [
+            "申请人编号",
+            "requested_by"
+          ],
+          [
+            "状态",
+            "status"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies",
+            "companyRoles": [
+              "owner",
+              "admin"
+            ]
+          },
+          {
+            "name": "offset",
+            "label": "跳过条数",
+            "query": "offset",
+            "type": "page"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/enterprise?section=projects",
+    "group": "企业",
+    "title": "企业项目",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "可访问的项目",
+        "path": "/api/enterprises/{enterprise}/projects",
+        "items": "",
+        "fields": [
+          [
+            "项目编号",
+            "project_id"
+          ],
+          [
+            "名称",
+            "project_name"
+          ],
+          [
+            "说明",
+            "description"
+          ],
+          [
+            "小组",
+            "group_name"
+          ],
+          [
+            "我的角色",
+            "role"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/enterprise?section=remote-tests",
+    "group": "企业",
+    "title": "企业远测授权记录",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "授权状态与审批时间",
+        "path": "/api/enterprises/{enterprise}/remote-test-requests",
+        "items": "items",
+        "fields": [
+          [
+            "申请编号",
+            "id"
+          ],
+          [
+            "项目编号",
+            "project_id"
+          ],
+          [
+            "小组编号",
+            "group_id"
+          ],
+          [
+            "申请人编号",
+            "owner_id"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "申请时间",
+            "create_time"
+          ],
+          [
+            "审批人编号",
+            "decided_by"
+          ],
+          [
+            "审批时间",
+            "decided_at"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies"
+          },
+          {
+            "name": "offset",
+            "label": "跳过条数",
+            "query": "offset",
+            "type": "page"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/enterprise?section=assistant-approvals",
+    "group": "企业",
+    "title": "企业小菱审批",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "待处理审批",
+        "path": "/api/enterprises/{enterprise}/conversations/assistant-approvals",
+        "items": "items",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "标题",
+            "title"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "要求角色",
+            "required_role"
+          ],
+          [
+            "申请人编号",
+            "initiator_user_id"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies",
+            "companyRoles": [
+              "owner",
+              "admin"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/enterprise?section=management",
+    "group": "企业",
+    "title": "企业组织管理",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "企业成员",
+        "path": "/api/enterprises/{enterprise}/members",
+        "items": "",
+        "fields": [
+          [
+            "成员编号",
+            "user_id"
+          ],
+          [
+            "企业角色",
+            "role"
+          ],
+          [
+            "成员状态",
+            "status"
+          ],
+          [
+            "默认小组编号",
+            "default_group_id"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies",
+            "companyRoles": [
+              "owner",
+              "admin"
+            ]
+          }
+        ]
+      },
+      {
+        "title": "组织小组",
+        "path": "/api/enterprises/{enterprise}/groups",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "我的小组角色",
+            "my_role"
+          ],
+          [
+            "状态",
+            "status"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies",
+            "managedGroups": true
+          }
+        ]
+      },
+      {
+        "title": "小组成员",
+        "path": "/api/enterprises/{enterprise}/groups/{group}/members",
+        "items": "",
+        "fields": [
+          [
+            "成员编号",
+            "user_id"
+          ],
+          [
+            "小组角色",
+            "role"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies",
+            "managedGroups": true
+          },
+          {
+            "name": "group",
+            "label": "小组",
+            "source": "managed_groups",
+            "type": "id"
+          }
+        ]
+      },
+      {
+        "title": "邀请使用情况",
+        "path": "/api/enterprises/{enterprise}/invitations",
+        "items": "",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "创建人编号",
+            "created_by"
+          ],
+          [
+            "使用次数",
+            "use_count"
+          ],
+          [
+            "到期时间",
+            "expires_at"
+          ],
+          [
+            "撤销时间",
+            "revoked_at"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies",
+            "companyRoles": [
+              "owner",
+              "admin"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/enterprise?section=usage",
+    "group": "企业",
+    "title": "企业用量",
+    "access": "signed",
+    "panels": [
+      {
+        "title": "企业每日用量",
+        "path": "/api/billing/enterprises/{enterprise}/usage",
+        "items": "items",
+        "fields": [
+          [
+            "日期（UTC）",
+            "date"
+          ],
+          [
+            "输入 Token",
+            "input_tokens"
+          ],
+          [
+            "输出 Token",
+            "output_tokens"
+          ],
+          [
+            "已计量调用",
+            "reported_calls"
+          ],
+          [
+            "计费（毫积分）",
+            "charged_milli"
+          ],
+          [
+            "待处理调用",
+            "pending_calls"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies",
+            "companyRoles": [
+              "owner",
+              "admin"
+            ]
+          },
+          {
+            "name": "days",
+            "label": "时间范围",
+            "type": "enum",
+            "choices": [
+              [
+                "7",
+                "近 7 天"
+              ],
+              [
+                "30",
+                "近 30 天"
+              ],
+              [
+                "90",
+                "近 90 天"
+              ]
+            ],
+            "query": "days",
+            "default": "30"
+          }
+        ]
+      },
+      {
+        "title": "小组每日用量",
+        "path": "/api/billing/enterprises/{enterprise}/usage",
+        "items": "items",
+        "fields": [
+          [
+            "日期（UTC）",
+            "date"
+          ],
+          [
+            "输入 Token",
+            "input_tokens"
+          ],
+          [
+            "输出 Token",
+            "output_tokens"
+          ],
+          [
+            "已计量调用",
+            "reported_calls"
+          ],
+          [
+            "计费（毫积分）",
+            "charged_milli"
+          ],
+          [
+            "待处理调用",
+            "pending_calls"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "enterprise",
+            "label": "企业",
+            "type": "id",
+            "source": "companies",
+            "managedGroups": true
+          },
+          {
+            "name": "group",
+            "label": "小组",
+            "source": "managed_groups",
+            "type": "id",
+            "query": "group_id",
+            "required": true
+          },
+          {
+            "name": "days",
+            "label": "时间范围",
+            "type": "enum",
+            "choices": [
+              [
+                "7",
+                "近 7 天"
+              ],
+              [
+                "30",
+                "近 30 天"
+              ],
+              [
+                "90",
+                "近 90 天"
+              ]
+            ],
+            "query": "days",
+            "default": "30"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/projects/:id?info",
+    "group": "项目",
+    "title": "项目信息",
+    "access": "project:view",
+    "panels": [
+      {
+        "title": "项目概况",
+        "path": "/api/projects/{project}",
+        "items": null,
+        "fields": [
+          [
+            "名称",
+            "project_name"
+          ],
+          [
+            "项目编号",
+            "id"
+          ],
+          [
+            "说明",
+            "description"
+          ],
+          [
+            "语言",
+            "language"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "文件数",
+            "file_count"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "project",
+            "label": "项目",
+            "type": "id",
+            "source": "projects"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/projects/:id?files",
+    "group": "项目",
+    "title": "项目代码文件",
+    "access": "file:view",
+    "panels": [
+      {
+        "title": "代码文件",
+        "path": "/api/code-files",
+        "items": "items",
+        "fields": [
+          [
+            "文件编号",
+            "id"
+          ],
+          [
+            "文件名",
+            "file_name"
+          ],
+          [
+            "路径",
+            "file_path"
+          ],
+          [
+            "语言",
+            "language"
+          ],
+          [
+            "行数",
+            "line_count"
+          ],
+          [
+            "版本",
+            "version_no"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "project",
+            "label": "项目",
+            "type": "id",
+            "source": "projects",
+            "query": "project_id",
+            "required": true
+          },
+          {
+            "name": "page",
+            "type": "page",
+            "label": "页码",
+            "query": "page",
+            "default": "1"
+          },
+          {
+            "name": "keyword",
+            "label": "文件关键词",
+            "type": "text",
+            "query": "keyword"
+          }
+        ]
+      },
+      {
+        "title": "源码修订",
+        "path": "/api/projects/{project}",
+        "items": "source_revisions",
+        "fields": [
+          [
+            "修订编号",
+            "revision_no"
+          ],
+          [
+            "修订说明",
+            "repair_notes"
+          ],
+          [
+            "时间",
+            "create_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "project",
+            "label": "项目",
+            "type": "id",
+            "source": "projects"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/projects/:id?tasks",
+    "group": "项目",
+    "title": "项目审查任务",
+    "access": "project:view",
+    "panels": [
+      {
+        "title": "最近审查任务",
+        "path": "/api/projects/{project}",
+        "items": "recent_tasks",
+        "fields": [
+          [
+            "任务编号",
+            "id"
+          ],
+          [
+            "审查类型",
+            "review_type"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "评分",
+            "score"
+          ],
+          [
+            "问题数",
+            "total_issues"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "project",
+            "label": "项目",
+            "type": "id",
+            "source": "projects"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/projects/:id?members",
+    "group": "项目",
+    "title": "项目成员",
+    "access": "project:view",
+    "panels": [
+      {
+        "title": "项目成员",
+        "path": "/api/projects/{project}/members",
+        "items": "",
+        "fields": [
+          [
+            "成员编号",
+            "user_id"
+          ],
+          [
+            "用户名",
+            "username"
+          ],
+          [
+            "昵称",
+            "nickname"
+          ],
+          [
+            "项目角色",
+            "role_in_project"
+          ],
+          [
+            "加入时间",
+            "create_time"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "project",
+            "label": "项目",
+            "type": "id",
+            "source": "projects"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/platform?section=beta-codes",
+    "group": "平台配置",
+    "title": "内测码",
+    "access": "admin",
+    "panels": [
+      {
+        "title": "内测码使用记录",
+        "path": "/api/admin/beta-codes",
+        "items": "items",
+        "fields": [
+          [
+            "编号",
+            "id"
+          ],
+          [
+            "备注",
+            "label"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "创建时间",
+            "create_time"
+          ],
+          [
+            "过期时间",
+            "expires_at"
+          ],
+          [
+            "使用时间",
+            "used_at"
+          ]
+        ],
+        "inputs": [
+          {
+            "name": "page",
+            "type": "page",
+            "label": "页码",
+            "query": "page",
+            "default": "1"
+          },
+          {
+            "name": "status",
+            "label": "状态",
+            "type": "enum",
+            "choices": [
+              [
+                "",
+                "全部"
+              ],
+              [
+                "active",
+                "有效"
+              ],
+              [
+                "used",
+                "已用"
+              ],
+              [
+                "revoked",
+                "已撤销"
+              ],
+              [
+                "expired",
+                "已过期"
+              ]
+            ],
+            "query": "status"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/platform?section=report-templates",
+    "group": "平台配置",
+    "title": "报告模板",
+    "access": "report:template_manage",
+    "panels": [
+      {
+        "title": "报告模板",
+        "path": "/api/reports/templates",
+        "items": "",
+        "fields": [
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "类型",
+            "type"
+          ],
+          [
+            "说明",
+            "description"
+          ],
+          [
+            "内置模板",
+            "is_builtin"
+          ],
+          [
+            "更新时间",
+            "update_time"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/platform?section=llm",
+    "group": "平台配置",
+    "title": "大模型",
+    "access": "super",
+    "panels": [
+      {
+        "title": "全局模型",
+        "path": "/api/admin/llm/config",
+        "items": null,
+        "fields": [
+          [
+            "提供方",
+            "provider"
+          ],
+          [
+            "默认模型",
+            "model"
+          ],
+          [
+            "已激活",
+            "active"
+          ],
+          [
+            "配置来源",
+            "source"
+          ],
+          [
+            "超时（秒）",
+            "timeout_seconds"
+          ],
+          [
+            "重试次数",
+            "max_retries"
+          ]
+        ]
+      },
+      {
+        "title": "模型注册表",
+        "path": "/api/admin/llm/models/registry",
+        "items": "models",
+        "fields": [
+          [
+            "模型标识",
+            "id"
+          ],
+          [
+            "名称",
+            "label"
+          ],
+          [
+            "视觉能力",
+            "vision"
+          ],
+          [
+            "来源",
+            "source"
+          ],
+          [
+            "添加时间",
+            "added_at"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/platform?section=embedding",
+    "group": "平台配置",
+    "title": "RAG 嵌入",
+    "access": "super",
+    "panels": [
+      {
+        "title": "嵌入模型配置",
+        "path": "/api/knowledge/embedding-config",
+        "items": null,
+        "fields": [
+          [
+            "模型",
+            "model"
+          ],
+          [
+            "已启用",
+            "enabled"
+          ],
+          [
+            "已设置凭据",
+            "api_key_set"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/platform?section=mcp-workers",
+    "group": "平台配置",
+    "title": "MCP 与沙箱节点",
+    "access": "super",
+    "panels": [
+      {
+        "title": "MCP Server",
+        "path": "/api/admin/mcp/servers",
+        "items": "",
+        "fields": [
+          [
+            "服务名称",
+            "name"
+          ],
+          [
+            "服务标识",
+            "code"
+          ],
+          [
+            "传输方式",
+            "transport"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "工具数",
+            "tool_count"
+          ],
+          [
+            "最近健康检查",
+            "last_health_at"
+          ]
+        ]
+      },
+      {
+        "title": "工具 Schema",
+        "path": "/api/admin/mcp/tools",
+        "items": "",
+        "fields": [
+          [
+            "工具名",
+            "display_name"
+          ],
+          [
+            "模型名称",
+            "model_name"
+          ],
+          [
+            "服务",
+            "server_code"
+          ],
+          [
+            "风险等级",
+            "risk_level"
+          ],
+          [
+            "已启用",
+            "enabled"
+          ]
+        ]
+      },
+      {
+        "title": "Agent 绑定",
+        "path": "/api/admin/mcp/bindings",
+        "items": "",
+        "fields": [
+          [
+            "Agent",
+            "agent_code"
+          ],
+          [
+            "工具",
+            "tool_code"
+          ],
+          [
+            "服务",
+            "server_code"
+          ],
+          [
+            "策略",
+            "permission"
+          ],
+          [
+            "要求审批",
+            "requires_approval"
+          ],
+          [
+            "Schema 一致",
+            "schema_current"
+          ]
+        ]
+      },
+      {
+        "title": "近义词",
+        "path": "/api/admin/mcp/aliases",
+        "items": "",
+        "fields": [
+          [
+            "能力标识",
+            "capability_code"
+          ],
+          [
+            "近义词",
+            "alias"
+          ],
+          [
+            "语言",
+            "locale"
+          ],
+          [
+            "权重",
+            "weight"
+          ],
+          [
+            "已启用",
+            "enabled"
+          ]
+        ]
+      },
+      {
+        "title": "Sandbox Worker",
+        "path": "/api/sandboxes/workers",
+        "items": "",
+        "fields": [
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "节点标识",
+            "code"
+          ],
+          [
+            "运行时",
+            "runtime"
+          ],
+          [
+            "节点类型",
+            "worker_type"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "最后在线",
+            "last_seen_at"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/platform?mcp-workers/servers",
+    "group": "平台配置",
+    "title": "MCP 服务",
+    "access": "super",
+    "panels": [
+      {
+        "title": "MCP Server",
+        "path": "/api/admin/mcp/servers",
+        "items": "",
+        "fields": [
+          [
+            "服务名称",
+            "name"
+          ],
+          [
+            "服务标识",
+            "code"
+          ],
+          [
+            "传输方式",
+            "transport"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "工具数",
+            "tool_count"
+          ],
+          [
+            "最近健康检查",
+            "last_health_at"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/platform?mcp-workers/tools",
+    "group": "平台配置",
+    "title": "MCP 工具 Schema",
+    "access": "super",
+    "panels": [
+      {
+        "title": "工具 Schema",
+        "path": "/api/admin/mcp/tools",
+        "items": "",
+        "fields": [
+          [
+            "工具名",
+            "display_name"
+          ],
+          [
+            "模型名称",
+            "model_name"
+          ],
+          [
+            "服务",
+            "server_code"
+          ],
+          [
+            "风险等级",
+            "risk_level"
+          ],
+          [
+            "已启用",
+            "enabled"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/platform?mcp-workers/bindings",
+    "group": "平台配置",
+    "title": "Agent 绑定",
+    "access": "super",
+    "panels": [
+      {
+        "title": "Agent 绑定",
+        "path": "/api/admin/mcp/bindings",
+        "items": "",
+        "fields": [
+          [
+            "Agent",
+            "agent_code"
+          ],
+          [
+            "工具",
+            "tool_code"
+          ],
+          [
+            "服务",
+            "server_code"
+          ],
+          [
+            "策略",
+            "permission"
+          ],
+          [
+            "要求审批",
+            "requires_approval"
+          ],
+          [
+            "Schema 一致",
+            "schema_current"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/platform?mcp-workers/aliases",
+    "group": "平台配置",
+    "title": "能力近义词",
+    "access": "super",
+    "panels": [
+      {
+        "title": "近义词",
+        "path": "/api/admin/mcp/aliases",
+        "items": "",
+        "fields": [
+          [
+            "能力标识",
+            "capability_code"
+          ],
+          [
+            "近义词",
+            "alias"
+          ],
+          [
+            "语言",
+            "locale"
+          ],
+          [
+            "权重",
+            "weight"
+          ],
+          [
+            "已启用",
+            "enabled"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "/admin/platform?mcp-workers/workers",
+    "group": "平台配置",
+    "title": "沙箱节点",
+    "access": "super",
+    "panels": [
+      {
+        "title": "Sandbox Worker",
+        "path": "/api/sandboxes/workers",
+        "items": "",
+        "fields": [
+          [
+            "名称",
+            "name"
+          ],
+          [
+            "节点标识",
+            "code"
+          ],
+          [
+            "运行时",
+            "runtime"
+          ],
+          [
+            "节点类型",
+            "worker_type"
+          ],
+          [
+            "状态",
+            "status"
+          ],
+          [
+            "最后在线",
+            "last_seen_at"
+          ]
+        ]
+      }
+    ]
+  }
+]

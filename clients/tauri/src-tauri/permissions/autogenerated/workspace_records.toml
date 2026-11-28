@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-records"
+description = "Enables the workspace_records command without any pre-configured scope."
+commands.allow = ["workspace_records"]
+
+[[permission]]
+identifier = "deny-workspace-records"
+description = "Denies the workspace_records command without any pre-configured scope."
+commands.deny = ["workspace_records"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-review-file"
+description = "Enables the workspace_review_file command without any pre-configured scope."
+commands.allow = ["workspace_review_file"]
+
+[[permission]]
+identifier = "deny-workspace-review-file"
+description = "Denies the workspace_review_file command without any pre-configured scope."
+commands.deny = ["workspace_review_file"]

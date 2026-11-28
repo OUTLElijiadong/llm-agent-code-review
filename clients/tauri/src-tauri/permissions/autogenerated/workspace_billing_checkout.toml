@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-billing-checkout"
+description = "Enables the workspace_billing_checkout command without any pre-configured scope."
+commands.allow = ["workspace_billing_checkout"]
+
+[[permission]]
+identifier = "deny-workspace-billing-checkout"
+description = "Denies the workspace_billing_checkout command without any pre-configured scope."
+commands.deny = ["workspace_billing_checkout"]

@@ -1,0 +1,37 @@
+#personal-sheet {
+  width: min(680px, calc(100vw - 24px));
+  max-height: min(78vh, 780px);
+}
+.personal-actions, .personal-toolbar, .personal-options fieldset { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.personal-toolbar span, .personal-note, #personal-sheet [data-status] { color: var(--muted); font-size: .88rem; }
+#personal-sheet [data-status]:empty { display: none; }
+#personal-sheet [data-content] { display: grid; min-width: 0; gap: 16px; }
+#personal-sheet [data-login] { justify-self: start; }
+.personal-options { display: grid; gap: 16px; }
+.personal-options fieldset { margin: 0; border: 0; padding: 0; }
+.personal-options legend { margin-bottom: 5px; color: var(--muted); }
+.personal-options label { padding: 4px 5px; }
+.personal-options input { accent-color: var(--accent-fill); }
+.personal-actions { justify-content: end; }
+.personal-profile, .personal-metrics { margin: 0; }
+.personal-profile div { display: grid; grid-template-columns: minmax(7em, 30%) 1fr; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.personal-profile dt, .personal-metrics dt { color: var(--muted); }
+.personal-profile dd, .personal-metrics dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.personal-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(125px, 100%),1fr)); gap: 10px 15px; }
+.personal-metrics div { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.personal-metrics dt { font-size: .84rem; }
+.personal-metrics dd { font-size: 1.2rem; font-variant-numeric: tabular-nums; font-weight: 600; }
+.personal-chart { display: block; width: 100%; height: auto; fill: var(--accent-fill); border-bottom: 1px solid var(--line); }
+#personal-sheet details { min-width: 0; }
+#personal-sheet summary { cursor: pointer; padding-block: 7px; }
+.personal-table { overflow: auto; margin-top: 6px; max-height: 230px; }
+.personal-table table { border-collapse: collapse; min-width: 100%; font-size: .86rem; }
+.personal-table th, .personal-table td { padding: 7px 10px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.personal-table th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+.personal-table th:first-child, .personal-table td:first-child { text-align: left; }
+#personal-sheet [data-change-password] { justify-self: start; }
+#personal-sheet [data-password] { display: grid; gap: 10px; }
+#personal-sheet [data-password] label { display: grid; gap: 4px; }
+#personal-sheet [data-password] input { min-width: 0; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--panel); color: var(--text); font: inherit; padding: 8px; }
+#personal-sheet [data-password] small { color: var(--muted); }
+#personal-sheet [data-password][hidden] { display: none; }

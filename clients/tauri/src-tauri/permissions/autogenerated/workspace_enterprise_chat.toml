@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-enterprise-chat"
+description = "Enables the workspace_enterprise_chat command without any pre-configured scope."
+commands.allow = ["workspace_enterprise_chat"]
+
+[[permission]]
+identifier = "deny-workspace-enterprise-chat"
+description = "Denies the workspace_enterprise_chat command without any pre-configured scope."
+commands.deny = ["workspace_enterprise_chat"]

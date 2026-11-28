@@ -478,6 +478,16 @@ class DeepSeekResponsesRuntime:
             )
             pending = checkpoint.pending
             assert pending is not None
+            # 密码修改必须走账号安全设置里的专用表单，不能把模型生成的
+            # 旧密码/新密码带进审批执行；否则批准后只会得到“旧密码错误”。
+            if pending.call.name == "change_own_password":
+                checkpoint.error = (
+                    "密码修改不能通过对话审批执行，请打开「账户 → 修改密码」表单完成。"
+                    "本次审批已终止，不会修改任何密码。"
+                )
+                checkpoint.status = FAILED
+                await self._store.save(checkpoint)
+                return self._result(checkpoint)
             execution = await self._execute_tool(pending.call, approved=True)
             if _is_approval_required(execution.status):
                 checkpoint.error = "工具在已批准后仍要求审批，已停止以避免重复审批循环"

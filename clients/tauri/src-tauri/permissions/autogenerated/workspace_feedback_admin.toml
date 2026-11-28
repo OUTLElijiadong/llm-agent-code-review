@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-feedback-admin"
+description = "Enables the workspace_feedback_admin command without any pre-configured scope."
+commands.allow = ["workspace_feedback_admin"]
+
+[[permission]]
+identifier = "deny-workspace-feedback-admin"
+description = "Denies the workspace_feedback_admin command without any pre-configured scope."
+commands.deny = ["workspace_feedback_admin"]

@@ -1,0 +1,467 @@
+(() => {
+  'use strict';
+  const el = (tag, text) => {
+    const n = document.createElement(tag);
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  const dialog = el('dialog');
+  dialog.id = 'desktop-issue-actions';
+  dialog.className = 'app-sheet';
+  dialog.setAttribute('aria-labelledby', 'issue-actions-heading');
+  dialog.innerHTML =
+    '<section class="library-shell"><header class="library-toolbar"><button type="button" data-back>返回</button><h2 id="issue-actions-heading" tabindex="-1"></h2><button type="button" data-close>关闭</button></header><p role="status" aria-live="polite"></p><div data-body></div></section>';
+  document.body.append(dialog);
+  const body = dialog.querySelector('[data-body]'),
+    heading = dialog.querySelector('h2');
+  const note = dialog.querySelector('[role=status]'),
+    close = dialog.querySelector('[data-close]'),
+    back = dialog.querySelector('[data-back]');
+  const names = {
+    unfixed: '未修复',
+    fixed: '已修复',
+    ignored: '已忽略',
+    pending_review: '待复查',
+  };
+  const defaults = () => ({
+    project: null,
+    severity: '',
+    issue_type: '',
+    status: 'active',
+    keyword: '',
+  });
+  let scope,
+    trigger,
+    generation = 0,
+    rights,
+    busy = false,
+    filters,
+    page,
+    size,
+    selected,
+    returnTo,
+    lastRow;
+  const req = (request) =>
+    window.__TAURI__.core.invoke('workspace_issue_actions', { scope, request });
+  const valid = (v) =>
+    v === generation && dialog.open && scope === window.prismAccount.scope();
+  const btn = (text, run) => {
+    const b = el('button', text);
+    b.type = 'button';
+    b.addEventListener('click', run);
+    return b;
+  };
+  function label(text, input) {
+    const l = el('label', text);
+    l.append(input);
+    return l;
+  }
+  function select(options, value) {
+    const s = el('select');
+    for (const [k, v] of options) s.add(new Option(v, k));
+    s.value = value;
+    return s;
+  }
+  function begin(title, prev) {
+    ++generation;
+    lock(false);
+    heading.textContent = title;
+    returnTo = prev;
+    back.hidden = !prev;
+    body.replaceChildren();
+    note.textContent = '';
+    heading.focus({ preventScroll: true });
+    return generation;
+  }
+  function lock(active) {
+    busy = active;
+    back.disabled = close.disabled = active;
+    dialog.setAttribute('aria-busy', String(active));
+  }
+  function fail(v, e, retry) {
+    if (!valid(v)) return;
+    lock(false);
+    note.textContent = String(e?.message || e);
+    body.replaceChildren(btn('重新读取', retry));
+  }
+  function choiceForm(fields, onSave, caption = '应用') {
+    const form = el('form');
+    form.className = 'library-form';
+    const save = el('button', caption);
+    save.type = 'submit';
+    save.className = 'primary';
+    form.append(...fields, save);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!busy && form.reportValidity()) onSave();
+    });
+    return form;
+  }
+  async function list(message = '') {
+    const v = begin('问题中心', null);
+    note.textContent = '正在读取问题…';
+    try {
+      const limits = await req({ action: 'access' });
+      if (!valid(v)) return;
+      rights = limits;
+      const data = await req({
+        action: 'list',
+        filters,
+        page,
+        page_size: size,
+      });
+      if (!valid(v)) return;
+      if (!data.items.length && page > 1 && page > data.pages) {
+        page = Math.max(1, data.pages);
+        return list(message);
+      }
+      selected = new Set();
+      note.textContent = message || '共 ' + data.total + ' 条';
+      const tools = el('div');
+      tools.className = 'dialog-actions';
+      tools.append(btn('筛选', filterPanel));
+      const batch = btn('批量标记已修复', () => confirmBatch([...selected]));
+      if (rights.batch) {
+        batch.disabled = true;
+        tools.append(batch);
+      }
+      body.append(tools);
+      const rows = el('ul');
+      rows.className = 'library-list';
+      let focus;
+      for (const row of data.items) {
+        const li = el('li'),
+          title = row.title || '问题 #' + row.id;
+        const b = btn(title, () => {
+          lastRow = row.id;
+          detail(row.id);
+        });
+        if (row.id === lastRow) focus = b;
+        if (rights.batch && row.can_handle === true) {
+          const check = el('input');
+          check.type = 'checkbox';
+          check.setAttribute('aria-label', '选择 ' + title);
+          check.addEventListener('change', () => {
+            if (check.checked) selected.add(row.id);
+            else selected.delete(row.id);
+            batch.disabled = !selected.size;
+          });
+          li.append(check);
+        }
+        li.append(
+          b,
+          el(
+            'small',
+            [row.project, row.severity, names[row.status] || row.status]
+              .filter(Boolean)
+              .join(' · '),
+          ),
+        );
+        rows.append(li);
+      }
+      body.append(rows);
+      if (!rows.childElementCount) body.append(el('p', '没有符合条件的问题。'));
+      const pager = el('div');
+      pager.className = 'dialog-actions';
+      if (page > 1)
+        pager.append(
+          btn('上一页', () => {
+            page--;
+            lastRow = null;
+            list();
+          }),
+        );
+      if (page < data.pages)
+        pager.append(
+          btn('下一页', () => {
+            page++;
+            lastRow = null;
+            list();
+          }),
+        );
+      body.append(pager);
+      focus?.focus({ preventScroll: true });
+    } catch (e) {
+      fail(v, e, () => list(message));
+    }
+  }
+  function filterPanel() {
+    const v = begin('筛选问题', list);
+    const keyword = el('input');
+    keyword.maxLength = 240;
+    keyword.value = filters.keyword;
+    const severity = select(
+      [['', '全部'], ...['严重', '高', '中', '低'].map((x) => [x, x])],
+      filters.severity,
+    );
+    const type = select(
+      [
+        ['', '全部'],
+        ...[
+          '代码规范',
+          '潜在Bug',
+          '安全漏洞',
+          '性能问题',
+          '异常处理',
+          '命名规范',
+          '可维护性',
+          '注释完整性',
+        ].map((x) => [x, x]),
+      ],
+      filters.issue_type,
+    );
+    const status = select(
+      [['active', '处理中'], ['all', '全部状态'], ...Object.entries(names)],
+      filters.status,
+    );
+    const count = select(
+      [20, 50, 100].map((n) => [String(n), String(n)]),
+      String(size),
+    );
+    const project = select([['', '全部项目']], ''),
+      projectArea = el('div');
+    if (filters.project) {
+      project.add(new Option('项目 #' + filters.project, filters.project));
+      project.value = filters.project;
+    }
+    if (rights.projects) {
+      projectArea.append(label('项目', project));
+      const more = btn('加载更多项目', () => loadProjects(projectPage + 1));
+      let projectPage = 0;
+      async function loadProjects(n) {
+        more.disabled = true;
+        try {
+          const response = await req({ action: 'projects', page: n });
+          if (!valid(v)) return;
+          for (const row of response.items) {
+            const existing = Array.from(project.options).find(
+              (o) => o.value === row.id,
+            );
+            if (existing) existing.textContent = row.name;
+            else project.add(new Option(row.name, row.id));
+          }
+          projectPage = n;
+          more.hidden = n >= response.pages;
+          note.textContent = '';
+        } catch (e) {
+          if (valid(v)) note.textContent = String(e?.message || e);
+        } finally {
+          more.disabled = false;
+        }
+      }
+      projectArea.append(more);
+      void loadProjects(1);
+    }
+    body.append(
+      choiceForm(
+        [
+          label('关键词', keyword),
+          projectArea,
+          label('严重程度', severity),
+          label('问题类型', type),
+          label('状态', status),
+          label('每页条数', count),
+        ],
+        () => {
+          filters = {
+            keyword: keyword.value.trim(),
+            project: project.value || null,
+            severity: severity.value,
+            issue_type: type.value,
+            status: status.value,
+          };
+          page = 1;
+          size = Number(count.value);
+          lastRow = null;
+          list();
+        },
+      ),
+    );
+    keyword.focus();
+  }
+  async function detail(id, expected = null, uncertain = false, task = null) {
+    const v = begin('问题详情', list);
+    note.textContent = '正在读取问题…';
+    try {
+      const item = await req({ action: 'detail', id });
+      if (!valid(v)) return;
+      if (item.id !== id || (task && item.task !== task)) throw Error('回读编号不一致。');
+      heading.textContent = item.title || '问题 #' + id;
+      note.textContent =
+        expected && item.status !== expected
+          ? '当前状态与提交值不同，请核对处理记录。'
+          : expected
+            ? '已读取当前状态。'
+            : uncertain
+              ? '请核对最新处理记录。'
+              : '';
+      const dl = el('dl');
+      dl.className = 'library-fields';
+      for (const [k, value] of [
+        ['状态', names[item.status] || item.status],
+        ['类型', item.issue_type],
+        ['严重程度', item.severity],
+        ['文件', item.file],
+        ['行号', item.line],
+        ['说明', item.description],
+        ['修复建议', item.suggestion],
+        ['处理人编号', item.handled_by],
+        ['处理时间', item.handled_at],
+      ]) {
+        if (value != null && value !== '')
+          dl.append(el('dt', k), el('dd', value));
+      }
+      body.append(dl);
+      if (rights.handle && item.can_handle === true)
+        body.append(btn('更改状态', () => edit(item)));
+      if (typeof window.prismLibrary?.openContent === 'function') {
+        body.append(
+          btn('查看审查任务', () => {
+            const origin = trigger;
+            dialog.close();
+            window.prismLibrary.openContent('tasks', origin, item.task);
+          }),
+        );
+      }
+    } catch (e) {
+      fail(v, e, () => detail(id, expected, uncertain, task));
+    }
+  }
+  function edit(item) {
+    const v = begin('更改状态', () => detail(item.id));
+    const status = select(Object.entries(names), item.status);
+    const form = choiceForm(
+      [label('处理状态', status)],
+      async () => {
+        const next = status.value;
+        if (next === item.status) {
+          detail(item.id);
+          return;
+        }
+        lock(true);
+        form.querySelector('button').disabled = true;
+        status.disabled = true;
+        note.textContent = '正在保存…';
+        try {
+          await req({ action: 'set_status', id: item.id, status: next });
+          if (valid(v)) await detail(item.id, next);
+        } catch (e) {
+          fail(v, e, () => detail(item.id, null, true));
+        }
+      },
+      '保存',
+    );
+    body.append(form);
+    status.focus();
+  }
+  function confirmBatch(ids) {
+    if (!rights.batch || !ids.length) return;
+    const v = begin('批量标记已修复', list);
+    const apply = btn('确认标记', async () => {
+      if (busy) return;
+      lock(true);
+      apply.disabled = true;
+      try {
+        await req({ action: 'batch_fixed', ids, confirmed: true });
+        if (valid(v)) verify(ids);
+      } catch (e) {
+        fail(v, e, () => verify(ids));
+      }
+    });
+    body.append(
+      el('p', '将选中的 ' + ids.length + ' 条问题标记为已修复。'),
+      apply,
+    );
+  }
+  async function verify(ids) {
+    const v = begin('核对问题状态', list);
+    note.textContent = '正在核对…';
+    try {
+      let changed = 0;
+      for (let i = 0; i < ids.length; i += 5) {
+        const batch = ids.slice(i, i + 5);
+        const rows = await Promise.all(
+          batch.map((id) => req({ action: 'detail', id })),
+        );
+        if (!valid(v)) return;
+        rows.forEach((r, i) => {
+          if (r.id !== batch[i]) throw Error('回读编号不一致。');
+          if (r.status === 'fixed') changed++;
+        });
+      }
+      await list(
+        changed === ids.length
+          ? '已核对 ' + changed + ' 条问题。'
+          : '已修复 ' + changed + ' / ' + ids.length + ' 条，请核对当前记录。',
+      );
+    } catch (e) {
+      fail(v, e, () => verify(ids));
+    }
+  }
+  back.addEventListener('click', () => {
+    if (!busy && returnTo) returnTo();
+  });
+  close.addEventListener('click', () => {
+    if (!busy) dialog.close();
+  });
+  dialog.addEventListener('cancel', (e) => {
+    if (busy) e.preventDefault();
+  });
+  function clear() {
+    generation++;
+    scope = null;
+    rights = null;
+    selected = null;
+    busy = false;
+    lastRow = null;
+    returnTo = null;
+    body.replaceChildren();
+    heading.textContent = note.textContent = '';
+    dialog.removeAttribute('aria-busy');
+  }
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    clear();
+    if (!document.querySelector('dialog[open]') && trigger?.isConnected)
+      trigger.focus();
+  });
+  window.addEventListener('prism:account-changed', () => {
+    clear();
+    if (dialog.open) dialog.close();
+  });
+  window.prismIssueActions = Object.freeze({
+    async open(origin, issue = null) {
+      if (dialog.open || (window.prismPageHost ? window.prismPageHost.hasTrueModal() : document.querySelector('dialog[open]'))) return;
+      trigger = origin || document.activeElement;
+      filters = defaults();
+      page = 1;
+      size = 20;
+      lastRow = null;
+      dialog.showModal();
+      const v = begin('问题中心', null);
+      try {
+        const person = await window.prismAccount.current();
+        if (v !== generation || !dialog.open) return;
+        scope = person?.scope;
+        if (!scope) {
+          note.textContent = '请先登录 Prism。';
+          return;
+        }
+        if (issue) {
+          if (scope !== issue.scope) {
+            dialog.close();
+            return;
+          }
+          rights = await req({ action: 'access' });
+          if (!valid(v)) return;
+          await detail(issue.id, null, false, issue.task);
+        } else {
+          await list();
+        }
+      } catch (e) {
+        if (v === generation && dialog.open)
+          note.textContent = String(e?.message || e);
+      }
+    },
+  });
+})();

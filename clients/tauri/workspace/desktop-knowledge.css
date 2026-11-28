@@ -1,0 +1,8 @@
+#knowledge-sheet { width: min(660px, calc(100vw - 24px)); max-height: min(80vh,790px); }
+#knowledge-sheet :is(section,form,label):not([hidden]) { display: grid; min-width: 0; gap: 10px; }
+#knowledge-sheet [data-k="status"]:empty, #knowledge-sheet [data-k="counts"]:empty { display:none; }
+#knowledge-sheet :is(input,textarea,select) { width: 100%; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px; }
+#knowledge-sheet .knowledge-actions { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
+#knowledge-sheet article { border-top:1px solid var(--line); padding-block:10px; }
+#knowledge-sheet article p { white-space:pre-wrap; overflow-wrap:anywhere; }
+#knowledge-sheet small, #knowledge-sheet [data-k="counts"] { color:var(--muted); }

@@ -1,0 +1,115 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Prism",
+  "identifier": "cn.lijiadong.prism",
+  "build": {
+    "frontendDist": "../workspace"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "csp": {
+        "default-src": "'none'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "font-src": "'self'",
+        "img-src": "'self' data:",
+        "connect-src": "ipc: http://ipc.localhost",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-ancestors": "'none'"
+      },
+      "capabilities": [
+        {
+          "identifier": "prism-local-workspace",
+          "local": true,
+          "platforms": [
+            "linux",
+            "macOS",
+            "windows"
+          ],
+          "webviews": [
+            "workspace"
+          ],
+          "permissions": [
+            "allow-workspace-choose",
+            "allow-workspace-resume-hint",
+            "allow-workspace-remember-view",
+            "allow-workspace-forget-view",
+            "allow-workspace-save-review-draft",
+            "allow-workspace-read-review-draft",
+            "allow-workspace-forget-review-draft",
+            "allow-workspace-list",
+            "allow-workspace-read",
+            "allow-workspace-sample-memory",
+            "allow-workspace-account",
+            "allow-workspace-review-file",
+            "allow-workspace-model-review",
+            "allow-workspace-load-shared-agent",
+            "allow-workspace-clear-shared-agent",
+            "allow-workspace-review-history",
+            "allow-workspace-local-review-tasks",
+            "allow-workspace-local-review-task-report",
+            "allow-workspace-resumed-task-report",
+            "allow-workspace-export-hosting-report",
+            "allow-workspace-hosting-preview",
+            "allow-workspace-report-hosting",
+            "allow-workspace-export",
+            "allow-workspace-reveal",
+            "allow-workspace-finance",
+            "allow-workspace-finance-records",
+            "allow-workspace-library",
+            "allow-workspace-knowledge",
+            "allow-workspace-org-actions",
+            "allow-workspace-beta-codes",
+            "allow-workspace-version-actions",
+            "allow-workspace-report-templates",
+            "allow-workspace-rate-governance",
+            "allow-workspace-wallet-admin",
+            "allow-workspace-account-provider",
+            "allow-workspace-exchange-submissions",
+            "allow-workspace-role-assignments",
+            "allow-workspace-rbac-center",
+            "allow-workspace-parity-ops",
+            "allow-workspace-feedback-admin",
+            "allow-workspace-issue-actions",
+            "allow-workspace-quality-review",
+            "allow-workspace-source-transfers",
+            "allow-workspace-review-reports",
+            "allow-workspace-company-knowledge",
+            "allow-workspace-personal-actions",
+            "allow-workspace-admin-actions",
+            "allow-workspace-sections",
+            "allow-workspace-account-assistant",
+            "allow-workspace-account-community",
+            "allow-workspace-account-wallet",
+            "allow-workspace-records",
+            "allow-workspace-enterprise-workspace",
+            "allow-workspace-shared-catalog",
+            "allow-workspace-personal",
+            "allow-workspace-local-assistant",
+            "allow-workspace-local-assistant-proposal",
+            "allow-workspace-apply-edit",
+            "allow-workspace-undo-status",
+            "allow-workspace-undo-edit",
+            "allow-workspace-analytics",
+            "allow-workspace-agent-runtime"
+          ]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": [
+      "assets/prism.icns",
+      "assets/prism.png",
+      "assets/prism-windows.ico"
+    ],
+    "shortDescription": "Prism intelligent code-review platform",
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-"
+    }
+  }
+}

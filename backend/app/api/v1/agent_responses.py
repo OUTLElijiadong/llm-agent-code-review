@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, List, Literal, Mapping, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import Field, field_validator, model_validator
@@ -24,7 +24,7 @@ from app.models.agent_mesh import AgentMeshMessage
 from app.models.agent_response_run import AgentResponseRun, AgentToolExecution
 from app.models.user import User
 from app.schemas.common import Resp, StrictInputModel
-from app.services import agent_mesh_service, rbac_service
+from app.services import agent_mesh_service, copilot_security_service, rbac_service
 from app.services.agent_responses_service import (
     AgentResponsesService,
     is_paused,
@@ -174,6 +174,8 @@ class AgentResponsesRequest(StrictInputModel):
     confirmation: str = Field(default="", max_length=20)
     cancel_reason: str = Field(default="", max_length=500)
     mesh_message_id: str = Field(default="", max_length=80)
+    # 设备记忆令牌：账号开启后，登记过的设备换网也不再被 IP 白名单锁住。
+    device_token: str = Field(default="", max_length=128)
 
     @field_validator("session_id")
     @classmethod
@@ -225,6 +227,49 @@ class AgentResponsesRequest(StrictInputModel):
         if self.action == "answer" and not self.answer.strip():
             raise ValueError("回答模型追问时 answer 不能为空")
         return self
+
+
+def _device_header(request: Optional[Request]) -> str:
+    """原生客户端通过请求头携带设备令牌，网页请求体里没有该字段。"""
+    if request is None:
+        return ""
+    try:
+        return str(request.headers.get("x-prism-device") or "")
+    except (AttributeError, TypeError):
+        return ""
+
+
+def _guard_copilot_request(
+    db: Session,
+    *,
+    payload: "AgentResponsesRequest",
+    user: User,
+    request: Optional[Request],
+) -> dict:
+    """对一次 Responses 请求执行小菱安全中心入站守卫（IP/注入/会话绑定等）。"""
+    policy = copilot_security_service.load_policy(db)
+    texts = [item.content for item in payload.messages if item.content.strip()]
+    if payload.answer.strip():
+        texts.append(payload.answer)
+    if payload.cancel_reason.strip():
+        texts.append(payload.cancel_reason)
+    user_agent = ""
+    if request is not None:
+        try:
+            user_agent = str(request.headers.get("user-agent") or "")
+        except (AttributeError, TypeError):
+            user_agent = ""
+    return copilot_security_service.guard_request(
+        db,
+        actor=user,
+        surface=payload.surface,
+        session_id=payload.session_id,
+        texts=texts,
+        client_ip=copilot_security_service.resolve_client_ip(request, policy=policy),
+        user_agent=user_agent,
+        policy=policy,
+        device_token=payload.device_token or _device_header(request),
+    )
 
 
 @router.get(
@@ -992,6 +1037,7 @@ def _public_stream_event(
 )
 async def stream_agent_response(
     payload: AgentResponsesRequest,
+    request: Request = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> StreamingResponse:
@@ -999,6 +1045,9 @@ async def stream_agent_response(
 
     if payload.surface == "admin" and not _is_admin_actor(db, user):
         raise ForbiddenError("仅管理员可使用管理员 Agent", code=40300)
+    if payload.surface == "user" and _is_admin_actor(db, user):
+        raise ForbiddenError("管理员账号仅可使用管理小菱，不参与代码助手对话", code=40325)
+    _guard_copilot_request(db, payload=payload, user=user, request=request)
     if payload.action == "start" and hasattr(db, "get_bind"):
         first_text = next(
             (

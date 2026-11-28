@@ -193,6 +193,12 @@ def test_approval_side_effect_failure_rolls_back_status(db, admin_user, monkeypa
         request={"context": {"agent_code": "missing", "enable": False}},
         actor=admin_user,
     )
+    # 该事项默认由小菱自动审批；这里保留 pending 以单独验证副作用回滚。
+    item.status = "pending"
+    item.decision = None
+    item.decided_by = None
+    item.decided_at = None
+    db.commit()
     monkeypatch.setattr(
         approval_service,
         "_apply_approval_side_effect",
@@ -653,8 +659,8 @@ def test_agent_governance_sync_preserves_disabled_runtime_state(db):
     assert agent_governance_service.is_runtime_enabled(db, "legacy_without_profile") is True
 
 
-def test_high_risk_agent_knowledge_requires_approval_and_can_activate(db, admin_user):
-    """验证高风险知识入库进入审批，通过后变为 active。"""
+def test_high_risk_agent_knowledge_is_auto_approved_and_activated(db, admin_user):
+    """个人知识类变更由小菱自动审批并立即生效。"""
     doc = agent_knowledge_service.add_document(
         db,
         agent_code="security",
@@ -667,9 +673,8 @@ def test_high_risk_agent_knowledge_requires_approval_and_can_activate(db, admin_
     )
     approval = db.query(ApprovalItem).filter(ApprovalItem.action == "knowledge.activate").first()
 
-    assert doc.status == "pending_approval"
     assert approval is not None
-    approval_service.decide_item(db, admin_user, approval.id, approve=True, note="确认可信")
+    assert approval.status == "auto_approved"
     db.refresh(doc)
     assert doc.status == "active"
 

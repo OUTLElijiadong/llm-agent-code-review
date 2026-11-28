@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prism</title>
+  <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="desktop-account.css">
+  <script src="prism-page-host.js" defer></script>
+  <script src="desktop-account.js" defer></script>
+  <script src="prism-cache.js" defer></script>
+  <link rel="stylesheet" href="desktop-library.css">
+  <link rel="stylesheet" href="desktop-personal.css">
+  <script src="prism-source-diff.js" defer></script>
+  <script src="workspace.js" defer></script>
+  <script src="desktop-model.js" defer></script>
+  <script src="enterprise-community.js" defer></script>
+  <script src="enterprise-assistant-controls.js" defer></script>
+  <script src="enterprise-assistant.js" defer></script>
+  <script src="enterprise-chat.js" defer></script>
+  <script src="desktop-wallet-checkout.js" defer></script>
+  <script src="desktop-wallet.js" defer></script>
+  <script src="client-panels.js" defer></script>
+  <script src="workspace-overlay.js" defer></script>
+  <script src="prism-public-help.js" defer></script>
+  <script src="desktop-assistant.js" defer></script>
+  <script src="desktop-hosting.js" defer></script>
+  <script src="desktop-personal-actions.js" defer></script>
+  <script src="desktop-personal.js" defer></script>
+  <script src="welcome-motion.js" defer></script>
+  <link rel="stylesheet" href="desktop-records.css">
+  <link rel="stylesheet" href="desktop-enterprises.css">
+  <script src="desktop-records.js" defer></script>
+  <script src="desktop-enterprises.js" defer></script>
+  <script src="desktop-catalog.js" defer></script>
+  <link rel="stylesheet" href="desktop-knowledge.css">
+  <script src="desktop-knowledge.js" defer></script>
+  <link rel="stylesheet" href="desktop-finance.css">
+  <script src="desktop-finance.js" defer></script>
+  <script src="desktop-finance-records.js" defer></script>
+  <link rel="stylesheet" href="workspace-interaction.css">
+  <link rel="stylesheet" href="desktop-entry.css">
+  <script src="desktop-account-assets.js" defer></script>
+  <script src="desktop-account-community.js" defer></script>
+  <link rel="stylesheet" href="desktop-account-wallet.css">
+  <script src="desktop-account-wallet.js" defer></script>
+  <script src="desktop-sections.js" defer></script>
+  <script src="desktop-org-actions.js" defer></script>
+  <script src="desktop-admin-actions.js" defer></script>
+  <script src="desktop-report-templates.js" defer></script>
+  <script src="desktop-rate-governance.js" defer></script>
+  <script src="desktop-wallet-admin.js" defer></script>
+  <script src="desktop-account-provider.js" defer></script>
+  <script src="desktop-exchange-submissions.js" defer></script>
+  <script src="desktop-role-assignments.js" defer></script>
+  <script src="desktop-feedback-admin.js" defer></script>
+  <script src="desktop-version-actions.js" defer></script>
+  <script src="desktop-beta-codes.js" defer></script>
+  <script src="desktop-issue-actions.js" defer></script>
+  <script src="desktop-quality-review.js" defer></script>
+  <script src="desktop-source-transfers.js" defer></script>
+  <script src="desktop-review-reports.js" defer></script>
+  <script src="desktop-company-knowledge.js" defer></script>
+  <script src="prism-particles.js" defer></script>
+  <script src="desktop-rbac-center.js" defer></script>
+  <script src="desktop-parity-ops.js" defer></script>
+  <script src="desktop-library.js" defer></script>
+  <link rel="stylesheet" href="desktop-workbench.css">
+  <script src="desktop-workbench.js" defer></script>
+  <link rel="stylesheet" href="desktop-role-home.css">
+  <script src="desktop-role-home.js" defer></script>
+  <link rel="stylesheet" href="prism-ux.css">
+  <script src="prism-charts.js" defer></script>
+  <script src="prism-virtual-cursor.js" defer></script>
+  <script src="prism-dashboards.js" defer></script>
+  <script src="prism-admin-alerts.js" defer></script>
+  <script src="prism-assistant-rich.js" defer></script>
+  <script src="prism-shell.js" defer></script>
+  <script src="prism-components-ux.js" defer></script>
+</head>
+<body>
+  <svg id="prism-icon-sprite" class="prism-svg-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="prism-glyph-folder" viewBox="0 0 24 24"><path d="M3 6.5h6l2 2h10v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-file" viewBox="0 0 24 24"><path d="M6 3.5h8l4 4V21H6z M14 3.5V8h4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-tasks" viewBox="0 0 24 24"><path d="m3.5 7.5 1.5 1.5 3-3M11 8h9M3.5 16l1.5 1.5 3-3M11 16.5h9" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-history" viewBox="0 0 24 24"><path d="M3.5 10a8.5 8.5 0 1 1 1.5 7.1M3.5 5v5h5M12 7.5v5l3 1.5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-cloud" viewBox="0 0 24 24"><path d="M7 18.5h10.5a4 4 0 0 0 .5-8A6.5 6.5 0 0 0 5.5 9a4.8 4.8 0 0 0 1.5 9.5Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-user" viewBox="0 0 24 24"><path d="M12 4a3.8 3.8 0 1 1 0 7.6A3.8 3.8 0 1 1 12 4zM4.5 20a7.5 7.5 0 0 1 15 0" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-wallet" viewBox="0 0 24 24"><path d="M19 6H5a2 2 0 0 0 0 4h16v9.5H5a2 2 0 0 1-2-2V8M21 13h-4a1.75 1.75 0 0 0 0 3.5h4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-settings" viewBox="0 0 24 24"><path d="M4 7h5m5 0h6M4 17h9m5 0h2M9 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-search" viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 1 0 0-13zm5 11.5 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-grid" viewBox="0 0 24 24"><path d="M3.5 3.5h7v7h-7zM14 3.5h6.5v7H14zM3.5 14h7v6.5h-7zM14 14h6.5v6.5H14z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-chat" viewBox="0 0 24 24"><path d="M5 4.5h14A2 2 0 0 1 21 6.5v9a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM7.5 10h9" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-chevron-right" viewBox="0 0 24 24"><path d="m9 5.5 6.5 6.5L9 18.5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-back" viewBox="0 0 24 24"><path d="m13 5-7 7 7 7M6 12h15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-report" viewBox="0 0 24 24"><path d="M6 3.5h12v17H6zM9 8h6M9 12h6M9 16h3" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-enterprise" viewBox="0 0 24 24"><path d="M4 20h16M6 20V4h9v16m0-11h3v11M9 8h3m-3 4h3m-3 4h3" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-book" viewBox="0 0 24 24"><path d="M3.5 5.5c3.5-1.5 6-.8 8.5 1.4 2.5-2.2 5-2.9 8.5-1.4v13c-3.6-1.2-6-.4-8.5 1.3-2.5-1.7-4.9-2.5-8.5-1.3zm8.5 1.4v12.9" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-key" viewBox="0 0 24 24"><path d="M8.5 5a5 5 0 1 0 0 10c1 0 1.9-.3 2.7-.8l4.5 4.5H20v-4l-6.7-4.6A5 5 0 0 0 8.5 5zM7.5 9h.01" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6.2v5.3c0 5 3.2 8.4 7.5 9.8 4.3-1.4 7.5-4.8 7.5-9.8V6.2L12 3zm-2.3 9.2 1.7 1.7 3.4-3.5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3zm6.5 11 .9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1zM5.5 15l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7.7-1.6z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="1.65"/></symbol>
+    <symbol id="prism-glyph-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.4 5.8A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16.8 16.8 0 0 1-3.2 4.2M6.2 6.3C3.9 8 2.5 12 2.5 12s3.5 6.5 9.5 6.5a9.9 9.9 0 0 0 4.2-.9" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-copy" viewBox="0 0 24 24"><path d="M9 9h10v11H9zM5 15H4V4h11v1" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-filter" viewBox="0 0 24 24"><path d="M3.5 5h17l-6.5 7.5v5.5l-4 2v-7.5z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-sidebar" viewBox="0 0 24 24"><path d="M4 4.5h16a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 18V6A1.5 1.5 0 0 1 4 4.5zM9 4.5v15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.65"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></symbol>
+    <symbol id="prism-glyph-moon" viewBox="0 0 24 24"><path d="M20.2 14.8A8.2 8.2 0 0 1 9.2 3.8a8.2 8.2 0 1 0 11 11z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-layers" viewBox="0 0 24 24"><path d="m12 3.5 9 4.5-9 4.5-9-4.5 9-4.5zm-9 9 9 4.5 9-4.5m-18 4.5 9 4.5 9-4.5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.65"/><path d="M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></symbol>
+    <symbol id="prism-glyph-terminal" viewBox="0 0 24 24"><path d="M4 5h16a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 4 5zm3.5 4.5 3 2.5-3 2.5m4.5 0h4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-check" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 10-10.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18L12 4zm0 5.5v4.5m0 3h.01" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="prism-glyph-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2m-7.5 0 .8 13h8.4l.8-13" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
+  <header class="bar">
+    <div class="app-identity">
+      <span class="app-mark" aria-hidden="true"></span>
+      <h1>Prism</h1>
+      <button id="role-home-link" type="button" aria-label="返回账号首页">首页</button>
+    </div>
+    <div class="actions">
+      <button id="tree-toggle" type="button" aria-controls="project-rail" aria-expanded="false">文件树</button>
+      <button id="choose" type="button">选择文件夹</button>
+      <div class="surface-switch" role="group" aria-label="工作区视图">
+        <button id="workspace-source" class="compact-control" type="button" aria-pressed="true" aria-controls="workspace">源码</button>
+        <button id="sections-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K">导航</button>
+      </div>
+      <button id="desktop-home" type="button" aria-haspopup="dialog">工作台</button>
+      <button id="workspace-options" type="button" aria-haspopup="dialog" aria-label="工作区选项">设置</button>
+    </div>
+  </header>
+  <div class="workbench-grid">
+    <aside id="project-rail" class="project-rail" aria-label="项目与记录">
+      <div class="project-tree">
+        <h2>项目</h2>
+        <nav id="workspace-directory" class="location" aria-label="目录" hidden>
+          <button id="up" type="button">上一级</button>
+          <h3 id="directory" tabindex="-1"></h3>
+          <span id="directory-facts" class="workspace-facts"></span>
+        </nav>
+        <ul id="entries" class="entries" aria-label="文件"></ul>
+      </div>
+      <nav class="workbench-tools" aria-label="记录">
+        <button id="workspace-account" type="button" aria-haspopup="dialog" title="Prism 账户">账户</button>
+        <button id="workspace-activity" type="button" aria-haspopup="dialog">任务动态</button>
+        <button id="local-review-history" type="button" aria-haspopup="dialog">本地记录</button>
+        <button id="workspace-hosting" type="button" aria-haspopup="dialog">云端报告</button>
+      </nav>
+    </aside>
+    <main class="editor-canvas">
+      <section id="role-home" aria-labelledby="role-home-title" hidden>
+        <div class="role-header">
+          <div><h2 id="role-home-title" tabindex="-1">我的工作台</h2>
+            <button id="role-account" type="button" aria-haspopup="dialog" aria-label="账号设置"><span data-identity></span></button>
+          </div>
+          <div class="role-tools"><button type="button" id="role-open-project">本地工作区</button>
+            <button type="button" id="role-all" aria-haspopup="dialog">全部功能</button>
+            <button type="button" data-refresh>刷新</button></div>
+        </div>
+        <p data-status role="status" aria-live="polite"></p>
+        <nav class="role-links" data-links aria-label="常用操作"></nav>
+        <div data-content></div>
+      </section>
+      <section id="workspace-empty" class="workspace-empty entry-stage" aria-labelledby="workspace-empty-title">
+        <div class="entry-column">
+          <div class="entry-brand"><span class="entry-mark" aria-hidden="true"></span>棱镜 Prism</div>
+        <h2 id="workspace-empty-title">登录工作台</h2>
+        <div id="login-inline" hidden></div>
+        <div class="welcome-buttons">
+        <button id="resume-workspace" class="primary" type="button" hidden>继续项目</button>
+        <button id="welcome-account" class="primary" type="button" aria-haspopup="dialog">登录 Prism</button>
+        <button id="choose-from-empty" type="button">打开本地项目</button>
+        </div>
+        </div>
+        <div class="entry-art" aria-hidden="true">
+          <img src="prism-optic.jpg" alt="">
+          <canvas id="welcome-particles"></canvas>
+        </div>
+      </section>
+      <section id="workspace" class="workspace" aria-label="已选工作区" hidden>
+        <section class="source" aria-label="文件预览">
+          <div class="source-header">
+            <div class="source-caption">
+              <h2 id="file" tabindex="-1">文件预览</h2>
+              <p id="source-facts" class="workspace-facts" hidden></p>
+            </div>
+            <div class="actions">
+              <button id="edit" type="button" hidden disabled>编辑源码</button>
+              <button id="file-actions" type="button" aria-haspopup="dialog" hidden>文件操作</button>
+              <button id="startup-open-project" class="primary" type="button" hidden>打开项目</button>
+            </div>
+          </div>
+          <section id="workspace-resume-context" aria-labelledby="workspace-resume-heading" hidden>
+            <h3 id="workspace-resume-heading">上次工作</h3>
+            <div class="resume-facts">
+              <p id="resume-git" hidden></p>
+              <p id="resume-source-changed" hidden>原文已变化，未恢复文件</p>
+              <p id="resume-task-state" hidden></p>
+            </div>
+            <div id="resume-actions" class="actions" hidden>
+              <button id="resume-task-report" type="button" aria-haspopup="dialog" hidden>查看上次报告</button>
+              <button id="resume-draft" type="button" aria-haspopup="dialog" hidden>查看保存的草稿</button>
+              <button id="startup-view-conversation" type="button" aria-controls="assistant-chat-panel" hidden>查看本机对话</button>
+            </div>
+          </section>
+          <div id="code-paper">
+            <pre id="code-lines" aria-hidden="true"></pre>
+            <pre id="code-ink" aria-hidden="true"></pre>
+            <textarea id="preview" aria-label="源码预览" readonly spellcheck="false" wrap="off" hidden></textarea>
+          </div>
+        </section>
+      </section>
+      <div class="canvas-status">
+        <p id="status" class="status" role="status"></p>
+        <p id="error" class="error" role="alert" hidden></p>
+      </div>
+    </main>
+    <button id="workspace-chat" type="button" aria-controls="assistant-chat-panel" aria-expanded="false"><span class="ling-face" aria-hidden="true"></span>小菱</button>
+    <aside role="dialog" aria-modal="false" id="assistant-chat-panel" hidden class="app-sheet assistant-chat-sheet" aria-labelledby="assistant-chat-title">
+      <header class="app-sheet-header">
+        <h2 id="assistant-chat-title">小菱</h2>
+        <button id="close-assistant-chat" type="button">收起小菱</button>
+      </header>
+      <section id="assistant-guest-help" class="app-sheet-body assistant-guest-layout" aria-label="登录帮助" hidden>
+        <div class="assistant-guest-intro">
+          <h3>登录帮助</h3>
+          <div id="assistant-guest-topics" class="assistant-guest-topics" aria-label="常见问题"></div>
+        </div>
+        <ol id="assistant-guest-turns" class="assistant-chat-turns" role="log" aria-label="公开帮助对话" aria-live="polite" aria-relevant="additions" tabindex="0"></ol>
+        <form id="assistant-guest-compose" class="assistant-chat-compose">
+          <textarea id="assistant-guest-input" aria-label="向小菱咨询登录或注册" placeholder="询问登录或注册问题…" rows="2" maxlength="160" autocomplete="off"></textarea>
+          <div class="sheet-actions"><button id="assistant-guest-send" class="primary" type="submit" disabled>发送</button></div>
+        </form>
+      </section>
+      <div id="assistant-member-chat" class="app-sheet-body assistant-chat-layout" hidden>
+        <div class="assistant-chat-controls">
+          <select id="assistant-chat-sessions" aria-label="会话" disabled></select>
+          <button id="assistant-mode" type="button" aria-label="对话模式" aria-haspopup="dialog">主站</button>
+          <button id="assistant-chat-refresh" type="button" hidden>重新读取</button>
+        </div>
+        <p id="assistant-chat-status" class="status" role="status"></p>
+        <p id="assistant-chat-error" class="error" role="alert" hidden></p>
+        <ol id="assistant-chat-turns" class="assistant-chat-turns" aria-label="对话记录" tabindex="0"></ol>
+        <div id="assistant-work-receipt" class="assistant-context" hidden>
+          <p id="assistant-work-status" role="status"></p>
+          <button id="assistant-work-report" type="button" hidden>查看报告</button>
+        </div>
+        <section class="assistant-work-actions">
+          <button id="assistant-work-toggle" type="button" aria-expanded="false" aria-controls="assistant-work-content">工作区</button>
+          <div id="assistant-work-content" hidden>
+            <p id="assistant-file" class="path"></p>
+            <div class="assistant-grid">
+              <button id="assistant-review" type="button">开始本地审查</button>
+              <button id="assistant-edit-file" type="button" aria-haspopup="dialog">编辑当前文件</button>
+              <button id="assistant-model" type="button" aria-haspopup="dialog">使用模型辅助</button>
+              <button id="assistant-history" type="button" aria-haspopup="dialog">查看审查记录</button>
+              <button id="assistant-activity" type="button" aria-haspopup="dialog">任务动态</button>
+            </div>
+          </div>
+        </section>
+        <form id="assistant-chat-compose" class="assistant-chat-compose">
+          <textarea id="assistant-chat-input" aria-label="给小菱发消息" placeholder="给小菱发消息" maxlength="4096" rows="2" disabled></textarea>
+          <p id="assistant-source-receipt" class="status assistant-source-receipt" hidden></p>
+          <div class="sheet-actions">
+            <button id="assistant-source-options" type="button" aria-haspopup="dialog" hidden>引用当前文件</button>
+            <button id="assistant-chat-discard" type="button" hidden>放弃待发</button>
+            <button id="assistant-chat-stop" type="button" hidden>停止回答</button>
+            <button id="assistant-chat-send" class="primary" type="submit" disabled>发送</button>
+          </div>
+        </form>
+      </div>
+    </aside>
+  </div>
+  <dialog id="sections-dialog" aria-labelledby="sections-title">
+    <header class="library-toolbar">
+      <button type="button" id="sections-back" hidden>返回</button>
+      <h2 id="sections-title" tabindex="-1">功能导航</h2>
+      <button id="sections-close" type="button">关闭</button>
+    </header>
+    <input id="sections-search" type="search" aria-label="搜索分区" placeholder="搜索分区" autocomplete="off" hidden>
+    <p id="sections-status" class="status" role="status"></p>
+    <div id="sections-body"></div>
+  </dialog>
+  <dialog id="desktop-library" aria-label="工作台">
+    <div class="library-shell">
+      <header class="library-toolbar">
+        <button id="library-back" type="button" hidden>返回</button>
+        <h2 id="library-heading" tabindex="-1">工作台</h2>
+        <button id="library-close" type="button" autofocus>关闭</button>
+      </header>
+      <p id="library-message" class="status" role="status"></p>
+      <div id="library-body"></div>
+    </div>
+  </dialog>
+  <dialog id="workspace-options-dialog" aria-labelledby="workspace-options-title">
+    <div class="dialog-content">
+      <h2 id="workspace-options-title">工作区选项</h2>
+      <div class="file-menu">
+        <button id="local-memory" type="button" aria-haspopup="dialog">内存</button>
+        <button id="remember-workspace-view" type="button" aria-describedby="checkpoint-storage-policy" hidden>保存启动快照</button>
+        <button id="forget-workspace-view" type="button" hidden>忘记已记住的位置</button>
+        <button id="export-local-diagnostics" type="button">导出本地诊断信息</button>
+      </div>
+      <p id="checkpoint-storage-policy" class="status" hidden>在此 Mac 保存文件列表、当前源码和待应用草稿。</p>
+      <p id="workspace-resume-status" class="status" role="status"></p>
+      <div class="dialog-actions"><button id="close-workspace-options" type="button">关闭</button></div>
+    </div>
+  </dialog>
+  <dialog id="assistant-mode-dialog" aria-label="对话模式">
+    <div class="dialog-content">
+      <h2 id="assistant-mode-title">对话模式</h2>
+      <form id="assistant-mode-form" class="dialog-content">
+        <div id="assistant-mode-settings" class="dialog-content">
+          <fieldset class="assistant-mode-options">
+            <legend>运行位置</legend>
+            <label><input id="assistant-mode-main" type="radio" name="assistant-mode" value="main"> 主站</label>
+            <label><input id="assistant-mode-local" type="radio" name="assistant-mode" value="local"> 本机 Ollama</label>
+          </fieldset>
+          <label id="assistant-mode-model-field" hidden>本机模型
+            <input id="assistant-mode-model" type="text" maxlength="128" autocomplete="off" spellcheck="false">
+          </label>
+          <div class="dialog-actions">
+            <button id="assistant-mode-clear" type="button" hidden>清空本机对话</button>
+            <button id="assistant-mode-cancel" type="button" autofocus>取消</button>
+            <button class="primary" type="submit">切换</button>
+          </div>
+        </div>
+        <div id="assistant-clear-confirmation" class="dialog-content" hidden>
+          <p>清除这个项目在本机保存的小菱对话？</p>
+          <div class="dialog-actions">
+            <button id="assistant-clear-cancel" type="button">取消</button>
+            <button id="assistant-clear-confirm" type="button" class="primary">确认清空</button>
+          </div>
+        </div>
+        <p id="assistant-mode-feedback" class="status" role="status" hidden></p>
+      </form>
+    </div>
+  </dialog>
+  <dialog id="assistant-source-dialog" aria-label="引用当前文件">
+    <div class="dialog-content">
+      <h2>引用当前文件</h2>
+      <p id="assistant-source-file" class="path"></p>
+      <div class="file-menu">
+        <button id="assistant-source-explain" type="button">解释源码</button>
+        <button id="assistant-source-propose" type="button">建议修改</button>
+        <button id="assistant-source-remove" type="button" hidden>取消引用</button>
+      </div>
+      <div class="dialog-actions"><button id="assistant-source-close" type="button" autofocus>取消</button></div>
+    </div>
+  </dialog>
+  <dialog id="checkpoint-diff" aria-labelledby="checkpoint-diff-title">
+    <div class="dialog-content">
+      <h2 id="checkpoint-diff-title">上次保存的差异</h2>
+      <section id="checkpoint-source-diff" class="prism-source-diff" aria-label="源码差异"></section>
+      <details><summary>完整源码与草稿</summary><div class="diff" aria-label="未应用的草稿">
+        <label>保存时的源码 <textarea id="checkpoint-before" readonly spellcheck="false"></textarea></label>
+        <label>待应用草稿 <textarea id="checkpoint-after" readonly spellcheck="false"></textarea></label>
+      </div></details>
+      <div class="dialog-actions"><button id="close-checkpoint-diff" type="button" autofocus>关闭</button></div>
+    </div>
+  </dialog>
+  <dialog id="file-actions-dialog" aria-labelledby="file-actions-title">
+    <div class="dialog-content">
+      <header>
+        <h2 id="file-actions-title">文件操作</h2>
+        <p id="file-actions-path" class="path"></p>
+        <p id="file-edit-recovery" class="path" hidden></p>
+      </header>
+      <div id="file-actions-menu" class="file-menu">
+        <button id="reveal" type="button">定位文件</button>
+        <button id="copy" type="button">复制选中片段</button>
+        <button id="run-local-review" type="button" aria-haspopup="dialog">运行本地规则</button>
+        <button id="run-model-review" type="button" aria-haspopup="dialog">模型辅助</button>
+        <button id="open-chat" type="button" aria-haspopup="dialog">打开小菱</button>
+        <button id="undo-current-edit" type="button" hidden>撤销上次修改</button>
+      </div>
+      <p id="file-actions-status" class="status" role="status" hidden></p>
+      <p id="file-actions-error" class="error" role="alert" tabindex="-1" hidden></p>
+      <section id="file-undo-confirmation" hidden>
+        <p>将此文件恢复到上次修改前的内容。</p>
+        <div class="dialog-actions">
+          <button id="cancel-undo-edit" type="button">取消</button>
+          <button id="confirm-undo-edit" class="primary" type="button">确认撤销</button>
+        </div>
+      </section>
+      <div id="file-actions-footer" class="dialog-actions"><button id="close-file-actions" type="button">关闭</button></div>
+    </div>
+  </dialog>
+  <dialog id="copy-dialog" aria-labelledby="copy-title">
+    <div class="dialog-content">
+      <h2 id="copy-title">复制选中片段</h2>
+      <p>使用系统复制快捷键。</p>
+      <textarea id="copy-text" aria-label="待复制片段" readonly></textarea>
+      <div><button id="close-copy" type="button">关闭</button></div>
+    </div>
+  </dialog>
+  <dialog id="edit-dialog" aria-labelledby="edit-title">
+    <div class="dialog-content">
+      <header>
+        <h2 id="edit-title">编辑源码</h2>
+        <p id="edit-path" class="path"></p>
+      </header>
+      <div id="review-draft-actions" class="review-draft-actions">
+        <p id="review-draft-note" class="status" aria-live="polite"></p>
+        <button id="retain-review-draft" type="button" hidden>保留草稿</button>
+        <button id="restore-review-draft" type="button" hidden>恢复草稿</button>
+        <button id="forget-review-draft" type="button" hidden>删除草稿</button>
+      </div>
+      <p id="edit-status" class="status edit-status" role="status"></p>
+      <p id="edit-error" class="error" role="alert" hidden></p>
+      <div id="edit-form" class="dialog-content">
+        <textarea id="edit-text" aria-label="修改后的源码" maxlength="262144" spellcheck="false"></textarea>
+        <div class="dialog-actions">
+          <button id="close-edit" type="button">取消</button>
+          <button id="show-diff" type="button" class="primary">查看差异</button>
+        </div>
+      </div>
+      <div id="review-form" class="dialog-content" hidden>
+        <section id="edit-source-diff" class="prism-source-diff" aria-label="源码差异"></section>
+        <div class="dialog-actions">
+          <button id="back-edit" type="button">返回编辑</button>
+          <button id="save-edit" type="button">保存修改副本</button>
+          <button id="apply-current-edit" type="button" class="primary">应用到原文件</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="client-data-dialog" class="app-sheet" aria-labelledby="client-data-title">
+    <header class="app-sheet-header">
+      <h2 id="client-data-title"></h2>
+      <button id="close-client-data" type="button" autofocus>关闭</button>
+    </header>
+    <div class="app-sheet-body">
+      <div id="task-sources" class="task-sources" role="group" aria-label="任务来源" hidden>
+        <button id="show-local-tasks" type="button" aria-pressed="true">本地审查</button>
+        <button hidden id="show-remote-tasks" type="button" aria-pressed="false">手机派单</button>
+      </div>
+      <div id="client-enterprise-navigation" class="client-enterprise-navigation" hidden>
+        <button id="client-enterprise-back" type="button">返回账户</button>
+        <div class="client-enterprise-heading">
+          <h3 id="client-enterprise-title" tabindex="-1"></h3>
+          <p id="client-enterprise-detail" hidden></p>
+        </div>
+      </div>
+      <p id="client-data-status" class="status" role="status"></p>
+      <p id="client-data-error" class="error" role="alert" hidden></p>
+      <ul id="client-data-items" class="activity-list"></ul>
+      <div class="sheet-actions">
+        <button id="desktop-account-entry" hidden type="button" aria-haspopup="dialog">登录账户</button>
+        <button id="client-data-pair" type="button" aria-haspopup="dialog" hidden>登录账户</button>
+        <button id="client-open-wallet" type="button" hidden>钱包</button>
+        <button id="client-data-enterprises" type="button" hidden>我的企业</button>
+        <button id="client-project-tasks" type="button" hidden>审查任务</button>
+        <button id="client-project-reports" type="button" hidden>审查报告</button>
+        <button id="client-enterprise-more" type="button" hidden>加载更多</button>
+        <button id="client-open-announcements" type="button" hidden>企业公告</button>
+        <button id="client-open-forum" type="button" hidden>企业论坛</button>
+        <button id="client-open-conversations" type="button" hidden>企业会话</button>
+        <button id="client-open-enterprise-wallet" type="button" hidden>企业钱包</button>
+        <button id="client-data-reload" type="button">刷新</button>
+      </div>
+      <section id="client-community" aria-labelledby="client-community-title" hidden>
+        <div class="client-enterprise-navigation">
+          <button id="client-community-back" type="button"></button>
+          <div class="client-enterprise-heading">
+            <h3 id="client-community-title" tabindex="-1"></h3>
+            <p id="client-community-context"></p>
+          </div>
+        </div>
+        <p id="client-community-status" class="status" role="status"></p>
+        <p id="client-community-error" class="error" role="alert" hidden></p>
+        <div id="client-community-body"></div>
+        <div id="client-community-actions" class="sheet-actions"></div>
+      </section>
+      <section id="client-conversations" aria-labelledby="client-chat-title" hidden>
+        <div class="client-enterprise-navigation">
+          <button id="client-chat-back" type="button"></button>
+          <div class="client-enterprise-heading">
+            <h3 id="client-chat-title" tabindex="-1"></h3>
+            <p id="client-chat-context"></p>
+          </div>
+        </div>
+        <p id="client-chat-status" class="status" role="status"></p>
+        <p id="client-chat-error" class="error" role="alert" hidden></p>
+        <div id="client-chat-choices"></div>
+        <div id="client-chat-actions" class="sheet-actions"></div>
+        <div id="client-chat-detail" hidden>
+          <div class="client-chat-tools">
+            <button id="client-chat-older" type="button" hidden>加载更早消息</button>
+            <button id="client-chat-refresh" type="button">刷新消息</button>
+            <button id="client-chat-latest" type="button" hidden>查看新消息</button>
+          </div>
+          <div id="client-chat-scroll" tabindex="0" role="region" aria-label="消息历史">
+            <ol id="client-chat-messages"></ol>
+          </div>
+          <div id="client-chat-assistant-actions" class="client-chat-tools" hidden>
+            <button id="client-chat-assistant-source" type="button" hidden>查看来源消息</button>
+            <button id="client-chat-assistant-recover" type="button" hidden>核对小菱状态</button>
+            <button id="client-chat-assistant-details" type="button" aria-expanded="false"
+              aria-controls="client-chat-assistant-waiting" hidden>查看等待详情</button>
+          </div>
+          <p id="client-chat-assistant-waiting" class="client-community-meta" hidden></p>
+          <div id="client-chat-run-buttons" class="client-chat-tools" hidden>
+            <button id="client-chat-run-stop" type="button" aria-controls="client-chat-run-panel" hidden>停止本次运行</button>
+            <button id="client-chat-run-clarification" type="button" aria-controls="client-chat-run-panel" hidden>查看澄清</button>
+          </div>
+          <section id="client-chat-run-panel" aria-labelledby="client-chat-run-panel-title" hidden>
+            <h4 id="client-chat-run-panel-title" tabindex="-1"></h4>
+            <div id="client-chat-run-panel-content"></div>
+            <div id="client-chat-run-panel-actions" class="sheet-actions"></div>
+          </section>
+          <form id="client-chat-composer">
+            <div class="client-chat-composer-heading">
+              <label for="client-chat-content">消息内容</label>
+              <button id="client-chat-mention" type="button" aria-pressed="false" hidden>@小菱</button>
+            </div>
+            <textarea id="client-chat-content" maxlength="10000" rows="2"></textarea>
+            <button id="client-chat-send" type="submit" class="primary">发送</button>
+          </form>
+        </div>
+      </section>
+      <section id="client-wallet" aria-labelledby="client-wallet-title" hidden>
+        <div class="client-enterprise-navigation">
+          <button id="client-wallet-back" type="button"></button>
+          <div class="client-enterprise-heading">
+            <h3 id="client-wallet-title" tabindex="-1"></h3>
+            <p id="client-wallet-context" hidden></p>
+          </div>
+        </div>
+        <p id="client-wallet-status" class="status" role="status"></p>
+        <p id="client-wallet-error" class="error" role="alert" hidden></p>
+        <div id="client-wallet-body"></div>
+        <div id="client-wallet-actions" class="sheet-actions"></div>
+      </section>
+    </div>
+  </dialog>
+  <dialog id="memory-dialog" aria-labelledby="memory-title">
+    <div class="dialog-content">
+      <h2 id="memory-title">本机内存</h2>
+      <dl class="memory-readings">
+        <div>
+          <dt>系统内存</dt>
+          <dd id="system-memory-values">暂无数据</dd>
+          <dd><meter id="system-memory-meter" aria-label="系统内存使用率" min="0" max="100" value="0" hidden></meter></dd>
+        </div>
+        <div>
+          <dt>Prism 主进程</dt>
+          <dd id="process-memory-values">暂无数据</dd>
+          <dd id="process-memory-share" class="path">占比暂无数据</dd>
+        </div>
+      </dl>
+      <div class="dialog-actions"><button id="close-memory" type="button">关闭</button></div>
+    </div>
+  </dialog>
+  <dialog id="local-review-dialog" aria-labelledby="local-review-title">
+    <div class="dialog-content">
+      <h2 id="local-review-title">本地审查</h2>
+      <p id="local-review-status" class="status" role="status"></p>
+      <p id="local-review-error" class="error" role="alert" hidden></p>
+      <section id="local-reports" class="local-reports" aria-label="规则报告"></section>
+      <div class="dialog-actions"><button id="close-local-review" type="button">关闭</button></div>
+    </div>
+  </dialog>
+  <dialog id="hosting-dialog" aria-labelledby="hosting-title">
+    <div class="dialog-content">
+      <header>
+        <h2 id="hosting-title">云端报告</h2>
+        <p id="hosting-account" class="path"></p>
+      </header>
+      <label class="hosting-scope">托管位置 <select id="hosting-destination"></select></label>
+      <button id="hosting-more-destinations" type="button" hidden>更多企业</button>
+      <label id="hosting-project-label" class="hosting-scope" hidden>企业项目 <select id="hosting-project"></select></label>
+      <button id="hosting-more-projects" type="button" hidden>更多项目</button>
+      <p id="hosting-quota" class="path"></p>
+      <section id="hosting-content" class="local-reports" aria-label="报告"></section>
+      <button id="hosting-more-reports" type="button" hidden>更多报告</button>
+      <p id="hosting-status" class="status" role="status"></p>
+      <p id="hosting-error" class="error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="hosting-close" type="button" autofocus>关闭</button>
+        <button id="hosting-retry" type="button" hidden>重试</button>
+        <button id="hosting-confirm" class="primary" type="button" hidden></button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="desktop-account-dialog" aria-label="Prism 账户">
+    <div class="dialog-content">
+      <header class="desktop-account-heading"><h2 id="desktop-account-title">登录 Prism</h2><button id="desktop-account-close" type="button" aria-label="关闭账户窗口">关闭</button></header>
+      <form id="desktop-account-form">
+        <label>用户名<input id="desktop-account-name" name="username" required autocomplete="username" maxlength="50" autocapitalize="off" spellcheck="false"></label>
+        <label>密码<input id="desktop-account-password" name="password" type="password" required autocomplete="current-password" maxlength="64"></label>
+        <fieldset id="desktop-account-registration" hidden disabled>
+          <legend>注册信息</legend>
+          <label>确认密码<input id="desktop-account-confirm" type="password" required maxlength="64" autocomplete="new-password"></label>
+          <label>昵称（选填）<input id="desktop-account-nickname" maxlength="50" autocomplete="nickname"></label>
+          <label>邮箱（选填）<input id="desktop-account-email" type="email" maxlength="254" autocomplete="email"></label>
+          <div class="desktop-account-captcha-row"><img id="desktop-account-image" alt="注册验证码" width="168" height="56" hidden><button id="desktop-account-refresh" type="button">更换验证码</button></div>
+          <label>图片中的 6 位字符<input id="desktop-account-captcha" required minlength="6" maxlength="6" autocomplete="off" spellcheck="false"></label>
+          <label id="desktop-account-invite-label" hidden>内测码<input id="desktop-account-invite" maxlength="64" autocomplete="off" spellcheck="false"></label>
+        </fieldset>
+        <button id="desktop-account-submit" class="primary" type="submit">登录</button>
+      </form>
+      <div id="desktop-account-identity" hidden>
+        <h3 id="desktop-account-person"></h3><p id="desktop-account-handle"></p>
+        <label class="desktop-account-device"><input id="desktop-account-device-memory" type="checkbox"> 记住这台设备（换网后不再被管理小菱 IP 白名单拦截）</label>
+        <button id="desktop-account-logout" type="button">退出账户</button>
+      </div>
+      <p id="desktop-account-message" class="status" role="status" aria-live="polite"></p>
+      <button id="desktop-account-switch" type="button">注册账户</button>
+    </div>
+  </dialog>
+</body>
+</html>

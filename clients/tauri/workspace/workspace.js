@@ -1,0 +1,1214 @@
+'use strict';
+
+const byId = (id) => document.getElementById(id);
+const choose = byId('choose');
+const chooseFromEmpty = byId('choose-from-empty');
+const resumeWorkspace = byId('resume-workspace');
+const up = byId('up');
+const directory = byId('directory');
+const entries = byId('entries');
+const preview = byId('preview');
+const reveal = byId('reveal');
+const fileActions = byId('file-actions');
+const fileActionsDialog = byId('file-actions-dialog');
+const edit = byId('edit');
+const editDialog = byId('edit-dialog');
+const editTitle = byId('edit-title');
+const editText = byId('edit-text');
+const editError = byId('edit-error');
+const editStatus = byId('edit-status');
+const editForm = byId('edit-form');
+const reviewForm = byId('review-form');
+const showDiff = byId('show-diff');
+const backEdit = byId('back-edit');
+const saveEdit = byId('save-edit');
+const applyEdit = byId('apply-current-edit');
+const retainReviewDraft = byId('retain-review-draft');
+const restoreReviewDraft = byId('restore-review-draft');
+const forgetReviewDraft = byId('forget-review-draft');
+const reviewDraftNote = byId('review-draft-note');
+const undoEdit = byId('undo-current-edit');
+const undoConfirmation = byId('file-undo-confirmation');
+const cancelUndo = byId('cancel-undo-edit');
+const confirmUndo = byId('confirm-undo-edit');
+const fileActionsTitle = byId('file-actions-title');
+const fileActionsMenu = byId('file-actions-menu');
+const fileActionsFooter = byId('file-actions-footer');
+const fileActionsStatus = byId('file-actions-status');
+const fileActionsError = byId('file-actions-error');
+const editRecovery = byId('file-edit-recovery');
+const copy = byId('copy');
+const openChat = byId('open-chat');
+const copyDialog = byId('copy-dialog');
+const copyText = byId('copy-text');
+const workspace = byId('workspace');
+const status = byId('status');
+const error = byId('error');
+const fileTitle = byId('file');
+const sourceFacts = byId('source-facts');
+const workspaceOptions = byId('workspace-options');
+const workspaceOptionsDialog = byId('workspace-options-dialog');
+const closeWorkspaceOptions = byId('close-workspace-options');
+const rememberWorkspace = byId('remember-workspace-view');
+const forgetWorkspace = byId('forget-workspace-view');
+const resumeStatus = byId('workspace-resume-status');
+const resumeContext = byId('workspace-resume-context');
+const resumeGit = byId('resume-git');
+const resumeSourceChanged = byId('resume-source-changed');
+const resumeTaskState = byId('resume-task-state');
+const resumeActions = byId('resume-actions');
+const resumeTaskReport = byId('resume-task-report');
+const resumeDraft = byId('resume-draft');
+const checkpointDiff = byId('checkpoint-diff');
+const checkpointOpenProject = byId('startup-open-project');
+const checkpointConversation = byId('startup-view-conversation');
+const localReviewStates = Object.freeze({
+  running: '执行中', interrupted: '已中断', completed: '已完成', failed: '审查未完成',
+});
+const factNumber = new Intl.NumberFormat('zh-CN');
+const WAIT_FEEDBACK_DELAY_MS = 160;
+const DIRECTORY_WAIT_MESSAGE = '正在读取目录…';
+let scope = null;
+let locationPath = '';
+let activeFile = null;
+let fileActionView = null;
+let activeContents = '';
+let activeEditable = false;
+let editBaseAvailable = false;
+let draft = null;
+let reviewDraftState = null;
+let pending = false;
+let editOpener = null;
+let resumeLabel = '';
+let resumeRevision = 0;
+let resumeReference = null;
+let startupView = null;
+let checkpointConversationRevision = 0;
+
+function invoke(command, args) {
+  return window.__TAURI__.core.invoke(command, args);
+}
+
+let workspaceGeneration = 0;
+const workspaceChanged = new Error('工作区账户已变化');
+
+async function projectRequest(command, args) {
+  const generation = workspaceGeneration;
+  try {
+    const value = await invoke(command, args);
+    if (generation !== workspaceGeneration) throw workspaceChanged;
+    return value;
+  } catch (problem) {
+    if (generation !== workspaceGeneration) throw workspaceChanged;
+    throw problem;
+  }
+}
+
+function refreshResumeControls() {
+  resumeWorkspace.hidden = !resumeLabel;
+  resumeWorkspace.textContent = resumeLabel ? `继续「${resumeLabel}」` : '继续项目';
+  chooseFromEmpty.classList.toggle('primary', !resumeLabel);
+  rememberWorkspace.hidden = !scope;
+  byId('checkpoint-storage-policy').hidden = !scope;
+  forgetWorkspace.hidden = !resumeLabel;
+  for (const button of [resumeWorkspace, rememberWorkspace, forgetWorkspace]) {
+    button.setAttribute('aria-disabled', String(pending));
+  }
+}
+
+function refreshControls() {
+  up.disabled = !locationPath;
+  reveal.disabled = !activeFile;
+  fileActions.hidden = !activeFile;
+  edit.hidden = !activeEditable;
+  edit.disabled = !activeEditable;
+  checkpointOpenProject.hidden = !startupView;
+  checkpointOpenProject.setAttribute('aria-disabled', String(pending));
+  renderCheckpointConversation();
+  copy.disabled = !activeFile || preview.selectionStart === preview.selectionEnd;
+  byId('workspace-empty').hidden = !workspace.hidden;
+  byId('workspace-directory').hidden = workspace.hidden;
+  chooseFromEmpty.disabled = choose.disabled;
+  resumeWorkspace.disabled = choose.disabled;
+  refreshResumeControls();
+  for (const button of [choose, chooseFromEmpty, up, reveal, copy, openChat, byId('workspace-chat'), edit, fileActions, ...entries.querySelectorAll('button')]) {
+    button.setAttribute('aria-disabled', String(pending || button.disabled));
+  }
+  refreshReviewDraftActions();
+  workspace.setAttribute('aria-busy', String(pending));
+  window.dispatchEvent(new Event('prism:workspace-updated'));
+}
+
+async function run(action, waitMessage = '') {
+  if (pending) return;
+  const generation = workspaceGeneration;
+  pending = true;
+  error.hidden = true;
+  refreshControls();
+  let clearWaiting = () => {};
+
+  function showWaiting(message) {
+    clearWaiting();
+    const target = editDialog.open ? editStatus : status;
+    let previousText = '';
+    const timer = window.setTimeout(() => {
+      if (generation !== workspaceGeneration || (target === editStatus && !editDialog.open)) return;
+      previousText = target.textContent;
+      target.dataset.waiting = '';
+      target.textContent = message;
+    }, WAIT_FEEDBACK_DELAY_MS);
+    clearWaiting = () => {
+      window.clearTimeout(timer);
+      if (generation !== workspaceGeneration || !target.hasAttribute('data-waiting')) return;
+      delete target.dataset.waiting;
+      if (target.textContent === message) target.textContent = previousText;
+    };
+  }
+
+  try {
+    if (waitMessage) showWaiting(waitMessage);
+    await action(showWaiting);
+  } catch (problem) {
+    clearWaiting();
+    if (generation !== workspaceGeneration) return;
+    const target = editDialog.open ? editError : error;
+    target.textContent = typeof problem === 'string' ? problem : '操作未完成，请重试。';
+    target.hidden = false;
+  } finally {
+    clearWaiting();
+    if (generation === workspaceGeneration) {
+      pending = false;
+      refreshControls();
+    }
+  }
+}
+
+function clearFile() {
+  clearResumeContext();
+  activeFile = null;
+  activeContents = '';
+  activeEditable = false;
+  draft = null;
+  if (editDialog.open) editDialog.close();
+  editText.value = '';
+  reviewDraftState = null;
+  reviewDraftNote.textContent = '';
+  fileTitle.textContent = '文件预览';
+  sourceFacts.hidden = true;
+  preview.value = '';
+  preview.hidden = true;
+  copyText.value = '';
+  if (copyDialog.open) copyDialog.close();
+  if (fileActionsDialog.open) fileActionsDialog.close();
+}
+
+function parentPath(path) {
+  return path.split('/').slice(0, -1).join('/');
+}
+
+async function loadDirectory(relative) {
+  const result = await projectRequest('workspace_list', { relative });
+  locationPath = relative;
+  clearFile();
+  const files = renderEntries(result.entries);
+  const folders = result.entries.filter(item => item.directory).length;
+  byId('directory-facts').textContent =
+    factNumber.format(folders) + ' 个文件夹 · ' + factNumber.format(result.entries.length - folders) + ' 个文件';
+  directory.textContent = [scope.label, relative].filter(Boolean).join(' / ');
+  status.textContent = result.truncated
+    ? '目录内容较多，仅显示部分文件。'
+    : (result.entries.length ? '' : '此目录没有可预览文件');
+  return files;
+}
+
+function displaySource(contents) {
+  if (resumeReference && contents !== resumeReference.expected) clearResumeContext();
+  activeContents = contents;
+  editBaseAvailable = true;
+  const lines = contents ? contents.split(/\r\n|\r|\n/).length : 0;
+  const bytes = new TextEncoder().encode(contents).byteLength;
+  sourceFacts.textContent = factNumber.format(lines) + ' 行 · ' + factNumber.format(bytes) + ' B';
+  sourceFacts.hidden = false;
+  preview.hidden = false;
+  preview.value = contents;
+  preview.dispatchEvent(new CustomEvent('prism:source-painted', {detail: {lines}}));
+  preview.setSelectionRange(0, 0);
+}
+
+async function openFile(entry, relative, button, verifiedSource) {
+  const contents = typeof verifiedSource === 'string' ? verifiedSource : await projectRequest('workspace_read', { relative });
+  const keptDraft = activeFile === relative ? draft : null;
+  const refreshed = keptDraft !== null && contents !== activeContents;
+  clearFile();
+  activeFile = relative;
+  activeEditable = entry.editable === true;
+  draft = keptDraft;
+  fileTitle.textContent = relative;
+  displaySource(contents);
+  entries.querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
+  button.setAttribute('aria-current', 'true');
+  status.textContent = refreshed ? '原文已更新，已保留草稿。' : `已打开 ${entry.name}`;
+}
+
+function renderEntries(list, checkpoint = null) {
+  entries.replaceChildren();
+  const files = new Map();
+  for (const entry of list) {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    const marker = document.createElement('span');
+    marker.className = 'entry-icon';
+    marker.setAttribute('aria-hidden', 'true');
+    marker.dataset.kind = entry.directory ? 'folder' : 'file';
+    marker.textContent = entry.directory ? '▸' : '·';
+    button.type = 'button';
+    const relative = [checkpoint?.folder ?? locationPath, entry.name].filter(Boolean).join('/');
+    button.disabled = Boolean(checkpoint);
+    if ((checkpoint?.selected_file ?? activeFile) === relative) button.setAttribute('aria-current', 'true');
+    if (entry.directory) button.setAttribute('aria-label', `打开文件夹 ${entry.name}`);
+    button.append(marker, document.createTextNode(entry.name));
+    button.addEventListener('click', () => run(async () => {
+      if (entry.directory) {
+        await loadDirectory(relative);
+        directory.focus();
+        return;
+      }
+      const opener = document.activeElement;
+      await openFile(entry, relative, button);
+      workspace.dispatchEvent(new CustomEvent('prism:file-opened', { detail: opener }));
+    }, entry.directory ? DIRECTORY_WAIT_MESSAGE : '正在打开文件…'));
+    if (!entry.directory) files.set(relative, { entry, button });
+    item.append(button);
+    entries.append(item);
+  }
+  return files;
+}
+
+function clearResumeContext() {
+  if (!resumeReference) return;
+  const hadFocus = resumeContext.contains(document.activeElement);
+  resumeReference = null;
+  renderResumeContext();
+  if (hadFocus) (activeEditable ? edit : directory).focus({ preventScroll: true });
+}
+
+function currentResumeReference(reference) {
+  return resumeReference === reference && scope === reference.scope
+    && activeFile === reference.relative && activeContents === reference.expected;
+}
+
+function shortCommit(commit) {
+  return typeof commit === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(commit)
+    ? commit.slice(0, 7) : '';
+}
+
+function resumedGitText(git) {
+  const saved = shortCommit(git?.saved_commit);
+  const current = shortCommit(git?.current_commit);
+  if (!saved && !current) return '';
+  if (git.status === 'unchanged') return `Git 提交 ${current || saved}`;
+  if (git.status === 'changed') {
+    return saved && current ? `Git 提交已变化（${saved} → ${current}）` : 'Git 提交已变化';
+  }
+  return '无法核对上次的 Git 提交';
+}
+
+function renderResumeContext({ gitText = '', sourceChanged = false, task = null, draft = false } = {}) {
+  const taskStatus = localReviewStates[task?.status];
+  resumeGit.textContent = gitText;
+  resumeGit.hidden = !gitText;
+  resumeSourceChanged.hidden = !sourceChanged;
+  resumeTaskState.textContent = taskStatus ? `上次审查 · ${taskStatus}` : '';
+  resumeTaskState.hidden = !taskStatus;
+  resumeTaskReport.hidden = task?.status !== 'completed' || !task.report_key;
+  resumeDraft.hidden = !draft;
+  renderCheckpointConversation();
+}
+
+function invalidateCheckpointConversation() {
+  checkpointConversationRevision += 1;
+  if (startupView) startupView.local_conversation = null;
+  renderCheckpointConversation();
+}
+
+function renderCheckpointConversation() {
+  const saved = startupView?.local_conversation;
+  checkpointConversation.hidden = !saved?.turns?.length && !saved?.length;
+  updateResumeActionVisibility();
+}
+
+function updateResumeActionVisibility() {
+  resumeActions.hidden = resumeTaskReport.hidden && resumeDraft.hidden && checkpointConversation.hidden;
+  resumeContext.hidden = resumeGit.hidden && resumeSourceChanged.hidden && resumeTaskState.hidden && resumeActions.hidden;
+}
+
+function showResumeContext(resume) {
+  const git = resume.git;
+  const gitChanged = git?.status === 'changed' || (git?.status === 'unavailable' && Boolean(git.saved_commit));
+  const sameSource = !resume.source_changed && Boolean(activeFile) && activeFile === resume.selected_file;
+  const canResumeFileWork = sameSource && !gitChanged;
+  resumeReference = {
+    scope, relative: activeFile, expected: activeContents,
+    gitText: resumedGitText(git), sourceChanged: Boolean(resume.source_changed),
+    task: canResumeFileWork ? resume.task : null,
+    draft: canResumeFileWork && activeEditable && resume.draft_available === true,
+  };
+  renderResumeContext(resumeReference);
+}
+
+async function restoreChosenPosition(resume) {
+  let files;
+  try {
+    files = await loadDirectory(resume?.folder || '');
+  } catch (problem) {
+    if (problem === workspaceChanged || !resume?.folder) throw problem;
+    await loadDirectory('');
+    status.textContent = '之前的目录不可用，已打开项目根目录。';
+    return false;
+  }
+  const relative = resume?.selected_file;
+  if (relative && !resume.source_changed) {
+    const savedFile = files.get(relative);
+    if (savedFile) {
+      try {
+        await openFile(savedFile.entry, relative, savedFile.button, resume.selected_source);
+        return true;
+      } catch (problem) {
+        if (problem === workspaceChanged) throw problem;
+        // The directory remains usable if the file changed after authorization.
+      }
+    }
+    status.textContent = '之前的文件现在无法预览。';
+  }
+  return true;
+}
+
+async function applyOpenedWorkspace(nextScope, opener = null, showWaiting = null) {
+  if (!nextScope?.label) return false;
+  workspace.hidden = false;
+  window.prismPageHost?.closeAllPages?.();
+  startupView = null;
+  scope = { label: nextScope.label };
+  locationPath = '';
+  clearFile();
+  entries.replaceChildren();
+  refreshControls();
+  directory.textContent = scope.label;
+  status.textContent = '';
+  if (showWaiting) showWaiting(DIRECTORY_WAIT_MESSAGE);
+  const restoredFolder = await restoreChosenPosition(nextScope.resume || null);
+  if (restoredFolder && nextScope.resume) showResumeContext(nextScope.resume);
+  const opened = new CustomEvent('prism:project-opened', { cancelable: true, detail: opener });
+  if (workspace.dispatchEvent(opened)) directory.focus();
+  return true;
+}
+
+function chooseWorkspace() {
+  return run(async (showWaiting) => {
+    const revision = resumeRevision;
+    const opener = document.activeElement;
+    const accountBefore = window.prismAccount?.scope();
+    const nextScope = await projectRequest('workspace_choose');
+    if (!nextScope || revision !== resumeRevision || window.prismAccount?.scope() !== accountBefore) return;
+    await applyOpenedWorkspace(nextScope, opener, showWaiting);
+  });
+}
+choose.addEventListener('click', () => void chooseWorkspace());
+checkpointOpenProject.addEventListener('click', () => {
+  if (startupView) void chooseWorkspace();
+});
+resumeWorkspace.addEventListener('click', () => void chooseWorkspace());
+
+up.addEventListener('click', () => run(async () => {
+  await loadDirectory(parentPath(locationPath));
+  directory.focus();
+}, DIRECTORY_WAIT_MESSAGE));
+
+function sameFileActionView(view) {
+  return fileActionView === view && fileActionsDialog.open
+    && scope === view.scope && activeFile === view.relative;
+}
+
+function renderFileActions(view) {
+  fileActionsTitle.textContent = view.confirming ? '撤销上次修改' : '文件操作';
+  fileActionsMenu.hidden = view.confirming;
+  fileActionsFooter.hidden = view.confirming;
+  undoConfirmation.hidden = !view.confirming;
+  undoEdit.hidden = !view.receipt;
+  editRecovery.hidden = !view.receipt;
+  editRecovery.textContent = view.receipt ? '恢复副本 · ' + view.receipt.recoveryRelative : '';
+  fileActionsStatus.textContent = view.applying ? '正在撤销修改…' : view.reading ? '正在核对可撤销的修改…' : '';
+  fileActionsStatus.hidden = !fileActionsStatus.textContent;
+  fileActionsDialog.setAttribute('aria-busy', String(view.applying));
+  for (const button of [cancelUndo, confirmUndo]) button.setAttribute('aria-disabled', String(view.applying));
+}
+
+function showFileActionsError(problem, fallback) {
+  fileActionsError.textContent = typeof problem === 'string' && problem ? problem : fallback;
+  fileActionsError.hidden = false;
+}
+
+async function readUndoStatus(view) {
+  const currentRead = () => sameFileActionView(view) && activeContents === view.expected;
+  try {
+    const receipt = await projectRequest('workspace_undo_status', { relative: view.relative, expected: view.expected });
+    if (currentRead()) view.receipt = receipt;
+  } catch (problem) {
+    if (currentRead()) showFileActionsError(problem, '无法核对可撤销的修改，请重新打开文件操作。');
+  } finally {
+    if (currentRead()) {
+      view.reading = false;
+      renderFileActions(view);
+    }
+  }
+}
+
+fileActions.addEventListener('click', () => {
+  if (!activeFile || pending) return;
+  const view = {
+    scope, relative: activeFile, expected: activeContents, receipt: null,
+    reading: activeEditable, confirming: false, applying: false,
+  };
+  fileActionView = view;
+  byId('file-actions-path').textContent = activeFile;
+  fileActionsError.hidden = true;
+  fileActionsError.textContent = '';
+  renderFileActions(view);
+  fileActionsDialog.showModal();
+  if (view.reading) void readUndoStatus(view);
+});
+byId('close-file-actions').addEventListener('click', () => fileActionsDialog.close());
+fileActionsDialog.addEventListener('close', () => {
+  if (fileActionsDialog.open) return;
+  fileActionView = null;
+  const assistant = byId('assistant-chat-panel');
+  if (!activeFile || (!assistant.hidden && assistant.contains(document.activeElement))) return;
+  if (!document.querySelector('dialog[open]')) fileActions.focus();
+});
+
+reveal.addEventListener('click', () => run(async () => {
+  fileActionsDialog.close();
+  await projectRequest('workspace_reveal', { relative: activeFile });
+}));
+
+copy.addEventListener('click', () => run(async () => {
+  const selected = preview.value.slice(preview.selectionStart, preview.selectionEnd);
+  if (!selected || !activeFile) return;
+  if (selected.length > 16000) throw '选中的片段过长，请缩小选区。';
+  fileActionsDialog.close();
+  const generation = workspaceGeneration;
+  const text = `${activeFile}\n\n${selected}`;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (generation !== workspaceGeneration) return;
+    status.textContent = '已复制所选片段。';
+  } catch {
+    if (generation !== workspaceGeneration) return;
+    copyText.value = text;
+    copyDialog.showModal();
+    copyText.select();
+  }
+}));
+
+for (const event of ['select', 'keyup', 'pointerup']) preview.addEventListener(event, refreshControls);
+byId('close-copy').addEventListener('click', () => copyDialog.close());
+copyDialog.addEventListener('close', () => { copyText.value = ''; fileActions.focus(); });
+
+function sourceNewline(contents) {
+  if (!contents.includes('\r')) return '\n';
+  const withoutPairs = contents.replace(/\r\n/g, '');
+  if (!withoutPairs.includes('\r') && !withoutPairs.includes('\n')) return '\r\n';
+  if (!contents.includes('\n')) return '\r';
+  throw '文件包含多种换行符，请在本机编辑器中修改。';
+}
+
+function refreshReviewDraftActions() {
+  retainReviewDraft.hidden = reviewForm.hidden;
+  restoreReviewDraft.hidden = editForm.hidden || reviewDraftState !== 'ready'
+    || editText.value !== preview.value;
+  forgetReviewDraft.hidden = !reviewDraftState;
+  retainReviewDraft.disabled = !editBaseAvailable || applyEdit.disabled;
+  for (const button of [showDiff, retainReviewDraft, restoreReviewDraft, forgetReviewDraft]) {
+    button.setAttribute('aria-disabled', String(pending || button.disabled));
+  }
+}
+
+async function readReviewDraft() {
+  const saved = await projectRequest('workspace_read_review_draft', {
+    relative: activeFile,
+    expected: activeContents,
+  });
+  reviewDraftState = saved?.status ?? null;
+  reviewDraftNote.textContent = reviewDraftState === 'source_changed'
+    ? '原文已变化，无法恢复草稿。' : '';
+  refreshReviewDraftActions();
+  return saved;
+}
+
+function currentChange() {
+  return {
+    relative: activeFile,
+    expected: activeContents,
+    replacement: editText.value.replace(/\n/g, sourceNewline(activeContents)),
+  };
+}
+
+function showEditor() {
+  byId('edit-source-diff').replaceChildren();
+  reviewForm.hidden = true;
+  editForm.hidden = false;
+  editTitle.textContent = '编辑源码';
+  showDiff.disabled = !editBaseAvailable || editText.value === preview.value;
+  refreshReviewDraftActions();
+  editText.focus();
+}
+
+function openEditor(opener, initial, review) {
+  sourceNewline(activeContents);
+  byId('edit-path').textContent = activeFile;
+  editText.value = initial;
+  reviewDraftState = null;
+  reviewDraftNote.textContent = '';
+  editError.hidden = true;
+  editOpener = opener;
+  editForm.hidden = review;
+  reviewForm.hidden = !review;
+  editDialog.showModal();
+  if (review) showReviewDiff();
+  else showEditor();
+}
+
+window.openPrismEdit = (opener) => run(async () => {
+  if (!activeFile || !activeEditable) return;
+  openEditor(opener, draft ?? activeContents, false);
+  await readReviewDraft();
+});
+
+window.openPrismProposal = (opener, turnId, relative, isCurrent, reportError) => run(async () => {
+  if (activeFile !== relative || !activeEditable || !isCurrent()) return;
+  const expected = activeContents;
+  try {
+    const expectedScope = window.prismAccount?.scope?.() ?? null;
+    const replacement = await projectRequest('workspace_local_assistant_proposal', { expectedScope, turnId, relative, expected });
+    if (currentFileIsUnchanged() && typeof replacement === 'string' && replacement !== expected) {
+      openEditor(opener, replacement, true);
+      const saved = await readReviewDraft();
+      if (saved?.status === 'ready') reviewDraftNote.textContent = '此文件已有草稿。保留将替换原草稿。';
+    }
+  } catch (problem) {
+    if (isCurrent()) reportError(problem);
+  }
+  function currentFileIsUnchanged() {
+    return isCurrent() && activeFile === relative && activeEditable && activeContents === expected;
+  }
+});
+edit.addEventListener('click', () => void window.openPrismEdit(edit));
+resumeDraft.addEventListener('click', () => {
+  if (startupView && typeof startupView.staged_diff === 'string') {
+    const original = startupView.selected_source;
+    const hasOriginal = typeof original === 'string';
+    const before = byId('checkpoint-before');
+    before.value = hasOriginal ? original : '';
+    before.closest('label').hidden = !hasOriginal;
+    byId('checkpoint-after').value = startupView.staged_diff;
+    checkpointDiff.querySelector('details').open = !hasOriginal;
+    const comparison = byId('checkpoint-source-diff');
+    if (hasOriginal) {
+      window.prismSourceDiff.show(comparison, original, startupView.staged_diff);
+    } else {
+      comparison.textContent = '旧草稿缺少保存时的源码，无法比较。以下是完整草稿。';
+    }
+    checkpointDiff.showModal();
+    return;
+  }
+  const reference = resumeReference;
+  if (reference?.draft && currentResumeReference(reference)) void window.openPrismEdit(resumeDraft);
+});
+
+editText.addEventListener('input', () => {
+  draft = editText.value;
+  showDiff.disabled = !editBaseAvailable || draft === preview.value;
+  refreshReviewDraftActions();
+});
+
+function showReviewDiff() {
+  applyEdit.disabled = false;
+  saveEdit.disabled = false;
+  const {expected, replacement} = currentChange();
+  window.prismSourceDiff.show(byId('edit-source-diff'), expected, replacement);
+  editError.hidden = true;
+  editForm.hidden = true;
+  reviewForm.hidden = false;
+  editTitle.textContent = '审阅差异';
+  refreshReviewDraftActions();
+  backEdit.focus();
+}
+
+showDiff.addEventListener('click', () => {
+  if (!pending && editBaseAvailable && !showDiff.disabled) showReviewDiff();
+});
+
+retainReviewDraft.addEventListener('click', () => run(async () => {
+  if (!activeFile || reviewForm.hidden || retainReviewDraft.disabled) return;
+  editError.hidden = true;
+  await projectRequest('workspace_save_review_draft', currentChange());
+  reviewDraftState = 'ready';
+  reviewDraftNote.textContent = '草稿已保留在本机。';
+}));
+
+restoreReviewDraft.addEventListener('click', () => run(async () => {
+  if (restoreReviewDraft.hidden) return;
+  editError.hidden = true;
+  const beforeRead = editText.value;
+  const saved = await readReviewDraft();
+  if (editText.value !== beforeRead) return;
+  if (saved?.status !== 'ready') {
+    if (!saved) reviewDraftNote.textContent = '此草稿已不存在。';
+    editText.focus();
+    return;
+  }
+  editText.value = saved.replacement;
+  draft = editText.value;
+  showReviewDiff();
+}));
+
+forgetReviewDraft.addEventListener('click', () => run(async () => {
+  if (!activeFile || !reviewDraftState) return;
+  editError.hidden = true;
+  await projectRequest('workspace_forget_review_draft', { relative: activeFile });
+  reviewDraftState = null;
+  if (resumeReference?.draft && currentResumeReference(resumeReference)) {
+    resumeReference.draft = false;
+    renderResumeContext(resumeReference);
+  }
+  reviewDraftNote.textContent = '已删除本机草稿。';
+  (editForm.hidden ? backEdit : editText).focus();
+}));
+
+backEdit.addEventListener('click', () => { if (!pending) showEditor(); });
+byId('close-edit').addEventListener('click', () => { if (!pending) editDialog.close(); });
+editDialog.addEventListener('cancel', (event) => {
+  if (pending || !reviewForm.hidden) {
+    event.preventDefault();
+    if (!pending) showEditor();
+  }
+});
+editDialog.addEventListener('close', () => {
+  byId('edit-source-diff').replaceChildren();
+  if (activeFile) focusWorkspaceControl(editOpener === resumeDraft && resumeDraft.hidden ? edit : editOpener);
+  editOpener = null;
+});
+
+saveEdit.addEventListener('click', () => run(async () => {
+  if (!editBaseAvailable || saveEdit.disabled || reviewForm.hidden) return;
+  editError.hidden = true;
+  saveEdit.setAttribute('aria-disabled', 'true');
+  try {
+    const relative = await projectRequest('workspace_export', currentChange());
+    if (!relative) return;
+    draft = null;
+    editDialog.close();
+    status.textContent = `已保存 ${relative}`;
+    try {
+      const { entries: updated } = await projectRequest('workspace_list', { relative: locationPath });
+      renderEntries(updated);
+    } catch (problem) {
+      if (problem === workspaceChanged) throw problem;
+      status.textContent = `已保存 ${relative}，重新打开目录可查看副本。`;
+    }
+  } finally {
+    saveEdit.removeAttribute('aria-disabled');
+  }
+}, '正在保存修改副本…'));
+
+async function refreshAfterEdit(relative, message) {
+  try {
+    displaySource(await projectRequest('workspace_read', { relative }));
+    status.textContent = message;
+  } catch (problem) {
+    if (problem === workspaceChanged) throw problem;
+    clearFile();
+    entries.querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
+    status.textContent = message + '，请重新打开文件。';
+  }
+}
+
+applyEdit.addEventListener('click', () => run(async () => {
+  if (!activeFile || !activeEditable || !editBaseAvailable || applyEdit.disabled || reviewForm.hidden) return;
+  editError.hidden = true;
+  const relative = activeFile;
+  applyEdit.setAttribute('aria-disabled', 'true');
+  try {
+    const receipt = await projectRequest('workspace_apply_edit', currentChange());
+    draft = null;
+    editDialog.close();
+    const message = receipt.draftCleanupFailed ? '已应用修改，未能清除本机草稿。' : '已应用修改';
+    await refreshAfterEdit(relative, message);
+  } catch (problem) {
+    if (problem === workspaceChanged) throw problem;
+    const expected = activeContents;
+    try {
+      const current = await projectRequest('workspace_read', { relative });
+      if (current !== expected) {
+        displaySource(current);
+        applyEdit.disabled = true;
+        saveEdit.disabled = true;
+        backEdit.focus();
+      }
+    } catch (readProblem) {
+      if (readProblem === workspaceChanged) throw readProblem;
+      editBaseAvailable = false;
+      applyEdit.disabled = true;
+      saveEdit.disabled = true;
+      backEdit.focus();
+    }
+    throw problem;
+  } finally {
+    applyEdit.removeAttribute('aria-disabled');
+  }
+}, '正在应用修改…'));
+
+undoEdit.addEventListener('click', () => {
+  const view = fileActionView;
+  if (pending || !view?.receipt || !sameFileActionView(view) || activeContents !== view.expected) return;
+  view.confirming = true;
+  renderFileActions(view);
+  cancelUndo.focus();
+});
+
+function leaveUndoConfirmation() {
+  const view = fileActionView;
+  if (!view?.confirming || view.applying) return;
+  view.confirming = false;
+  renderFileActions(view);
+  undoEdit.focus();
+}
+
+cancelUndo.addEventListener('click', leaveUndoConfirmation);
+fileActionsDialog.addEventListener('cancel', event => {
+  if (fileActionView?.confirming) {
+    event.preventDefault();
+    leaveUndoConfirmation();
+  }
+});
+
+confirmUndo.addEventListener('click', () => {
+  const view = fileActionView;
+  if (pending || !view?.confirming || !view.receipt || !sameFileActionView(view) || activeContents !== view.expected) return;
+  void run(async () => {
+    const relative = view.relative;
+    view.applying = true;
+    renderFileActions(view);
+    try {
+      await projectRequest('workspace_undo_edit', { relative, editId: view.receipt.editId });
+    } catch (problem) {
+      if (problem === workspaceChanged) throw problem;
+      view.receipt = null;
+      try {
+        const contents = await projectRequest('workspace_read', { relative });
+        if (contents !== view.expected) displaySource(contents);
+      } catch (readProblem) {
+        if (readProblem === workspaceChanged) throw readProblem;
+        editBaseAvailable = false;
+      }
+      if (!sameFileActionView(view)) throw problem;
+      view.applying = false;
+      view.confirming = false;
+      renderFileActions(view);
+      showFileActionsError(problem, '无法撤销文件修改，请重新核对文件。');
+      fileActionsError.focus();
+      return;
+    }
+    fileActionsDialog.close();
+    draft = null;
+    await refreshAfterEdit(relative, '已撤销修改');
+  });
+});
+
+if (!window.__TAURI__?.core?.invoke) {
+  choose.disabled = true;
+  status.textContent = '请在 Prism 客户端打开本地工作区。';
+}
+
+chooseFromEmpty.addEventListener('click', () => choose.click());
+chooseFromEmpty.disabled = choose.disabled;
+
+const memoryOpener = byId('local-memory');
+const memoryDialog = byId('memory-dialog');
+const memoryMeter = byId('system-memory-meter');
+let memoryTimer;
+let memoryGeneration = 0;
+const memoryReading = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const numberWithOneDecimal = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+function memorySize(bytes) {
+  if (!memoryReading(bytes)) return '暂无数据';
+  if (bytes >= 1024 ** 3) return numberWithOneDecimal.format(bytes / (1024 ** 3)) + ' GiB';
+  if (bytes >= 1024 ** 2) return numberWithOneDecimal.format(bytes / (1024 ** 2)) + ' MiB';
+  if (bytes >= 1024) return numberWithOneDecimal.format(bytes / 1024) + ' KiB';
+  return String(bytes) + ' B';
+}
+
+function showMemory(sample) {
+  const total = sample.system_total_bytes;
+  const used = sample.system_used_bytes;
+  const known = memoryReading(total) && total > 0 && memoryReading(used) && used <= total;
+  memoryMeter.hidden = !known;
+  memoryMeter.value = known ? 100 * used / total : 0;
+  byId('system-memory-values').textContent = known ? memorySize(used) + ' / ' + memorySize(total) : '暂无数据';
+  byId('process-memory-values').textContent = memorySize(sample.process_rss_bytes);
+  byId('process-memory-share').textContent = memoryReading(sample.process_share_percent)
+    ? '物理内存的 ' + numberWithOneDecimal.format(sample.process_share_percent) + '%'
+    : '占比暂无数据';
+}
+
+async function sampleMemory(generation) {
+  if (generation !== memoryGeneration || !memoryDialog.open || document.hidden) return;
+  let sample = {};
+  try {
+    sample = await invoke('workspace_sample_memory');
+  } catch {
+    // A missing or failed sample uses the same empty reading as a missing OS counter.
+  }
+  if (generation !== memoryGeneration || !memoryDialog.open || document.hidden) return;
+  showMemory(sample);
+  memoryTimer = window.setTimeout(() => sampleMemory(generation), 3000);
+}
+
+function resetMemorySampling() {
+  window.clearTimeout(memoryTimer);
+  return ++memoryGeneration;
+}
+
+memoryOpener.addEventListener('click', () => {
+  if (memoryDialog.open) return;
+  showMemory({});
+  memoryDialog.showModal();
+  void sampleMemory(resetMemorySampling());
+});
+byId('close-memory').addEventListener('click', () => memoryDialog.close());
+memoryDialog.addEventListener('close', () => {
+  resetMemorySampling();
+  focusWorkspaceControl(memoryOpener);
+});
+document.addEventListener('visibilitychange', () => {
+  if (memoryDialog.open) void sampleMemory(resetMemorySampling());
+});
+
+const historyOpener = byId('local-review-history');
+const reviewFile = byId('run-local-review');
+const reviewDialog = byId('local-review-dialog');
+const reportItems = byId('local-reports');
+const reviewMessage = byId('local-review-status');
+const reviewFailure = byId('local-review-error');
+const reviewClose = byId('close-local-review');
+const reportDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
+let reviewOpener = null;
+let reviewBusy = false;
+
+function paintReports(reports) {
+  for (const report of reports) {
+    const article = document.createElement('article');
+    const heading = document.createElement('h3');
+    heading.textContent = report.workspace + ' / ' + report.relative_path;
+    const timestamp = document.createElement('p');
+    timestamp.className = 'path';
+    timestamp.textContent = (report.mode === 'model' ? '模型辅助 · ' : '') + reportDate.format(new Date(report.created_at_ms));
+    article.append(heading, timestamp);
+    if (report.findings.length) {
+      const findings = document.createElement('ul');
+      for (const finding of report.findings) {
+        const item = document.createElement('li');
+        const line = document.createElement('strong');
+        line.textContent = '第 ' + finding.line + ' 行';
+        item.append(line, document.createTextNode(finding.message));
+        findings.append(item);
+      }
+      article.append(findings);
+    } else {
+      const clean = document.createElement('p');
+      clean.textContent = report.mode === 'model' ? '本次模型辅助未列出问题。' : '本次规则未发现问题。';
+      article.append(clean);
+    }
+    if (report.report_key) {
+      const reportActions = document.createElement('div');
+      reportActions.className = 'hosting-actions';
+      const hostReport = document.createElement('button');
+      hostReport.type = 'button';
+      hostReport.textContent = '托管报告';
+      hostReport.setAttribute('aria-haspopup', 'dialog');
+      hostReport.addEventListener('click', () => {
+        if (reviewBusy) return;
+        reviewDialog.close();
+        window.openPrismHosting(report.report_key, reviewOpener, hostReport);
+      });
+      const exportReport = document.createElement('button');
+      exportReport.type = 'button';
+      exportReport.textContent = '导出托管报告';
+      exportReport.addEventListener('click', async () => {
+        if (reviewBusy) return;
+        const revision = reviewRevision;
+        reviewBusy = true;
+        exportReport.setAttribute('aria-disabled', 'true');
+        reviewClose.setAttribute('aria-disabled', 'true');
+        reviewFailure.hidden = true;
+        reviewMessage.textContent = '';
+        try {
+          const exported = await invoke('workspace_export_hosting_report', { reportKey: report.report_key });
+          if (revision === reviewRevision && exported) {
+            reviewMessage.textContent = '托管报告已导出。';
+          }
+        } catch (problem) {
+          if (revision !== reviewRevision) return;
+          reviewFailure.textContent = typeof problem === 'string' ? problem : '无法导出托管报告。';
+          reviewFailure.hidden = false;
+        } finally {
+          if (revision === reviewRevision) {
+            reviewBusy = false;
+            exportReport.removeAttribute('aria-disabled');
+            reviewClose.removeAttribute('aria-disabled');
+            exportReport.focus();
+          }
+        }
+      });
+      if (window.prismAccount?.scope?.()) reportActions.append(hostReport);
+      reportActions.append(exportReport);
+      article.append(reportActions);
+    }
+    reportItems.append(article);
+  }
+}
+
+let reviewRevision = 0;
+
+async function showReview(opener, request, working) {
+  if (reviewBusy || reviewDialog.open) return;
+  const revision = ++reviewRevision;
+  reviewOpener = opener;
+  reviewBusy = true;
+  reviewClose.setAttribute('aria-disabled', 'true');
+  reportItems.replaceChildren();
+  reviewMessage.textContent = working;
+  reviewFailure.hidden = true;
+  reviewDialog.showModal();
+  try {
+    const { reports, unreadable } = await request();
+    if (revision !== reviewRevision) return;
+    paintReports(reports);
+    reviewMessage.textContent = unreadable
+      ? unreadable + ' 份记录无法读取。'
+      : reports.length ? '' : '没有本地审查记录。';
+  } catch (problem) {
+    if (revision !== reviewRevision) return;
+    reviewMessage.textContent = '';
+    reviewFailure.textContent = typeof problem === 'string' ? problem : '无法读取本地审查报告。';
+    reviewFailure.hidden = false;
+  } finally {
+    if (revision === reviewRevision) {
+      reviewBusy = false;
+      reviewClose.removeAttribute('aria-disabled');
+    }
+  }
+}
+
+window.addEventListener('prism:account-changed', () => {
+  const generation = ++workspaceGeneration;
+  const focused = document.activeElement;
+  const moveFocus = [workspace, entries, editDialog, copyDialog, checkpointDiff, fileActionsDialog, reviewDialog]
+    .some(region => region.contains(focused));
+  pending = false;
+  reviewRevision++;
+  reviewBusy = false;
+  reportItems.replaceChildren();
+  reviewMessage.textContent = '';
+  reviewFailure.textContent = '';
+  reviewFailure.hidden = true;
+  reviewClose.removeAttribute('aria-disabled');
+  if (reviewDialog.open) reviewDialog.close();
+  if (checkpointDiff.open) checkpointDiff.close();
+  scope = startupView = resumeReference = fileActionView = editOpener = null;
+  resumeRevision++;
+  resumeLabel = locationPath = '';
+  editBaseAvailable = false;
+  workspace.hidden = true;
+  clearFile();
+  entries.replaceChildren();
+  preview.dispatchEvent(new CustomEvent('prism:source-painted', {detail:{lines:0}}));
+  byId('edit-source-diff').replaceChildren();
+  byId('checkpoint-source-diff').replaceChildren();
+  byId('checkpoint-before').value = byId('checkpoint-after').value = '';
+  for (const node of [directory, sourceFacts, status, error, resumeStatus, fileActionsStatus,
+    fileActionsError, editRecovery, editStatus, editError, byId('edit-path'),
+    byId('file-actions-path'), byId('directory-facts')]) node.textContent = '';
+  delete status.dataset.waiting;
+  delete editStatus.dataset.waiting;
+  error.hidden = true;
+  renderResumeContext();
+  refreshControls();
+  if (window.prismAccount?.scope()) void readResumeHint();
+  if (moveFocus) requestAnimationFrame(() => {
+    if (generation !== workspaceGeneration || document.querySelector('dialog[open]')) return;
+    const next = window.prismAccount?.scope() ? byId('role-home-title') : byId('desktop-account-name');
+    if (next.getClientRects().length) next.focus({preventScroll:true});
+  });
+});
+
+resumeTaskReport.addEventListener('click', () => {
+  const reference = resumeReference;
+  if (pending || reference?.task?.status !== 'completed' || !reference.task.report_key
+    || !currentResumeReference(reference)) return;
+  const { task_key: taskKey, report_key: reportKey } = reference.task;
+  void showReview(resumeTaskReport, async () => {
+    const report = await invoke('workspace_resumed_task_report', { taskKey, reportKey });
+    if (!currentResumeReference(reference) || report?.report_key !== reportKey
+      || report.relative_path !== reference.relative || report.mode !== 'fixed') {
+      throw '上次报告已无法与当前文件核对。';
+    }
+    return { reports: [report], unreadable: 0 };
+  }, '正在读取上次报告…');
+});
+
+function startLocalReview(opener) {
+  if (!activeFile || pending || reviewBusy) return;
+  const relative = activeFile;
+  const expected = activeContents;
+  fileActionsDialog.close();
+  void showReview(opener, async () => ({
+    reports: [await invoke('workspace_review_file', { relative, expected })], unreadable: 0,
+  }), '正在检查本地规则…');
+}
+reviewFile.addEventListener('click', () => startLocalReview(fileActions));
+historyOpener.addEventListener('click', () => showReview(
+  historyOpener, () => invoke('workspace_review_history'), '正在读取本地记录…',
+));
+reviewDialog.addEventListener('cancel', (event) => {
+  if (reviewBusy) event.preventDefault();
+});
+reviewClose.addEventListener('click', () => { if (!reviewBusy) reviewDialog.close(); });
+reviewDialog.addEventListener('close', () => {
+  const resumedReportIsGone = reviewOpener === resumeTaskReport && resumeTaskReport.hidden;
+  focusWorkspaceControl(resumedReportIsGone ? (activeFile ? fileActions : directory) : reviewOpener);
+});
+
+function focusWorkspaceControl(control) {
+  if (!control?.isConnected) return;
+  if (workspaceOptionsDialog.contains(control) && !workspaceOptionsDialog.open) workspaceOptions.focus();
+  else if (!control.getClientRects().length && document.body.classList.contains('on-role-home')) byId('role-all').focus({preventScroll:true});
+  else control.focus();
+}
+
+byId('close-checkpoint-diff').addEventListener('click', () => checkpointDiff.close());
+checkpointDiff.addEventListener('close', () => {
+  byId('checkpoint-source-diff').replaceChildren();
+  checkpointDiff.querySelector('details').open = false;
+  byId('checkpoint-before').value = '';
+  byId('checkpoint-after').value = '';
+  focusWorkspaceControl(resumeDraft);
+});
+
+function showStartupView(view) {
+  clearFile();
+  workspace.hidden = false;
+  directory.textContent = [resumeLabel, view.folder].filter(Boolean).join(' / ');
+  renderEntries(view.file_tree.entries, view);
+  byId('directory-facts').textContent = '';
+  sourceFacts.hidden = true;
+  if (typeof view.selected_source === 'string') {
+    fileTitle.textContent = view.selected_file;
+    preview.value = view.selected_source;
+    preview.hidden = false;
+    preview.dispatchEvent(new CustomEvent('prism:source-painted'));
+  }
+  status.textContent = '上次保存 · 打开项目后可继续操作';
+  const commit = shortCommit(view.commit_sha);
+  renderResumeContext({
+    gitText: commit ? `保存时提交 ${commit}` : '',
+    task: view.task?.status === 'completed' ? { ...view.task, report_key: null } : view.task,
+    draft: typeof view.staged_diff === 'string',
+  });
+  refreshControls();
+}
+
+async function readResumeHint() {
+  if (!window.prismAccount?.scope()) return;
+  const revision = resumeRevision;
+  const conversationRevision = checkpointConversationRevision;
+  try {
+    const hint = await invoke('workspace_resume_hint');
+    if (revision !== resumeRevision) return;
+    resumeLabel = hint?.label || '';
+    if (!scope && !pending && hint?.startup && Array.isArray(hint.startup.file_tree?.entries)) {
+      startupView = hint.startup;
+      if (conversationRevision !== checkpointConversationRevision) startupView.local_conversation = null;
+      showStartupView(startupView);
+    }
+    refreshResumeControls();
+  } catch {
+    // A missing or unavailable hint must leave manual project opening usable.
+  }
+}
+
+function changeRememberedView(remember) {
+  if (remember ? !scope : !resumeLabel) return;
+  return run(async () => {
+    resumeStatus.textContent = '';
+    try {
+      if (remember) {
+        await projectRequest('workspace_remember_view', {
+          folder: locationPath, selectedFile: activeFile, restoreOnLaunch: true,
+        });
+        resumeLabel = scope.label;
+        resumeStatus.textContent = window.prismAccount?.scope()
+          ? '已保存到本机，下次登录此账号可恢复。'
+          : '已保存到本机，下次手动选择同一文件夹可恢复。';
+      } else {
+        await projectRequest('workspace_forget_view');
+        resumeLabel = '';
+        if (startupView) {
+          startupView = null;
+          clearFile();
+          renderResumeContext();
+          entries.replaceChildren();
+          workspace.hidden = true;
+          status.textContent = '';
+        }
+        resumeStatus.textContent = '已忘记之前的位置。';
+        if (workspaceOptionsDialog.open && document.activeElement === forgetWorkspace) {
+          (scope ? rememberWorkspace : closeWorkspaceOptions).focus();
+        }
+      }
+      resumeRevision += 1;
+    } catch (problem) {
+      if (problem === workspaceChanged) throw problem;
+      resumeStatus.textContent = typeof problem === 'string' ? problem : '未能更新记住的位置，请重试。';
+    }
+  });
+}
+
+workspaceOptions.addEventListener('click', () => {
+  resumeStatus.textContent = '';
+  refreshResumeControls();
+  workspaceOptionsDialog.showModal();
+});
+closeWorkspaceOptions.addEventListener('click', () => workspaceOptionsDialog.close());
+rememberWorkspace.addEventListener('click', () => void changeRememberedView(true));
+forgetWorkspace.addEventListener('click', () => void changeRememberedView(false));
+workspaceOptionsDialog.addEventListener('click', event => {
+  if (event.target.closest('button[aria-haspopup="dialog"]')) workspaceOptionsDialog.close();
+}, { capture: true });
+
+window.prismLocalWorkspace = Object.freeze({
+  choose: () => chooseWorkspace(),
+  openDownloaded: (nextScope, opener = document.activeElement) =>
+    run((showWaiting) => applyOpenedWorkspace(nextScope, opener, showWaiting)),
+  focusOrChoose: () => {
+    window.prismPageHost?.closeAllPages?.();
+    if (!scope || workspace.hidden) return chooseWorkspace();
+    const opened = new CustomEvent('prism:project-opened', { cancelable: true, detail: document.activeElement });
+    if (workspace.dispatchEvent(opened)) directory.focus();
+    return Promise.resolve(true);
+  },
+  currentLabel: () => scope?.label || '',
+});
+
+void readResumeHint();

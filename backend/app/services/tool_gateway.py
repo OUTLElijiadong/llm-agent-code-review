@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session
 
 from app.models.agent_governance import AgentProfile, AgentToolPermission, PolicyDecisionLog, ToolCallLog
 from app.models.user import User
-from app.services import approval_service, observability_service, policy_engine
+from app.services import (
+    approval_service,
+    copilot_security_service,
+    observability_service,
+    policy_engine,
+)
 
 
 @dataclass
@@ -39,6 +44,7 @@ def execute(
     input_summary: str = "",
     actor: Optional[User] = None,
     context: Optional[dict] = None,
+    declared_risk: Optional[str] = None,
 ) -> ToolGatewayResult:
     """执行一次受治理的工具调用。
 
@@ -59,12 +65,15 @@ def execute(
     t0 = time.time()
     project_id = _extract_project_id(resource, context, input_summary)
     subject = f"agent:{agent_code}"
+    policy_context = dict(context or {})
+    if declared_risk is not None:
+        policy_context["_supervisor_declared_risk"] = declared_risk
     decision = policy_engine.evaluate(
         db,
         subject=subject,
         action=action,
         resource=resource or "*",
-        context=context or {},
+        context=policy_context,
     )
     decision = _apply_tool_permission(
         db,
@@ -74,7 +83,20 @@ def execute(
         resource=resource or "*",
         subject=subject,
         decision=decision,
-        context=context or {},
+        context=policy_context,
+    )
+    # 小菱安全中心：最后一道收紧口，只允许更严，不允许放宽。
+    security_policy = copilot_security_service.load_policy(db)
+    decision = copilot_security_service.tighten_tool_decision(
+        db,
+        decision=decision,
+        agent_code=agent_code,
+        tool_code=tool_code,
+        action=action,
+        resource=resource or "",
+        actor=actor,
+        context=policy_context,
+        policy=security_policy,
     )
 
     approval_id = None
@@ -108,6 +130,7 @@ def execute(
             error="",
             duration_ms=_elapsed_ms(t0),
             policy_decision_id=decision.log_id,
+            security_policy=security_policy,
             approval_id=approval_id,
         )
         observability_service.create_alert(
@@ -143,6 +166,7 @@ def execute(
             error=decision.reason,
             duration_ms=_elapsed_ms(t0),
             policy_decision_id=decision.log_id,
+            security_policy=security_policy,
             approval_id=None,
         )
         observability_service.create_alert(
@@ -163,6 +187,15 @@ def execute(
 
     try:
         data = handler() if handler else {"ok": True}
+        # 小菱安全中心：工具输出回流给模型前做间接注入扫描（只检测与留痕，不改写数据）。
+        copilot_security_service.scan_tool_output(
+            db,
+            agent_code=agent_code,
+            tool_code=tool_code,
+            output=data,
+            actor=actor,
+            policy=security_policy,
+        )
         log = _write_log(
             db,
             agent_code=agent_code,
@@ -178,6 +211,7 @@ def execute(
             error="",
             duration_ms=_elapsed_ms(t0),
             policy_decision_id=decision.log_id,
+            security_policy=security_policy,
             approval_id=None,
         )
         return ToolGatewayResult(
@@ -204,6 +238,7 @@ def execute(
             error=str(exc),
             duration_ms=_elapsed_ms(t0),
             policy_decision_id=decision.log_id,
+            security_policy=security_policy,
             approval_id=None,
         )
         observability_service.create_alert(
@@ -232,18 +267,22 @@ def authorize(
     resource: str = "",
     actor: Optional[User] = None,
     context: Optional[dict] = None,
+    declared_risk: Optional[str] = None,
 ) -> policy_engine.PolicyDecision:
     """只执行统一策略与工具权限判断，供已有持久化审批运行时复用。"""
     del actor  # 身份由调用入口 RBAC 校验；此处只处理 Agent 策略与工具边界。
     subject = f"agent:{agent_code}"
+    policy_context = dict(context or {})
+    if declared_risk is not None:
+        policy_context["_supervisor_declared_risk"] = declared_risk
     decision = policy_engine.evaluate(
         db,
         subject=subject,
         action=action,
         resource=resource or "*",
-        context=context or {},
+        context=policy_context,
     )
-    return _apply_tool_permission(
+    decision = _apply_tool_permission(
         db,
         agent_code=agent_code,
         tool_code=tool_code,
@@ -251,7 +290,16 @@ def authorize(
         resource=resource or "*",
         subject=subject,
         decision=decision,
-        context=context or {},
+        context=policy_context,
+    )
+    return copilot_security_service.tighten_tool_decision(
+        db,
+        decision=decision,
+        agent_code=agent_code,
+        tool_code=tool_code,
+        action=action,
+        resource=resource or "",
+        context=policy_context,
     )
 
 
@@ -516,6 +564,13 @@ def _restrict_decision(
     return decision
 
 
+def _redact(value: str, security_policy: Optional[dict]) -> Optional[str]:
+    """落库前按小菱安全策略脱敏并截断。"""
+    if not value:
+        return None
+    return copilot_security_service.redact_for_audit(value, policy=security_policy)[:4000]
+
+
 def _write_log(
     db: Session,
     *,
@@ -533,6 +588,7 @@ def _write_log(
     duration_ms: int,
     policy_decision_id: Optional[int],
     approval_id: Optional[int],
+    security_policy: Optional[dict] = None,
 ) -> ToolCallLog:
     """写入工具调用日志。
 
@@ -563,9 +619,9 @@ def _write_log(
         status=status,
         risk_level=risk_level,
         decision=decision,
-        input_summary=input_summary[:4000] if input_summary else None,
-        output_summary=output_summary[:4000] if output_summary else None,
-        error=error[:4000] if error else None,
+        input_summary=_redact(input_summary, security_policy),
+        output_summary=_redact(output_summary, security_policy),
+        error=_redact(error, security_policy),
         duration_ms=duration_ms,
         policy_decision_id=policy_decision_id,
         approval_id=approval_id,

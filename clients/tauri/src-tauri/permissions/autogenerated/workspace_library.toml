@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-library"
+description = "Enables the workspace_library command without any pre-configured scope."
+commands.allow = ["workspace_library"]
+
+[[permission]]
+identifier = "deny-workspace-library"
+description = "Denies the workspace_library command without any pre-configured scope."
+commands.deny = ["workspace_library"]

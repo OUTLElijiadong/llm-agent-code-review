@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-context"
+description = "Enables the workspace_context command without any pre-configured scope."
+commands.allow = ["workspace_context"]
+
+[[permission]]
+identifier = "deny-workspace-context"
+description = "Denies the workspace_context command without any pre-configured scope."
+commands.deny = ["workspace_context"]

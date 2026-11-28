@@ -27,6 +27,7 @@ const ReportTemplateManage = defineAsyncComponent(() => import('@/views/report/R
 const LlmConfig = defineAsyncComponent(() => import('./LlmConfig.vue'))
 const EmbeddingConfig = defineAsyncComponent(() => import('./EmbeddingConfig.vue'))
 const McpWorkerGovernance = defineAsyncComponent(() => import('./McpWorkerGovernance.vue'))
+const CopilotSecurityCenter = defineAsyncComponent(() => import('./CopilotSecurityCenter.vue'))
 
 const route = useRoute()
 const router = useRouter()
@@ -66,6 +67,7 @@ const tabs: Record<Domain, Tab[]> = {
     { name: 'permissions', label: '权限点', component: PermissionList },
   ],
   platform: [
+    { name: 'copilot-security', label: '小菱安全', component: CopilotSecurityCenter, superAdmin: true },
     { name: 'beta-codes', label: '内测码', component: BetaCodeAdmin },
     { name: 'report-templates', label: '报告模板', component: ReportTemplateManage },
     { name: 'llm', label: '大模型', component: LlmConfig, superAdmin: true },

@@ -205,6 +205,21 @@ server {
         proxy_read_timeout 600s;
     }
 
+    # 桌面客户端直链下载：DMG 与更新包不进 SPA fallback，避免被 index.html 吞掉。
+    location ^~ /downloads/ {
+        root /usr/share/nginx/html;
+        types {
+            application/x-apple-diskimage dmg;
+            application/gzip gz;
+            application/json json;
+            text/plain sig sha256;
+        }
+        default_type application/octet-stream;
+        add_header Cache-Control "public, max-age=300";
+        add_header X-Content-Type-Options "nosniff";
+        try_files $uri =404;
+    }
+
     location / {
         try_files $uri $uri/ /index.html;
     }

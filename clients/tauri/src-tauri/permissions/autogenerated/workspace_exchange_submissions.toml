@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-exchange-submissions"
+description = "Enables the workspace_exchange_submissions command without any pre-configured scope."
+commands.allow = ["workspace_exchange_submissions"]
+
+[[permission]]
+identifier = "deny-workspace-exchange-submissions"
+description = "Denies the workspace_exchange_submissions command without any pre-configured scope."
+commands.deny = ["workspace_exchange_submissions"]

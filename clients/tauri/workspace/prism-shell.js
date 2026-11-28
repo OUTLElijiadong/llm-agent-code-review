@@ -1,0 +1,541 @@
+(() => {
+  'use strict';
+
+  const SIDEBAR_KEY = 'prism.ux.sidebarCollapsed';
+  const grid = document.querySelector('.workbench-grid');
+  const appIdentity = document.querySelector('.bar .app-identity');
+  if (!grid || !appIdentity) return;
+
+  const icon = (code) => window.prismUX?.icon ? window.prismUX.icon(code) : document.createElement('span');
+
+  // Header collapse/drawer toggle button (icon-only, hidden when signed out)
+  const toggleBtn = document.createElement('button');
+  toggleBtn.id = 'prism-sidebar-toggle';
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'prism-icon-only';
+  toggleBtn.setAttribute('aria-label', '侧栏菜单');
+  toggleBtn.setAttribute('aria-controls', 'prism-nav-rail');
+  toggleBtn.setAttribute('aria-expanded', 'true');
+  toggleBtn.title = '展开或收起主导航侧栏';
+  toggleBtn.hidden = true;
+  toggleBtn.append(icon('sidebar'));
+  appIdentity.insertBefore(toggleBtn, appIdentity.firstChild);
+
+  const rail = document.createElement('aside');
+  rail.id = 'prism-nav-rail';
+  rail.setAttribute('aria-label', '功能主导航');
+  rail.hidden = true;
+  grid.prepend(rail);
+
+  const topTabs = document.createElement('nav');
+  topTabs.id = 'prism-top-tabs';
+  topTabs.className = 'prism-top-tabs';
+  topTabs.setAttribute('aria-label', '核心功能快速切换');
+  topTabs.hidden = true;
+  for (const spec of [
+    { key: 'home', label: '工作台' },
+    { key: 'projects', label: '项目管理' },
+    { key: 'tasks-progress', label: '任务进度' },
+    { key: 'reports', label: '审查报告' },
+  ]) {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.className = 'prism-top-tab';
+    tab.dataset.navKey = spec.key;
+    tab.textContent = spec.label;
+    tab.addEventListener('click', () => {
+      if (window.prismPageHost?.hasTrueModal?.()) return;
+      const railMatch = rail.querySelector(`.prism-nav-item[data-nav-key="${spec.key}"]`);
+      if (railMatch) {
+        railMatch.click();
+        return;
+      }
+      if (spec.key === 'home') {
+        window.prismPageHost?.closeAllPages?.();
+        document.getElementById('role-home-link')?.click();
+        return;
+      }
+      if (spec.key === 'tasks-progress') {
+        window.prismDashboards?.openTasksProgress?.(tab);
+        return;
+      }
+      if (window.prismPageHost && !window.prismPageHost.prepareSwitch(spec.key, { stayOnStage: true })) return;
+      window.prismLibrary?.openContent?.(spec.key, tab);
+    });
+    topTabs.append(tab);
+  }
+  appIdentity.insertAdjacentElement('afterend', topTabs);
+
+  let currentRights = null;
+  let renderedMenu = null;
+  const narrowMedia = window.matchMedia('(max-width: 900px)');
+
+  function isCollapsed() {
+    try {
+      return localStorage.getItem(SIDEBAR_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function setCollapsed(val) {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, val ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+    syncVisibility();
+  }
+
+  function syncVisibility() {
+    const signed = Boolean(currentRights);
+    toggleBtn.hidden = !signed;
+    rail.hidden = !signed;
+    topTabs.hidden = !signed;
+    document.body.classList.toggle('has-prism-sidebar', signed);
+    const collapsed = signed && !narrowMedia.matches && isCollapsed();
+    document.body.classList.toggle('prism-sidebar-collapsed', collapsed);
+    if (!signed) {
+      toggleBtn.setAttribute('aria-expanded', 'false');
+      rail.classList.remove('is-drawer-open');
+      return;
+    }
+    if (narrowMedia.matches) {
+      const open = rail.classList.contains('is-drawer-open');
+      toggleBtn.setAttribute('aria-expanded', String(open));
+    } else {
+      toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+    }
+  }
+
+  toggleBtn.addEventListener('click', () => {
+    if (narrowMedia.matches) {
+      const open = rail.classList.toggle('is-drawer-open');
+      syncVisibility();
+      if (open) rail.querySelector('button')?.focus();
+    } else {
+      setCollapsed(!isCollapsed());
+    }
+  });
+
+  narrowMedia.addEventListener('change', () => {
+    const wasInside = rail.contains(document.activeElement);
+    rail.classList.remove('is-drawer-open');
+    syncVisibility();
+    if (wasInside && !rail.getClientRects().length) toggleBtn.focus();
+  });
+
+  function closeDrawerIfNarrow() {
+    if (narrowMedia.matches && rail.classList.contains('is-drawer-open')) {
+      rail.classList.remove('is-drawer-open');
+      syncVisibility();
+      return true;
+    }
+    return false;
+  }
+
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.isComposing && closeDrawerIfNarrow()) {
+      event.preventDefault();
+      toggleBtn.focus();
+    }
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!rail.contains(event.target) && !toggleBtn.contains(event.target)) closeDrawerIfNarrow();
+  });
+  rail.addEventListener('focusout', event => {
+    if (event.relatedTarget && !rail.contains(event.relatedTarget)) closeDrawerIfNarrow();
+  });
+
+  function navItem(label, glyphCode, action, opts = '') {
+    const cfg = typeof opts === 'string' ? { badge: opts } : (opts || {});
+    const { badge: badgeText = '', navKey = '', stayOnStage = true } = cfg;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'prism-nav-item';
+    if (navKey) b.dataset.navKey = navKey;
+    b.append(icon(glyphCode));
+    const span = document.createElement('span');
+    span.textContent = label;
+    b.append(span);
+    if (badgeText) {
+      const badge = document.createElement('span');
+      badge.className = 'prism-nav-badge';
+      badge.textContent = badgeText;
+      b.append(badge);
+    }
+    b.addEventListener('click', () => {
+      if (window.prismPageHost?.hasTrueModal?.()) return;
+      if (navKey && window.prismPageHost) {
+        const ok = stayOnStage
+          ? window.prismPageHost.prepareSwitch(navKey, { stayOnStage: true })
+          : window.prismPageHost.closeAllPages();
+        if (!ok) return;
+      }
+      const trigger = closeDrawerIfNarrow() ? toggleBtn : b;
+      trigger.focus({preventScroll: true});
+      action(trigger);
+    });
+    return b;
+  }
+
+  function navGroup(title, items) {
+    if (!items.length) return null;
+    const sec = document.createElement('section');
+    sec.className = 'prism-nav-group';
+    const heading = document.createElement('div');
+    heading.className = 'prism-nav-group-title';
+    heading.textContent = title;
+    sec.append(heading, ...items);
+    return sec;
+  }
+
+  const spaceDialog = document.createElement('dialog');
+  spaceDialog.className = 'app-sheet prism-space-dialog';
+  spaceDialog.setAttribute('aria-labelledby', 'prism-space-title');
+  spaceDialog.innerHTML = '<header><h2 id="prism-space-title">切换空间</h2><button type="button" data-close>关闭</button></header><div data-options></div>';
+  document.body.append(spaceDialog);
+  const options = spaceDialog.querySelector('[data-options]');
+  spaceDialog.querySelector('[data-close]').onclick = () => spaceDialog.close();
+  let spaceOrigin = null;
+  spaceDialog.addEventListener('close', () => {
+    const origin = spaceOrigin;
+    spaceOrigin = null;
+    const focused = document.activeElement;
+    // A queued native close event can arrive after the user has focused a home control.
+    if (origin?.isConnected && !document.querySelector('dialog[open]')
+        && (focused === document.body || spaceDialog.contains(focused) || focused === toggleBtn || rail.contains(focused))) {
+      origin.focus({preventScroll:true});
+    }
+  });
+
+  function chooseSpace(trigger) {
+    if (!currentRights || (window.prismPageHost ? window.prismPageHost.hasTrueModal() : document.querySelector('dialog[open]'))) return;
+    const scope = currentRights.scope;
+    spaceOrigin = closeDrawerIfNarrow() ? toggleBtn : trigger;
+    const enterprise = currentRights.enterprise_member === true;
+    const active = window.prismEnterpriseHome?.isEnterprise() || (enterprise && window.prismUX?.getSpace?.() === 'enterprise') ? 'enterprise' : 'personal';
+    options.replaceChildren();
+    for (const [key, name] of [['personal', '个人空间'], ['enterprise', '企业空间']]) {
+      const choice = document.createElement('button');
+      choice.type = 'button';
+      choice.textContent = name;
+      choice.setAttribute('aria-pressed', String(active === key));
+      choice.onclick = () => {
+        if (scope !== currentRights?.scope || scope !== window.prismAccount?.scope?.()) { spaceDialog.close(); return; }
+        spaceDialog.close();
+        if (key === 'enterprise' && currentRights.enterprise_member !== true) {
+          window.prismEnterprises?.open?.(spaceOrigin);
+          return;
+        }
+        if (key === 'personal' && window.prismEnterpriseHome?.isEnterprise() && !currentRights.enterprise_member) {
+          window.dispatchEvent(new CustomEvent('prism:space-changed', {detail:'personal'}));
+        } else {
+          window.prismUX?.setSpace?.(key);
+        }
+        if (spaceOrigin !== toggleBtn) spaceOrigin = rail.querySelector('[data-space-button]');
+      };
+      options.append(choice);
+    }
+    spaceDialog.showModal();
+    options.querySelector('[aria-pressed=true]')?.focus();
+  }
+
+  function renderRail() {
+    const nextMenu = currentRights ? JSON.stringify([window.prismUX?.getSpace?.(), currentRights, window.prismEnterpriseHome?.selected(), window.prismEnterpriseHome?.isEnterprise()]) : '';
+    if (nextMenu === renderedMenu) return;
+    renderedMenu = nextMenu;
+    if (spaceDialog.open) spaceDialog.close();
+    const oldFocus = rail.contains(document.activeElement) ? document.activeElement : null;
+    const oldLabel = oldFocus?.getAttribute('aria-label') || oldFocus?.textContent;
+    rail.replaceChildren();
+    if (!currentRights) {
+      syncVisibility();
+      return;
+    }
+    const r = currentRights;
+    const sections = new Set(r.sections || []);
+    const perms = new Set(r.permissions || []);
+    const isAdmin = r.overview === true;
+    // 管理员账号只保留管理面；代码/审查入口在原生导航中同样隔离。
+    const platformAdmin = isAdmin || r.role === 'admin' || r.role === 'super_admin';
+    const platformOwner = r.finance === true;
+    const hasPerm = (code) => isAdmin || perms.has(code);
+    const space = window.prismUX?.getSpace?.() || 'personal';
+    const inEnterprise = window.prismEnterpriseHome?.isEnterprise() || (space === 'enterprise' && r.enterprise_member === true);
+
+    // 1. Personal / Enterprise Workspace Switcher (1:1 with Web AppSidebar.vue)
+    const switcher = document.createElement('button');
+    switcher.type = 'button';
+    switcher.className = 'prism-space-button';
+    switcher.dataset.spaceButton = '';
+    switcher.setAttribute('aria-label', '切换空间，当前为' + (inEnterprise ? '企业空间' : '个人空间'));
+    switcher.setAttribute('aria-haspopup', 'dialog');
+    switcher.append(icon(inEnterprise ? 'enterprise' : 'user'),document.createTextNode(inEnterprise ? '企业空间' : '个人空间'), icon('chevron-right'));
+    switcher.onclick = () => chooseSpace(switcher);
+    rail.append(switcher);
+
+    // 2. Quick Command Palette Search (⌘K)
+    const cmdBtn = document.createElement('button');
+    cmdBtn.type = 'button';
+    cmdBtn.className = 'prism-nav-cmd';
+    const cmdLeft = document.createElement('span');
+    cmdLeft.append(icon('search'), document.createTextNode('搜索全部分区'));
+    const kbd = document.createElement('kbd');
+    kbd.setAttribute('aria-hidden', 'true');
+    kbd.textContent = '⌘K';
+    cmdBtn.append(cmdLeft, kbd);
+    cmdBtn.addEventListener('click', () => {
+      if (window.prismPageHost && !window.prismPageHost.prepareSwitch('sections', { stayOnStage: true })) return;
+      const trigger = closeDrawerIfNarrow() ? toggleBtn : cmdBtn;
+      window.prismSections?.open?.(trigger);
+    });
+    rail.append(cmdBtn);
+
+    if (inEnterprise) {
+      const selected = window.prismEnterpriseHome?.selected();
+      const companyLink = (label, glyph, action, navKey) => {
+        const item = navItem(label, glyph, b => window.prismEnterpriseHome.open(action, b), { navKey });
+        item.disabled = !selected || (action !== 'overview' && selected.status !== 'active');
+        return item;
+      };
+      const entItems = [
+        navItem('角色首页总览', 'layers', () => {
+          if (window.prismRoleHome?.preferHome) {
+            window.prismRoleHome.preferHome();
+          } else {
+            const homeLink = document.getElementById('role-home-link');
+            if (homeLink && !document.body.classList.contains('on-role-home')) homeLink.click();
+            else document.getElementById('role-home-title')?.focus({ preventScroll: true });
+          }
+        }, { navKey: 'home', stayOnStage: false }),
+        ...(platformAdmin ? [] : [navItem('本地源码审查', 'code', b => {
+          window.prismDashboards?.openLocalReviewHub?.(b);
+        }, { navKey: 'local', stayOnStage: true })]),
+        companyLink('企业空间总览', 'enterprise', 'overview', 'ent-overview'),
+        companyLink(['owner','admin'].includes(selected?.role) ? '组织与成员管理' : '企业组织', 'user', 'organization', 'ent-org'),
+        companyLink('企业知识库', 'book', 'knowledge', 'ent-knowledge'),
+        companyLink('企业公告栏', 'report', 'announcement', 'ent-announcement'),
+        companyLink('企业内部论坛', 'chat', 'forum', 'ent-forum'),
+        companyLink('企业协作会话', 'sparkles', 'chat', 'ent-chat'),
+        navItem('企业与小组用量', 'wallet', b => window.prismDashboards?.openTokenUsage?.(b, { preferEnterprise: true }), { navKey: 'token-usage' }),
+      ];
+      const g = navGroup('企业空间导航', entItems);
+      if (g) rail.append(g);
+    } else {
+      // Personal Space Groups (1:1 with Web AppSidebar.vue)
+      const coreItems = platformAdmin ? [] : [
+        navItem('角色首页总览', 'layers', () => {
+          if (window.prismRoleHome?.preferHome) {
+            window.prismRoleHome.preferHome();
+          } else {
+            const homeLink = document.getElementById('role-home-link');
+            if (homeLink && !document.body.classList.contains('on-role-home')) homeLink.click();
+            else document.getElementById('role-home-title')?.focus({ preventScroll: true });
+          }
+        }, { navKey: 'home', stayOnStage: false }),
+        navItem('本地源码审查', 'code', b => {
+          window.prismDashboards?.openLocalReviewHub?.(b);
+        }, { navKey: 'local', stayOnStage: true }),
+      ];
+      if (sections.has('projects')) {
+        coreItems.push(navItem('云端项目列表', 'folder', b => window.prismLibrary?.openContent?.('projects', b), { navKey: 'projects' }));
+      }
+      if (hasPerm('review:start') && window.prismParityOps) {
+        coreItems.push(navItem('发起云端审查', 'sparkles', b => window.prismParityOps.open(b, 'start-review'), { navKey: 'ops-start-review' }));
+      }
+      if (sections.has('tasks')) {
+        coreItems.push(navItem('云端审查任务', 'tasks', b => window.prismLibrary?.openContent?.('tasks', b), { navKey: 'tasks' }));
+        if (window.prismLibrary?.openTaskStatus) {
+          coreItems.push(navItem('查看审查进度', 'history', b => window.prismLibrary.openTaskStatus(b), { navKey: 'task-status' }));
+        }
+      }
+      coreItems.push(navItem('任务进度中心', 'tasks', b => window.prismDashboards?.openTasksProgress?.(b), { navKey: 'tasks-progress' }));
+      if (sections.has('reports')) {
+        coreItems.push(navItem('审查报告中心', 'report', b => window.prismLibrary?.openContent?.('reports', b), { navKey: 'reports' }));
+      }
+      if (sections.has('issues')) {
+        coreItems.push(navItem('缺陷与问题追踪', 'alert', b => window.prismIssueActions?.open?.(b), { navKey: 'issues' }));
+      }
+      const gCore = navGroup('代码与审查', coreItems);
+      if (gCore) rail.append(gCore);
+
+      const secAgentItems = [];
+      if (hasPerm('security:view') && window.prismParityOps) {
+        secAgentItems.push(navItem('安全态势与规则库', 'shield', b => window.prismParityOps.open(b, 'security'), { navKey: 'ops-security' }));
+      }
+      if (r.agent_studio === true) {
+        secAgentItems.push(navItem('智能体工坊', 'sparkles', b => window.prismSections?.open?.(b, '/agents?section=studio'), { navKey: 'agent-studio' }));
+      }
+      secAgentItems.push(
+        navItem('个人知识库', 'book', b => window.prismKnowledge?.open?.(b), { navKey: 'knowledge' }),
+        navItem('共享资产市场', 'grid', b => window.prismCatalog?.open?.(b), { navKey: 'catalog' }),
+      );
+      const gSec = navGroup('安全与智能体', secAgentItems);
+      if (gSec && !platformAdmin) rail.append(gSec);
+
+      const personalItems = [];
+      if (!platformAdmin && r.enterprise_member === false && sections.has('forum')) {
+        personalItems.push(navItem('开发者社区论坛', 'chat', b => window.prismLibrary?.openContent?.('forum', b), { navKey: 'forum' }));
+      }
+      personalItems.push(
+        navItem('我的 Token 用量', 'layers', b => window.prismDashboards?.openTokenUsage?.(b), { navKey: 'token-usage' }),
+        navItem('钱包与积分账单', 'wallet', b => window.prismAccountWallet?.open?.(b), { navKey: 'wallet' }),
+      );
+      if (sections.has('tickets')) {
+        personalItems.push(navItem('技术支持工单', 'tasks', b => window.prismLibrary?.openContent?.('tickets', b), { navKey: 'tickets' }));
+      }
+      if (r.audit === true) {
+        personalItems.push(navItem('操作审计日志', 'history', b => window.prismRecords?.open?.('audit', b), { navKey: 'audit' }));
+      }
+      const gPersonal = navGroup('社区与账户', personalItems);
+      if (gPersonal) rail.append(gPersonal);
+    }
+
+    // 3. Admin Navigation Groups (1:1 with Web ADMIN_NAVIGATION_GROUPS)
+    if (isAdmin) {
+      const adminItems = [
+        navItem('系统全景大屏', 'grid', b => window.prismDashboards?.openAdminCommandCenter?.(b), { navKey: 'admin-panorama' }),
+        navItem('用户与权限中心', 'shield', b =>
+          window.prismRbacCenter ? window.prismRbacCenter.open(b, 'users') : window.prismSections?.open?.(b, '/admin/access?section=users'),
+        { navKey: 'rbac-users' }),
+        navItem('角色与权限树配置', 'key', b =>
+          window.prismRbacCenter ? window.prismRbacCenter.open(b, 'roles') : window.prismSections?.open?.(b, '/admin/access?section=roles'),
+        { navKey: 'rbac-roles' }),
+        navItem('权限点字典', 'layers', b =>
+          window.prismRbacCenter ? window.prismRbacCenter.open(b, 'permissions') : window.prismSections?.open?.(b, '/admin/access?section=permissions'),
+        { navKey: 'rbac-permissions' }),
+        navItem('治理与审批中心', 'tasks', b =>
+          window.prismParityOps ? window.prismParityOps.open(b, 'approvals') : window.prismSections?.open?.(b, '/admin/governance?section=approvals'),
+        { navKey: 'ops-approvals' }),
+        navItem('运行态势与审计', 'history', b => window.prismSections?.open?.(b, '/admin/operations?section=overview'), { navKey: 'ops-overview' }),
+        navItem('工单与反馈处理', 'chat', b => window.openPrismAdminActions?.(b, 'tickets'), { navKey: 'admin-tickets' }),
+      ];
+      if (r.report_templates) adminItems.push(navItem('报告模板', 'report', b => window.prismReportTemplates?.open?.(b), { navKey: 'templates' }));
+      if (r.refund_review) adminItems.push(navItem('财务复核与退款', 'wallet', b => window.openPrismAdminActions?.(b, 'refunds'), { navKey: 'admin-refunds' }));
+      if (hasPerm('agent_asset:approve') && window.prismParityOps) {
+        adminItems.push(navItem('Agent 资产审批', 'sparkles', b => window.prismParityOps?.open?.(b, 'agent-releases'), { navKey: 'ops-agent-releases' }));
+      }
+      const gAdmin = navGroup('平台管理后台', adminItems);
+      if (gAdmin) rail.append(gAdmin);
+
+      if (platformOwner) {
+        const superItems = [
+          navItem('钱包人工充值', 'plus', b => window.prismWalletAdmin?.open?.(b), { badge: '直充', navKey: 'wallet-admin' }),
+          navItem('7×24 自动运维', 'sparkles', b => window.prismDashboards?.openAdminCommandCenter?.(b, { focusAutoLoop: true }), { badge: 'AutoLoop', navKey: 'admin-autoloop' }),
+        ];
+        if (window.prismParityOps) superItems.push(
+          navItem('企业资产发布审批', 'enterprise', b => window.prismParityOps?.open?.(b, 'enterprise-publications'), { navKey: 'ops-enterprise-publications' }),
+          navItem('Copilot 安全策略', 'shield', b => window.prismParityOps?.open?.(b, 'copilot-policy'), { navKey: 'ops-copilot-policy' }),
+        );
+        const gSuper = navGroup('最高平台治理', superItems);
+        if (gSuper) rail.append(gSuper);
+      }
+    }
+
+    syncVisibility();
+    syncActiveNav();
+    if (oldFocus) {
+      const equivalent = [...rail.querySelectorAll('button:not(:disabled)')].find(b =>
+        (b.getAttribute('aria-label') || b.textContent) === oldLabel);
+      (equivalent || toggleBtn).focus({ preventScroll: true });
+    }
+  }
+
+  function syncActiveNav() {
+    const pageActive = document.body.classList.contains('prism-page-active');
+    const activePageKey = pageActive ? window.prismPageHost?.currentNavKey?.() : null;
+    const onRoleHome = !pageActive && document.body.classList.contains('on-role-home');
+    const onLocalWorkspace = !pageActive && !onRoleHome && document.body.classList.contains('has-role-account');
+    for (const b of [
+      ...rail.querySelectorAll('.prism-nav-item[data-nav-key]'),
+      ...topTabs.querySelectorAll('.prism-top-tab[data-nav-key]'),
+    ]) {
+      const k = b.dataset.navKey;
+      const active = pageActive
+        ? k === activePageKey
+        : (onRoleHome ? k === 'home' : (onLocalWorkspace && k === 'local'));
+      if (active) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    }
+  }
+
+  // Local Project Quick Switcher inside #project-rail (Local <-> Local & Local -> Cloud Projects)
+  const projectTree = document.querySelector('#project-rail .project-tree');
+  const projectHeading = projectTree?.querySelector('h2');
+  let cloudSwitchBtn = null;
+  if (projectTree && projectHeading) {
+    const switcherBar = document.createElement('div');
+    switcherBar.id = 'prism-local-switcher';
+    switcherBar.className = 'prism-local-switcher';
+
+    const switchLocalBtn = document.createElement('button');
+    switchLocalBtn.type = 'button';
+    switchLocalBtn.className = 'prism-local-switch-btn';
+    switchLocalBtn.append(icon('folder'), document.createTextNode('切换本地项目'));
+    switchLocalBtn.addEventListener('click', () => {
+      if (window.prismPageHost?.hasTrueModal?.()) return;
+      if (window.prismLocalWorkspace?.choose) void window.prismLocalWorkspace.choose();
+      else document.getElementById('choose')?.click();
+    });
+
+    cloudSwitchBtn = document.createElement('button');
+    cloudSwitchBtn.type = 'button';
+    cloudSwitchBtn.className = 'prism-local-switch-btn';
+    cloudSwitchBtn.hidden = true;
+    cloudSwitchBtn.append(icon('cloud'), document.createTextNode('查看云端项目'));
+    cloudSwitchBtn.addEventListener('click', () => {
+      if (window.prismPageHost && !window.prismPageHost.prepareSwitch('projects', { stayOnStage: true })) return;
+      window.prismLibrary?.openContent?.('projects', cloudSwitchBtn);
+    });
+
+    const hubBtn = document.createElement('button');
+    hubBtn.type = 'button';
+    hubBtn.className = switchLocalBtn?.className || 'prism-local-switch-btn';
+    hubBtn.textContent = '本地引导页';
+    hubBtn.addEventListener('click', () => window.prismDashboards?.openLocalReviewHub?.(hubBtn));
+    switcherBar.append(hubBtn, switchLocalBtn, cloudSwitchBtn);
+    projectHeading.insertAdjacentElement('afterend', switcherBar);
+  }
+
+  function syncLocalSwitcher() {
+    if (!cloudSwitchBtn) return;
+    const sections = new Set(currentRights?.sections || []);
+    cloudSwitchBtn.hidden = !(currentRights && sections.has('projects'));
+  }
+
+  window.addEventListener('prism:page-changed', syncActiveNav);
+
+  new MutationObserver(() => {
+    syncActiveNav();
+  }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+
+  window.addEventListener('prism:role-rights', (e) => {
+    if (e.detail && e.detail.scope !== window.prismAccount?.scope?.()) return;
+    currentRights = e.detail || null;
+    renderRail();
+    syncLocalSwitcher();
+  });
+
+  window.addEventListener('prism:enterprise-context-changed', renderRail);
+
+  window.addEventListener('prism:space-changed', () => {
+    window.prismPageHost?.closeAllPages?.();
+    if (currentRights) renderRail();
+    syncLocalSwitcher();
+  });
+
+  window.addEventListener('prism:account-changed', () => {
+    if (currentRights?.scope !== window.prismAccount?.scope?.()) {
+      currentRights = null;
+      renderRail();
+      syncLocalSwitcher();
+    }
+  });
+
+  if (window.prismRoleRights && window.prismRoleRights.scope === window.prismAccount?.scope?.()) {
+    currentRights = window.prismRoleRights;
+    renderRail();
+    syncLocalSwitcher();
+  }
+})();

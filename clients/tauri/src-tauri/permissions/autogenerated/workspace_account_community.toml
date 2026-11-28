@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-account-community"
+description = "Enables the workspace_account_community command without any pre-configured scope."
+commands.allow = ["workspace_account_community"]
+
+[[permission]]
+identifier = "deny-workspace-account-community"
+description = "Denies the workspace_account_community command without any pre-configured scope."
+commands.deny = ["workspace_account_community"]
