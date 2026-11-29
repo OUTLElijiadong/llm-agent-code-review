@@ -23,3 +23,8 @@ test('regular user gets no decision buttons', () => {
   const actions = actionsFor({ approval_group: 'actionable' }, { role: 'user' });
   assert.deepStrictEqual([actions.showApprove, actions.showReject], [false, false]);
 });
+
+test('admin sees a protected explanation without decision buttons', () => {
+  const protectedItem = actionsFor({ approval_group: 'protected' }, { role: 'admin' });
+  assert.strictEqual(protectedItem.note, '需最高管理员处理');
+});

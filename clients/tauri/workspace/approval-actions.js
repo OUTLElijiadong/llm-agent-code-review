@@ -40,7 +40,9 @@
       canDecide,
       showApprove: canDecide,
       showReject: canDecide,
-      note: group === 'needs_session' ? '请回原会话处理' : '',
+      note: group === 'needs_session'
+        ? '请回原会话处理'
+        : (group === 'protected' && !superAdmin ? '需最高管理员处理' : ''),
       badge: badgeText(group, superAdmin),
     };
   }
