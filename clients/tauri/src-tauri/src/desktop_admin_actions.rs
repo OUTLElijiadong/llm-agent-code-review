@@ -109,6 +109,14 @@ pub(crate) enum AdminActionRequest {
         priority: Option<Priority>,
         reply: Option<String>,
     },
+    ReadAllAlerts {
+        #[serde(default = "default_true")]
+        merge_duplicates: bool,
+    },
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn positive(s: &str) -> Result<i64, String> {
@@ -189,6 +197,14 @@ impl AdminActionRequest {
                 (Method::GET, uri, None)
             }
             Ticket { id } => (Method::GET, format!("{tickets}/{}", positive(id)?), None),
+            ReadAllAlerts { merge_duplicates } => (
+                Method::POST,
+                format!(
+                    "/api/admin/observability/alerts/read-all?merge_duplicates={}",
+                    if *merge_duplicates { "true" } else { "false" }
+                ),
+                None,
+            ),
             HandleTicket {
                 id,
                 status,
@@ -311,6 +327,11 @@ pub(crate) async fn run(
         }
         Ticket { id } | HandleTicket { id, .. } => {
             exact(scalar_fields(&data, TICKET_DETAIL)?, "id", &id)
+        }
+        ReadAllAlerts { .. } => {
+            let read = data["read"].as_u64().ok_or(UNVERIFIED)?;
+            let merged = data["merged"].as_u64().ok_or(UNVERIFIED)?;
+            Ok(json!({ "read": read, "merged": merged }))
         }
     }
 }

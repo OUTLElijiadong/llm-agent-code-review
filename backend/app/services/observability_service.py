@@ -157,6 +157,41 @@ def create_alert(
     return row
 
 
+def read_all_alerts(db: Session, admin, *, merge_duplicates: bool = False) -> dict:
+    """Mark all unread alerts visible to this admin as read; optionally resolve duplicates."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    query = db.query(AgentAlert).filter(
+        AgentAlert.status == "open",
+        AgentAlert.read_at.is_(None),
+        or_(AgentAlert.user_id == int(admin.id), AgentAlert.user_id.is_(None)),
+    )
+    rows = query.all()
+    merged = 0
+    if merge_duplicates:
+        groups: dict[str, list[AgentAlert]] = {}
+        for row in rows:
+            if row.fingerprint:
+                groups.setdefault(row.fingerprint, []).append(row)
+        for group in groups.values():
+            group.sort(key=lambda item: int(item.id), reverse=True)
+            for duplicate in group[1:]:
+                duplicate.status = "resolved"
+                duplicate.resolved_at = now
+                duplicate.read_at = duplicate.read_at or now
+                merged += 1
+    for row in rows:
+        if row.read_at is None:
+            row.read_at = now
+    db.commit()
+    from app.services import audit_service
+
+    audit_service.log(
+        db, admin, "security_alerts_read_all", target_type="agent_alert",
+        target_id=None, detail=f"标记已读 {len(rows)} 条，合并关闭 {merged} 条重复告警",
+    )
+    return {"read": len(rows), "merged": merged}
+
+
 def snapshot(
     db: Session,
     metric_key: str,

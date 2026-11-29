@@ -7,6 +7,7 @@ import { Aim, CircleCheck, Clock, DataAnalysis, Lock, Refresh, Search, WarningFi
 import { type SecurityDecoyStatus, applyDecoyRedirect, getDecoyStatus, getDefenseSurface, getSecurityCenterEvents, getSecurityCenterOverview, getTrafficSummary, runSecurityMonitor, traceSecurityIp, type AutomaticBlockingSnapshot, type SecurityCenterEvent, type SecurityCenterEventGroup, type SecurityCenterEventPage, type SecurityCenterOverview, type SecurityIpTrace, type SecurityMonitorPolicy, type SecuritySurfaceAudit, type SecurityTrafficPeer, type SecurityTrafficSummary, updateSecurityMonitorPolicy } from '@/api/adminSecurityCenter'
 import { getSystemStatus, type SystemStatus } from '@/api/adminOverview'
 import { resolveAlert } from '@/api/adminGovernance'
+import { readAllAlerts } from '@/api/securityAlerts'
 import { formatServerTime, parseServerTime, serverTimeMs } from '@/utils/serverTime'
 import AutomaticBlockingPanel from '@/components/security/AutomaticBlockingPanel.vue'
 
@@ -38,6 +39,7 @@ const saveLoading = ref(false)
 const policyFeedback = ref('')
 const policyFeedbackError = ref(false)
 const resolvingAlertId = ref<number | null>(null)
+const readAllLoading = ref(false)
 const hours = ref(24)
 const page = ref(1)
 const clock = ref(Date.now())
@@ -598,6 +600,20 @@ async function changePage(next: number): Promise<void> {
   await loadEvents()
 }
 
+async function clearAllAlerts(): Promise<void> {
+  readAllLoading.value = true
+  try {
+    const result = await readAllAlerts(true)
+    ElMessage.success(`已清理 ${result.read} 条未读，合并 ${result.merged} 条重复告警`)
+    await loadOverview()
+    if (eventsInitialized.value) await loadEvents()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '清理未读告警失败')
+  } finally {
+    readAllLoading.value = false
+  }
+}
+
 async function resolveSecurityAlert(event: SecurityCenterEvent): Promise<void> {
   if (!event.alert_id || resolvingAlertId.value !== null) return
   try {
@@ -758,6 +774,9 @@ useAgentPageRefresh({ pages: ['/admin/security-center'], refresh: refreshAll, ca
           <div class="metric-content"><span class="metric-label">24 小时待处理告警</span>
             <strong class="metric-value">{{ overviewLoading || overviewError || !overview ? '—' : overview.open_alerts_24h }}</strong>
             <small>全部待处理 {{ overviewError ? '—' : overview?.open_alerts_total ?? '—' }} 条</small>
+            <button class="button button-secondary" data-testid="read-all-alerts" type="button" :disabled="readAllLoading" @click="clearAllAlerts">
+              {{ readAllLoading ? '清理中…' : '一键清红点' }}
+            </button>
           </div>
         </article>
         <article class="metric-card">

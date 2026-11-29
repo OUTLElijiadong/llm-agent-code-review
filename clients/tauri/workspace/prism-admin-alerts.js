@@ -244,6 +244,21 @@
     return card;
   }
 
+  async function clearAllAlerts() {
+    const scope = window.prismAccount?.scope?.();
+    if (!scope) return;
+    try {
+      const result = await window.__TAURI__?.core?.invoke?.('workspace_admin_actions', {
+        scope,
+        request: { action: 'read_all_alerts', merge_duplicates: true },
+      });
+      window.prismUX?.toast?.(`已清理 ${result?.read ?? 0} 条未读，合并 ${result?.merged ?? 0} 条重复告警`);
+      await refresh(true);
+    } catch (err) {
+      window.prismUX?.toast?.(String(err?.message || err || '清理未读告警失败'));
+    }
+  }
+
   function renderDrawer() {
     if (!drawerOpen) {
       drawer.hidden = true;
@@ -259,6 +274,7 @@
         closeDrawer();
         void window.prismDashboards?.openAdminCommandCenter?.(bellBtn, { focusAutoLoop: true });
       }),
+      btn('一键清红点', 'prism-mini-chip', () => void clearAllAlerts()),
       btn('刷新', 'prism-mini-chip', () => void refresh(true)),
       btn('关闭', 'prism-mini-chip', closeDrawer),
     );

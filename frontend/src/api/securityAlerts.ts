@@ -17,3 +17,10 @@ export function fetchUnreadAlerts(): Promise<SecurityAlert[]> {
 export function markAlertRead(id: number): Promise<unknown> {
   return post<unknown>(`/admin/observability/alerts/${id}/read`)
 }
+
+/** 一键把当前管理员全部未读告警标为已读，可合并同指纹重复项 */
+export function readAllAlerts(mergeDuplicates = true): Promise<{ read: number; merged: number }> {
+  return post<{ read: number; merged: number }>(
+    `/admin/observability/alerts/read-all?merge_duplicates=${mergeDuplicates ? 'true' : 'false'}`,
+  )
+}

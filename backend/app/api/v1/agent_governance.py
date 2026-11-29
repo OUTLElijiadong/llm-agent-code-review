@@ -908,6 +908,17 @@ def list_unread_alerts(db: Session = Depends(get_db), admin: User = Depends(requ
     return Resp(data=[AgentAlertOut.model_validate(row) for row in rows])
 
 
+@router.post("/observability/alerts/read-all", response_model=Resp[dict])
+def read_all_alerts(
+    merge_duplicates: bool = False,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """一键把当前管理员可见的全部未读告警标为已读，可选合并同指纹重复项。"""
+    result = observability_service.read_all_alerts(db, admin, merge_duplicates=merge_duplicates)
+    return Resp(data=result)
+
+
 @router.post("/observability/alerts/{alert_id}/read", response_model=Resp[AgentAlertOut])
 def mark_alert_read(
     alert_id: int,

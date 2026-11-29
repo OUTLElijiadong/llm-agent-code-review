@@ -43,3 +43,33 @@ def test_patrol_fingerprint_ignores_changing_counts_but_tracks_source_set():
     assert secops_service._patrol_fingerprint(base, "critical") == secops_service._patrol_fingerprint(base, "critical")
     assert secops_service._patrol_fingerprint(base, "critical") != secops_service._patrol_fingerprint(changed, "critical")
 
+
+def test_read_all_only_touches_visible_unread_and_merges_duplicates(db):
+    from types import SimpleNamespace
+
+    db.add_all([
+        AgentAlert(alert_type="secops.patrol", severity="critical", status="open", title="a", user_id=1),
+        AgentAlert(alert_type="secops.patrol", severity="high", status="open", title="b", user_id=1),
+        AgentAlert(alert_type="secops.patrol", severity="critical", status="open", title="other", user_id=2),
+    ])
+    db.commit()
+    duplicate_a = AgentAlert(
+        alert_type="secops.patrol", severity="critical", status="open", title="dup-a",
+        user_id=1, fingerprint="dup",
+    )
+    duplicate_b = AgentAlert(
+        alert_type="secops.patrol", severity="critical", status="open", title="dup-b",
+        user_id=1, fingerprint="dup",
+    )
+    db.add_all([duplicate_a, duplicate_b])
+    db.commit()
+
+    result = observability_service.read_all_alerts(
+        db, SimpleNamespace(id=1, username="admin"), merge_duplicates=True,
+    )
+    assert result["read"] == 4
+    assert result["merged"] == 1
+    assert db.query(AgentAlert).filter(AgentAlert.user_id == 1, AgentAlert.read_at.is_(None)).count() == 0
+    assert db.query(AgentAlert).filter(AgentAlert.user_id == 2, AgentAlert.read_at.is_(None)).count() == 1
+    assert db.get(AgentAlert, duplicate_b.id).status == "open"
+    assert db.get(AgentAlert, duplicate_a.id).status == "resolved"
