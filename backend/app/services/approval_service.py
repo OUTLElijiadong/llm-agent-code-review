@@ -163,7 +163,7 @@ def approval_data_class(item: ApprovalItem) -> str:
         return DATA_CLASS_CORE_DELETE
     if any(token in text for token in _SERVER_OPS_PREFIXES):
         return DATA_CLASS_SERVER_OPS
-    if any(text == action or text.startswith(action) for action in _OTHER_MANUAL_ACTIONS):
+    if any(action in text for action in _OTHER_MANUAL_ACTIONS):
         return DATA_CLASS_OTHER_MANUAL
     if any(token in text for token in _OTHER_PREFIXES):
         return DATA_CLASS_OTHER

@@ -354,3 +354,29 @@ def test_approval_data_class_and_human_boundary(db, action, resource, capability
     assert approval_service.requires_super_admin(db, item) is (expected in {
         "prod_user_data", "core_prod_delete", "server_ops", "other_manual", "unknown",
     })
+
+
+def test_project_delete_capability_path_stays_manual(db):
+    item = ApprovalItem(
+        title="删除项目", action="responses.admin_execute_capability",
+        resource="admin_capability:project.delete", risk_level="high", status="pending",
+        request_json=json.dumps({"arguments": {"capability": "project.delete"}}),
+    )
+    assert approval_service.approval_data_class(item) == "other_manual"
+    assert approval_service.requires_super_admin(db, item) is True
+
+
+def test_user_data_classification_matches_action_and_capability_paths(db):
+    action_item = ApprovalItem(
+        title="改用户", action="users.toggle_status", resource="user:1",
+        risk_level="high", status="pending", request_json="{}",
+    )
+    capability_item = ApprovalItem(
+        title="改用户", action="responses.admin_execute_capability", resource="run:1",
+        risk_level="high", status="pending",
+        request_json=json.dumps({"arguments": {"capability": "users.toggle_status"}}),
+    )
+    assert approval_service.approval_data_class(action_item) == "prod_user_data"
+    assert approval_service.approval_data_class(capability_item) == "prod_user_data"
+    assert approval_service.requires_super_admin(db, capability_item) is True
+
