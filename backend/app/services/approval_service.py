@@ -158,7 +158,7 @@ _RESPONSE_TOOL_CLASSES = {
     "cancel_agent_team_task": DATA_CLASS_OTHER,
     "retry_agent_team": DATA_CLASS_OTHER,
     "admin_toggle_agent": DATA_CLASS_OTHER,
-    "admin_decide_agent_release": DATA_CLASS_OTHER_MANUAL,
+    "admin_decide_agent_release": DATA_CLASS_OTHER,
     "trigger_evolution": DATA_CLASS_OTHER,
     "invoke_published_agent": DATA_CLASS_OTHER,
     "send_message": DATA_CLASS_OTHER,
