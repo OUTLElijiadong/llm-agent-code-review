@@ -398,3 +398,33 @@ def test_expire_stale_pending_rejects_without_approving(db):
     from app.models.audit_log import AuditLog
     assert db.query(AuditLog).filter_by(action="approval_stale_expiry").count() == 1
 
+
+@pytest.mark.parametrize("action", [
+    "responses.update_project",
+    "responses.start_review",
+    "responses.create_agent_team",
+    "responses.save_knowledge_note",
+    "responses.start_roundtable_discussion",
+    "responses.control_roundtable_discussion",
+])
+def test_non_protected_responses_actions_auto_approve(db, admin_user, monkeypatch, action):
+    monkeypatch.setattr(approval_service, "_dispatch_auto_review", lambda *args: "")
+    item = approval_service.create_or_auto_decide(
+        db, title=action, action=action, resource="run:1", risk_level="medium",
+        decision="escalate", reason="需要审批", actor=admin_user,
+    )
+    assert item.status == "auto_approved"
+    assert "自动审批" in item.decision_reason
+
+
+@pytest.mark.parametrize(("action", "payload"), [
+    ("responses.admin_execute_operation", {}),
+    ("responses.admin_execute_capability", {"arguments": {"capability": "users.toggle_status"}}),
+])
+def test_protected_responses_actions_stay_pending(db, admin_user, action, payload):
+    item = approval_service.create_or_auto_decide(
+        db, title=action, action=action, resource="run:1", risk_level="critical",
+        decision="escalate", reason="需要审批", request=payload, actor=admin_user,
+    )
+    assert item.status == "pending"
+    assert approval_service.requires_super_admin(db, item) is True
