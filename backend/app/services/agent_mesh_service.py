@@ -11,7 +11,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
 from loguru import logger
-
 from sqlalchemy import func, inspect, or_, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -2470,17 +2469,23 @@ def synthesize_pending_terminal_messages(limit: int = 2, *, min_age_seconds: int
                 or_(AgentMeshMessage.expires_at.is_(None), AgentMeshMessage.expires_at > _now()),
                 AgentMeshMessage.attempt_count < 3,
             )
-            .order_by(AgentMeshMessage.id.asc())
-            .limit(max(1, min(int(limit), 10)))
+            .order_by(AgentMeshMessage.id.desc())
+            .limit(max(10, min(int(limit) * 5, 50)))
             .all()
         )
+        handled = 0
         for row in rows:
+            if handled >= max(1, int(limit)):
+                break
             parts = str(row.send_to or "").split(":", 2)
             if len(parts) != 3 or parts[0] != "session" or parts[1] not in {"user", "admin"}:
                 continue
             surface, session_key = parts[1], parts[2]
             user = db.get(User, int(row.user_id))
             if user is None or int(user.status or 0) != 1:
+                continue
+            # 历史团队通知可能指向已删除/归档的会话；跳过而不是阻塞最新消息。
+            if _conversation(db, int(user.id), surface, session_key) is None:
                 continue
             message_id = str(row.message_id)
             try:
@@ -2509,6 +2514,7 @@ def synthesize_pending_terminal_messages(limit: int = 2, *, min_age_seconds: int
                     ),
                 )
                 completed += 1
+                handled += 1
             except ResponseSessionBusyError:
                 db.rollback()
                 continue
@@ -2522,6 +2528,7 @@ def synthesize_pending_terminal_messages(limit: int = 2, *, min_age_seconds: int
                             status="failed", summary=f"服务端自动汇总失败：{str(exc)[:120]}",
                         ),
                     )
+                    handled += 1
                 except Exception:
                     db.rollback()
         return completed
