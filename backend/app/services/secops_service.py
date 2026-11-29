@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import socket
@@ -735,6 +736,17 @@ def apply_anomaly_candidates(
 
 
 
+def _patrol_fingerprint(digest: dict, severity: str) -> str:
+    """巡检去重指纹：来源 IP 集合 + 严重度，不含每次变化的计数/标题数字。"""
+    ips = sorted(
+        str(item.get("ip") or "")
+        for item in (digest.get("sources") or [])
+        if isinstance(item, dict) and item.get("ip")
+    )
+    raw = f"secops.patrol|{','.join(ips)}|{severity}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:80]
+
+
 def patrol_once(db: Session, *, actor: Optional[User] = None) -> dict:
     """一次安全运营巡检：感知 → 研判 → （可选）自动封禁 → 告警。
 
@@ -781,6 +793,7 @@ def patrol_once(db: Session, *, actor: Optional[User] = None) -> dict:
                 },
                 category="security",
                 source="secops_patrol",
+                fingerprint=_patrol_fingerprint(digest, severity if severity != "info" else "info"),
             )
         except Exception:  # noqa: BLE001
             logger.exception("secops 巡检告警写入失败")

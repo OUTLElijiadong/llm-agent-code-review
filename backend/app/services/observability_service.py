@@ -71,6 +71,10 @@ def _exclude_security_monitor_alerts(query):
     return query.filter(~security_monitor_alert_clause())
 
 
+def _severity_rank(value: str) -> int:
+    return {"info": 0, "warning": 1, "medium": 2, "high": 2, "critical": 3}.get(str(value or "").lower(), 0)
+
+
 def create_alert(
     db: Session,
     *,
@@ -101,12 +105,46 @@ def create_alert(
     Returns:
         AgentAlert: 已落库的告警。
     """
+    detail_payload = dict(detail or {})
+    if fingerprint:
+        existing = (
+            db.query(AgentAlert)
+            .filter(
+                AgentAlert.fingerprint == fingerprint,
+                AgentAlert.status == "open",
+            )
+            .order_by(AgentAlert.id.desc())
+            .first()
+        )
+        if existing is not None:
+            if _severity_rank(severity) <= _severity_rank(existing.severity):
+                # 同指纹、同级别或更低级别：只更新计数/标题/详情，不重置已读，不重新弹出。
+                current = {}
+                try:
+                    current = json.loads(existing.detail_json or "{}")
+                except (TypeError, ValueError):
+                    current = {}
+                occurrences = int(current.get("occurrences") or 1) + 1 if isinstance(current, dict) else 1
+                detail_payload["occurrences"] = occurrences
+                existing.title = title[:200]
+                existing.detail_json = json.dumps(detail_payload, ensure_ascii=False)
+                existing.category = category or existing.category
+                existing.source = source or existing.source
+                existing.update_time = datetime.now(timezone.utc).replace(tzinfo=None)
+                db.commit()
+                db.refresh(existing)
+                return existing
+            # 严重度升级才算新告警；旧记录关闭，保留原始证据。
+            existing.status = "resolved"
+            existing.resolved_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            db.flush()
+
     row = AgentAlert(
         alert_type=alert_type,
         severity=severity,
         status="open",
         title=title[:200],
-        detail_json=json.dumps(detail or {}, ensure_ascii=False),
+        detail_json=json.dumps(detail_payload, ensure_ascii=False),
         category=category,
         source=source,
         user_id=user_id,
