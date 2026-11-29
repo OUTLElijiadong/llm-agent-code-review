@@ -17,7 +17,7 @@ import { parseDetail, type SecurityAlert, type SecuritySeverity } from '@/types/
 /** sessionStorage 中已处理告警 id 的存储键 */
 const STORAGE_KEY = 'prism:processed-security-alert-ids'
 /** 去重记录保留的最大数量(防止 sessionStorage 无限增长) */
-const MAX_PROCESSED_IDS = 100
+const MAX_PROCESSED_IDS = 10_000
 /** 弹窗通知的严重级别门槛:info 不弹 */
 const MIN_NOTIFY_SEVERITY: SecuritySeverity = 'warning'
 /** 弹窗展示时长(ms),critical 最长以便管理员处置 */
@@ -40,7 +40,7 @@ const processedIds = new Set<number>()
 
 function loadProcessedIds(): void {
   try {
-    const raw = window.sessionStorage.getItem(STORAGE_KEY)
+    const raw = window.localStorage.getItem(STORAGE_KEY)
     if (!raw) return
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return
@@ -55,7 +55,7 @@ function loadProcessedIds(): void {
 
 function persistProcessedIds(): void {
   try {
-    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify([...processedIds]))
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify([...processedIds]))
   } catch {
     // 存储不可用(如隐私模式)时忽略,仅保留内存去重
   }
@@ -221,7 +221,7 @@ export function setupSecurityAlerts(): SecurityAlertsHandle {
 export function resetSecurityAlertsState(): void {
   processedIds.clear()
   try {
-    window.sessionStorage.removeItem(STORAGE_KEY)
+    window.localStorage.removeItem(STORAGE_KEY)
   } catch {
     // ignore
   }

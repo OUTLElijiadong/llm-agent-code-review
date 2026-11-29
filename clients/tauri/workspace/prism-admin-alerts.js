@@ -76,7 +76,7 @@
 
   function loadPopped(scope) {
     try {
-      const raw = sessionStorage.getItem(poppedSetKey(scope));
+      const raw = localStorage.getItem(poppedSetKey(scope));
       const arr = raw ? JSON.parse(raw) : [];
       return new Set(Array.isArray(arr) ? arr : []);
     } catch {
@@ -86,7 +86,7 @@
 
   function savePopped(scope, set) {
     try {
-      sessionStorage.setItem(poppedSetKey(scope), JSON.stringify([...set].slice(-120)));
+      localStorage.setItem(poppedSetKey(scope), JSON.stringify([...set].slice(-10000)));
     } catch {
       /* ignore */
     }
@@ -410,10 +410,7 @@
 
       const poppedSet = loadPopped(scope);
       const cards = [];
-      for (const ap of inbox.approvals.slice(0, 3)) {
-        const c = buildPopupCard('approval', ap, poppedSet, scope);
-        if (c) cards.push(c);
-      }
+      // 人工审批只在抽屉里固定展示，不参与弹窗，避免刷屏。
       for (const al of inbox.alerts.slice(0, 3)) {
         const sev = String(al.severity || '').toLowerCase();
         if (sev === 'critical' || sev === 'high') {
