@@ -582,8 +582,13 @@ impl DesktopAccount {
                     .ok_or_else(|| EXPIRED.to_owned())?;
                 if user.id != session.user.id {
                     *sessions = None;
+                    self.admin_snapshot.store(false, Ordering::Release);
                     return Err(EXPIRED.into());
                 }
+                self.admin_snapshot.store(
+                    matches!(user.role.as_str(), "admin" | "super_admin"),
+                    Ordering::Release,
+                );
                 session.user = user;
                 Ok(AccountReply::Identity(Some(session.public())))
             }
@@ -779,6 +784,62 @@ mod snapshot_tests {
         drop(guard);
         account.admin_snapshot.store(false, Ordering::Release);
         assert!(!reader.is_admin().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod login_flow_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn fixture_response(path: &str) -> String {
+        if path.contains("/api/auth/login") {
+            r#"{"code":0,"data":{"access_token":"synthetic","token_type":"Bearer","expires_in":300,"user":{"id":9,"username":"admin-fixture","role":"admin"}}}"#.into()
+        } else if path.contains("/api/auth/me") {
+            r#"{"code":0,"data":{"id":9,"username":"admin-fixture","role":"admin"}}"#.into()
+        } else {
+            r#"{"code":0,"data":{}}"#.into()
+        }
+    }
+
+    #[test]
+    fn admin_login_current_and_logout_keep_role_snapshot_in_sync() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut bytes = Vec::new();
+                let mut buf = [0; 4096];
+                let split = loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&bytes[..split]);
+                let path = head.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+                let body = fixture_response(path);
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        tauri::async_runtime::block_on(async {
+            let account = DesktopAccount { test_origin: Some(origin), ..Default::default() };
+            let reply = account.run(AccountRequest::Login {
+                username: "admin-fixture".into(),
+                password: "synthetic".into(),
+            }).await.unwrap();
+            let AccountReply::Identity(Some(identity)) = reply else { panic!("login identity") };
+            assert!(account.local_identity_reader().is_admin().unwrap());
+            assert!(matches!(account.run(AccountRequest::Current).await.unwrap(), AccountReply::Identity(Some(_))));
+            account.run(AccountRequest::Logout { scope: identity.scope.clone() }).await.unwrap();
+            assert!(!account.local_identity_reader().is_admin().unwrap());
+        });
+        server.join().unwrap();
     }
 }
 

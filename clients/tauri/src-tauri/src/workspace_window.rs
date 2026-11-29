@@ -416,7 +416,7 @@ async fn read_workspace<T: Send + 'static>(
     state: &WorkspaceState,
     read: impl FnOnce(&Workspace) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    require_workspace(window)?;
+    require_code_workspace(window)?;
     let (epoch, directory) = state.current()?;
     let data = spawn_blocking(move || read(&directory))
         .await

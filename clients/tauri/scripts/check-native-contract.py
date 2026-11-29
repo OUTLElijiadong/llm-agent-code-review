@@ -34,8 +34,54 @@ def permission_identifiers() -> set[str]:
     return identifiers
 
 
+def command_body(source: str, name: str) -> str:
+    marker = re.search(
+        rf"#\[tauri::command\]\s*(?:#\[[^\]]*\]\s*)*(?:async )?fn {re.escape(name)}\(",
+        source,
+    )
+    if marker is None:
+        raise SystemExit(f"找不到命令实现: {name}")
+    start = source.find("{", marker.end())
+    if start == -1:
+        raise SystemExit(f"命令实现缺少函数体: {name}")
+    depth = 0
+    for offset, char in enumerate(source[start:], start=start):
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start:offset + 1]
+    raise SystemExit(f"命令实现未闭合: {name}")
+
+
+def check_workspace_gates(commands: list[str]) -> None:
+    source = (SRC / "src/workspace_window.rs").read_text(encoding="utf-8")
+    account_commands = [
+        name for name in commands
+        if name == "workspace_account" or name.startswith("workspace_device_") or name == "workspace_update_check"
+    ]
+    leaked = [name for name in account_commands if "require_code_workspace" in command_body(source, name)]
+    if leaked:
+        raise SystemExit(f"账号/设备/更新命令不应带本地代码门禁: {leaked}")
+    code_commands = [
+        "workspace_choose", "workspace_resume_hint",
+        "workspace_review_file", "workspace_model_review", "workspace_apply_edit",
+        "workspace_undo_edit", "workspace_sample_memory", "workspace_local_assistant",
+        "workspace_local_assistant_proposal",
+    ]
+    missing = [name for name in code_commands if "require_code_workspace" not in command_body(source, name)]
+    if missing:
+        raise SystemExit(f"本地代码命令缺少管理员门禁: {missing}")
+    # 列表/读取经共享 helper 进入本地代码门禁。
+    helper = re.search(r"fn read_workspace\b", source)
+    if helper is None or "require_code_workspace" not in source[helper.start():helper.start() + 1200]:
+        raise SystemExit("read_workspace 缺少管理员门禁")
+
+
 def main() -> int:
     commands = read_commands()
+    check_workspace_gates(commands)
     perms = permission_identifiers()
     config = json.loads((SRC / "tauri.conf.json").read_text(encoding="utf-8"))
     capabilities = config["app"]["security"]["capabilities"]
