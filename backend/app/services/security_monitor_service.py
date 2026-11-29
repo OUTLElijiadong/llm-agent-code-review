@@ -205,7 +205,7 @@ def _record_alert(
     )
     payload_detail = dict(detail or {})
     payload_detail["last_seen"] = _utcnow_iso()
-    auto_confirm = source == "scheduler" and category not in {"login", "backup"}
+    auto_confirm = source == "scheduler" and category == "optimization"
     if existing is not None:
         existing.detail_json = json.dumps(payload_detail, ensure_ascii=False, default=str)
         if auto_confirm:
@@ -251,6 +251,10 @@ def _record_alert(
             ensure_ascii=False, default=str,
         )
         db.commit()
+        created.append({
+            "alert_id": alert.id, "fingerprint": fingerprint,
+            "severity": severity, "category": category, "title": title,
+        })
         return
     _maybe_notify(db, alert, admin, severity=severity, category=category, title=title, suggestion=suggestion)
     created.append(

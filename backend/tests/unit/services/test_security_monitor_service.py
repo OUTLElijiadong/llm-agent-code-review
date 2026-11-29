@@ -589,7 +589,10 @@ def test_disk_high_usage_warning(db, super_admin_user, monkeypatch, emitted):
     alert = db.query(AgentAlert).filter(AgentAlert.fingerprint == "opt:disk").one()
     assert alert.severity == "warning"
     assert alert.category == "optimization"
-    assert len(emitted) == 1
+    assert alert.status == "resolved"
+    assert alert.read_at is not None
+    assert '"auto_confirmed": "小菱自动确认"' in alert.detail_json
+    assert emitted == []
 
 
 def test_same_fingerprint_open_alert_dedup(db, super_admin_user, monkeypatch, emitted):
