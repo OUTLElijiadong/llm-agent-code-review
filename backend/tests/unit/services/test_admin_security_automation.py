@@ -265,3 +265,30 @@ def test_auto_block_uses_executor_candidate_ids(db, monkeypatch):
     assert all(row["reason"] == "巡检自动封禁" for row in calls[0][1]["decisions"])
     # 第 4 个候选单独一批，仍只提交候选编号，不存在 ip/duration 参数。
     assert [row["candidate_id"] for row in calls[1][1]["decisions"]] == ["d" * 32]
+
+
+@pytest.mark.parametrize(
+    "capability",
+    ["users.toggle_status", "users.reset_password", "users.set_legacy_role", "rbac.users.roles.assign"],
+)
+def test_production_user_data_writes_require_super_admin(db, capability):
+    item = ApprovalItem(
+        title="生产用户数据变更",
+        action="responses.admin_execute_capability",
+        resource="response_run:test",
+        risk_level="critical",
+        status="pending",
+        request_json=json.dumps({"arguments": {"capability": capability}}),
+    )
+    assert approval_service.requires_super_admin(db, item) is True
+
+
+def test_non_user_business_data_stays_auto_approved(db):
+    item = ApprovalItem(
+        title="更新内部项目",
+        action="project.update",
+        resource="project:1",
+        risk_level="medium",
+        status="pending",
+    )
+    assert approval_service.requires_super_admin(db, item) is False

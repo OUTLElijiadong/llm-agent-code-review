@@ -28,6 +28,14 @@ _CORE_MUTATION_TOKENS = (
     "host:", "system:", "user.set_role", "user.delete", "role.", "permission.",
 )
 
+# 生产用户数据（账号、角色权限、钱包/权益）的写操作必须人工确认；
+# 项目、知识、巡检等普通业务数据仍由小菱自动审批并派审查子 Agent。
+_PRODUCTION_USER_DATA_TOKENS = (
+    "user.", "users.", "rbac.", "membership.", "member.",
+    "billing.admin.", "billing.entitlement", "billing.wallet", "entitlement.", "wallet.",
+)
+
+
 _SUPER_ADMIN_ACTION_PREFIXES = (
     "operations.",
     "server_ops:",
@@ -105,6 +113,9 @@ def _is_protected_operation(item: ApprovalItem) -> bool:
     if not text:
         return True
     if any(token in text for token in _CORE_MUTATION_TOKENS):
+        return True
+    # 生产用户数据写入无论风险等级都不得自动放行。
+    if any(token in text for token in _PRODUCTION_USER_DATA_TOKENS):
         return True
     # 全局配置修改（如 llm.config.update）也属于核心数据变更。
     return "config" in text and any(token in text for token in ("update", "modify", "write", "set"))
