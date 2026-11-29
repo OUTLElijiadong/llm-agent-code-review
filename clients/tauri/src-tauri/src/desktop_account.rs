@@ -3,7 +3,7 @@ use reqwest::{header, Client, Method, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
@@ -22,18 +22,16 @@ pub(crate) struct DesktopAccount {
     client: OnceLock<Result<Client, String>>,
     pub(crate) identity_gate: Mutex<()>,
     state: Arc<Mutex<Option<Session>>>,
+    /// 登录时写入的角色快照；命令层只读它，避免 try_lock 竞争误伤普通用户。
+    admin_snapshot: Arc<AtomicBool>,
 }
 /// Access only to the local owner and login scope. Credentials stay inside DesktopAccount.
 #[derive(Default)]
-pub(crate) struct LocalIdentityReader(Arc<Mutex<Option<Session>>>);
+pub(crate) struct LocalIdentityReader(Arc<Mutex<Option<Session>>>, Arc<AtomicBool>);
 
 impl LocalIdentityReader {
     pub(crate) fn is_admin(&self) -> Result<bool, String> {
-        let state = self.0.try_lock().map_err(|_| "账户状态正在变化，请重试。")?;
-        Ok(state
-            .as_ref()
-            .filter(|session| session.expires > Instant::now())
-            .is_some_and(|session| matches!(session.user.role.as_str(), "admin" | "super_admin")))
+        Ok(self.1.load(Ordering::Acquire))
     }
 
     pub(crate) fn read(&self) -> Result<(Option<i64>, Option<Uuid>), String> {
@@ -357,7 +355,7 @@ impl DesktopAccount {
         serde_json::from_value(envelope.data).map_err(|_| failure(status, None))
     }
     pub(crate) fn local_identity_reader(&self) -> LocalIdentityReader {
-        LocalIdentityReader(Arc::clone(&self.state))
+        LocalIdentityReader(Arc::clone(&self.state), Arc::clone(&self.admin_snapshot))
     }
 
     pub(crate) fn local_identity(&self) -> Result<(Option<i64>, Option<Uuid>), String> {
@@ -368,6 +366,7 @@ impl DesktopAccount {
         let mut state = self.state.lock().await;
         if state.as_ref().is_some_and(|s| s.expires <= Instant::now()) {
             *state = None;
+            self.admin_snapshot.store(false, Ordering::Release);
         }
         state.as_ref().map(Session::public)
     }
@@ -563,6 +562,7 @@ impl DesktopAccount {
         let mut state = self.state.lock().await;
         if state.as_ref().is_some_and(|s| s.scope.to_string() == scope) {
             *state = None;
+            self.admin_snapshot.store(false, Ordering::Release);
         }
     }
     pub(crate) async fn run(
@@ -650,6 +650,10 @@ impl DesktopAccount {
                     .map_err(|f| f.message)?;
                 let session = Self::session(result)?;
                 let visible = session.public();
+                self.admin_snapshot.store(
+                    matches!(session.user.role.as_str(), "admin" | "super_admin"),
+                    Ordering::Release,
+                );
                 *self.state.lock().await = Some(session);
                 Ok(AccountReply::Identity(Some(visible)))
             }
@@ -761,6 +765,23 @@ mod tests {
         assert!(!captcha.valid());
     }
 }
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn admin_snapshot_is_readable_while_state_lock_is_held() {
+        let account = DesktopAccount::default();
+        account.admin_snapshot.store(true, Ordering::Release);
+        let reader = account.local_identity_reader();
+        let guard = tauri::async_runtime::block_on(account.state.lock());
+        assert!(reader.is_admin().unwrap());
+        drop(guard);
+        account.admin_snapshot.store(false, Ordering::Release);
+        assert!(!reader.is_admin().unwrap());
+    }
+}
+
 #[cfg(test)]
 mod transport_tests {
     use super::*;

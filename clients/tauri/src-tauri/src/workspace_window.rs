@@ -449,7 +449,7 @@ async fn workspace_account(
     account: State<'_, DesktopAccount>,
     request: AccountRequest,
 ) -> Result<AccountReply, String> {
-    require_code_workspace(&window)?;
+    require_workspace(&window)?;
     let changes_identity = matches!(request, AccountRequest::Login { .. } | AccountRequest::Logout { .. });
     let _gate = if changes_identity { Some(account.identity_gate.lock().await) } else { None };
     let reply = account.run(request).await;
@@ -457,7 +457,7 @@ async fn workspace_account(
         // Revoke the old directory before acknowledging an explicit identity transition.
         drop(window.state::<WorkspaceState>().session()?);
     }
-    require_code_workspace(&window)?;
+    require_workspace(&window)?;
     reply
 }
 
