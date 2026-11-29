@@ -3545,3 +3545,56 @@ def test_latest_activity_prefers_newer_task_or_event():
     assert agent_team_service._latest_activity(old, None, newer) == newer
     assert agent_team_service._latest_activity(old, newer, None) == newer
     assert agent_team_service._latest_activity(old, old - timedelta(seconds=1), old - timedelta(seconds=2)) == old
+
+
+def test_team_out_uses_task_activity_and_falls_back_per_member(db, team_user):
+    from sqlalchemy import event as sqlalchemy_event
+
+    now = datetime.now()
+    team = AgentTeam(
+        user_id=team_user.id, surface="user", session_key="session-a1",
+        title="活动时间", objective="验证成员活动时间", status="running",
+        trace_id="trace-activity",
+    )
+    db.add(team)
+    db.flush()
+    member_a = AgentTeamMember(
+        team_id=team.id, member_key="a", display_name="A", address="agent:a",
+        kind="builtin", role="worker", capabilities_json="{}", status="running",
+        update_time=now - timedelta(minutes=10),
+    )
+    member_b = AgentTeamMember(
+        team_id=team.id, member_key="b", display_name="B", address="agent:b",
+        kind="builtin", role="worker", capabilities_json="{}", status="running",
+        update_time=now - timedelta(minutes=8),
+    )
+    db.add_all([member_a, member_b])
+    db.flush()
+    task = AgentTeamTask(
+        team_id=team.id, member_id=member_a.id, task_key="a-task", title="A 任务",
+        instructions="x", dependency_keys_json="[]", input_json="{}",
+        status="running", update_time=now - timedelta(seconds=5),
+    )
+    db.add(task)
+    db.flush()
+    db.add(AgentTeamEvent(
+        team_id=team.id, member_id=member_a.id, user_id=team_user.id,
+        event_type="task.started", actor_address="agent:a", trace_id="trace-activity",
+        create_time=now - timedelta(minutes=12),
+    ))
+    db.commit()
+
+    statements = []
+    def capture(_conn, _cursor, statement, *_args):
+        statements.append(str(statement))
+    sqlalchemy_event.listen(db.bind, "before_cursor_execute", capture)
+    try:
+        output = agent_team_service._team_out(db, team)
+    finally:
+        sqlalchemy_event.remove(db.bind, "before_cursor_execute", capture)
+
+    by_key = {item["member_key"]: item for item in output["members"]}
+    assert by_key["a"]["last_activity_at"] == agent_team_service.iso_utc(task.update_time)
+    assert by_key["b"]["last_activity_at"] == agent_team_service.iso_utc(member_b.update_time)
+    assert sum("FROM agent_team_event" in item for item in statements) == 1
+    assert sum("FROM agent_team_task" in item for item in statements) == 2
