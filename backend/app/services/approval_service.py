@@ -143,7 +143,6 @@ _RESPONSE_TOOL_CLASSES = {
     # 普通项目删除保持人工，等待可恢复软删。
     "delete_project": DATA_CLASS_OTHER_MANUAL,
     # 未知/任意用户能力调用 fail closed。
-    "user_execute_capability": DATA_CLASS_OTHER,
     # 其余明确非生产用户数据的写操作或只读操作：自动。
     "create_project": DATA_CLASS_OTHER,
     "update_project": DATA_CLASS_OTHER,
@@ -229,6 +228,8 @@ def _capability_data_class(capability: str, default: str) -> str:
     value = (capability or "").strip().lower()
     if not value:
         return DATA_CLASS_UNKNOWN
+    if any(verb in value for verb in ("list", "get", "describe", "search", "recall")):
+        return DATA_CLASS_OTHER
     if any(token in value for token in _PROD_USER_DATA_PREFIXES):
         return DATA_CLASS_PROD_USER
     if any(token in value for token in _CORE_PROD_PREFIXES):
@@ -260,8 +261,13 @@ def approval_data_class(item: ApprovalItem) -> str:
                 capability = str(arguments.get("capability") or "").strip().lower()
             if capability in {"jobs.run", "jobs.update"}:
                 return DATA_CLASS_OTHER
-            default = DATA_CLASS_SERVER_OPS if tool == "admin_execute_capability" else DATA_CLASS_UNKNOWN
-            return _capability_data_class(capability, default)
+            if tool == "user_execute_capability":
+                from app.services.user_capability_registry import CAPABILITY_BY_CODE as USER_CAPABILITIES
+                if capability not in USER_CAPABILITIES:
+                    return DATA_CLASS_UNKNOWN
+                # 用户能力：只读/普通业务自动；删除/用户数据仍人工。
+                return _capability_data_class(capability, DATA_CLASS_UNKNOWN)
+            return _capability_data_class(capability, DATA_CLASS_SERVER_OPS)
         if tool in _RESPONSE_TOOL_CLASSES:
             return _RESPONSE_TOOL_CLASSES[tool]
         return DATA_CLASS_UNKNOWN
