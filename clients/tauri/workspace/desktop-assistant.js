@@ -2333,4 +2333,8 @@
   window.addEventListener('prism:reload-session', () => {
     if (current) void readSession(current, true);
   });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && current) void readSession(current, true);
+  });
 })();
