@@ -437,7 +437,7 @@ def test_all_response_tool_names_have_explicit_classification(db):
         "admin_delete_user", "admin_delete_users", "admin_set_user_role",
         "change_own_password", "admin_execute_operation", "admin_execute_capability",
         "start_pentest_engagement", "create_pentest_engagement", "delete_project",
-        "admin_decide_agent_release",
+        "admin_decide_agent_release", "user_execute_capability",
     }
     names = set(get_fixed_tool_names()) | manual | {"import_remote_project"}
     for name in sorted(names):
@@ -474,6 +474,24 @@ def test_user_data_response_tools_never_auto_approve(db, admin_user, tool):
         actor=admin_user,
     )
     assert item.status == "pending"
+    assert approval_service.requires_super_admin(db, item) is True
+
+
+@pytest.mark.parametrize("capability", [
+    "beta_codes.delete",
+    "mcp.servers.delete",
+    "report_templates.delete",
+    "users.delete",
+    "users.reset_password",
+    "copilot_security.session_binding.reset",
+])
+def test_destructive_capabilities_stay_manual(db, capability):
+    item = ApprovalItem(
+        title=capability, action="responses.admin_execute_capability",
+        resource="response_run:1", risk_level="critical", status="pending",
+        request_json=json.dumps({"arguments": {"capability": capability}}),
+    )
+    assert approval_service.approval_data_class(item) in {"prod_user_data", "other_manual"}
     assert approval_service.requires_super_admin(db, item) is True
 
 

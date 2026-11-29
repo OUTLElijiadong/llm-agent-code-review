@@ -222,6 +222,9 @@ def _approval_text(item: ApprovalItem) -> str:
     return " ".join(parts).strip().lower()
 
 
+_CAPABILITY_DESTRUCTIVE_VERBS = ("delete", "remove", "purge", "drop", "wipe", "reset")
+
+
 def _capability_data_class(capability: str, default: str) -> str:
     value = (capability or "").strip().lower()
     if not value:
@@ -233,6 +236,8 @@ def _capability_data_class(capability: str, default: str) -> str:
     if any(token in value for token in _SERVER_OPS_PREFIXES):
         return DATA_CLASS_SERVER_OPS
     if any(action in value for action in _OTHER_MANUAL_ACTIONS):
+        return DATA_CLASS_OTHER_MANUAL
+    if any(verb in value for verb in _CAPABILITY_DESTRUCTIVE_VERBS):
         return DATA_CLASS_OTHER_MANUAL
     if any(token in value for token in _OTHER_PREFIXES):
         return DATA_CLASS_OTHER
