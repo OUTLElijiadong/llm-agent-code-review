@@ -378,4 +378,13 @@ mod tests {
         assert_eq!(row, json!({"id":"9007199254740995"}));
         assert!(exact(row, "id", "1").is_err());
     }
+    #[test]
+    fn read_all_alerts_maps_to_existing_admin_command() {
+        let request = parse(json!({"action":"read_all_alerts"}));
+        let (method, url, body) = request.http().unwrap();
+        assert_eq!(method, Method::POST);
+        assert_eq!(url, "/api/admin/observability/alerts/read-all?merge_duplicates=true");
+        assert!(body.is_none());
+    }
+
 }
