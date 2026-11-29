@@ -192,6 +192,17 @@
     label.hidden = !leaders.length;
   }
 
+  function isPlatformAdmin() {
+    const role = window.prismRoleRights?.role || session?.role;
+    return role === 'admin' || role === 'super_admin' || window.prismRoleRights?.overview === true;
+  }
+
+  function applyHomeActions() {
+    const admin = isPlatformAdmin();
+    byId('role-open-project').hidden = admin;
+    byId('role-all').hidden = admin;
+  }
+
   function visibility() {
     home.hidden = !session || (!workspace.hidden && !showOverSource);
     document.body.classList.toggle('on-role-home', !home.hidden);
@@ -201,7 +212,7 @@
   function reset(who) {
     navigationKey = ''; contentKey = ''; plates.clear(); lastReplies.clear();
     selectedCompanyId = ''; requestedSpace = null; clearCompany();
-    byId('role-open-project').hidden = false; byId('role-all').hidden = false;
+    applyHomeActions();
     reviewOffset = 0; revision++; session = who; showOverSource = Boolean(who);
     const r = who?.role || 'user';
     home.dataset.role = r;
@@ -414,7 +425,7 @@
         renderEnterprise(rights);
       } else {
         clearCompany();
-        byId('role-open-project').hidden = false; byId('role-all').hidden = false;
+        applyHomeActions();
         title.textContent = roles[role] || roles.user;
         syncBadges(role, rights.enterprise_member === true);
       }
@@ -543,7 +554,7 @@
     } else {
       const role = rights?.role || session.role;
       title.textContent = roles[role] || roles.user; syncBadges(role, false);
-      byId('role-open-project').hidden = false; byId('role-all').hidden = false;
+      applyHomeActions();
     }
     void load(true);
   });

@@ -262,10 +262,12 @@
     const platformOwner = r.finance === true;
     const hasPerm = (code) => isAdmin || perms.has(code);
     const space = window.prismUX?.getSpace?.() || 'personal';
-    const inEnterprise = window.prismEnterpriseHome?.isEnterprise() || (space === 'enterprise' && r.enterprise_member === true);
+    // 管理壳不进入企业空间；企业操作必须使用企业成员账号。
+    const inEnterprise = !platformAdmin && (window.prismEnterpriseHome?.isEnterprise() || (space === 'enterprise' && r.enterprise_member === true));
 
     // 1. Personal / Enterprise Workspace Switcher (1:1 with Web AppSidebar.vue)
     const switcher = document.createElement('button');
+    switcher.hidden = platformAdmin;
     switcher.type = 'button';
     switcher.className = 'prism-space-button';
     switcher.dataset.spaceButton = '';
@@ -357,6 +359,7 @@
       if (sections.has('issues')) {
         coreItems.push(navItem('缺陷与问题追踪', 'alert', b => window.prismIssueActions?.open?.(b), { navKey: 'issues' }));
       }
+      if (platformAdmin) coreItems.length = 0;
       const gCore = navGroup('代码与审查', coreItems);
       if (gCore) rail.append(gCore);
 

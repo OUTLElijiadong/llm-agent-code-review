@@ -202,12 +202,21 @@ pub(crate) fn require_workspace(window: &Webview) -> Result<(), String> {
     }
 }
 
+pub(crate) fn require_code_workspace(window: &Webview) -> Result<(), String> {
+    require_workspace(window)?;
+    // 管理员账号只保留管理面；即使前端隐藏入口，也不能绕过命令层使用本地代码工作区。
+    if window.state::<DesktopAccount>().local_identity_reader().is_admin()? {
+        return Err("管理员账号仅用于管理，不参与本地代码审查。".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn workspace_choose(
     window: Webview,
     state: State<'_, WorkspaceState>,
 ) -> Result<Option<ChosenWorkspace>, String> {
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     let epoch = state.session()?.begin_selection()?;
     let app = window.app_handle().clone();
     let identity = review_identity(&app)?;
@@ -270,7 +279,7 @@ fn open_workspace_snapshot(app: &AppHandle, owner: Option<i64>) -> Result<Worksp
 
 #[tauri::command]
 async fn workspace_resume_hint(window: Webview) -> Result<Option<WorkspaceResumeHint>, String> {
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     let app = window.app_handle().clone();
     spawn_blocking(move || {
         let account = app.state::<DesktopAccount>();
@@ -440,7 +449,7 @@ async fn workspace_account(
     account: State<'_, DesktopAccount>,
     request: AccountRequest,
 ) -> Result<AccountReply, String> {
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     let changes_identity = matches!(request, AccountRequest::Login { .. } | AccountRequest::Logout { .. });
     let _gate = if changes_identity { Some(account.identity_gate.lock().await) } else { None };
     let reply = account.run(request).await;
@@ -448,7 +457,7 @@ async fn workspace_account(
         // Revoke the old directory before acknowledging an explicit identity transition.
         drop(window.state::<WorkspaceState>().session()?);
     }
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     reply
 }
 
@@ -973,7 +982,7 @@ async fn workspace_local_assistant(
     request: LocalAssistantRequest,
     attachment: Option<LocalSourceAttachment>,
 ) -> Result<LocalAssistantHistory, String> {
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     let identity = account.local_identity()?;
     if identity.1 != expected_scope {
         return Err("账户已变化，请重新打开本机小菱。".into());
@@ -1034,7 +1043,7 @@ async fn workspace_local_assistant_proposal(
     relative: String,
     expected: String,
 ) -> Result<String, String> {
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     let identity = window.app_handle().state::<DesktopAccount>().local_identity()?;
     if identity.1 != expected_scope {
         return Err("账户已变化，请重新打开本机小菱。".into());
@@ -1337,7 +1346,7 @@ pub(crate) fn watch_device_connection(app: &AppHandle) {
 
 #[tauri::command]
 async fn workspace_sample_memory(window: Webview) -> Result<LocalMemorySample, String> {
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     spawn_blocking(sample_local_memory)
         .await
         .map_err(|_| "无法读取本机内存。".into())
@@ -1350,7 +1359,7 @@ async fn workspace_review_file(
     relative: String,
     expected: String,
 ) -> Result<LocalReviewReport, String> {
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     let (epoch, directory) = state.current()?;
     let app = window.app_handle().clone();
     let identity = review_identity(&app)?;
@@ -1590,7 +1599,7 @@ async fn workspace_model_review(
     account: State<'_, DesktopAccount>,
     account_scope: Option<String>,
 ) -> Result<ModelReviewReply, String> {
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     let identity = review_identity(window.app_handle())?;
     let (epoch, directory) = state.current()?;
     let path = relative.clone();
@@ -1944,7 +1953,7 @@ async fn workspace_apply_edit(
     expected: String,
     replacement: String,
 ) -> Result<AppliedEditReceipt, String> {
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     let epoch = state.session()?.epoch;
     let app = window.app_handle().clone();
     let identity = review_identity(&app)?;
@@ -1999,7 +2008,7 @@ async fn workspace_undo_edit(
     relative: String,
     edit_id: Uuid,
 ) -> Result<(), String> {
-    require_workspace(&window)?;
+    require_code_workspace(&window)?;
     let epoch = state.session()?.epoch;
     let app = window.app_handle().clone();
     spawn_blocking(move || {

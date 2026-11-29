@@ -1,14 +1,14 @@
 {
   "product": "Prism",
-  "version": "0.27.4",
+  "version": "0.27.5",
   "platform": "macos",
   "arch": "arm64",
   "minimum_system_version": "11.0",
-  "download_url": "/downloads/Prism-0.27.4-macOS-arm64.dmg",
-  "sha256": "a4b899ed114d7eb2c6a5e8505d48e248412512c3b74d0911813ce9acacb4995a",
-  "size": 8553458,
+  "download_url": "/downloads/Prism-0.27.5-macOS-arm64.dmg",
+  "sha256": "d84c7a45fbbb5dfee1ed4486f5812e6f2928da23a56db71ec7bd36b58d02c8b2",
+  "size": 8562051,
   "channel": "direct-download",
   "notarized": false,
   "signed": "adhoc",
-  "published_at": "2026-11-29T09:22:17.188965+00:00"
+  "published_at": "2026-11-29T09:44:41.173880+00:00"
 }

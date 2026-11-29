@@ -28,6 +28,14 @@ pub(crate) struct DesktopAccount {
 pub(crate) struct LocalIdentityReader(Arc<Mutex<Option<Session>>>);
 
 impl LocalIdentityReader {
+    pub(crate) fn is_admin(&self) -> Result<bool, String> {
+        let state = self.0.try_lock().map_err(|_| "账户状态正在变化，请重试。")?;
+        Ok(state
+            .as_ref()
+            .filter(|session| session.expires > Instant::now())
+            .is_some_and(|session| matches!(session.user.role.as_str(), "admin" | "super_admin")))
+    }
+
     pub(crate) fn read(&self) -> Result<(Option<i64>, Option<Uuid>), String> {
         let state = self.0.try_lock().map_err(|_| "账户状态正在变化，请重试。")?;
         Ok(match state.as_ref().filter(|session| session.expires > Instant::now()) {

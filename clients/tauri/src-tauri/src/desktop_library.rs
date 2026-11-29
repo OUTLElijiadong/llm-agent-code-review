@@ -503,7 +503,7 @@ async fn menu(account: &DesktopAccount, scope: &str) -> Result<Value, String> {
             "review_queue":rights.allows("pentest:authorize") && rights.allows("pentest:view"), "refund_review":refund_review,
             "agent_studio":rights.permits_section("/agents?section=studio", "agent_asset:create"),
             "companies":companies.as_deref().unwrap_or_default(),
-            "enterprise_member":companies.as_ref().map(|rows| !rows.is_empty()),
+            "enterprise_member":companies.as_ref().map(|rows| !rights.admin && !rows.is_empty()),
             "sections":sections,"overview":rights.admin,"audit":rights.audit,"finance":rights.platform_owner,"create_project":rights.allows("project:create"),"view_files":rights.allows("file:view"),"partial":rights.partial || companies.is_none()}),
     )
 }

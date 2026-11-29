@@ -532,6 +532,17 @@ pub(crate) fn parse_agent_sse_stream(raw_text: &str) -> ParsedSseTrace {
     trace
 }
 
+fn response_surface(requested: &str, is_admin: bool) -> Result<&'static str, String> {
+    if is_admin {
+        // 管理员账号永远只能进入管理面小菱，不能通过传 user 降级到用户面。
+        return Ok("admin");
+    }
+    if requested == "admin" {
+        return Err("仅管理员可进入管理小菱。".into());
+    }
+    Ok("user")
+}
+
 impl AgentRuntimeRequest {
     pub(crate) async fn execute(
         self,
@@ -571,7 +582,7 @@ impl AgentRuntimeRequest {
                 }))
             }
             Self::ListConversations { surface } => {
-                let s = if surface == "admin" && is_admin { "admin" } else { "user" };
+                let s = response_surface(&surface, is_admin)?;
                 let path = format!("/api/agent-mesh/conversations?surface={s}&status=active&limit=20&offset=0");
                 let data = optional_get(account, scope, &path)
                     .await?
@@ -582,7 +593,7 @@ impl AgentRuntimeRequest {
                 if !valid_key(&session_id, 128) {
                     return Err("会话编号无效。".into());
                 }
-                let s = if surface == "admin" && is_admin { "admin" } else { "user" };
+                let s = response_surface(&surface, is_admin)?;
                 let path = format!("/api/agent-responses/session?surface={s}&session_id={session_id}");
                 let data = optional_get(account, scope, &path)
                     .await?
@@ -593,7 +604,7 @@ impl AgentRuntimeRequest {
                 if !valid_key(&session_id, 128) {
                     return Err("会话编号无效。".into());
                 }
-                let s = if surface == "admin" && is_admin { "admin" } else { "user" };
+                let s = response_surface(&surface, is_admin)?;
                 let clean_title: String = title.trim().chars().take(60).collect();
                 let body = json!({
                     "surface": s,
@@ -614,7 +625,7 @@ impl AgentRuntimeRequest {
                 if !valid_key(&session_id, 128) {
                     return Err("会话编号无效。".into());
                 }
-                let s = if surface == "admin" && is_admin { "admin" } else { "user" };
+                let s = response_surface(&surface, is_admin)?;
                 let path = format!("/api/agent-mesh/inbox/pull?surface={s}&session_id={session_id}&limit=20");
                 match account
                     .authorized_status::<Value>(scope, Method::POST, &path, Some(json!({})), LIMIT)
@@ -629,7 +640,7 @@ impl AgentRuntimeRequest {
                 if !valid_key(&session_id, 128) || !valid_key(&message_id, 128) {
                     return Err("消息或会话编号无效。".into());
                 }
-                let s = if surface == "admin" && is_admin { "admin" } else { "user" };
+                let s = response_surface(&surface, is_admin)?;
                 let ack_status = match status.as_deref() {
                     Some(st @ ("acknowledged" | "processing" | "completed" | "failed" | "cancelled")) => st,
                     _ => "completed",
@@ -712,11 +723,7 @@ impl AgentRuntimeRequest {
                 page_section,
                 steering_team_id,
             } => {
-                let s = if surface == "admin" && is_admin {
-                    "admin"
-                } else {
-                    "user"
-                };
+                let s = response_surface(&surface, is_admin)?;
                 let has_mesh = mesh_message_id.as_deref().is_some_and(|m| !m.trim().is_empty());
                 let raw_text = text.as_deref().map(str::trim).unwrap_or("");
                 if !valid_key(&session_id, 128) || (!has_mesh && (raw_text.is_empty() || raw_text.len() > 8000)) {
@@ -936,7 +943,7 @@ impl AgentRuntimeRequest {
                 if !valid_key(&session_id, 128) || !valid_key(&run_id, 80) {
                     return Err("取消运行的会话或任务编号无效。".into());
                 }
-                let s = if surface == "admin" && is_admin { "admin" } else { "user" };
+                let s = response_surface(&surface, is_admin)?;
                 let body = json!({
                     "action": "cancel",
                     "surface": s,
@@ -973,11 +980,7 @@ impl AgentRuntimeRequest {
                 decision,
                 confirmation,
             } => {
-                let s = if surface == "admin" && is_admin {
-                    "admin"
-                } else {
-                    "user"
-                };
+                let s = response_surface(&surface, is_admin)?;
                 if !valid_key(&session_id, 128)
                     || !valid_key(&run_id, 80)
                     || !valid_key(&call_id, 160)
