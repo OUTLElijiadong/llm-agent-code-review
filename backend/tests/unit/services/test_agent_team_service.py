@@ -3536,3 +3536,12 @@ def test_member_serializer_exposes_last_activity():
     out = agent_team_service._serialize_member(row, now - timedelta(seconds=5))
     assert out["last_activity_at"] == agent_team_service.iso_utc(now - timedelta(seconds=5))
     assert out["updated_at"] != out["last_activity_at"]
+
+
+def test_latest_activity_prefers_newer_task_or_event():
+    now = datetime.now()
+    old = now - timedelta(minutes=5)
+    newer = now - timedelta(seconds=10)
+    assert agent_team_service._latest_activity(old, None, newer) == newer
+    assert agent_team_service._latest_activity(old, newer, None) == newer
+    assert agent_team_service._latest_activity(old, old - timedelta(seconds=1), old - timedelta(seconds=2)) == old

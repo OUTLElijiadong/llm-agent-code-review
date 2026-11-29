@@ -1404,6 +1404,20 @@ def _team_or_raise(db: Session, user: User, team_id: int, *, lock: bool = False)
     return team
 
 
+def _latest_activity(member_time, event_time, task_time):
+    """Pick the newest durable activity signal without inventing heartbeats."""
+    def normalize(value):
+        if value is None:
+            return None
+        return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+    candidates = [
+        normalized for value in (member_time, event_time, task_time)
+        if (normalized := normalize(value)) is not None
+    ]
+    return max(candidates) if candidates else None
+
+
 def _serialize_member(
     row: AgentTeamMember,
     last_activity_at: Optional[datetime] = None,
@@ -1577,6 +1591,18 @@ def _team_out(db: Session, team: AgentTeam, *, include_events: bool = False) -> 
         .group_by(AgentTeamEvent.member_id)
         .all()
     )
+    task_activity_rows = (
+        db.query(AgentTeamTask.member_id, func.max(AgentTeamTask.update_time))
+        .filter(
+            AgentTeamTask.team_id == team.id,
+            AgentTeamTask.status.in_(("running", "queued")),
+        )
+        .group_by(AgentTeamTask.member_id)
+        .all()
+    )
+    task_activity_by_member = {
+        int(member_id): seen_at for member_id, seen_at in task_activity_rows if member_id
+    }
     activity_by_member = {int(member_id): seen_at for member_id, seen_at in activity_rows if member_id}
     verification_ids = {item.id for item in members if item.role in {"verifier", "summarizer"}}
     verification = [item for item in tasks if item.member_id in verification_ids and item.status == "completed"]
@@ -1598,7 +1624,11 @@ def _team_out(db: Session, team: AgentTeam, *, include_events: bool = False) -> 
         "error": project_team_result(_unjson(team.error_json, {}), team_id=team.id,
                                      result_scope="team_error", budget=8000),
         "members": [
-            _serialize_member(item, activity_by_member.get(int(item.id)))
+            _serialize_member(item, _latest_activity(
+                item.update_time,
+                activity_by_member.get(int(item.id)),
+                task_activity_by_member.get(int(item.id)),
+            ))
             for item in members
         ],
         "tasks": [_serialize_task(item, member_key_by_id.get(int(item.member_id), ""),

@@ -1104,7 +1104,9 @@
           const seen = Date.parse(m.last_activity_at || m.updated_at || m.started_at || '');
           if (Number.isFinite(seen)) {
             const idleSeconds = Math.max(0, Math.round((Date.now() - seen) / 1000));
-            if (idleSeconds >= 60) top.append(el('span', 'prism-live-badge is-danger', `${idleSeconds} 秒无响应`));
+            // 租约续期只在每次模型请求前发生，单次长请求期间没有信号；
+            // 阈值必须大于服务端首个可见输出限时（180 秒），给长请求留出余量。
+            if (idleSeconds >= 240) top.append(el('span', 'prism-live-badge is-danger', `${idleSeconds} 秒无响应`));
           }
         }
         row.append(top);
