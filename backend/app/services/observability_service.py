@@ -161,18 +161,12 @@ def visible_unread_alert_query(db: Session, admin):
     """The single unread-alert visibility rule used by list and read-all."""
     from app.services import rbac_service
 
-    is_super = rbac_service.is_super_admin_user(db, int(admin.id))
-    owner_filter = (
-        or_(AgentAlert.user_id == int(admin.id), AgentAlert.user_id.is_(None))
-        if is_super
-        else AgentAlert.user_id == int(admin.id)
-    )
     query = db.query(AgentAlert).filter(
         AgentAlert.status == "open",
         AgentAlert.read_at.is_(None),
-        owner_filter,
+        AgentAlert.user_id == int(admin.id),
     )
-    if not is_super:
+    if not rbac_service.is_super_admin_user(db, int(admin.id)):
         query = query.filter(~security_monitor_alert_clause())
     return query
 

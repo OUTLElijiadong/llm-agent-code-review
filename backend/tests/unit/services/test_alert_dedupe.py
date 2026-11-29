@@ -104,7 +104,7 @@ def test_read_all_respects_unread_visibility_for_second_admin(db):
     assert db.query(AgentAlert).filter_by(title="null-owner").one().read_at is None
 
 
-def test_super_admin_read_all_includes_null_owner_patrol(db, monkeypatch):
+def test_super_admin_read_all_excludes_null_owner(db, monkeypatch):
     from types import SimpleNamespace
     from app.services import rbac_service
     monkeypatch.setattr(rbac_service, "is_super_admin_user", lambda *args: True)
@@ -115,8 +115,8 @@ def test_super_admin_read_all_includes_null_owner_patrol(db, monkeypatch):
     ))
     db.commit()
     result = observability_service.read_all_alerts(db, SimpleNamespace(id=1, username="super"))
-    assert result["read"] == 1
-    assert db.query(AgentAlert).filter_by(title="null-patrol").one().read_at is not None
+    assert result["read"] == 0
+    assert db.query(AgentAlert).filter_by(title="null-patrol").one().read_at is None
 
 
 def test_resolve_critical_handles_null_owner(db):
