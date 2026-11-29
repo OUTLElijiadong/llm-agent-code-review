@@ -194,6 +194,24 @@ def resolve_critical_alerts(db: Session) -> int:
     return len(rows)
 
 
+def mark_all_alerts_read(db: Session, admin) -> int:
+    """Cleanup helper: mark every open unread alert read, including NULL owners."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    rows = db.query(AgentAlert).filter(
+        AgentAlert.status == "open", AgentAlert.read_at.is_(None),
+    ).all()
+    for row in rows:
+        row.read_at = now
+    if rows:
+        db.commit()
+        from app.services import audit_service
+        audit_service.log(
+            db, admin, "alerts_read_all_cleanup", target_type="agent_alert",
+            target_id=None, detail=f"清理脚本标记全部未读 {len(rows)} 条",
+        )
+    return len(rows)
+
+
 def read_all_alerts(db: Session, admin, *, merge_duplicates: bool = False) -> dict:
     """Mark all unread alerts visible to this admin as read; optionally resolve duplicates."""
     now = datetime.now(timezone.utc).replace(tzinfo=None)

@@ -207,3 +207,11 @@ def test_optimization_auto_confirm_keeps_one_row_and_respects_manual(db, monkeyp
     rows = db.query(AgentAlert).filter_by(fingerprint="opt:disk").order_by(AgentAlert.id).all()
     assert len(rows) == 2
     assert rows[-1].status == "open"
+
+
+def test_mark_all_alerts_read_includes_null_owner(db):
+    from types import SimpleNamespace
+    db.add(AgentAlert(alert_type="ops_health", severity="warning", status="open", title="ops-null", user_id=None))
+    db.commit()
+    assert observability_service.mark_all_alerts_read(db, SimpleNamespace(id=1, username="cleanup")) == 1
+    assert db.query(AgentAlert).filter_by(title="ops-null").one().read_at is not None

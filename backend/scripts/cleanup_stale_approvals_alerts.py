@@ -60,10 +60,10 @@ def main() -> int:
         else:
             critical_resolved = 0
         if args.read_alerts:
-            observability_service.read_all_alerts(
-                db, type("Actor", (), {"id": 1, "username": "cleanup-script"})(),
-                merge_duplicates=args.merge_duplicates,
-            )
+            actor = type("Actor", (), {"id": 1, "username": "cleanup-script"})()
+            if args.merge_duplicates:
+                observability_service.read_all_alerts(db, actor, merge_duplicates=True)
+            observability_service.mark_all_alerts_read(db, actor)
         elif args.merge_duplicates:
             groups = {}
             for row in db.query(AgentAlert).filter(
