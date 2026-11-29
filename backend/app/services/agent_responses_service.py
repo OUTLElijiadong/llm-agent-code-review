@@ -1166,6 +1166,22 @@ class DatabaseCheckpointStore:
             raise InvalidRunStateError("运行标识已被其他用户或会话占用")
 
 
+def _first_visible_event(event: Mapping[str, Any]) -> bool:
+    """True when an SSE event proves the model produced user-visible output."""
+    event_type = str(event.get("type") or "")
+    if event_type in {"response.output_text.delta", "response.function_call_arguments.delta"}:
+        return True
+    if event_type == "response.output_item.added":
+        item = event.get("item")
+        return not (isinstance(item, Mapping) and item.get("type") == "reasoning")
+    return False
+
+
+def _next_visible_state(current: bool, event: Mapping[str, Any]) -> bool:
+    """Visible state is monotonic: a later reasoning item never resets it."""
+    return current or _first_visible_event(event)
+
+
 class NativeResponsesTransport:
     """使用当前用户解析出的 API 配置调用原生 Responses SSE。"""
 
@@ -1261,21 +1277,30 @@ class NativeResponsesTransport:
                 first_visible = False
                 async def guard_visible(event: Mapping[str, Any]) -> None:
                     nonlocal first_visible
-                    event_type = str(event.get("type") or "")
-                    if event_type in {
-                        "response.output_text.delta",
-                        "response.function_call_arguments.delta",
-                    }:
-                        first_visible = True
-                    elif event_type == "response.output_item.added":
-                        item = event.get("item")
-                        first_visible = not (isinstance(item, Mapping) and item.get("type") == "reasoning")
+                    first_visible = _next_visible_state(first_visible, event)
                     if not first_visible and time.monotonic() - started_at > settings.responses_first_visible_timeout_seconds:
                         from app.services.deepseek_responses_runtime import FirstVisibleOutputTimeout
                         raise FirstVisibleOutputTimeout(
                             f"模型超过 {settings.responses_first_visible_timeout_seconds} 秒未产生正文或工具调用；已停止本轮，请重试或改用直接执行。"
                         )
-                async for line in response.aiter_lines():
+
+                line_iterator = response.aiter_lines().__aiter__()
+                async def next_line() -> str:
+                    remaining = settings.responses_first_visible_timeout_seconds - (time.monotonic() - started_at)
+                    timeout = None if first_visible else max(0.1, remaining)
+                    try:
+                        return await asyncio.wait_for(line_iterator.__anext__(), timeout=timeout)
+                    except asyncio.TimeoutError:
+                        from app.services.deepseek_responses_runtime import FirstVisibleOutputTimeout
+                        raise FirstVisibleOutputTimeout(
+                            f"模型超过 {settings.responses_first_visible_timeout_seconds} 秒未产生正文或工具调用；已停止本轮，请重试或改用直接执行。"
+                        ) from None
+
+                while True:
+                    try:
+                        line = await next_line()
+                    except StopAsyncIteration:
+                        break
                     if line == "":
                         event = _decode_sse_event(event_name, data_lines)
                         event_name, data_lines = "", []
