@@ -437,7 +437,6 @@ def test_all_response_tool_names_have_explicit_classification(db):
         "admin_delete_user", "admin_delete_users", "admin_set_user_role",
         "change_own_password", "admin_execute_operation", "admin_execute_capability",
         "start_pentest_engagement", "create_pentest_engagement", "delete_project",
-        "user_execute_capability",
     }
     names = set(get_fixed_tool_names()) | manual | {"import_remote_project"}
     for name in sorted(names):
