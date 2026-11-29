@@ -458,3 +458,19 @@ def test_all_response_tool_names_have_explicit_classification(db):
     )
     assert approval_service.approval_data_class(unknown) == "unknown"
     assert approval_service.requires_super_admin(db, unknown) is True
+
+
+@pytest.mark.parametrize("tool", [
+    "admin_delete_user",
+    "admin_delete_users",
+    "admin_set_user_role",
+    "change_own_password",
+])
+def test_user_data_response_tools_never_auto_approve(db, admin_user, tool):
+    item = approval_service.create_or_auto_decide(
+        db, title=tool, action=f"responses.{tool}", resource="response_run:1",
+        risk_level="critical", decision="escalate", reason="删除/修改用户数据",
+        actor=admin_user,
+    )
+    assert item.status == "pending"
+    assert approval_service.requires_super_admin(db, item) is True
