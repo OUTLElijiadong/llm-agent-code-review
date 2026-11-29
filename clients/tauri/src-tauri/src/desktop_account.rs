@@ -29,6 +29,10 @@ pub(crate) struct DesktopAccount {
 #[derive(Default)]
 pub(crate) struct LocalIdentityReader(Arc<Mutex<Option<Session>>>, Arc<AtomicBool>);
 
+fn role_is_admin(role: &str) -> bool {
+    matches!(role, "admin" | "super_admin")
+}
+
 impl LocalIdentityReader {
     pub(crate) fn is_admin(&self) -> Result<bool, String> {
         Ok(self.1.load(Ordering::Acquire))
@@ -586,7 +590,7 @@ impl DesktopAccount {
                     return Err(EXPIRED.into());
                 }
                 self.admin_snapshot.store(
-                    matches!(user.role.as_str(), "admin" | "super_admin"),
+                    role_is_admin(&user.role),
                     Ordering::Release,
                 );
                 session.user = user;
@@ -656,7 +660,7 @@ impl DesktopAccount {
                 let session = Self::session(result)?;
                 let visible = session.public();
                 self.admin_snapshot.store(
-                    matches!(session.user.role.as_str(), "admin" | "super_admin"),
+                    role_is_admin(&session.user.role),
                     Ordering::Release,
                 );
                 *self.state.lock().await = Some(session);
@@ -773,6 +777,14 @@ mod tests {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+
+    #[test]
+    fn role_snapshot_maps_admin_and_regular_roles() {
+        assert!(role_is_admin("admin"));
+        assert!(role_is_admin("super_admin"));
+        assert!(!role_is_admin("user"));
+        assert!(!role_is_admin(""));
+    }
 
     #[test]
     fn admin_snapshot_is_readable_while_state_lock_is_held() {
