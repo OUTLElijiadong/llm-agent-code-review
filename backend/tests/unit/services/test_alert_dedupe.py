@@ -102,3 +102,31 @@ def test_read_all_respects_unread_visibility_for_second_admin(db):
     assert db.query(AgentAlert).filter_by(title="super-only").one().read_at is None
     assert db.query(AgentAlert).filter_by(title="normal").one().read_at is not None
     assert db.query(AgentAlert).filter_by(title="null-owner").one().read_at is None
+
+
+def test_super_admin_read_all_includes_null_owner_patrol(db, monkeypatch):
+    from types import SimpleNamespace
+    from app.services import rbac_service
+    monkeypatch.setattr(rbac_service, "is_super_admin_user", lambda *args: True)
+
+    db.add(AgentAlert(
+        alert_type="secops.patrol", severity="critical", status="open",
+        title="null-patrol", user_id=None, source="secops_patrol", category="security",
+    ))
+    db.commit()
+    result = observability_service.read_all_alerts(db, SimpleNamespace(id=1, username="super"))
+    assert result["read"] == 1
+    assert db.query(AgentAlert).filter_by(title="null-patrol").one().read_at is not None
+
+
+def test_resolve_critical_handles_null_owner(db):
+    db.add(AgentAlert(
+        alert_type="secops.patrol", severity="critical", status="open",
+        title="null-critical", user_id=None,
+    ))
+    db.commit()
+    assert observability_service.resolve_critical_alerts(db) == 1
+    row = db.query(AgentAlert).filter_by(title="null-critical").one()
+    assert row.status == "resolved"
+    assert row.read_at is not None
+    assert "cleanup_reason" in (row.detail_json or "")

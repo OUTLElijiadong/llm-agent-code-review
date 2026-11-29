@@ -161,14 +161,43 @@ def visible_unread_alert_query(db: Session, admin):
     """The single unread-alert visibility rule used by list and read-all."""
     from app.services import rbac_service
 
+    is_super = rbac_service.is_super_admin_user(db, int(admin.id))
+    owner_filter = (
+        or_(AgentAlert.user_id == int(admin.id), AgentAlert.user_id.is_(None))
+        if is_super
+        else AgentAlert.user_id == int(admin.id)
+    )
     query = db.query(AgentAlert).filter(
         AgentAlert.status == "open",
         AgentAlert.read_at.is_(None),
-        AgentAlert.user_id == int(admin.id),
+        owner_filter,
     )
-    if not rbac_service.is_super_admin_user(db, int(admin.id)):
+    if not is_super:
         query = query.filter(~security_monitor_alert_clause())
     return query
+
+
+def resolve_critical_alerts(db: Session) -> int:
+    """Resolve every open critical alert, including NULL-owner system rows."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    rows = db.query(AgentAlert).filter(
+        AgentAlert.status == "open", AgentAlert.severity == "critical",
+    ).all()
+    for alert in rows:
+        try:
+            detail = json.loads(alert.detail_json or "{}")
+        except (TypeError, ValueError):
+            detail = {}
+        if not isinstance(detail, dict):
+            detail = {}
+        detail["cleanup_reason"] = "管理员清理：critical 告警统一确认关闭"
+        alert.status = "resolved"
+        alert.read_at = now
+        alert.resolved_at = now
+        alert.detail_json = json.dumps(detail, ensure_ascii=False)
+    if rows:
+        db.commit()
+    return len(rows)
 
 
 def read_all_alerts(db: Session, admin, *, merge_duplicates: bool = False) -> dict:

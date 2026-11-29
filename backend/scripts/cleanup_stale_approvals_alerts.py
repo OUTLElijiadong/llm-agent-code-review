@@ -56,17 +56,9 @@ def main() -> int:
             item.decision_reason = f"超过 {args.days} 天未处理，清理脚本自动过期；未执行任何操作"
             item.decided_at = datetime.now(timezone.utc).replace(tzinfo=None)
         if args.resolve_critical:
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
-            for alert in critical:
-                try:
-                    detail = json.loads(alert.detail_json or "{}")
-                except (TypeError, ValueError):
-                    detail = {}
-                detail["cleanup_reason"] = "管理员清理：critical 告警统一确认关闭"
-                alert.status = "resolved"
-                alert.read_at = now
-                alert.resolved_at = now
-                alert.detail_json = json.dumps(detail, ensure_ascii=False)
+            critical_resolved = observability_service.resolve_critical_alerts(db)
+        else:
+            critical_resolved = 0
         if args.read_alerts:
             observability_service.read_all_alerts(
                 db, type("Actor", (), {"id": 1, "username": "cleanup-script"})(),
@@ -87,7 +79,7 @@ def main() -> int:
         audit_service.log(
             db, None, "cleanup_stale_approvals_alerts", target_type="agent_governance",
             target_id=None,
-            detail=f"rejected={len(stale)} read_alerts={args.read_alerts} merge={args.merge_duplicates} resolve_critical={len(critical) if args.resolve_critical else 0}",
+            detail=f"rejected={len(stale)} read_alerts={args.read_alerts} merge={args.merge_duplicates} resolve_critical={critical_resolved}",
         )
     return 0
 
