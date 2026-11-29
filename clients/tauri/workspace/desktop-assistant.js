@@ -104,6 +104,9 @@
         setRuntimeState({ phase: 'tooling', activeLabel: '调用工具', stepText: text.slice(-160) });
       } else if (phase === 'thinking') {
         setRuntimeState({ phase: 'thinking', activeLabel: '推理与拆解中' });
+      } else if (phase === 'progress') {
+        // 服务端阶段事件只给固定标签；不改 phase/装饰，保持现有思考框。
+        setRuntimeState({ activeLabel: text || '处理中' });
       }
     };
     return channel;
