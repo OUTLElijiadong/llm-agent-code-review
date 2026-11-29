@@ -3514,3 +3514,25 @@ def test_failed_worker_does_not_fail_fast_independent_siblings_with_summarizer(d
     )
     assert final["status"] == "completed"
     assert final["summary"]["partial"] is True and final["summary"]["failed_tasks"] == ["a"]
+
+
+def test_member_serializer_exposes_last_activity():
+    now = datetime.now(timezone.utc)
+    row = SimpleNamespace(
+        id=1,
+        member_key="worker-1",
+        display_name="审查员",
+        address="agent:code_reviewer",
+        kind="agent",
+        role="worker",
+        template_id=None,
+        template_version_id=None,
+        capabilities_json="{}",
+        status="running",
+        started_at=now - timedelta(minutes=5),
+        completed_at=None,
+        update_time=now - timedelta(minutes=3),
+    )
+    out = agent_team_service._serialize_member(row, now - timedelta(seconds=5))
+    assert out["last_activity_at"] == agent_team_service.iso_utc(now - timedelta(seconds=5))
+    assert out["updated_at"] != out["last_activity_at"]

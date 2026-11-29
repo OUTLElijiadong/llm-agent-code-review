@@ -1404,7 +1404,10 @@ def _team_or_raise(db: Session, user: User, team_id: int, *, lock: bool = False)
     return team
 
 
-def _serialize_member(row: AgentTeamMember) -> dict[str, Any]:
+def _serialize_member(
+    row: AgentTeamMember,
+    last_activity_at: Optional[datetime] = None,
+) -> dict[str, Any]:
     return {
         "member_id": int(row.id),
         "member_key": row.member_key,
@@ -1419,6 +1422,7 @@ def _serialize_member(row: AgentTeamMember) -> dict[str, Any]:
         "started_at": iso_utc(row.started_at),
         "completed_at": iso_utc(row.completed_at),
         "updated_at": iso_utc(row.update_time),
+        "last_activity_at": iso_utc(last_activity_at or row.update_time),
     }
 
 
@@ -1567,6 +1571,13 @@ def _team_out(db: Session, team: AgentTeam, *, include_events: bool = False) -> 
     )
     tasks = db.query(AgentTeamTask).filter(AgentTeamTask.team_id == team.id).order_by(AgentTeamTask.id.asc()).all()
     member_key_by_id = {int(item.id): item.member_key for item in members}
+    activity_rows = (
+        db.query(AgentTeamEvent.member_id, func.max(AgentTeamEvent.create_time))
+        .filter(AgentTeamEvent.team_id == team.id, AgentTeamEvent.member_id.isnot(None))
+        .group_by(AgentTeamEvent.member_id)
+        .all()
+    )
+    activity_by_member = {int(member_id): seen_at for member_id, seen_at in activity_rows if member_id}
     verification_ids = {item.id for item in members if item.role in {"verifier", "summarizer"}}
     verification = [item for item in tasks if item.member_id in verification_ids and item.status == "completed"]
     # 从原任务构建新公开摘要，旧summary账本可能只存了预览；不覆写历史记录。
@@ -1586,7 +1597,10 @@ def _team_out(db: Session, team: AgentTeam, *, include_events: bool = False) -> 
                                        result_scope="team_summary", budget=24000),
         "error": project_team_result(_unjson(team.error_json, {}), team_id=team.id,
                                      result_scope="team_error", budget=8000),
-        "members": [_serialize_member(item) for item in members],
+        "members": [
+            _serialize_member(item, activity_by_member.get(int(item.id)))
+            for item in members
+        ],
         "tasks": [_serialize_task(item, member_key_by_id.get(int(item.member_id), ""),
                                   result_budget=min(16000, max(1600, 24000 // max(1, len(tasks))))) for item in tasks],
     }

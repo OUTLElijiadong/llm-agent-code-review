@@ -1101,7 +1101,7 @@
           el('span', `prism-live-badge is-${mStCls}`, mStLabel),
         );
         if (m.status === 'running' || m.status === 'queued') {
-          const seen = Date.parse(m.updated_at || m.started_at || '');
+          const seen = Date.parse(m.last_activity_at || m.updated_at || m.started_at || '');
           if (Number.isFinite(seen)) {
             const idleSeconds = Math.max(0, Math.round((Date.now() - seen) / 1000));
             if (idleSeconds >= 60) top.append(el('span', 'prism-live-badge is-danger', `${idleSeconds} 秒无响应`));
