@@ -224,11 +224,25 @@ def _approval_text(item: ApprovalItem) -> str:
 _CAPABILITY_DESTRUCTIVE_VERBS = ("delete", "remove", "purge", "drop", "wipe", "reset")
 
 
+_READ_CAPABILITY_VERBS = ("list", "get", "describe", "search", "recall")
+_SENSITIVE_CAPABILITY_TOKENS = ("allowlist", "whitelist", "permission", "grant", "budget", "role", "wallet", "entitlement")
+
+
+def _is_read_capability(capability: str) -> bool:
+    value = (capability or "").strip().lower()
+    if not value or any(verb in value for verb in _CAPABILITY_DESTRUCTIVE_VERBS):
+        return False
+    last_segment = value.rsplit(".", 1)[-1]
+    return any(last_segment == verb or last_segment.startswith(f"{verb}_") for verb in _READ_CAPABILITY_VERBS)
+
+
 def _capability_data_class(capability: str, default: str) -> str:
     value = (capability or "").strip().lower()
     if not value:
         return DATA_CLASS_UNKNOWN
-    if any(verb in value for verb in ("list", "get", "describe", "search", "recall")):
+    if any(verb in value for verb in _CAPABILITY_DESTRUCTIVE_VERBS):
+        return DATA_CLASS_OTHER_MANUAL
+    if _is_read_capability(value):
         return DATA_CLASS_OTHER
     if any(token in value for token in _PROD_USER_DATA_PREFIXES):
         return DATA_CLASS_PROD_USER
@@ -236,9 +250,9 @@ def _capability_data_class(capability: str, default: str) -> str:
         return DATA_CLASS_CORE_DELETE
     if any(token in value for token in _SERVER_OPS_PREFIXES):
         return DATA_CLASS_SERVER_OPS
-    if any(action in value for action in _OTHER_MANUAL_ACTIONS):
+    if any(token in value for token in _SENSITIVE_CAPABILITY_TOKENS):
         return DATA_CLASS_OTHER_MANUAL
-    if any(verb in value for verb in _CAPABILITY_DESTRUCTIVE_VERBS):
+    if any(action in value for action in _OTHER_MANUAL_ACTIONS):
         return DATA_CLASS_OTHER_MANUAL
     if any(token in value for token in _OTHER_PREFIXES):
         return DATA_CLASS_OTHER
@@ -266,7 +280,7 @@ def approval_data_class(item: ApprovalItem) -> str:
                 if capability not in USER_CAPABILITIES:
                     return DATA_CLASS_UNKNOWN
                 # 用户能力：只读/普通业务自动；删除/用户数据仍人工。
-                return _capability_data_class(capability, DATA_CLASS_UNKNOWN)
+                return _capability_data_class(capability, DATA_CLASS_OTHER)
             return _capability_data_class(capability, DATA_CLASS_SERVER_OPS)
         if tool in _RESPONSE_TOOL_CLASSES:
             return _RESPONSE_TOOL_CLASSES[tool]

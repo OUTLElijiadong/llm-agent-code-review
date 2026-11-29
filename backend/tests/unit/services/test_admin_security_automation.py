@@ -495,16 +495,30 @@ def test_destructive_capabilities_stay_manual(db, capability):
     assert approval_service.requires_super_admin(db, item) is True
 
 
-@pytest.mark.parametrize("capability", [
-    "users.toggle_status",
-    "",
-    "totally.unknown.capability",
+@pytest.mark.parametrize(("capability", "expected", "status"), [
+    ("users.toggle_status", "unknown", "pending"),
+    ("", "unknown", "pending"),
+    ("totally.unknown.capability", "unknown", "pending"),
+    ("projects.list", "other", "auto_approved"),
+    ("projects.create", "other", "auto_approved"),
+    ("reviews.start", "other", "auto_approved"),
 ])
-def test_user_execute_capability_is_classified_by_capability(db, admin_user, capability):
+def test_user_execute_capability_is_classified_by_capability(db, admin_user, capability, expected, status):
     item = approval_service.create_or_auto_decide(
         db, title="用户能力", action="responses.user_execute_capability", resource="response_run:1",
         risk_level="high", decision="escalate", reason="能力执行",
         request={"arguments": {"capability": capability}}, actor=admin_user,
     )
-    assert item.status == "pending"
-    assert approval_service.approval_data_class(item) in {"prod_user_data", "unknown"}
+    assert approval_service.approval_data_class(item) == expected
+    assert item.status == status
+
+
+def test_read_capability_detection_uses_last_segment_only():
+    from app.services.admin_capability_registry import CAPABILITY_BY_CODE as ADMIN
+    from app.services.user_capability_registry import CAPABILITY_BY_CODE as USER
+    for code in list(ADMIN) + list(USER):
+        if approval_service._is_read_capability(code):
+            last = code.rsplit(".", 1)[-1]
+            assert any(last == v or last.startswith(f"{v}_") for v in ("list", "get", "describe", "search", "recall")), code
+    for code in ("budget.update", "target.delete", "projects.allowlist.set"):
+        assert approval_service._is_read_capability(code) is False
