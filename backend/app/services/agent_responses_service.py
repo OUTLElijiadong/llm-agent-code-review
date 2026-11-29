@@ -3370,7 +3370,7 @@ class PrismToolExecutor:
         if call.name == "run_project_tests" and call.arguments.get("remote_target_url"):
             return result
         from app.core.config import settings
-        if not settings.approval_auto_approve_enabled:
+        if not settings.approval_auto_continue_enabled or not settings.approval_auto_approve_enabled:
             return result
         row = (
             self._db.query(ApprovalItem)

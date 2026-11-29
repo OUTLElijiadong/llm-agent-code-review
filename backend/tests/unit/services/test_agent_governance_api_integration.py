@@ -447,6 +447,7 @@ def test_response_approval_exposes_only_owned_session_trace_and_redacted_request
     mismatch = next(row for row in listed if row["id"] == mismatched_trace_item.id)
     assert mismatch["source_trace_status"] == "unavailable"
     assert mismatch["source_session_id"] is None
+    listed_ids = {row["id"] for row in listed}
     for unbound in (
         unbound_trace_item,
         mismatched_call_item,
@@ -458,6 +459,9 @@ def test_response_approval_exposes_only_owned_session_trace_and_redacted_request
         mismatched_arguments_item,
         mismatched_json_scalar_types_item,
     ):
+        # 未分类 user_execute_capability 现在按 fail-closed 归保护类，非超管列表不可见。
+        if unbound.id not in listed_ids:
+            continue
         result = next(row for row in listed if row["id"] == unbound.id)
         assert result["source_trace_status"] == "unavailable"
         assert result["source_session_id"] is None

@@ -341,6 +341,8 @@ class Settings(BaseSettings):
     # ── 审批自动化 ──
     # 默认自动审批所有非「删除核心生产数据 / 修改生产数据」事项。
     approval_auto_approve_enabled: bool = True
+    # 创建点自动续跑（Responses 工具）；默认关闭，开启前需完成真实执行器/取消竞争测试。
+    approval_auto_continue_enabled: bool = False
     approval_auto_review_enabled: bool = True
 
     max_upload_size: int = 20 * 1024 * 1024  # 20MB
