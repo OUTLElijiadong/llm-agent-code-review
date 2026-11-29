@@ -437,6 +437,7 @@ def test_all_response_tool_names_have_explicit_classification(db):
         "admin_delete_user", "admin_delete_users", "admin_set_user_role",
         "change_own_password", "admin_execute_operation", "admin_execute_capability",
         "start_pentest_engagement", "create_pentest_engagement", "delete_project",
+        "admin_decide_agent_release",
     }
     names = set(get_fixed_tool_names()) | manual | {"import_remote_project"}
     for name in sorted(names):
@@ -474,3 +475,18 @@ def test_user_data_response_tools_never_auto_approve(db, admin_user, tool):
     )
     assert item.status == "pending"
     assert approval_service.requires_super_admin(db, item) is True
+
+
+@pytest.mark.parametrize(("capability", "expected"), [
+    ("users.toggle_status", "prod_user_data"),
+    ("", "unknown"),
+    ("totally.unknown.capability", "unknown"),
+])
+def test_user_execute_capability_is_classified_by_capability(db, admin_user, capability, expected):
+    item = approval_service.create_or_auto_decide(
+        db, title="用户能力", action="responses.user_execute_capability", resource="response_run:1",
+        risk_level="high", decision="escalate", reason="能力执行",
+        request={"arguments": {"capability": capability}}, actor=admin_user,
+    )
+    assert item.status == "pending"
+    assert approval_service.approval_data_class(item) == expected

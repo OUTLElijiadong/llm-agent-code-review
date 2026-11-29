@@ -159,7 +159,7 @@ _RESPONSE_TOOL_CLASSES = {
     "cancel_agent_team_task": DATA_CLASS_OTHER,
     "retry_agent_team": DATA_CLASS_OTHER,
     "admin_toggle_agent": DATA_CLASS_OTHER,
-    "admin_decide_agent_release": DATA_CLASS_OTHER,
+    "admin_decide_agent_release": DATA_CLASS_OTHER_MANUAL,
     "trigger_evolution": DATA_CLASS_OTHER,
     "invoke_published_agent": DATA_CLASS_OTHER,
     "send_message": DATA_CLASS_OTHER,
@@ -222,6 +222,23 @@ def _approval_text(item: ApprovalItem) -> str:
     return " ".join(parts).strip().lower()
 
 
+def _capability_data_class(capability: str, default: str) -> str:
+    value = (capability or "").strip().lower()
+    if not value:
+        return DATA_CLASS_UNKNOWN
+    if any(token in value for token in _PROD_USER_DATA_PREFIXES):
+        return DATA_CLASS_PROD_USER
+    if any(token in value for token in _CORE_PROD_PREFIXES):
+        return DATA_CLASS_CORE_DELETE
+    if any(token in value for token in _SERVER_OPS_PREFIXES):
+        return DATA_CLASS_SERVER_OPS
+    if any(action in value for action in _OTHER_MANUAL_ACTIONS):
+        return DATA_CLASS_OTHER_MANUAL
+    if any(token in value for token in _OTHER_PREFIXES):
+        return DATA_CLASS_OTHER
+    return default
+
+
 def approval_data_class(item: ApprovalItem) -> str:
     """Explicit data classification; unknown actions fail closed to human review."""
     text = _approval_text(item)
@@ -230,27 +247,16 @@ def approval_data_class(item: ApprovalItem) -> str:
     action = (item.action or "").strip().lower()
     if action.startswith("responses."):
         tool = action[len("responses."):]
-        if tool == "admin_execute_capability":
+        if tool in {"admin_execute_capability", "user_execute_capability"}:
             payload = _request_payload(item)
             arguments = payload.get("arguments")
             capability = ""
             if isinstance(arguments, dict):
                 capability = str(arguments.get("capability") or "").strip().lower()
-            if capability:
-                if capability in {"jobs.run", "jobs.update"}:
-                    return DATA_CLASS_OTHER
-                if any(action_text in capability for action_text in _OTHER_MANUAL_ACTIONS):
-                    return DATA_CLASS_OTHER_MANUAL
-                if any(token in capability for token in _PROD_USER_DATA_PREFIXES):
-                    return DATA_CLASS_PROD_USER
-                if any(token in capability for token in _CORE_PROD_PREFIXES):
-                    return DATA_CLASS_CORE_DELETE
-                if any(token in capability for token in _SERVER_OPS_PREFIXES):
-                    return DATA_CLASS_SERVER_OPS
-                if any(token in capability for token in _OTHER_PREFIXES):
-                    return DATA_CLASS_OTHER
-            # 未识别能力默认服务端保护。
-            return DATA_CLASS_SERVER_OPS
+            if capability in {"jobs.run", "jobs.update"}:
+                return DATA_CLASS_OTHER
+            default = DATA_CLASS_SERVER_OPS if tool == "admin_execute_capability" else DATA_CLASS_UNKNOWN
+            return _capability_data_class(capability, default)
         if tool in _RESPONSE_TOOL_CLASSES:
             return _RESPONSE_TOOL_CLASSES[tool]
         return DATA_CLASS_UNKNOWN
