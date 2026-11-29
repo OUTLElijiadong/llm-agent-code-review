@@ -223,8 +223,10 @@ async def test_native_sink_cancel_after_terminal_read_keeps_usage(monkeypatch):
             200, text=f"data: {json.dumps(terminal)}\n\n", headers={"content-type": "text/event-stream"}
         )
 
-    async def cancel_sink(_event):
-        raise asyncio.CancelledError()
+    async def cancel_sink(event):
+        # 取消只发生在终态事件之后；progress 等前置事件必须放行。
+        if event.get("type") == "response.completed":
+            raise asyncio.CancelledError()
 
     monkeypatch.setattr(
         service.httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(handler), **kw)
@@ -235,6 +237,35 @@ async def test_native_sink_cancel_after_terminal_read_keeps_usage(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await _runtime(transport, logs.append).start("unit")
     assert len(logs) == 1 and logs[0]["usage"]["total_tokens"] == 11
+
+
+@pytest.mark.asyncio
+async def test_progress_cancel_before_request_has_no_ticket(monkeypatch):
+    from app.services import agent_responses_service as service
+    from app.services import billing_runtime_gate
+
+    tickets = []
+    requests = []
+
+    monkeypatch.setattr(billing_runtime_gate, "begin_attempt", lambda **kwargs: tickets.append(kwargs))
+    monkeypatch.setattr(
+        service.httpx,
+        "AsyncClient",
+        lambda **kwargs: requests.append(kwargs) or (_ for _ in ()).throw(AssertionError("upstream must not be called")),
+    )
+
+    async def progress_sink(event):
+        if event.get("type") == "response.progress":
+            raise asyncio.CancelledError()
+
+    transport = NativeResponsesTransport(
+        ApiConfig(api_key="unit", base_url="https://unit.example/v1", model="unit", source="user"),
+        progress_sink,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await anext(transport._stream({"model": "unit"}))
+    assert tickets == []
+    assert requests == []
 
 
 @pytest.mark.asyncio
