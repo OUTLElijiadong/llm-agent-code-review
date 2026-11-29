@@ -736,15 +736,48 @@ def apply_anomaly_candidates(
 
 
 
-def _patrol_fingerprint(digest: dict, severity: str) -> str:
-    """巡检去重指纹：来源 IP 集合 + 严重度，不含每次变化的计数/标题数字。"""
-    ips = sorted(
-        str(item.get("ip") or "")
-        for item in (digest.get("sources") or [])
-        if isinstance(item, dict) and item.get("ip")
-    )
-    raw = f"secops.patrol|{','.join(ips)}|{severity}"
+def _patrol_fingerprint(severity: str) -> str:
+    """巡检去重指纹：固定来源/类别/严重度，不含 IP 与每轮计数。"""
+    raw = f"secops.patrol|security|secops_patrol|{severity}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:80]
+
+
+def _auto_confirm_patrol_alert(db: Session, digest: dict, severity: str, title: str, detail: dict) -> None:
+    """5 分钟巡检由小菱自动确认：保留一条记录，直接 resolved/已读，不产生红点。"""
+    from app.models.agent_governance import AgentAlert
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    fingerprint = _patrol_fingerprint(severity)
+    row = (
+        db.query(AgentAlert)
+        .filter(AgentAlert.fingerprint == fingerprint)
+        .order_by(AgentAlert.id.desc())
+        .first()
+    )
+    if row is None:
+        row = AgentAlert(
+            alert_type="secops.patrol", severity=severity, status="open",
+            title=title[:200], detail_json="{}", category="security",
+            source="secops_patrol", fingerprint=fingerprint,
+        )
+        db.add(row)
+        db.flush()
+    current = {}
+    try:
+        current = json.loads(row.detail_json or "{}")
+    except (TypeError, ValueError):
+        current = {}
+    payload = dict(detail)
+    payload["occurrences"] = int(current.get("occurrences") or 0) + 1 if isinstance(current, dict) else 1
+    payload["auto_confirmed"] = "小菱自动确认"
+    payload["auto_confirmed_at"] = now.isoformat()
+    row.severity = severity
+    row.status = "resolved"
+    row.read_at = now
+    row.title = title[:200]
+    row.detail_json = json.dumps(payload, ensure_ascii=False)
+    row.update_time = now
+    db.commit()
 
 
 def patrol_once(db: Session, *, actor: Optional[User] = None) -> dict:
@@ -776,24 +809,21 @@ def patrol_once(db: Session, *, actor: Optional[User] = None) -> dict:
     )
     if digest["sources"] or errors:
         try:
-            observability_service.create_alert(
+            _auto_confirm_patrol_alert(
                 db,
-                alert_type="secops.patrol",
-                severity=severity if severity != "info" else "info",
-                title=(
+                digest,
+                severity if severity != "info" else "info",
+                (
                     f"安全运营巡检：{digest['totals']['sources']} 个来源 "
                     f"(critical {digest['totals']['critical']} / high {digest['totals']['high']})"
                 ),
-                detail={
+                {
                     "window_hours": digest["window_hours"],
                     "top": digest["sources"][:5],
                     "auto_blocked": blocked,
                     "errors": errors[:5],
                     "sensors": digest["sensors"],
                 },
-                category="security",
-                source="secops_patrol",
-                fingerprint=_patrol_fingerprint(digest, severity if severity != "info" else "info"),
             )
         except Exception:  # noqa: BLE001
             logger.exception("secops 巡检告警写入失败")

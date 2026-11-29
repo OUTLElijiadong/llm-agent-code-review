@@ -37,11 +37,23 @@ def test_severity_upgrade_creates_new_alert_and_resolves_old(db):
     assert second.status == "open"
 
 
-def test_patrol_fingerprint_ignores_changing_counts_but_tracks_source_set():
-    base = {"sources": [{"ip": "1.2.3.4"}, {"ip": "5.6.7.8"}]}
-    changed = {"sources": [{"ip": "5.6.7.8"}, {"ip": "1.2.3.4"}, {"ip": "9.9.9.9"}]}
-    assert secops_service._patrol_fingerprint(base, "critical") == secops_service._patrol_fingerprint(base, "critical")
-    assert secops_service._patrol_fingerprint(base, "critical") != secops_service._patrol_fingerprint(changed, "critical")
+def test_patrol_fingerprint_is_stable_across_source_changes():
+    assert secops_service._patrol_fingerprint("critical") == secops_service._patrol_fingerprint("critical")
+    assert secops_service._patrol_fingerprint("critical") != secops_service._patrol_fingerprint("high")
+
+
+def test_patrol_alert_is_auto_confirmed_without_unread(db):
+    digest = {"window_hours": 24, "sources": [{"ip": "1.2.3.4"}], "totals": {"sources": 1, "critical": 1, "high": 0}, "sensors": []}
+    for _ in range(2):
+        secops_service._auto_confirm_patrol_alert(
+            db, digest, "critical", "发现 1 个异常", {"top": [{"ip": "1.2.3.4"}]},
+        )
+    rows = db.query(AgentAlert).filter_by(fingerprint=secops_service._patrol_fingerprint("critical")).all()
+    assert len(rows) == 1
+    assert rows[0].status == "resolved"
+    assert rows[0].read_at is not None
+    assert '"occurrences": 2' in rows[0].detail_json
+    assert '"auto_confirmed": "小菱自动确认"' in rows[0].detail_json
 
 
 def test_read_all_only_touches_visible_unread_and_merges_duplicates(db):
@@ -73,3 +85,4 @@ def test_read_all_only_touches_visible_unread_and_merges_duplicates(db):
     assert db.query(AgentAlert).filter(AgentAlert.user_id == 2, AgentAlert.read_at.is_(None)).count() == 1
     assert db.get(AgentAlert, duplicate_b.id).status == "open"
     assert db.get(AgentAlert, duplicate_a.id).status == "resolved"
+
