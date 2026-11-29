@@ -629,7 +629,9 @@ pub(crate) fn parse_sse_frames(text: &str) -> Vec<SseFrame> {
     frames
 }
 
+// 首可见前留出高于服务端 180 秒首可见限时的余量，避免客户端先杀。
 const FIRST_VISIBLE_IDLE: std::time::Duration = std::time::Duration::from_secs(240);
+// 服务端工具执行期间每 15 秒发一次 keep-alive；300 秒是保守值，待真机实测后收紧。
 const VISIBLE_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
 
 fn emit_progress(channel: &Option<Channel<Value>>, phase: &str, text: &str) {
