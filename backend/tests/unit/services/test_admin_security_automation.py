@@ -395,3 +395,6 @@ def test_expire_stale_pending_rejects_without_approving(db):
     assert item.status == "rejected"
     assert item.decision == "deny"
     assert "过期" in item.decision_reason
+    from app.models.audit_log import AuditLog
+    assert db.query(AuditLog).filter_by(action="approval_stale_expiry").count() == 1
+

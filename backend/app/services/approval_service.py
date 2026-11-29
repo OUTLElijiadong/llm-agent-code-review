@@ -540,7 +540,7 @@ APPROVAL_GROUP_HIDDEN = "hidden"
 
 def expire_stale_pending(db: Session, *, days: int = 7) -> int:
     """Reject pending approvals older than the cutoff; never auto-approve them."""
-    cutoff = _utcnow() - __import__("datetime").timedelta(days=max(1, int(days)))
+    cutoff = _utcnow().replace(tzinfo=None) - __import__("datetime").timedelta(days=max(1, int(days)))
     rows = (
         db.query(ApprovalItem)
         .filter(ApprovalItem.status == "pending", ApprovalItem.create_time < cutoff)
@@ -553,6 +553,10 @@ def expire_stale_pending(db: Session, *, days: int = 7) -> int:
         item.decided_at = _utcnow()
     if rows:
         db.commit()
+        audit_service.log(
+            db, None, "approval_stale_expiry", target_type="approval",
+            target_id=None, detail=f"超过 {days} 天未处理自动拒绝 {len(rows)} 条；未执行任何操作",
+        )
     return len(rows)
 
 
