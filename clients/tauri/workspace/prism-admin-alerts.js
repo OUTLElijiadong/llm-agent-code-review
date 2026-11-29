@@ -57,6 +57,7 @@
   document.body.append(drawer);
 
   const isSuper = (r) => Boolean(r && (r.super_admin === true || r.role === 'super_admin' || r.finance === true));
+  const isAdmin = (r) => Boolean(r && (isSuper(r) || r.role === 'admin'));
   const notifiedKeys = new Set();
 
   function poppedSetKey(scope) {
@@ -101,7 +102,7 @@
   }
 
   function updateBell(count) {
-    bellBtn.hidden = !isSuper(rights);
+    bellBtn.hidden = !isAdmin(rights);
     bellCount.textContent = String(count);
     bellCount.hidden = count <= 0;
     bellBtn.classList.toggle('has-pending', count > 0);
@@ -239,7 +240,7 @@
 
     const head = el('div', 'prism-alert-drawer-head');
     head.append(
-      el('strong', '', '重大事件与审批中心（最高管理员）'),
+      el('strong', '', '重大事件与审批中心（管理员）'),
       btn('7×24 AutoLoop', 'prism-mini-chip is-primary', () => {
         closeDrawer();
         void window.prismDashboards?.openAdminCommandCenter?.(bellBtn, { focusAutoLoop: true });
@@ -251,24 +252,39 @@
 
     const data = latestInbox || { alerts: [], approvals: [], total: 0 };
     if (data.approvals.length) {
-      head.append(btn(`一键通过全部 ${data.approvals.length} 项`, 'prism-mini-chip is-primary', async () => {
-        const ids = data.approvals.map((item) => String(item.id)).filter((id) => /^[1-9]\d*$/.test(id));
-        if (!ids.length) return;
+      const actionable = data.approvals.filter((item) => (item.approval_group || 'actionable') === 'actionable');
+      const sessionBound = data.approvals.filter((item) => item.approval_group === 'needs_session');
+      const protectedCount = data.approvals.filter((item) => item.approval_group === 'protected');
+      head.append(btn(`一键通过可处理 ${actionable.length} 项`, 'prism-mini-chip is-primary', async () => {
+        const ids = actionable.map((item) => String(item.id)).filter((id) => /^[1-9]\d*$/.test(id));
+        if (!ids.length) {
+          window.prismUX?.toast?.('当前没有可一键处理事项；其余需回原会话或由最高管理员处理');
+          return;
+        }
         try {
-          const result = await invokeRuntime('bulk_decide_approvals', {
-            item_ids: ids,
-            approve: true,
-            note: '管理员一键审批通过',
-          });
-          const succeeded = Array.isArray(result?.succeeded) ? result.succeeded.map(String) : [];
-          const failed = Array.isArray(result?.failed) ? result.failed : [];
+          let succeeded = [];
+          const skipped = [];
+          const failed = [];
+          for (let start = 0; start < ids.length; start += 200) {
+            const result = await invokeRuntime('bulk_decide_approvals', {
+              item_ids: ids.slice(start, start + 200),
+              approve: true,
+              note: '管理员一键审批通过',
+            });
+            succeeded = succeeded.concat(result?.succeeded || []);
+            skipped.push(...(result?.skipped || []));
+            failed.push(...(result?.failed || []));
+          }
           for (const id of succeeded) removePopCard(`approval:${id}`);
+          const tail = sessionBound.length + protectedCount.length
+            ? `；需回会话 ${sessionBound.length}、保护类 ${protectedCount.length}`
+            : '';
           if (failed.length) {
             window.prismUX?.toast?.(
-              `已通过 ${succeeded.length} 项，${failed.length} 项未处理：${String(failed[0]?.reason || '需回原会话处理').slice(0, 80)}`,
+              `已通过 ${succeeded.length} 项，${failed.length} 项失败：${String(failed[0]?.reason || '请重试').slice(0, 80)}${tail}`,
             );
           } else {
-            window.prismUX?.toast?.(`已一键通过 ${succeeded.length} 项审批`);
+            window.prismUX?.toast?.(`已通过 ${succeeded.length} 项${skipped.length ? `，跳过 ${skipped.length} 项` : ''}${tail}`);
           }
           await refresh(true);
         } catch (err) {
@@ -336,12 +352,12 @@
 
   async function refresh(manual = false) {
     const scope = window.prismAccount?.scope?.();
-    if (!scope || !isSuper(rights) || polling) return;
+    if (!scope || !isAdmin(rights) || polling) return;
     if (!firstRunDelayDone && !manual) firstRunDelayDone = true;
     polling = true;
     try {
       const raw = await invokeRuntime('super_admin_inbox');
-      if (scope !== window.prismAccount?.scope?.() || !isSuper(rights)) return;
+      if (scope !== window.prismAccount?.scope?.() || !isAdmin(rights)) return;
       const inbox = normalizeInbox(raw);
       if (!inbox) {
         updateBell(0);
@@ -407,7 +423,7 @@
 
   function applyRights(detail) {
     const currentScope = window.prismAccount?.scope?.() || null;
-    if (!detail || !isSuper(detail)) {
+    if (!detail || !isAdmin(detail)) {
       clearAll();
       return;
     }

@@ -2,7 +2,7 @@
 
 Prism 在当前电脑直接登录。打开本地项目后，可浏览源码、差异和本机审查报告。小菱、账户、任务、内存和模型选项在同一窗口打开。界面资源随安装包交付。原生端使用当前账号访问 Prism 的授权接口。
 
-当前版本：`0.27.3`。macOS 客户端关闭窗口后隐藏到菜单栏继续接收重大审批通知；管理小菱支持微信扫码绑定二维码，并可在对话中直接显示二维码图片。
+当前版本：`0.27.4`。macOS 客户端关闭窗口后隐藏到菜单栏继续接收重大审批通知；管理小菱支持微信扫码绑定二维码，并可在对话中直接显示二维码图片。
 
 ## 构建本机 macOS DMG（网页直链分发）
 
@@ -10,7 +10,7 @@ Prism 在当前电脑直接登录。打开本地项目后，可浏览源码、�
 clients/tauri/build-macos-dmg.sh
 ```
 
-脚本会生成 `Prism-0.27.3-macOS-arm64.dmg`，校验临时签名后复制到
+脚本会生成 `Prism-0.27.4-macOS-arm64.dmg`，校验临时签名后复制到
 `frontend/public/downloads/`，同时写入 `latest-macos.json`（版本、SHA-256、大小、最低系统版本）。
 网页入口为 `/download`，生产 Nginx 的 `/downloads/` 不经过 SPA fallback。
 正式对外分发时改用 `build-macos-signed.sh` 配置 Developer ID 与 Apple 公证。

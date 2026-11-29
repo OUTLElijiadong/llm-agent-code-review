@@ -258,6 +258,7 @@ class ApprovalItemOut(BaseModel):
     decision_reason: Optional[str] = None
     request_json: Optional[Union[dict, list]] = None
     requires_session_resume: bool = False
+    approval_group: str = "actionable"
     source_trace_status: Optional[Literal["verified", "unavailable"]] = None
     source_run_id: Optional[str] = None
     source_session_id: Optional[str] = None

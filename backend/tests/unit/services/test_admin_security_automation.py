@@ -66,10 +66,12 @@ def test_second_admin_can_bulk_approve_normal_items(db, admin_user, super_admin_
         db, admin_user, [protected.id], approve=True,
     )
     assert denied["succeeded"] == []
-    assert denied["failed"][0]["item_id"] == protected.id
+    assert denied["skipped"][0]["item_id"] == protected.id
+    # 保护类对第二管理员不可见，按 hidden 跳过而不是泄露其内容。
+    assert denied["skipped"][0]["group"] == approval_service.APPROVAL_GROUP_HIDDEN
 
     passed = approval_service.bulk_decide(
-        db, super_admin_user, [protected.id], approve=True,
+        db, super_admin_user, [protected.id], approve=True, scope="protected",
     )
     assert passed["succeeded"] == [protected.id]
     db.expire_all()
@@ -311,3 +313,20 @@ def test_non_user_business_data_stays_auto_approved(db):
         status="pending",
     )
     assert approval_service.requires_super_admin(db, item) is False
+
+
+def test_approval_groups_keep_protected_items_hidden_from_second_admin(db, admin_user, super_admin_user):
+    normal = ApprovalItem(
+        title="更新项目", action="project.update", resource="project:1",
+        risk_level="medium", status="pending",
+    )
+    protected = ApprovalItem(
+        title="删除生产用户", action="production.delete", resource="production:user",
+        risk_level="critical", status="pending",
+    )
+    db.add_all([normal, protected])
+    db.commit()
+
+    assert approval_service.approval_group(db, admin_user, normal) == approval_service.APPROVAL_GROUP_ACTIONABLE
+    assert approval_service.approval_group(db, admin_user, protected) == approval_service.APPROVAL_GROUP_HIDDEN
+    assert approval_service.approval_group(db, super_admin_user, protected) == approval_service.APPROVAL_GROUP_PROTECTED

@@ -374,6 +374,7 @@ def list_approvals(
         item = ApprovalItemOut.model_validate(row)
         data.append(item.model_copy(update={
             "requires_session_resume": row.id in session_resume_required,
+            "approval_group": approval_service.approval_group(db, actor, row),
             "request_json": redact_agent_event_value(item.request_json),
             **source_traces.get(row.id, {}),
         }))
@@ -390,6 +391,7 @@ def bulk_approve_items(
     item_ids = [int(value) for value in (payload or {}).get("item_ids") or []]
     return Resp(data=approval_service.bulk_decide(
         db, admin, item_ids, approve=True, note=str((payload or {}).get("note") or ""),
+        scope=str((payload or {}).get("scope") or "actionable"),
     ))
 
 
@@ -403,6 +405,7 @@ def bulk_reject_items(
     item_ids = [int(value) for value in (payload or {}).get("item_ids") or []]
     return Resp(data=approval_service.bulk_decide(
         db, admin, item_ids, approve=False, note=str((payload or {}).get("note") or ""),
+        scope=str((payload or {}).get("scope") or "actionable"),
     ))
 
 

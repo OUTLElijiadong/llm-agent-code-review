@@ -471,6 +471,24 @@ def create_or_auto_decide(
     return item
 
 
+APPROVAL_GROUP_ACTIONABLE = "actionable"
+APPROVAL_GROUP_SESSION = "needs_session"
+APPROVAL_GROUP_PROTECTED = "protected"
+APPROVAL_GROUP_HIDDEN = "hidden"
+
+
+def approval_group(db: Session, actor: Optional[User], item: ApprovalItem) -> str:
+    """Classify one approval for one-click grouping without changing its decision rules."""
+    if actor is None or not _can_access(db, actor, item):
+        return APPROVAL_GROUP_HIDDEN
+    action = (item.action or "").strip().lower()
+    if action.startswith("responses.") and requires_session_resume(db, item):
+        return APPROVAL_GROUP_SESSION
+    if requires_super_admin(db, item):
+        return APPROVAL_GROUP_PROTECTED
+    return APPROVAL_GROUP_ACTIONABLE
+
+
 def list_items(
     db: Session,
     status: str = "",
@@ -629,20 +647,45 @@ def bulk_decide(
     *,
     approve: bool,
     note: str = "",
+    scope: str = APPROVAL_GROUP_ACTIONABLE,
 ) -> dict:
-    """管理员一键批量审批；单项失败不影响其余事项，权限仍由 decide_item 复核。"""
+    """管理员一键批量审批；按分组跳过不可批项，单项失败不影响其余事项。"""
     from app.services.rbac_service import is_admin_user
 
     if not is_admin_user(db, int(admin.id)):
         raise ForbiddenError("一键审批仅允许管理员", code=40300)
-    unique_ids = list(dict.fromkeys(int(value) for value in item_ids if int(value) > 0))[:200]
+    unique_ids = list(dict.fromkeys(int(value) for value in item_ids if int(value) > 0))
     if not unique_ids:
         raise ValidationError("请至少选择一个审批事项")
+    if len(unique_ids) > 200:
+        raise ValidationError("单次批量最多 200 项，请分批提交")
+    if scope not in {APPROVAL_GROUP_ACTIONABLE, APPROVAL_GROUP_PROTECTED}:
+        raise ValidationError("批量审批分组无效")
+    if scope == APPROVAL_GROUP_PROTECTED and not is_unique_super_admin(db, admin):
+        raise ForbiddenError("保护类审批整组确认仅允许唯一超级管理员", code=40300)
     succeeded: list[int] = []
     failed: list[dict] = []
+    skipped: list[dict] = []
     for item_id in unique_ids:
         try:
-            decide_item(db, admin, item_id, approve=approve, note=note or "最高管理员一键审批")
+            item = db.get(ApprovalItem, item_id)
+            if item is None:
+                skipped.append({"item_id": item_id, "group": "missing", "reason": "审批事项不存在"})
+                continue
+            group = approval_group(db, admin, item)
+            if group != scope:
+                skipped.append({
+                    "item_id": item_id,
+                    "group": group,
+                    "reason": {
+                        APPROVAL_GROUP_SESSION: "需回到小菱原会话处理",
+                        APPROVAL_GROUP_PROTECTED: "需唯一超级管理员处理",
+                        APPROVAL_GROUP_ACTIONABLE: "非当前分组",
+                        APPROVAL_GROUP_HIDDEN: "无权处理或已不可见",
+                    }.get(group, "非当前分组"),
+                })
+                continue
+            decide_item(db, admin, item_id, approve=approve, note=note or "管理员一键审批")
             succeeded.append(item_id)
         except Exception as exc:  # noqa: BLE001 - 批量接口需要返回逐项结果
             db.rollback()
@@ -651,6 +694,7 @@ def bulk_decide(
         "total": len(unique_ids),
         "succeeded": succeeded,
         "failed": failed,
+        "skipped": skipped,
         "decision": "approved" if approve else "rejected",
     }
 
