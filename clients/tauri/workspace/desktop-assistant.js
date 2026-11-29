@@ -651,7 +651,7 @@
 
   function reconcile(panel, turns) {
     // 未确认结果可以被服务端后续的 running/终态覆盖，不能像真实终态一样钉住本地回合。
-    const retained = new Map(panel.turns.filter(turn => TERMINAL.has(turn.status) && !turn.unconfirmed).map(turn => [turn.id, turn]));
+    const retained = new Map(panel.turns.filter(turn => (window.PrismTurnState?.shouldRetainTerminal?.(turn) ?? (TERMINAL.has(turn.status) && !turn.unconfirmed))).map(turn => [turn.id, turn]));
     panel.turns = turns.map(turn => turn.status === 'running' ? retained.get(turn.id) || turn : turn);
     const attempt = attemptFor(panel);
     if (attempt && panel.turns.some(turn => turn.id === attempt.turnId && TERMINAL.has(turn.status))) {
@@ -1458,7 +1458,9 @@
     panel.epoch += 1;
     const position = panel.turns.findIndex(turn => turn.id === result.id);
     const previous = panel.turns[position];
-    if (previous?.status === 'cancelled' || (TERMINAL.has(previous?.status) && !previous.unconfirmed && result.status === 'running')) return;
+    const blocked = window.PrismTurnState?.shouldBlockRunningUpdate?.(previous)
+      ?? (previous?.status === 'cancelled' || (TERMINAL.has(previous?.status) && !previous.unconfirmed));
+    if (blocked && result.status === 'running') return;
     const next = [...panel.turns];
     if (position < 0) next.push(result);
     else next[position] = result;
