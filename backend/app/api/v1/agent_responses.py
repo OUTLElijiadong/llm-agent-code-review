@@ -1497,6 +1497,16 @@ def _public_stream_event(
         from app.services.agent_browser_service import public_required_event
 
         return public_required_event(event)
+    if event_type == "response.progress":
+        phase = str(event.get("phase") or "")
+        labels = {
+            "model_round": "模型正在推理",
+            "tool_wait": "正在执行工具",
+            "synthesizing": "正在汇总结果",
+        }
+        if phase not in labels:
+            return None
+        return {"type": event_type, "phase": phase, "label": labels[phase]}
     if event_type == "response.output_text.delta":
         delta = event.get("delta")
         if not isinstance(delta, str) or not delta:

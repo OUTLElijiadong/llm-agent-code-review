@@ -1207,6 +1207,11 @@ class NativeResponsesTransport:
         from app.services.billing_ledger_service import BillingError
         from app.services.billing_runtime_gate import before_stream_send, begin_attempt, finish_attempt, unknown_attempt
 
+        await _emit(self._event_sink, {
+            "type": "response.progress",
+            "phase": "model_round",
+            "label": "模型正在推理",
+        })
         request_url = _responses_url(self._config.base_url)
         billable_payload = prepare_deepseek_responses_payload(payload, request_url)
         ticket = begin_attempt(
@@ -1613,6 +1618,11 @@ class PrismToolExecutor:
 
     async def execute(self, call: ToolCall, *, approved: bool = False) -> ToolExecutionResult:
         self._assert_session_active()
+        await _emit(self._event_sink, {
+            "type": "response.progress",
+            "phase": "tool_wait",
+            "label": "正在执行工具",
+        })
         if self._tool_scope == "xiaoling_coordinator":
             allowed = call.name in _XIAOLING_COORDINATOR_TOOL_NAMES
             if call.name == "admin_describe_capabilities":
