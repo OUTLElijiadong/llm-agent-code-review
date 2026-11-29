@@ -143,6 +143,10 @@
               <span class="hint">开启后，这台电脑换网也不再被 IP 白名单锁住，只对当前账号生效。</span>
               <el-button size="small" @click="registerThisDevice">登记这台设备</el-button>
             </el-form-item>
+            <el-form-item label="解除 IP 锁定">
+              <el-button size="small" :disabled="!canWrite" @click="trustCurrentIpAddress">信任当前来源 IP</el-button>
+              <span class="hint">被 403 拦截时，点这里把本次请求的来源 IP 加入白名单（仅超级管理员）。</span>
+            </el-form-item>
             <el-form-item label="会话绑定 IP">
               <el-switch v-model="form.bind_session_to_ip" />
             </el-form-item>
@@ -519,6 +523,7 @@ import {
   scanCopilotSecurityText,
   toggleCopilotSecurityKillSwitch,
   updateCopilotSecurityPolicy,
+  trustCurrentIp,
 } from '@/api/copilotSecurity'
 import {
   COPILOT_SECURITY_POLICY_KEYS,
@@ -943,6 +948,16 @@ async function saveDeviceMemory(enabled: boolean): Promise<void> {
   } catch (error) {
     deviceMemoryEnabled.value = !enabled
     ElMessage.error(actionableError(error))
+  }
+}
+
+async function trustCurrentIpAddress(): Promise<void> {
+  try {
+    const data = await trustCurrentIp()
+    applySaved({ policy: data.policy, changed: data.added ? ['ip_allowlist'] : [], posture: data.posture })
+    ElMessage.success(data.added ? `已将 ${data.ip} 加入访问白名单` : `${data.ip} 已在白名单中`)
+  } catch (err) {
+    ElMessage.error(actionableError(err))
   }
 }
 

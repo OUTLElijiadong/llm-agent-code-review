@@ -23,7 +23,7 @@ def test_complete_real_app_including_hidden_endpoints_without_lifespan(monkeypat
     monkeypatch.setattr(app, "openapi", lambda: pytest.fail("OpenAPI cannot prove authorization"))
     plan = m.build_plan()
     # 钱包、企业项目、会话绑定等入口必须和实际的依赖图一起登记。
-    assert len(plan["routes"]) == 590
+    assert len(plan["routes"]) == 592
     assert len({row["endpoint"] for row in plan["routes"]}) == 64
     paths = {(row["method"], row["path"]) for row in plan["routes"]}
     assert len(paths) == len(plan["routes"])
@@ -193,8 +193,8 @@ def test_complete_real_app_including_hidden_endpoints_without_lifespan(monkeypat
     assert recovery[0]["anonymous"] == recovery[0]["no_permission"] == "ready"
     assert "app.core.dependencies.get_current_user" in recovery[0]["dependency_order"]
     assert not recovery[0]["unknown_dependencies"]
-    assert sum(row["anonymous"] == "ready" for row in plan["routes"]) == 574
-    assert sum(row["no_permission"] == "ready" for row in plan["routes"]) == 356
+    assert sum(row["anonymous"] == "ready" for row in plan["routes"]) == 575
+    assert sum(row["no_permission"] == "ready" for row in plan["routes"]) == 357
     public_forum = [row for row in plan["routes"] if row["endpoint"] == "app/api/v1/forum.py"]
     assert len(public_forum) == 10
     assert all(

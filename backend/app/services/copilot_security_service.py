@@ -1707,6 +1707,41 @@ def list_events(
     return {"items": items, "total": total, "page": page, "page_size": page_size, "pages": pages}
 
 
+def trust_current_ip(
+    db: Session,
+    *,
+    actor: Optional[User],
+    client_ip: str,
+) -> dict:
+    """把当前请求来源 IP 加入白名单，用于管理员换网后自助解锁。
+
+    只接受单个合法 IP；已授权时幂等返回，不会重复追加。必须由唯一超级管理员
+    调用，且写入后仍按白名单正常校验，不会关闭整条访问控制。
+    """
+    ip = str(client_ip or "").strip()
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError as exc:
+        raise ValidationError("无法解析当前请求来源 IP，请通过受信代理访问后再试") from exc
+
+    before = load_policy(db)
+    allowlist = list(before.get("ip_allowlist") or [])
+    if allowlist and rules.ip_allowed(ip, allowlist):
+        return {"ip": ip, "added": False, "allowlist": allowlist, "policy": before}
+
+    if ip not in allowlist:
+        allowlist.append(ip)
+    if len(allowlist) > _LIST_MAX_ITEMS:
+        raise ValidationError(f"IP 白名单最多 {_LIST_MAX_ITEMS} 条，请先清理旧条目")
+    policy = save_policy(
+        db,
+        patch={"ip_allowlist": allowlist},
+        actor=actor,
+        client_ip=ip,
+    )
+    return {"ip": ip, "added": True, "allowlist": list(policy.get("ip_allowlist") or []), "policy": policy}
+
+
 # 事件类型目录：前端筛选下拉直接用这份，避免前后端各写一套字符串。
 EVENT_KINDS: tuple[dict[str, str], ...] = (
     {"kind": "injection_blocked", "label": "提示注入被拦截"},

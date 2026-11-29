@@ -1307,6 +1307,8 @@ ADMIN_CAPABILITIES: tuple[AdminCapabilitySpec, ...] = (
          "/api/admin/copilot-security/devices", WRITE, "security:view"),
     _cap("copilot_security.devices.enabled", "/admin/operations", "按个人账号开关设备记忆", "PUT",
          "/api/admin/copilot-security/devices/enabled", WRITE, "security:view"),
+    _cap("copilot_security.allowlist.trust_current", "/admin/operations", "换网被 403 时信任当前来源 IP", "POST",
+         "/api/admin/copilot-security/allowlist/trust-current", WRITE, "super_admin"),
 )
 
 

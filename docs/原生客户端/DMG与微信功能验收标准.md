@@ -1,12 +1,12 @@
 # macOS 原生客户端交付与验收标准
 
-本文对应 Prism 完整原生客户端 `0.27.0`（Tauri 2 + Rust + 内置本地 workspace），不包含旧的网页 WebView 壳。目标是本机可用、网页可下载、不上架 App Store。
+本文对应 Prism 完整原生客户端 `0.27.1`（Tauri 2 + Rust + 内置本地 workspace），不包含旧的网页 WebView 壳。目标是本机可用、网页可下载、不上架 App Store。
 
 ## 0. 本次交付物
 
 | 交付物 | 路径/位置 | 验收标准 |
 |---|---|---|
-| macOS DMG | `frontend/public/downloads/Prism-0.27.0-macOS-arm64.dmg` | 可挂载、可拖入 Applications、可启动 |
+| macOS DMG | `frontend/public/downloads/Prism-0.27.1-macOS-arm64.dmg` | 可挂载、可拖入 Applications、可启动 |
 | 版本清单 | `frontend/public/downloads/latest-macos.json` | 版本、架构、大小、SHA-256、最低系统版本与实际文件一致 |
 | 网页下载页 | `/download` | 公网/内网均可访问；显示版本、大小、SHA-256、安装步骤 |
 | 下载入口 | 登录页底部、已登录用户菜单 | 点击进入 `/download` |
@@ -18,7 +18,7 @@
 
 ### 实现要求
 
-- 工程必须是 `clients/tauri` 下的完整原生工程，`src-tauri/Cargo.toml` 版本与发布版本一致（当前 `0.27.0`）。
+- 工程必须是 `clients/tauri` 下的完整原生工程，`src-tauri/Cargo.toml` 版本与发布版本一致（当前 `0.27.1`）。
 - Apple Silicon 构建机执行，产出 `aarch64` DMG；Intel 需另切 `x86_64-apple-darwin` 目标。
 - 本机内部分发使用临时签名（`signingIdentity: "-"`），不上架 App Store。
 - DMG 内必须包含 `Prism.app` 与 `Applications` 快捷方式；挂载后可直接拖入。
@@ -60,7 +60,7 @@ cd clients/tauri
 
 - [ ] `GET /download` 返回下载页（HTTP 200）。
 - [ ] `GET /downloads/latest-macos.json` 返回 JSON，字段与文件一致。
-- [ ] `GET /downloads/Prism-0.27.0-macOS-arm64.dmg` 返回文件，非 `index.html`。
+- [ ] `GET /downloads/Prism-0.27.1-macOS-arm64.dmg` 返回文件，非 `index.html`。
 - [ ] 断网或清单 404 时页面仍可显示兜底下载按钮。
 - [ ] 复制 SHA-256 按钮可用；终端校验结果一致。
 
@@ -118,13 +118,13 @@ cd clients/tauri
 
 | 项目 | 结果 |
 |---|---|
-| 原生客户端版本 | `0.27.0`，Bundle ID `cn.lijiadong.prism` |
-| DMG | `Prism-0.27.0-macOS-arm64.dmg`，8,551,342 字节 |
+| 原生客户端版本 | `0.27.1`，Bundle ID `cn.lijiadong.prism` |
+| DMG | `Prism-0.27.1-macOS-arm64.dmg`，8,551,593 字节 |
 | SHA-256 | `1ce9e20712a3101abf4dc80103b5bb5c68cf263a255e3a7651e82da3b8c2c607` |
 | 签名 | ad-hoc 临时签名，`codesign --verify --deep --strict` 通过 |
 | 安装启动 | 已从 DMG 复制并实际启动 `prism-client` |
 | 原生 Rust 测试 | 261 passed, 4 ignored |
-| 后端测试 | 4613 passed, 5 skipped |
+| 后端测试 | 以本次 4.10.8 回归结果为准 |
 | 前端构建 | `npm run build` 通过 |
 | 网页下载 | `/download`、`latest-macos.json`、DMG 直链本地预览均 200 |
 

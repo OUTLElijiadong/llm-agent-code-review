@@ -690,6 +690,46 @@ def baseline_check(db: Session, actor: Optional[User] = None) -> dict:
 # ── 无人值守巡检 ──────────────────────────────────────────────────────────
 
 
+def apply_anomaly_candidates(
+    db: Session,
+    candidates: list[dict],
+    *,
+    reason: str = "小菱安全运营自动处置",
+    limit: int = 5,
+) -> dict:
+    """按执行器签发的候选编号批量封禁，不接收模型自造 IP。
+
+    执行器只接受 ``{candidate_id, reason}``，每批最多 3 个；候选 60 秒内有效。
+    单批失败不影响后续批次，返回成功/失败明细供审计与页面展示。
+    """
+    clean_reason = str(reason or "小菱安全运营自动处置").strip()[:200] or "小菱安全运营自动处置"
+    ids = [
+        str(item.get("candidate_id") or "").strip()
+        for item in candidates
+        if isinstance(item, dict) and item.get("candidate_id")
+    ][: max(0, int(limit))]
+    blocked: list[str] = []
+    errors: list[str] = []
+    for start in range(0, len(ids), 3):
+        batch = ids[start:start + 3]
+        if not batch:
+            continue
+        try:
+            result = _run(db, None, "security_block_apply_anomalies", {
+                "decisions": [{"candidate_id": candidate_id, "reason": clean_reason} for candidate_id in batch],
+            })
+        except Exception as exc:  # noqa: BLE001 - 自动处置不能因单批失败中断
+            errors.append(f"{batch[0]}: {str(exc)[:200]}")
+            continue
+        if result.get("error"):
+            errors.append(f"{batch[0]}: {str(result.get('error'))[:200]}")
+        else:
+            blocked.extend(batch)
+    return {"blocked": blocked, "errors": errors, "requested": len(ids)}
+
+
+
+
 def patrol_once(db: Session, *, actor: Optional[User] = None) -> dict:
     """一次安全运营巡检：感知 → 研判 → （可选）自动封禁 → 告警。
 
@@ -702,25 +742,17 @@ def patrol_once(db: Session, *, actor: Optional[User] = None) -> dict:
     errors: list[str] = []
 
     if getattr(settings, "secops_auto_block_enabled", False):
-        allowlist = list(copilot_security_service.load_policy(db).get("ip_allowlist") or [])
-
-        for row in [item for item in digest["sources"] if item["severity"] == "critical"][:5]:
-            target = row["ip"]
-            if allowlist and rules.ip_allowed(target, allowlist):
-                continue
-            try:
-                result = _run(db, actor, "security_block_apply_anomalies", {
-                    "decisions": [{
-                        "ip": target, "action": "block", "reason": "secops_patrol",
-                        "duration_seconds": 3600,
-                    }],
-                })
-                if result.get("error"):
-                    errors.append(f"{target}: {result['error']}")
-                else:
-                    blocked.append(target)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"{target}: {exc}")
+        # 执行器只接受它自己签发的候选编号（防模型自定义 IP/TTL）；
+        # 先用 candidates 取真实证据候选，再按批次提交处置。
+        candidate_rows = list((candidates or {}).get("candidates") or [])[:5]
+        if candidate_rows:
+            applied = apply_anomaly_candidates(
+                db,
+                candidate_rows,
+                reason="小菱安全运营巡检自动封禁",
+            )
+            blocked.extend(applied["blocked"])
+            errors.extend(applied["errors"])
 
     severity = "critical" if digest["totals"]["critical"] else (
         "high" if digest["totals"]["high"] else "warning" if digest["sources"] else "info"

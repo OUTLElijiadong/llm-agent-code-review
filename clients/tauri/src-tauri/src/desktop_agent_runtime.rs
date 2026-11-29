@@ -1560,7 +1560,7 @@ mod tests {
             "action": "auto_loop_wechat_bind_qr",
             "provider": "wecom_webhook"
         })).is_ok());
-        assert!(qr_svg_data_uri("https://example.com/public/wechat-bind/test")
+        assert!(qr_svg_data_uri("https://example.com/api/public/wechat-bind/test")
             .unwrap()
             .starts_with("data:image/svg+xml;base64,"));
         assert!(serde_json::from_value::<AgentRuntimeRequest>(json!({

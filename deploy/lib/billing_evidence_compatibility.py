@@ -148,7 +148,9 @@ PRE_ENTITLEMENT_MODULES = (
 # Wallet debit issuance, evidence reads, and scheduler must ship as one profile.
 REVIEWED_WALLET_SUBSCRIPTION_PROFILE = {
     'api/v1/billing.py': 'd8b1a686c200647be827eeb0b8bbfee4dd4831d3d1283466913d2b9c9d972105',
-    'models/__init__.py': '3cd8ea01194807b2c249c9c911b631374b9b5968b6207a0d76396b9ccbd6f14b',
+    # 4.10.8 registers account_device in the explicit model registry so Alembic
+    # metadata includes the device-memory table; billing readers are unchanged.
+    'models/__init__.py': '71232c0fd9f8d4dce389095fa1c079eac50a8ef3f7e0f9cf4c8619e1205b699c',
     'models/billing_wallet_subscription.py': '5f89030e4b7b927373049b30524ad89df443e6b663492db18d7c4520071b6fed',
     'services/billing_admin_wallet_service.py': '0407d3aaa40a71ff26a1c5e02dce1505b509c8db1003d8646d1e9751514c029d',
     'services/billing_checkout_service.py': 'ec9dab3bd2f0a65d6f69b279c6aecd91ac9c4e1978769c91e98bed9b5b395ae2',

@@ -1,7 +1,13 @@
 """微信一次性审批链接。
 
-重大审批推到微信时附带「批准 / 驳回」两个链接，手机点一下即可处理，
+重大审批推到微信时附带「批准 / 驳回」两个链接，手机点开确认页后一键处理，
 不用开电脑。链接用 HMAC 签名、带过期时间、用过即废，不携带登录态。
+
+安全口径：
+
+- 签名覆盖 item_id / decision / expires，篡改任一字段都会失败；
+- GET 只渲染确认页，不改变任何状态，避免微信/浏览器预取链接时被自动批准；
+- 真正的审批动作只接受 POST，且事项必须仍是 pending。
 """
 
 from __future__ import annotations
@@ -9,7 +15,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
-from typing import Optional
 
 from sqlalchemy.orm import Session
 
@@ -43,11 +48,8 @@ def build_links(item_id: int, *, base_url: str) -> dict:
     return links
 
 
-def consume(db: Session, item_id: int, decision: str, *, expires: int, token: str) -> dict:
-    """校验并消费一个审批链接。
-
-    签名不对、过期、或事项已处理都会拒绝；成功后事项状态改变，链接不能再用。
-    """
+def _verify(db: Session, item_id: int, decision: str, *, expires: int, token: str) -> ApprovalItem:
+    """校验签名、有效期与事项状态，返回待处理事项（不改变状态）。"""
     if decision not in {"approve", "reject"}:
         raise ValidationError("审批动作无效")
     try:
@@ -65,12 +67,33 @@ def consume(db: Session, item_id: int, decision: str, *, expires: int, token: st
         raise ValidationError("审批事项不存在")
     if item.status != "pending":
         raise ValidationError("该事项已处理，链接失效")
+    return item
 
+
+def preview(db: Session, item_id: int, decision: str, *, expires: int, token: str) -> dict:
+    """只读预览：给确认页展示事项信息，永不触发审批。"""
+    item = _verify(db, item_id, decision, expires=expires, token=token)
+    return {
+        "item_id": item.id,
+        "title": str(item.title or "")[:200],
+        "action": str(item.action or "")[:120],
+        "resource": str(item.resource or "")[:120],
+        "risk_level": str(item.risk_level or "")[:20],
+        "decision": decision,
+    }
+
+
+def consume(db: Session, item_id: int, decision: str, *, expires: int, token: str) -> dict:
+    """校验并消费一个审批链接。
+
+    签名不对、过期、或事项已处理都会拒绝；成功后事项状态改变，链接不能再用。
+    """
+    item = _verify(db, item_id, decision, expires=expires, token=token)
     actor = _link_actor(db)
     approval_service.decide_item(
-        db, actor, item_id, approve=(decision == "approve"), note="微信一次性链接审批",
+        db, actor, item.id, approve=(decision == "approve"), note="微信一次性链接审批",
     )
-    return {"item_id": item_id, "decision": decision, "status": "approved" if decision == "approve" else "rejected"}
+    return {"item_id": item.id, "decision": decision, "status": "approved" if decision == "approve" else "rejected"}
 
 
 def _link_actor(db: Session) -> User:

@@ -74,6 +74,17 @@ def test_signed_approval_link_is_single_use(db, super_admin_user):
     from urllib.parse import parse_qs, urlparse
 
     query = parse_qs(urlparse(links["approve"]).query)
+    # GET 预览只能读，不能改变审批状态（防止微信/浏览器预取链接自动放行）。
+    preview = approval_link_service.preview(
+        db,
+        item.id,
+        "approve",
+        expires=int(query["e"][0]),
+        token=query["t"][0],
+    )
+    assert preview["decision"] == "approve"
+    assert db.get(ApprovalItem, item.id).status == "pending"
+
     result = approval_link_service.consume(
         db,
         item.id,
@@ -96,7 +107,7 @@ def test_wechat_scan_binding_persists_secret_encrypted(db, monkeypatch):
     session = wechat_bind_service.create_binding(
         db, provider="wecom_webhook", base_url="https://example.com",
     )
-    assert session["qr_content"].endswith(session["token"])
+    assert session["qr_content"] == f"https://example.com/api/public/wechat-bind/{session['token']}"
 
     result = wechat_bind_service.complete_binding(
         db,
@@ -125,3 +136,132 @@ def test_wechat_scan_binding_persists_secret_encrypted(db, monkeypatch):
             provider="wecom_webhook",
             target="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=another",
         )
+
+
+def test_wechat_bind_page_requires_post_and_uses_api_path(db):
+    from app.api.v1 import public_wechat_bind
+
+    session = wechat_bind_service.create_binding(
+        db, provider="wecom_webhook", base_url="https://example.com",
+    )
+    page = public_wechat_bind.wechat_bind_page(session["token"], db)
+    body = page.body.decode()
+    assert page.status_code == 200
+    assert 'method="post"' in body
+    assert f'/api/public/wechat-bind/{session["token"]}/complete' in body
+    assert "no-store" in page.headers["cache-control"]
+
+    done = public_wechat_bind.wechat_bind_complete(
+        session["token"],
+        provider="wecom_webhook",
+        target="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=page-test",
+        topic_or_uid="",
+        db=db,
+    )
+    assert done.status_code == 200
+    assert "绑定成功" in done.body.decode()
+
+
+def test_approval_link_confirm_page_never_consumes_on_get(db, super_admin_user):
+    from urllib.parse import parse_qs, urlparse
+
+    from app.api.v1 import public_approval
+
+    item = ApprovalItem(
+        title="修改生产配置",
+        action="production_config.update",
+        resource="production:config",
+        risk_level="critical",
+        status="pending",
+        decision="escalate",
+    )
+    db.add(item)
+    db.commit()
+
+    links = approval_link_service.build_links(item.id, base_url="https://example.com")
+    query = parse_qs(urlparse(links["approve"]).query)
+    page = public_approval.approval_confirm_page(
+        item.id, "approve", int(query["e"][0]), query["t"][0], db,
+    )
+    body = page.body.decode()
+    assert page.status_code == 200
+    assert "确认批准审批" in body
+    assert 'method="post"' in body
+    assert db.get(ApprovalItem, item.id).status == "pending"
+
+    done = public_approval.consume_approval_link(
+        item.id, "approve", int(query["e"][0]), query["t"][0], db,
+    )
+    assert done.status_code == 200
+    db.expire_all()
+    assert db.get(ApprovalItem, item.id).status == "approved"
+
+
+def test_auto_approved_item_always_dispatches_review_subagent(db, admin_user, monkeypatch):
+    calls = []
+
+    def fake_dispatch(session, item, actor):
+        calls.append(item.id)
+        return "msg_review_1"
+
+    monkeypatch.setattr(approval_service, "_dispatch_auto_review", fake_dispatch)
+    item = approval_service.create_or_auto_decide(
+        db,
+        title="读取审计列表",
+        action="audit.list",
+        resource="audit",
+        risk_level="low",
+        decision="allow",
+        reason="只读操作",
+        actor=admin_user,
+    )
+    assert item.status == "auto_approved"
+    assert calls == [item.id]
+    assert item.decision_reason.endswith("已派审查子 Agent 复核")
+
+
+def test_trust_current_ip_unblocks_and_is_idempotent(db, super_admin_user):
+    from app.services import copilot_security_service
+
+    first = copilot_security_service.trust_current_ip(
+        db, actor=super_admin_user, client_ip="203.0.113.77",
+    )
+    assert first["added"] is True
+    assert "203.0.113.77" in first["allowlist"]
+
+    second = copilot_security_service.trust_current_ip(
+        db, actor=super_admin_user, client_ip="203.0.113.77",
+    )
+    assert second["added"] is False
+    assert second["allowlist"].count("203.0.113.77") == 1
+
+    with pytest.raises(Exception):
+        copilot_security_service.trust_current_ip(
+            db, actor=super_admin_user, client_ip="not-an-ip",
+        )
+
+
+def test_auto_block_uses_executor_candidate_ids(db, monkeypatch):
+    from app.services import secops_service
+
+    calls = []
+
+    def fake_run(_db, _actor, action, params):
+        calls.append((action, params))
+        return {"ok": True}
+
+    monkeypatch.setattr(secops_service, "_run", fake_run)
+    candidates = [
+        {"candidate_id": "a" * 32},
+        {"candidate_id": "b" * 32},
+        {"candidate_id": "c" * 32},
+        {"candidate_id": "d" * 32},
+    ]
+    result = secops_service.apply_anomaly_candidates(db, candidates, reason="巡检自动封禁")
+    assert result["requested"] == 4
+    assert result["errors"] == []
+    assert calls[0][0] == "security_block_apply_anomalies"
+    assert [row["candidate_id"] for row in calls[0][1]["decisions"]] == ["a" * 32, "b" * 32, "c" * 32]
+    assert all(row["reason"] == "巡检自动封禁" for row in calls[0][1]["decisions"])
+    # 第 4 个候选单独一批，仍只提交候选编号，不存在 ip/duration 参数。
+    assert [row["candidate_id"] for row in calls[1][1]["decisions"]] == ["d" * 32]

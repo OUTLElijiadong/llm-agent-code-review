@@ -81,7 +81,7 @@ def route_inventory():
     # 新增企业本人会话计费预览；由服务层校验会话与企业成员权限。
     # 微信资金账单新增四条超管接口，写入时还会重验原 JWT 与当前角色。
     # 澄清 GET、decision、resume 三条接口均有当前用户依赖，资源权限由服务层按会话成员和权限等级复核。
-    assert len(rows) == 590, "完整路由基线变化，需逐项复核后显式更新矩阵"
+    assert len(rows) == 592, "完整路由基线变化，需逐项复核后显式更新矩阵"
     return rows
 
 
@@ -91,11 +91,11 @@ GUARDED_ROUTES = [row for row in AUTHENTICATED_ROUTES if row["guards"]]
 
 
 def test_route_inventory_is_complete_and_studio_guard_is_included():
-    assert len(ROUTES) == 590
-    assert len({(row["method"], row["path"]) for row in ROUTES}) == 590
+    assert len(ROUTES) == 592
+    assert len({(row["method"], row["path"]) for row in ROUTES}) == 592
     assert len({row["source"] for row in ROUTES}) == 64
-    assert len(AUTHENTICATED_ROUTES) == 575
-    assert len(GUARDED_ROUTES) == 357
+    assert len(AUTHENTICATED_ROUTES) == 576
+    assert len(GUARDED_ROUTES) == 358
     funds = [row for row in ROUTES if row['source'].endswith('/api/v1/wechat_fund_admin.py')]
     assert {(row['method'], row['path']) for row in funds} == {
         ('POST', '/api/billing/admin/fund-statements/import'),
@@ -132,6 +132,8 @@ def test_route_inventory_is_complete_and_studio_guard_is_included():
         ("GET", "/api/enterprises/{enterprise_id}/projects/owned-candidates"): [],
         ("GET", "/api/enterprises/{enterprise_id}/projects/{project_id}/grants"): [],
         ("POST", "/api/admin/copilot-security/session-binding/reset"): ["require_super_admin"],
+        # 换网 403 自助解锁：仅唯一超级管理员，且只追加当前来源 IP。
+        ("POST", "/api/admin/copilot-security/allowlist/trust-current"): ["require_super_admin"],
         # 平台管理员赠予会员与企业席位；具体目标和写操作仅允许超级管理员。
         ("GET", "/api/billing/entitlement"): [],
         ("GET", "/api/billing/admin/entitlement-grants"): ["require_super_admin"],

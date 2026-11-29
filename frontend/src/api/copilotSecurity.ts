@@ -150,3 +150,14 @@ export function registerMyDevice(label: string): Promise<{ device_token: string;
 export function setMyDeviceMemory(enabled: boolean): Promise<{ enabled: boolean }> {
   return put<{ enabled: boolean }>(`${BASE}/devices/enabled`, { enabled })
 }
+
+/** 换网被 403 时，一键信任当前来源 IP（仅超级管理员，幂等）。 */
+export function trustCurrentIp(): Promise<{
+  ip: string
+  added: boolean
+  allowlist: string[]
+  policy: CopilotSecurityPolicyOut
+  posture: CopilotSecurityPostureOut
+}> {
+  return post(`${BASE}/allowlist/trust-current`, {})
+}

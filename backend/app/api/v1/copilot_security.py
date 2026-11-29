@@ -189,6 +189,32 @@ def update_policy(
     ))
 
 
+# ▎接口：POST /api/admin/copilot-security/allowlist/trust-current
+# ▎权限：仅超级管理员
+@router.post(
+    "/allowlist/trust-current",
+    response_model=Resp[dict],
+    dependencies=[Depends(require_super_admin)],
+)
+def trust_current_ip(
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_super_admin),
+):
+    """换网被 403 时，一键把当前来源 IP 加入白名单（幂等）。"""
+    before = service.load_policy(db)
+    client_ip = service.resolve_client_ip(request, policy=before)
+    data = service.trust_current_ip(db, actor=admin, client_ip=client_ip)
+    policy = data["policy"]
+    return Resp(data={
+        "ip": data["ip"],
+        "added": data["added"],
+        "allowlist": data["allowlist"],
+        "policy": CopilotSecurityPolicyOut(**policy),
+        "posture": CopilotSecurityPostureOut(**service.posture(db, policy=policy)),
+    })
+
+
 # ▎接口：POST /api/admin/copilot-security/policy/preset
 # ▎权限：仅超级管理员
 @router.post(

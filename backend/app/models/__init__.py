@@ -21,6 +21,7 @@ _MODEL_MODULES = (
     "platform_model_cost_attempt",
     "beta_invite_code",
     "code_file",
+    "device_memory",
     "code_version",
     "custom_agent",
     "eval_case",

@@ -441,7 +441,9 @@ def create_or_auto_decide(
     db.commit()
     db.refresh(item)
     review_message_id = ""
-    if auto_approved and (decision == "escalate" or risk_level in {"high", "critical"}):
+    # 除「删除核心生产数据 / 修改数据」两类由最高管理员确认外，其余自动通过
+    # 事项一律再派审查子 Agent 复核，避免自动化成为无人复核的黑盒。
+    if auto_approved:
         review_message_id = _dispatch_auto_review(db, item, actor)
         if review_message_id and not item.decision_reason.endswith("已派审查子 Agent 复核"):
             item.decision_reason += "；已派审查子 Agent 复核"

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
+
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -56,7 +57,8 @@ def create_binding(db: Session, *, provider: str = "wecom_webhook", base_url: st
         raise ValidationError("请先配置 SECOPS_PUBLIC_BASE_URL（站点公网根地址）")
     token = secrets.token_urlsafe(24)
     expires = int(time.time()) + _TTL_SECONDS
-    content = f"{root}/public/wechat-bind/{token}"
+    # 公开路由挂在 /api/public 下；漏掉 /api 时手机扫码会落到前端 SPA 兜底页。
+    content = f"{root}/api/public/wechat-bind/{token}"
     payload = {
         "status": "pending",
         "provider": provider,
