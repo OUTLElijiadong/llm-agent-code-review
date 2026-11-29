@@ -195,6 +195,40 @@ def _record_alert(
     去重：status="open" 且 fingerprint 相同的告警已存在时，只刷新 detail_json
     里的 last_seen 并跳过新建（不重复弹窗）。
     """
+    payload_detail = dict(detail or {})
+    payload_detail["last_seen"] = _utcnow_iso()
+    auto_confirm = source == "scheduler" and category == "optimization"
+    if auto_confirm:
+        previous = (
+            db.query(AgentAlert)
+            .filter(AgentAlert.fingerprint == fingerprint)
+            .order_by(AgentAlert.id.desc())
+            .first()
+        )
+        if previous is not None and previous.resolved_by is None:
+            try:
+                current = json.loads(previous.detail_json or "{}")
+            except (TypeError, ValueError):
+                current = {}
+            occurrences = int(current.get("occurrences") or 0) + 1 if isinstance(current, dict) else 1
+            previous.severity = severity
+            previous.status = "resolved"
+            previous.read_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            previous.title = title[:200]
+            previous.detail_json = json.dumps(
+                {**payload_detail, "occurrences": occurrences, "auto_confirmed": "小菱自动确认", "auto_confirmed_at": _utcnow_iso()},
+                ensure_ascii=False, default=str,
+            )
+            previous.update_time = datetime.now(timezone.utc).replace(tzinfo=None)
+            db.commit()
+            created.append({
+                "alert_id": previous.id, "fingerprint": fingerprint,
+                "severity": severity, "category": category, "title": title,
+            })
+            return
+        if previous is not None and previous.resolved_by is not None:
+            auto_confirm = False
+
     existing = (
         db.query(AgentAlert)
         .filter(
@@ -203,9 +237,6 @@ def _record_alert(
         )
         .first()
     )
-    payload_detail = dict(detail or {})
-    payload_detail["last_seen"] = _utcnow_iso()
-    auto_confirm = source == "scheduler" and category == "optimization"
     if existing is not None:
         existing.detail_json = json.dumps(payload_detail, ensure_ascii=False, default=str)
         if auto_confirm:
@@ -246,8 +277,13 @@ def _record_alert(
     if auto_confirm:
         alert.status = "resolved"
         alert.read_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        try:
+            current = json.loads(alert.detail_json or "{}")
+        except (TypeError, ValueError):
+            current = {}
+        occurrences = int(current.get("occurrences") or 0) + 1 if isinstance(current, dict) else 1
         alert.detail_json = json.dumps(
-            {**payload_detail, "auto_confirmed": "小菱自动确认", "auto_confirmed_at": _utcnow_iso()},
+            {**payload_detail, "occurrences": occurrences, "auto_confirmed": "小菱自动确认", "auto_confirmed_at": _utcnow_iso()},
             ensure_ascii=False, default=str,
         )
         db.commit()

@@ -181,3 +181,29 @@ def test_patrol_auto_block_still_writes_audit(db, monkeypatch):
     })
     secops_service.patrol_once(db)
     assert db.query(AuditLog).filter_by(action="secops.patrol").count() >= 1
+
+
+def test_optimization_auto_confirm_keeps_one_row_and_respects_manual(db, monkeypatch):
+    from app.services import security_monitor_service
+    monkeypatch.setattr(security_monitor_service, "_maybe_notify", lambda *args, **kwargs: None)
+    created = []
+    for _ in range(3):
+        security_monitor_service._record_alert(
+            db, created, category="optimization", severity="warning",
+            fingerprint="opt:disk", title="磁盘使用率过高：90%", source="scheduler",
+        )
+    rows = db.query(AgentAlert).filter_by(fingerprint="opt:disk").all()
+    assert len(rows) == 1
+    assert rows[0].status == "resolved"
+    assert rows[0].read_at is not None
+    assert '"occurrences": 3' in rows[0].detail_json
+
+    rows[0].resolved_by = 1
+    db.commit()
+    security_monitor_service._record_alert(
+        db, created, category="optimization", severity="warning",
+        fingerprint="opt:disk", title="磁盘使用率过高：91%", source="scheduler",
+    )
+    rows = db.query(AgentAlert).filter_by(fingerprint="opt:disk").order_by(AgentAlert.id).all()
+    assert len(rows) == 2
+    assert rows[-1].status == "open"
