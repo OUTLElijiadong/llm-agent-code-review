@@ -1789,15 +1789,33 @@
           clearBinding(chat, problem);
         } else if (visible(current) && current.chat === chat) {
           const errMsg = typeof problem === 'string' ? problem : (problem?.message || '小菱连接主站失败，请重试。');
-          applyTurn(current, {
-            id: attempt.turnId,
-            user_text: attempt.text,
-            answer: null,
-            status: 'failed',
-            error: errMsg,
-          });
-          setRuntimeState({ phase: 'failed', activeLabel: '通信失败', activeAgents: 0, stepText: errMsg });
-          error(errMsg);
+          const recoverable = /timeout|timed out|connect|network|stream|中断|超时|连接|断开/i.test(errMsg);
+          if (recoverable) {
+            // 流断开不等于运行失败：服务端可能已保存部分或完整结果，先从会话对账。
+            applyTurn(current, {
+              id: attempt.turnId,
+              user_text: attempt.text,
+              answer: '连接中断，正在从服务端恢复本次运行…',
+              status: 'running',
+              error: null,
+            });
+            setRuntimeState({ phase: 'thinking', activeLabel: '连接中断，正在恢复', activeAgents: 0, stepText: '正在对账服务端已保存的运行结果' });
+            window.setTimeout(() => {
+              if (visible(current) && current.chat === chat && current.sessionId === attempt.sessionId) {
+                void readSession(current, true);
+              }
+            }, 2500);
+          } else {
+            applyTurn(current, {
+              id: attempt.turnId,
+              user_text: attempt.text,
+              answer: null,
+              status: 'failed',
+              error: errMsg,
+            });
+            setRuntimeState({ phase: 'failed', activeLabel: '通信失败', activeAgents: 0, stepText: errMsg });
+            error(errMsg);
+          }
         }
       } finally {
         attempt.sending = false;
