@@ -1801,7 +1801,7 @@ class PrismToolExecutor:
             request_extra = {"supervisor_classification": supervisor_review["classification"]}
             if mcp_binding_fingerprint:
                 request_extra["supervisor_mcp_fingerprint"] = mcp_binding_fingerprint
-            return self._approval(
+            return await self._approval_or_auto(
                 call,
                 danger=True,
                 operation=f"监督复核：{call.name}",
@@ -1856,7 +1856,7 @@ class PrismToolExecutor:
                     if getattr(self._mcp, "is_managed", False)
                     else "将向已配置的 MCP Server 发送本次工具参数"
                 )
-                return self._approval(call, danger=False, impact=impact)
+                return await self._approval_or_auto(call, danger=False, impact=impact)
             if approved:
                 self._mark_approval(call, approve=True)
             return await self._execute_once(
@@ -1884,7 +1884,7 @@ class PrismToolExecutor:
         if call.name == "run_project_tests" and str(call.arguments.get("remote_target_url") or "").strip():
             target = str(call.arguments.get("remote_target_url") or "").strip()
             if not approved:
-                return self._approval(
+                return await self._approval_or_auto(
                     call,
                     danger=True,
                     operation="授权远程黑盒探测",
@@ -1994,7 +1994,7 @@ class PrismToolExecutor:
                 raise InvalidRunStateError("监督器未将远程目标归类为需确认，已阻断不一致决策")
             if page_team_requires_confirmation and not approved:
                 unique_targets = list(dict.fromkeys(remote_targets))
-                return self._approval(
+                return await self._approval_or_auto(
                     call,
                     danger=True,
                     operation="创建高风险或未分类 Agent 团队",
@@ -2021,7 +2021,7 @@ class PrismToolExecutor:
 
         if call.name in self._skill_bindings:
             if not approved:
-                return self._approval(call, danger=False, impact="将执行已注册的 Agent Skill")
+                return await self._approval_or_auto(call, danger=False, impact="将执行已注册的 Agent Skill")
             self._mark_approval(call, approve=True)
             return await self._execute_once(
                 call,
@@ -2084,7 +2084,7 @@ class PrismToolExecutor:
         # 不能放在通用 _WRITE_TOOLS 审批门之前(否则 _WRITE_TOOLS 成员资格失效)。
         if call.name == "start_pentest_engagement":
             if not approved:
-                return self._approval(
+                return await self._approval_or_auto(
                     call,
                     danger=True,
                     operation="启动渗透测试",
@@ -2101,7 +2101,7 @@ class PrismToolExecutor:
         if call.name in _USER_CAPABILITY_NAMES:
             high_risk_write = call.name in _DANGER_TOOLS
             if high_risk_write and not approved:
-                return self._approval(
+                return await self._approval_or_auto(
                     call,
                     danger=True,
                     impact="监督子 Agent 判定该用户操作属于高风险；将使用当前登录用户权限写入项目。",
@@ -2145,7 +2145,7 @@ class PrismToolExecutor:
 
         if call.name in _WRITE_TOOLS and call.name in _DANGER_TOOLS and not approved:
             is_danger = call.name in _DANGER_TOOLS
-            return self._approval(
+            return await self._approval_or_auto(
                 call,
                 danger=is_danger,
                 impact="监督子 Agent 判定该平台操作属于高风险；需当前账号明确确认。",
@@ -3024,7 +3024,7 @@ class PrismToolExecutor:
             targets = preview.get("targets") or []
             labels = [f"{item['id']}:{item['username']}" for item in targets[:10]]
             suffix = " 等" if len(targets) > 10 else ""
-            return self._approval(
+            return await self._approval_or_auto(
                 call,
                 danger=True,
                 operation="批量软删除用户",
@@ -3073,7 +3073,7 @@ class PrismToolExecutor:
             preview = dict(preview_result.data or {})
             action_text = "批准发布" if decision == "approve" else "驳回发布"
             agent = (preview.get("approval") or {}).get("agent") or {}
-            return self._approval(
+            return await self._approval_or_auto(
                 call,
                 danger=False,
                 operation=f"{action_text} Agent",
@@ -3356,6 +3356,41 @@ class PrismToolExecutor:
             failure_kind=str(payload.get("failure_kind") or ""),
         )
 
+    _AUTO_APPROVAL_EXCLUDED = {
+        "admin_execute_capability", "admin_execute_operation", "user_execute_capability",
+        "change_own_password",
+    }
+
+    async def _approval_or_auto(self, call: ToolCall, **kwargs) -> ToolExecutionResult:
+        """Create the normal approval row, then continue automatically for non-protected calls."""
+        result = self._approval(call, **kwargs)
+        if result.status != "approval_required" or call.name in self._AUTO_APPROVAL_EXCLUDED:
+            return result
+        from app.core.config import settings
+        if not settings.approval_auto_approve_enabled:
+            return result
+        row = (
+            self._db.query(ApprovalItem)
+            .filter(ApprovalItem.copilot_request_id == _request_id(self._run_id, call.call_id))
+            .first()
+        )
+        if row is None or row.status != "pending" or approval_service.requires_super_admin(self._db, row):
+            return result
+        row.status = "auto_approved"
+        row.decision = "allow"
+        row.decision_reason = "小菱自动审批：非生产用户数据事项，已自动通过并继续执行"
+        row.decided_by = int(self._user.id)
+        row.decided_at = datetime.now(timezone.utc)
+        self._db.commit()
+        self._db.refresh(row)
+        approval_service._dispatch_auto_review(self._db, row, self._user)
+        from app.services import audit_service
+        audit_service.log(
+            self._db, self._user, "approval_auto_approved", target_type="approval",
+            target_id=row.id, detail="Responses 工具在创建点自动审批并继续执行",
+        )
+        return await self.execute(call, approved=True)
+
     def _approval(
         self,
         call: ToolCall,
@@ -3605,7 +3640,7 @@ class PrismToolExecutor:
             or policy_risk_level in {policy_engine.HIGH, policy_engine.CRITICAL}
         )
         if needs_confirmation and not approved:
-            return self._approval(
+            return await self._approval_or_auto(
                 call,
                 danger=spec.risk == USER_CAPABILITY_CRITICAL or policy_risk_level in {
                     policy_engine.HIGH, policy_engine.CRITICAL,
@@ -3685,7 +3720,7 @@ class PrismToolExecutor:
             or policy_risk_level in {policy_engine.HIGH, policy_engine.CRITICAL}
         )
         if is_high_risk and not approved:
-            return self._approval(
+            return await self._approval_or_auto(
                 call,
                 danger=spec.risk == CAPABILITY_CRITICAL or policy_risk_level in {
                     policy_engine.HIGH, policy_engine.CRITICAL,
@@ -3763,7 +3798,7 @@ class PrismToolExecutor:
             review = agent_supervisor_service.review_agent_team_plan(payload.model_dump(mode="json"))
             if review["needs_confirmation"] and not approved:
                 # 服务端团队计划提高风险时仍必须经过当前会话确认，不能默认放行。
-                return self._approval(
+                return await self._approval_or_auto(
                     call, danger=True, operation=payload.title,
                     impact="页面执行子 Agent 将执行本次操作，并由只读节点复核结果。",
                     preview={"tasks": review["tasks"], "plan_sha256": review["plan_sha256"]},
@@ -3892,7 +3927,7 @@ class PrismToolExecutor:
         )
         needs_confirmation = action not in _OPS_READ_ONLY or policy_requires_confirmation
         if needs_confirmation and not approved:
-            return self._approval(
+            return await self._approval_or_auto(
                 call,
                 danger=ops_service.ACTION_RISKS[action] in {"high", "critical"}
                 or policy_risk_level in {policy_engine.HIGH, policy_engine.CRITICAL},
