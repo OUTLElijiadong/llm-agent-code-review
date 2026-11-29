@@ -80,13 +80,33 @@
     return window.prismAssistantRich?.getSurface?.() || 'user';
   }
 
-  function invokeRuntime(chat, action, fields = {}) {
+  function invokeRuntime(chat, action, fields = {}, onEvent = null) {
     const sc = chat?.accountScope || window.prismAccount?.scope?.();
     if (!sc || !window.__TAURI__?.core?.invoke) return Promise.resolve(null);
-    return invoke('workspace_agent_runtime', {
-      scope: sc,
-      request: { action, ...fields },
-    });
+    const args = { scope: sc, request: { action, ...fields } };
+    if (onEvent) args.onEvent = onEvent;
+    return invoke('workspace_agent_runtime', args);
+  }
+
+  function progressChannel(chat, sessionId) {
+    const Channel = window.__TAURI__?.core?.Channel;
+    if (!Channel) return null;
+    const channel = new Channel();
+    channel.onmessage = (payload) => {
+      if (!payload || !visible(current) || current.chat !== chat || current.sessionId !== sessionId) return;
+      const phase = String(payload.phase || '');
+      const text = String(payload.text || '');
+      if (phase === 'reasoning') {
+        setRuntimeState({ phase: 'thinking', activeLabel: '推理中', stepText: text.slice(-160) });
+      } else if (phase === 'answering') {
+        setRuntimeState({ phase: 'thinking', activeLabel: '正在输出', stepText: text.slice(-160) });
+      } else if (phase === 'tool') {
+        setRuntimeState({ phase: 'tooling', activeLabel: '调用工具', stepText: text.slice(-160) });
+      } else if (phase === 'thinking') {
+        setRuntimeState({ phase: 'thinking', activeLabel: '推理与拆解中' });
+      }
+    };
+    return channel;
   }
 
   function newRuntimeSessionId() {
@@ -1641,6 +1661,7 @@
           activeTiers,
           stepText: '等待智能体与多工具响应…',
         });
+        const onEvent = progressChannel(chat, attempt.sessionId);
         const res = await invokeRuntime(chat, 'stream_run', {
           surface: surf,
           session_id: attempt.sessionId,
@@ -1648,7 +1669,7 @@
           knowledge_scopes: activeTiers,
           enterprise_id: kbFields.enterprise_id || null,
           group_id: kbFields.group_id || null,
-        });
+        }, onEvent);
         window.prismCache?.invalidate(`runtime:session:${surf}:${attempt.sessionId}`);
         chat.attempts.delete(attempt.sessionId);
         const view = current;

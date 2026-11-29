@@ -3,6 +3,7 @@ use super::desktop_assistant::{build_grounded_prompt, retrieve_for_tiers};
 use reqwest::{header, Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tauri::ipc::Channel;
 use std::time::Duration;
 
 const LIMIT: usize = 2 * 1024 * 1024;
@@ -558,6 +559,140 @@ fn http_error_kind(status: u16) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SseFrame {
+    pub(crate) event: String,
+    pub(crate) data: String,
+}
+
+#[derive(Default)]
+pub(crate) struct IncrementalSse {
+    buffer: Vec<u8>,
+    event: String,
+    data: Vec<String>,
+}
+
+impl IncrementalSse {
+    fn handle_line(&mut self, line: &[u8], output: &mut Vec<SseFrame>) {
+        let text = String::from_utf8_lossy(line);
+        let text = text.trim_end_matches('\r');
+        if text.is_empty() {
+            if !self.data.is_empty() || !self.event.is_empty() {
+                output.push(SseFrame {
+                    event: std::mem::take(&mut self.event),
+                    data: self.data.join("\n"),
+                });
+                self.data.clear();
+            }
+            return;
+        }
+        if text.starts_with(':') {
+            return;
+        }
+        if let Some(value) = text.strip_prefix("event:") {
+            self.event = value.trim_start().to_string();
+        } else if let Some(value) = text.strip_prefix("data:") {
+            self.data.push(value.trim_start().to_string());
+        }
+    }
+
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
+        self.buffer.extend_from_slice(chunk);
+        let mut output = Vec::new();
+        while let Some(position) = self.buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=position).collect();
+            self.handle_line(&line[..line.len() - 1], &mut output);
+        }
+        output
+    }
+
+    pub(crate) fn finish(&mut self) -> Vec<SseFrame> {
+        let mut output = Vec::new();
+        if !self.buffer.is_empty() {
+            let line = std::mem::take(&mut self.buffer);
+            self.handle_line(&line, &mut output);
+        }
+        if !self.data.is_empty() || !self.event.is_empty() {
+            output.push(SseFrame {
+                event: std::mem::take(&mut self.event),
+                data: std::mem::take(&mut self.data).join("\n"),
+            });
+        }
+        output
+    }
+}
+
+pub(crate) fn parse_sse_frames(text: &str) -> Vec<SseFrame> {
+    let mut parser = IncrementalSse::default();
+    let mut frames = parser.push(text.as_bytes());
+    frames.extend(parser.finish());
+    frames
+}
+
+const FIRST_VISIBLE_IDLE: std::time::Duration = std::time::Duration::from_secs(240);
+const VISIBLE_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
+
+fn emit_progress(channel: &Option<Channel<Value>>, phase: &str, text: &str) {
+    if let Some(channel) = channel {
+        let _ = channel.send(serde_json::json!({ "phase": phase, "text": text }));
+    }
+}
+
+fn progress_for_frame(channel: &Option<Channel<Value>>, frame: &SseFrame) -> bool {
+    let event = frame.event.as_str();
+    if event == "response.reasoning_text.delta" {
+        if let Ok(data) = serde_json::from_str::<Value>(&frame.data) {
+            if let Some(text) = data.get("delta").and_then(Value::as_str) {
+                emit_progress(channel, "reasoning", text);
+            }
+        }
+        return false;
+    }
+    if event == "response.output_text.delta" || event == "response.function_call_arguments.delta" {
+        if let Ok(data) = serde_json::from_str::<Value>(&frame.data) {
+            if let Some(text) = data.get("delta").and_then(Value::as_str) {
+                emit_progress(channel, if event.starts_with("response.output_text") { "answering" } else { "tool" }, text);
+            }
+        }
+        return true;
+    }
+    if event == "response.output_item.added" {
+        emit_progress(channel, "thinking", "");
+    }
+    false
+}
+
+async fn read_stream_with_progress(
+    mut response: reqwest::Response,
+    on_event: &Option<Channel<Value>>,
+) -> Result<String, String> {
+    let mut raw = Vec::new();
+    let mut parser = IncrementalSse::default();
+    let mut visible = false;
+    loop {
+        let idle = if visible { VISIBLE_IDLE } else { FIRST_VISIBLE_IDLE };
+        let chunk = tokio::time::timeout(idle, response.chunk())
+            .await
+            .map_err(|_| {
+                if visible {
+                    "timeout|模型已产生输出，但后续数据长时间中断；正在尝试恢复。".to_string()
+                } else {
+                    "timeout|模型长时间未产生可见输出；正在尝试恢复。".to_string()
+                }
+            })?
+            .map_err(|_| "network|读取智能体响应流失败，正在尝试恢复。".to_string())?;
+        let Some(chunk) = chunk else { break };
+        raw.extend_from_slice(&chunk);
+        for frame in parser.push(&chunk) {
+            visible = progress_for_frame(on_event, &frame) || visible;
+        }
+    }
+    for frame in parser.finish() {
+        visible = progress_for_frame(on_event, &frame) || visible;
+    }
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
 fn response_surface(requested: &str, is_admin: bool) -> Result<&'static str, String> {
     if is_admin {
         // 管理员账号永远只能进入管理面小菱，不能通过传 user 降级到用户面。
@@ -575,6 +710,7 @@ impl AgentRuntimeRequest {
         account: &DesktopAccount,
         scope: &str,
         device_token: &str,
+        on_event: Option<Channel<Value>>,
     ) -> Result<Value, String> {
         let me: Value = account
             .authorized(scope, Method::GET, "/api/auth/me", None, 256 * 1024)
@@ -847,10 +983,7 @@ impl AgentRuntimeRequest {
                     })?;
                 account.proof(scope).await?;
                 let http_status = resp.status();
-                let raw = resp
-                    .text()
-                    .await
-                    .map_err(|_| "network|读取智能体响应流失败，正在尝试恢复。".to_owned())?;
+                let raw = read_stream_with_progress(resp, &on_event).await?;
                 if !http_status.is_success() {
                     let kind = http_error_kind(http_status.as_u16());
                     if let Ok(err_json) = serde_json::from_str::<Value>(&raw) {
@@ -997,7 +1130,7 @@ impl AgentRuntimeRequest {
                     .send()
                     .await
                     .map_err(|_| "取消请求失败。".to_owned())?;
-                let raw = resp.text().await.unwrap_or_default();
+                let raw = read_stream_with_progress(resp, &on_event).await.unwrap_or_default();
                 let trace = parse_agent_sse_stream(&raw);
                 Ok(json!({
                     "run_id": run_id,
@@ -1042,10 +1175,7 @@ impl AgentRuntimeRequest {
                     .await
                     .map_err(|_| "提交审批失败。".to_owned())?;
                 let status = resp.status();
-                let raw = resp
-                    .text()
-                    .await
-                    .map_err(|_| "读取审批结果失败。".to_owned())?;
+                let raw = read_stream_with_progress(resp, &on_event).await?;
                 if !status.is_success() {
                     if let Ok(reply) = serde_json::from_str::<Value>(&raw) {
                         if let Some(message) = reply["message"].as_str().or_else(|| reply["detail"].as_str()) {
@@ -1644,6 +1774,58 @@ mod tests {
         assert!(decide_allowed(true, false).is_ok());
         assert!(decide_allowed(true, true).is_ok());
         assert!(decide_allowed(false, false).is_err());
+    }
+
+    #[test]
+    fn incremental_sse_matches_whole_parse_across_chunkings() {
+        let full = "event: response.reasoning_text.delta\r\ndata: {\"delta\":\"思考中\"}\r\n\r\nevent: response.output_text.delta\r\ndata: {\"delta\":\"你好\"}\r\n\r\n: tail comment\r\n";
+        let expected = parse_sse_frames(full);
+        assert_eq!(expected.len(), 2);
+        for size in [1usize, 2, 3, 5, 7, 64, full.len()] {
+            let mut parser = IncrementalSse::default();
+            let mut frames = Vec::new();
+            for chunk in full.as_bytes().chunks(size) {
+                frames.extend(parser.push(chunk));
+            }
+            frames.extend(parser.finish());
+            assert_eq!(frames, expected, "chunk size {size}");
+        }
+    }
+
+    #[test]
+    fn incremental_sse_handles_crlf_split_and_utf8_boundary() {
+        let full = "event: response.output_text.delta\r\ndata: {\"delta\":\"汉字\"}\r\n\r\n";
+        let bytes = full.as_bytes();
+        let cr = bytes.iter().position(|b| *b == b'\r').unwrap();
+        let text_start = bytes.iter().position(|b| *b == b'\xe6').unwrap();
+        let mut parser = IncrementalSse::default();
+        let mut frames = Vec::new();
+        for chunk in [&bytes[..cr + 1], &bytes[cr + 1..text_start + 1], &bytes[text_start + 1..]] {
+            frames.extend(parser.push(chunk));
+        }
+        frames.extend(parser.finish());
+        assert_eq!(frames, parse_sse_frames(full));
+    }
+
+    #[test]
+    fn incremental_sse_covers_empty_comments_and_unterminated_line() {
+        assert!(parse_sse_frames("").is_empty());
+        assert!(parse_sse_frames(": keep-alive\r\n\r\n").is_empty());
+        let mut parser = IncrementalSse::default();
+        assert!(parser.push(b"event: response.output_text.delta\r\ndata: {\"delta\":\"tail\"}").is_empty());
+        let frames = parser.finish();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].data, "{\"delta\":\"tail\"}");
+    }
+
+    #[test]
+    fn accumulated_bytes_decode_matches_full_text() {
+        let full = "event: response.output_text.delta\r\ndata: {\"delta\":\"汉字\"}\r\n\r\n";
+        let mut raw = Vec::new();
+        for chunk in full.as_bytes().chunks(2) {
+            raw.extend_from_slice(chunk);
+        }
+        assert_eq!(String::from_utf8_lossy(&raw), full);
     }
 
 }

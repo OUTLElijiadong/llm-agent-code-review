@@ -695,11 +695,13 @@ async fn workspace_analytics(
 async fn workspace_agent_runtime(
     window: Webview, account: State<'_, DesktopAccount>, scope: String,
     request: super::desktop_agent_runtime::AgentRuntimeRequest,
+    on_event: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<serde_json::Value, String> {
     require_workspace(&window)?;
     let device_token =
         super::desktop_trusted_device::ensure_registered(window.app_handle(), &account, &scope).await?;
-    let result = request.execute(&account, &scope, &device_token).await;
+    let on_event = on_event.map(|id| id.channel_on(window.clone()));
+    let result = request.execute(&account, &scope, &device_token, on_event).await;
     require_workspace(&window)?;
     result
 }
