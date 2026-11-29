@@ -330,3 +330,27 @@ def test_approval_groups_keep_protected_items_hidden_from_second_admin(db, admin
     assert approval_service.approval_group(db, admin_user, normal) == approval_service.APPROVAL_GROUP_ACTIONABLE
     assert approval_service.approval_group(db, admin_user, protected) == approval_service.APPROVAL_GROUP_HIDDEN
     assert approval_service.approval_group(db, super_admin_user, protected) == approval_service.APPROVAL_GROUP_PROTECTED
+
+
+@pytest.mark.parametrize(
+    ("action", "resource", "capability", "expected"),
+    [
+        ("project.update", "project:1", "", "other"),
+        ("knowledge.activate", "agent_knowledge_doc:1", "", "other"),
+        ("production.delete", "database:prod", "", "core_prod_delete"),
+        ("server_ops:restore_database", "production:db", "", "server_ops"),
+        ("responses.admin_execute_capability", "response_run:x", "users.toggle_status", "prod_user_data"),
+        ("responses.admin_execute_capability", "response_run:x", "rbac.users.roles.assign", "prod_user_data"),
+        ("unknown.action", "mystery", "", "unknown"),
+    ],
+)
+def test_approval_data_class_and_human_boundary(db, action, resource, capability, expected):
+    request = json.dumps({"arguments": {"capability": capability}}) if capability else "{}"
+    item = ApprovalItem(
+        title="分类验收", action=action, resource=resource, risk_level="medium",
+        status="pending", request_json=request,
+    )
+    assert approval_service.approval_data_class(item) == expected
+    assert approval_service.requires_super_admin(db, item) is (expected in {
+        "prod_user_data", "core_prod_delete", "server_ops", "other_manual", "unknown",
+    })

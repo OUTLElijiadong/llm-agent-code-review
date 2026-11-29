@@ -375,6 +375,7 @@ def list_approvals(
         data.append(item.model_copy(update={
             "requires_session_resume": row.id in session_resume_required,
             "approval_group": approval_service.approval_group(db, actor, row),
+            "data_class": approval_service.approval_data_class(row),
             "request_json": redact_agent_event_value(item.request_json),
             **source_traces.get(row.id, {}),
         }))

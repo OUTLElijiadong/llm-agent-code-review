@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
+from loguru import logger
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -91,12 +92,51 @@ def _request_payload(item: ApprovalItem) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _is_protected_operation(item: ApprovalItem) -> bool:
-    """是否为需要最高管理员确认的删除/修改类操作。
+DATA_CLASS_PROD_USER = "prod_user_data"
+DATA_CLASS_CORE_DELETE = "core_prod_delete"
+DATA_CLASS_SERVER_OPS = "server_ops"
+DATA_CLASS_OTHER = "other"
+DATA_CLASS_OTHER_MANUAL = "other_manual"
+DATA_CLASS_UNKNOWN = "unknown"
 
-    默认口径：只有删除核心生产数据或修改数据才升级给人；查询、扫描、
-    状态读取等只读事项一律由小菱自动处理。
-    """
+_PROTECTED_DATA_CLASSES = {
+    DATA_CLASS_PROD_USER,
+    DATA_CLASS_CORE_DELETE,
+    DATA_CLASS_SERVER_OPS,
+    DATA_CLASS_OTHER_MANUAL,
+    DATA_CLASS_UNKNOWN,
+}
+
+_PROD_USER_DATA_PREFIXES = (
+    "user.", "users.", "rbac.", "membership.", "member.",
+    "billing.admin.", "billing.entitlement", "billing.wallet",
+    "entitlement.", "wallet.", "account.",
+)
+_CORE_PROD_PREFIXES = (
+    "production.delete", "production.purge", "production.truncate",
+    "database.", "db.", "backup.", "restore.", "rollback.",
+    "agent_releases.rollback", "core_prod",
+)
+_SERVER_OPS_PREFIXES = (
+    "server_ops", "ops_execute", "admin_execute_operation", "shell.",
+    "deploy.", "restart_service", "infrastructure", "host:", "system:",
+    "secops.", "autoloop.",
+)
+_OTHER_PREFIXES = (
+    "project.", "knowledge.", "agent.", "agent_package.", "agent_releases.", "review.",
+    "report.", "issue.", "forum.", "feedback.", "beta_codes.",
+    "responses.", "policy.", "policies.", "llm.config", "embedding.config",
+    "mcp.", "sandbox.", "report_templates.", "jobs.", "observability.",
+    "rewards.", "evolution.", "skills.", "tools.", "audit.", "ai_logs.", "overview.", "governance.", "users.list",
+)
+_OTHER_MANUAL_ACTIONS = {
+    # 普通项目删除尚未证明可恢复，先保留人工门；等软删校验上线后再改 other。
+    "project.delete",
+    "responses.delete_project",
+}
+
+
+def _approval_text(item: ApprovalItem) -> str:
     payload = _request_payload(item)
     parts = [item.action or "", item.resource or ""]
     for key in ("capability", "tool_code", "action", "operation"):
@@ -109,22 +149,43 @@ def _is_protected_operation(item: ApprovalItem) -> bool:
             value = arguments.get(key)
             if isinstance(value, str):
                 parts.append(value)
-    text = " ".join(parts).strip().lower()
+    return " ".join(parts).strip().lower()
+
+
+def approval_data_class(item: ApprovalItem) -> str:
+    """Explicit data classification; unknown actions fail closed to human review."""
+    text = _approval_text(item)
     if not text:
-        return True
-    if any(token in text for token in _CORE_MUTATION_TOKENS):
-        return True
-    # 生产用户数据写入无论风险等级都不得自动放行。
-    if any(token in text for token in _PRODUCTION_USER_DATA_TOKENS):
-        return True
-    # 全局配置修改（如 llm.config.update）也属于核心数据变更。
-    return "config" in text and any(token in text for token in ("update", "modify", "write", "set"))
+        return DATA_CLASS_UNKNOWN
+    if any(token in text for token in _PROD_USER_DATA_PREFIXES):
+        return DATA_CLASS_PROD_USER
+    if any(token in text for token in _CORE_PROD_PREFIXES):
+        return DATA_CLASS_CORE_DELETE
+    if any(token in text for token in _SERVER_OPS_PREFIXES):
+        return DATA_CLASS_SERVER_OPS
+    if any(text == action or text.startswith(action) for action in _OTHER_MANUAL_ACTIONS):
+        return DATA_CLASS_OTHER_MANUAL
+    if any(token in text for token in _OTHER_PREFIXES):
+        return DATA_CLASS_OTHER
+    return DATA_CLASS_UNKNOWN
+
+
+def _is_protected_operation(item: ApprovalItem) -> bool:
+    """Only explicit protected data classes and unknown actions require a human."""
+    return approval_data_class(item) in _PROTECTED_DATA_CLASSES
 
 
 def requires_super_admin(db: Session, item: ApprovalItem) -> bool:
     """仅数据删除/修改类审批需要最高管理员；其余默认自动审批。"""
     action = (item.action or "").strip().lower()
-    if _is_protected_operation(item):
+    data_class = approval_data_class(item)
+    if data_class == DATA_CLASS_UNKNOWN:
+        logger.warning(
+            "[approval] unclassified action={} resource={} approval_id={} -> human",
+            item.action, item.resource, item.id,
+        )
+        return True
+    if data_class in _PROTECTED_DATA_CLASSES:
         return True
     if action != "responses.admin_execute_capability":
         return False
