@@ -130,3 +130,13 @@ def test_resolve_critical_handles_null_owner(db):
     assert row.status == "resolved"
     assert row.read_at is not None
     assert "cleanup_reason" in (row.detail_json or "")
+
+
+def test_super_read_all_does_not_touch_other_admin_owner(db, monkeypatch):
+    from types import SimpleNamespace
+    from app.services import rbac_service
+    monkeypatch.setattr(rbac_service, "is_super_admin_user", lambda *args: True)
+    db.add(AgentAlert(alert_type="ops", severity="high", status="open", title="other-admin", user_id=5))
+    db.commit()
+    observability_service.read_all_alerts(db, SimpleNamespace(id=1, username="super"))
+    assert db.query(AgentAlert).filter_by(title="other-admin").one().read_at is None
