@@ -897,14 +897,12 @@ def list_unread_alerts(db: Session = Depends(get_db), admin: User = Depends(requ
     Returns:
         Resp[list[AgentAlertOut]]: 未读告警列表。
     """
-    query = db.query(AgentAlert).filter(
-        AgentAlert.status == "open",
-        AgentAlert.read_at.is_(None),
-        AgentAlert.user_id == admin.id,
+    rows = (
+        observability_service.visible_unread_alert_query(db, admin)
+        .order_by(AgentAlert.id.desc())
+        .limit(50)
+        .all()
     )
-    if not rbac_service.is_super_admin_user(db, admin.id):
-        query = query.filter(~observability_service.security_monitor_alert_clause())
-    rows = query.order_by(AgentAlert.id.desc()).limit(50).all()
     return Resp(data=[AgentAlertOut.model_validate(row) for row in rows])
 
 

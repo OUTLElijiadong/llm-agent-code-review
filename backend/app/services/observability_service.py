@@ -157,15 +157,24 @@ def create_alert(
     return row
 
 
-def read_all_alerts(db: Session, admin, *, merge_duplicates: bool = False) -> dict:
-    """Mark all unread alerts visible to this admin as read; optionally resolve duplicates."""
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+def visible_unread_alert_query(db: Session, admin):
+    """The single unread-alert visibility rule used by list and read-all."""
+    from app.services import rbac_service
+
     query = db.query(AgentAlert).filter(
         AgentAlert.status == "open",
         AgentAlert.read_at.is_(None),
-        or_(AgentAlert.user_id == int(admin.id), AgentAlert.user_id.is_(None)),
+        AgentAlert.user_id == int(admin.id),
     )
-    rows = query.all()
+    if not rbac_service.is_super_admin_user(db, int(admin.id)):
+        query = query.filter(~security_monitor_alert_clause())
+    return query
+
+
+def read_all_alerts(db: Session, admin, *, merge_duplicates: bool = False) -> dict:
+    """Mark all unread alerts visible to this admin as read; optionally resolve duplicates."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    rows = visible_unread_alert_query(db, admin).all()
     merged = 0
     if merge_duplicates:
         groups: dict[str, list[AgentAlert]] = {}

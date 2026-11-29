@@ -86,3 +86,19 @@ def test_read_all_only_touches_visible_unread_and_merges_duplicates(db):
     assert db.get(AgentAlert, duplicate_b.id).status == "open"
     assert db.get(AgentAlert, duplicate_a.id).status == "resolved"
 
+
+def test_read_all_respects_unread_visibility_for_second_admin(db):
+    from types import SimpleNamespace
+
+    db.add_all([
+        AgentAlert(alert_type="secops.patrol", severity="critical", status="open", title="super-only",
+                   user_id=2, source="security_monitor", category="security"),
+        AgentAlert(alert_type="ops", severity="warning", status="open", title="normal", user_id=2),
+        AgentAlert(alert_type="ops", severity="warning", status="open", title="null-owner", user_id=None),
+    ])
+    db.commit()
+    result = observability_service.read_all_alerts(db, SimpleNamespace(id=2, username="second-admin"))
+    assert result["read"] == 1
+    assert db.query(AgentAlert).filter_by(title="super-only").one().read_at is None
+    assert db.query(AgentAlert).filter_by(title="normal").one().read_at is not None
+    assert db.query(AgentAlert).filter_by(title="null-owner").one().read_at is None
