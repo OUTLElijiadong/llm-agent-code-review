@@ -380,3 +380,18 @@ def test_user_data_classification_matches_action_and_capability_paths(db):
     assert approval_service.approval_data_class(capability_item) == "prod_user_data"
     assert approval_service.requires_super_admin(db, capability_item) is True
 
+
+def test_expire_stale_pending_rejects_without_approving(db):
+    from datetime import datetime, timedelta
+
+    item = ApprovalItem(
+        title="旧审批", action="project.update", resource="project:1", risk_level="low",
+        status="pending", request_json="{}", create_time=datetime.now() - timedelta(days=8),
+    )
+    db.add(item)
+    db.commit()
+    assert approval_service.expire_stale_pending(db, days=7) == 1
+    db.refresh(item)
+    assert item.status == "rejected"
+    assert item.decision == "deny"
+    assert "过期" in item.decision_reason

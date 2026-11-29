@@ -538,6 +538,24 @@ APPROVAL_GROUP_PROTECTED = "protected"
 APPROVAL_GROUP_HIDDEN = "hidden"
 
 
+def expire_stale_pending(db: Session, *, days: int = 7) -> int:
+    """Reject pending approvals older than the cutoff; never auto-approve them."""
+    cutoff = _utcnow() - __import__("datetime").timedelta(days=max(1, int(days)))
+    rows = (
+        db.query(ApprovalItem)
+        .filter(ApprovalItem.status == "pending", ApprovalItem.create_time < cutoff)
+        .all()
+    )
+    for item in rows:
+        item.status = "rejected"
+        item.decision = "deny"
+        item.decision_reason = f"超过 {days} 天未处理，系统自动过期；未执行任何操作"
+        item.decided_at = _utcnow()
+    if rows:
+        db.commit()
+    return len(rows)
+
+
 def approval_group(db: Session, actor: Optional[User], item: ApprovalItem) -> str:
     """Classify one approval for one-click grouping without changing its decision rules."""
     if actor is None or not _can_access(db, actor, item):

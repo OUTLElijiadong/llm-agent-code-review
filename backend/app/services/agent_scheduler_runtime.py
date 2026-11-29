@@ -433,6 +433,28 @@ def _start_agent_governance_scheduler() -> None:
             registered += 1
     from app.services.sandbox_service import expire_due_environments
 
+    from app.services.approval_service import expire_stale_pending
+    from app.core.database import SessionLocal as _ApprovalSessionLocal
+
+    def _expire_stale_approvals() -> None:
+        with _ApprovalSessionLocal() as job_db:
+            try:
+                count = expire_stale_pending(job_db)
+                if count:
+                    logger.warning("[approval-expiry] rejected {} stale pending approvals", count)
+            except Exception:  # noqa: BLE001 - expiry retries next run
+                job_db.rollback()
+                logger.exception("[approval-expiry] failed")
+
+    scheduler.add_job(
+        _expire_stale_approvals,
+        "interval",
+        id="approval-stale-expiry",
+        hours=6,
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     scheduler.add_job(
         expire_due_environments,
         "interval",
