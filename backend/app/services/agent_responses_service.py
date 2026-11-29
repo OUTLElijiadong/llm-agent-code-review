@@ -1182,6 +1182,17 @@ def _next_visible_state(current: bool, event: Mapping[str, Any]) -> bool:
     return current or _first_visible_event(event)
 
 
+async def _next_sse_line(iterator, timeout_seconds: float | None):
+    """Read one SSE line; enforce the first-visible deadline even without events."""
+    try:
+        return await asyncio.wait_for(iterator.__anext__(), timeout=timeout_seconds)
+    except asyncio.TimeoutError:
+        from app.services.deepseek_responses_runtime import FirstVisibleOutputTimeout
+        raise FirstVisibleOutputTimeout(
+            f"模型超过 {int(timeout_seconds or 0)} 秒未产生正文或工具调用；已停止本轮，请重试或改用直接执行。"
+        ) from None
+
+
 class NativeResponsesTransport:
     """使用当前用户解析出的 API 配置调用原生 Responses SSE。"""
 
@@ -1288,13 +1299,7 @@ class NativeResponsesTransport:
                 async def next_line() -> str:
                     remaining = settings.responses_first_visible_timeout_seconds - (time.monotonic() - started_at)
                     timeout = None if first_visible else max(0.1, remaining)
-                    try:
-                        return await asyncio.wait_for(line_iterator.__anext__(), timeout=timeout)
-                    except asyncio.TimeoutError:
-                        from app.services.deepseek_responses_runtime import FirstVisibleOutputTimeout
-                        raise FirstVisibleOutputTimeout(
-                            f"模型超过 {settings.responses_first_visible_timeout_seconds} 秒未产生正文或工具调用；已停止本轮，请重试或改用直接执行。"
-                        ) from None
+                    return await _next_sse_line(line_iterator, timeout)
 
                 while True:
                     try:
