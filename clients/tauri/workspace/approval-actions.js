@@ -12,7 +12,7 @@
   }
 
   function isSuper(rights) {
-    return rights?.role === 'super_admin' || rights?.is_super_admin === true || rights?.overview === true;
+    return rights?.role === 'super_admin' || rights?.is_super_admin === true;
   }
 
   function isAdmin(rights) {

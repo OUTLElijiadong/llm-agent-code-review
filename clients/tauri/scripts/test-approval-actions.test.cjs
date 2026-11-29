@@ -28,3 +28,9 @@ test('admin sees a protected explanation without decision buttons', () => {
   const protectedItem = actionsFor({ approval_group: 'protected' }, { role: 'admin' });
   assert.strictEqual(protectedItem.note, '需最高管理员处理');
 });
+
+test('overview alone does not grant super-admin treatment', () => {
+  const actions = actionsFor({ approval_group: 'protected' }, { role: 'admin', overview: true });
+  assert.deepStrictEqual([actions.showApprove, actions.showReject], [false, false]);
+  assert.strictEqual(actions.badge, '重大操作 · 需最高管理员审批');
+});
