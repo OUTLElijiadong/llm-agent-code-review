@@ -205,8 +205,16 @@ def _record_alert(
     )
     payload_detail = dict(detail or {})
     payload_detail["last_seen"] = _utcnow_iso()
+    auto_confirm = source == "scheduler" and category not in {"login", "backup"}
     if existing is not None:
         existing.detail_json = json.dumps(payload_detail, ensure_ascii=False, default=str)
+        if auto_confirm:
+            existing.status = "resolved"
+            existing.read_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            existing.detail_json = json.dumps(
+                {**payload_detail, "auto_confirmed": "小菱自动确认", "auto_confirmed_at": _utcnow_iso()},
+                ensure_ascii=False, default=str,
+            )
         db.commit()
         return
 
@@ -235,6 +243,15 @@ def _record_alert(
                 default=str,
             )
             db.commit()
+    if auto_confirm:
+        alert.status = "resolved"
+        alert.read_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        alert.detail_json = json.dumps(
+            {**payload_detail, "auto_confirmed": "小菱自动确认", "auto_confirmed_at": _utcnow_iso()},
+            ensure_ascii=False, default=str,
+        )
+        db.commit()
+        return
     _maybe_notify(db, alert, admin, severity=severity, category=category, title=title, suggestion=suggestion)
     created.append(
         {

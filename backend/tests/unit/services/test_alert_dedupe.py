@@ -140,3 +140,44 @@ def test_super_read_all_does_not_touch_other_admin_owner(db, monkeypatch):
     db.commit()
     observability_service.read_all_alerts(db, SimpleNamespace(id=1, username="super"))
     assert db.query(AgentAlert).filter_by(title="other-admin").one().read_at is None
+
+
+def test_scheduled_security_monitor_is_auto_confirmed_but_login_is_not(db, monkeypatch):
+    from app.services import security_monitor_service
+
+    notified = []
+    monkeypatch.setattr(security_monitor_service, "_maybe_notify", lambda *args, **kwargs: notified.append(1))
+    created = []
+    security_monitor_service._record_alert(
+        db, created, category="optimization", severity="warning", fingerprint="opt:disk",
+        title="磁盘使用率过高：90%", source="scheduler",
+    )
+    security_monitor_service._record_alert(
+        db, created, category="login", severity="critical", fingerprint="login:1.2.3.4",
+        title="非白名单 SSH 登录成功", source="scheduler",
+    )
+    disk = db.query(AgentAlert).filter_by(fingerprint="opt:disk").one()
+    login = db.query(AgentAlert).filter_by(fingerprint="login:1.2.3.4").one()
+    assert disk.status == "resolved" and disk.read_at is not None
+    assert '"auto_confirmed": "小菱自动确认"' in disk.detail_json
+    assert login.status == "open" and login.read_at is None
+    assert len(notified) == 1
+
+
+def test_patrol_auto_block_still_writes_audit(db, monkeypatch):
+    from app.models.audit_log import AuditLog
+    from app.services import secops_service
+
+    monkeypatch.setattr(secops_service.settings, "secops_auto_block_enabled", True)
+    monkeypatch.setattr(secops_service, "threat_digest", lambda *args, **kwargs: {
+        "window_hours": 24, "sources": [{"ip": "1.2.3.4"}],
+        "totals": {"sources": 1, "critical": 1, "high": 0}, "sensors": [],
+    })
+    monkeypatch.setattr(secops_service, "block_candidates", lambda *args, **kwargs: {
+        "candidates": [{"candidate_id": "a" * 32}],
+    })
+    monkeypatch.setattr(secops_service, "apply_anomaly_candidates", lambda *args, **kwargs: {
+        "blocked": ["1.2.3.4"], "errors": [],
+    })
+    secops_service.patrol_once(db)
+    assert db.query(AuditLog).filter_by(action="secops.patrol").count() >= 1
