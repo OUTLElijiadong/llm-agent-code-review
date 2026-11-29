@@ -742,7 +742,7 @@ def _patrol_fingerprint(severity: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:80]
 
 
-def _auto_confirm_patrol_alert(db: Session, digest: dict, severity: str, title: str, detail: dict) -> None:
+def _auto_confirm_patrol_alert(db: Session, severity: str, title: str, detail: dict) -> None:
     """5 分钟巡检由小菱自动确认：保留一条记录，直接 resolved/已读，不产生红点。"""
     from app.models.agent_governance import AgentAlert
 
@@ -811,7 +811,6 @@ def patrol_once(db: Session, *, actor: Optional[User] = None) -> dict:
         try:
             _auto_confirm_patrol_alert(
                 db,
-                digest,
                 severity if severity != "info" else "info",
                 (
                     f"安全运营巡检：{digest['totals']['sources']} 个来源 "

@@ -46,7 +46,7 @@ def test_patrol_alert_is_auto_confirmed_without_unread(db):
     digest = {"window_hours": 24, "sources": [{"ip": "1.2.3.4"}], "totals": {"sources": 1, "critical": 1, "high": 0}, "sensors": []}
     for _ in range(2):
         secops_service._auto_confirm_patrol_alert(
-            db, digest, "critical", "发现 1 个异常", {"top": [{"ip": "1.2.3.4"}]},
+            db, "critical", "发现 1 个异常", {"top": [{"ip": "1.2.3.4"}]},
         )
     rows = db.query(AgentAlert).filter_by(fingerprint=secops_service._patrol_fingerprint("critical")).all()
     assert len(rows) == 1
