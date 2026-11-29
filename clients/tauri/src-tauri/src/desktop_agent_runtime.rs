@@ -532,6 +532,13 @@ pub(crate) fn parse_agent_sse_stream(raw_text: &str) -> ParsedSseTrace {
     trace
 }
 
+fn inbox_scope(is_admin: bool, is_super_admin: bool) -> Result<(bool, bool), String> {
+    if !is_admin {
+        return Err("仅管理员可读取审批收件箱。".into());
+    }
+    Ok((true, is_super_admin))
+}
+
 fn response_surface(requested: &str, is_admin: bool) -> Result<&'static str, String> {
     if is_admin {
         // 管理员账号永远只能进入管理面小菱，不能通过传 user 降级到用户面。
@@ -1133,17 +1140,32 @@ impl AgentRuntimeRequest {
                     .await
             }
             Self::SuperAdminInbox {} => {
-                if !is_super_admin {
-                    return Err("仅平台最高管理员可操作 7×24 自动运维与重大审批。".into());
-                }
-                let unread_alerts = optional_get(account, scope, "/api/admin/observability/alerts/unread")
-                    .await?
-                    .unwrap_or_else(|| json!([]));
-                let pending_approvals = optional_get(account, scope, "/api/admin/approvals?status=pending&limit=20")
-                    .await?
-                    .unwrap_or_else(|| json!([]));
-                let autoloop = optional_get(account, scope, "/api/admin/autoloop/status").await?;
-                let secops_patrol = optional_get(account, scope, "/api/admin/secops/patrol").await?;
+                let (_approvals, privileged) = inbox_scope(is_admin, is_super_admin)?;
+                // 审批对第二管理员开放；告警、AutoLoop、SecOps 仍只给最高管理员。
+                let pending_approvals = optional_get(
+                    account,
+                    scope,
+                    "/api/admin/approvals?status=pending&limit=1000",
+                )
+                .await?
+                .unwrap_or_else(|| json!([]));
+                let unread_alerts = if privileged {
+                    optional_get(account, scope, "/api/admin/observability/alerts/unread")
+                        .await?
+                        .unwrap_or_else(|| json!([]))
+                } else {
+                    json!([])
+                };
+                let autoloop = if privileged {
+                    optional_get(account, scope, "/api/admin/autoloop/status").await?
+                } else {
+                    None
+                };
+                let secops_patrol = if privileged {
+                    optional_get(account, scope, "/api/admin/secops/patrol").await?
+                } else {
+                    None
+                };
                 let alert_count = unread_alerts.as_array().map(|a| a.len()).unwrap_or(0);
                 let app_count = pending_approvals.as_array().map(|a| a.len()).unwrap_or(0);
                 Ok(json!({
@@ -1578,4 +1600,11 @@ mod tests {
             "reason": "暴力爆破"
         })).is_ok());
     }
+    #[test]
+    fn inbox_scope_opens_approvals_but_not_privileged_sections_for_admin() {
+        assert_eq!(inbox_scope(true, false).unwrap(), (true, false));
+        assert_eq!(inbox_scope(true, true).unwrap(), (true, true));
+        assert!(inbox_scope(false, false).is_err());
+    }
+
 }
