@@ -456,6 +456,13 @@ def _start_agent_governance_scheduler() -> None:
             exc,
         )
 
+    # AutoLoop 与治理调度共用应用生命周期；失败不阻断主服务启动。
+    try:
+        from app.services.autoloop_service import start_autoloop_scheduler
+        start_autoloop_scheduler()
+    except Exception as exc:  # noqa: BLE001 - AutoLoop 启动失败不影响主应用
+        logger.warning("[agent-governance-scheduler] AutoLoop 启动失败(不影响主应用): {}", exc)
+
 
 def stop_agent_governance_scheduler() -> None:
     """在停止调度器前等待当前配置事务完成。"""
@@ -470,6 +477,13 @@ def _stop_agent_governance_scheduler() -> None:
         None。
     """
     global _scheduler
+
+    # AutoLoop 与治理调度共用应用生命周期；先停止避免 shutdown 阶段继续写库。
+    try:
+        from app.services.autoloop_service import stop_autoloop_scheduler
+        stop_autoloop_scheduler()
+    except Exception as exc:  # noqa: BLE001 - 停止失败不阻断主流程
+        logger.warning("[agent-governance-scheduler] AutoLoop 停止失败: {}", exc)
 
     # v3.0 AgentSkill: 先停止 Skill 事件触发后台 task
     try:

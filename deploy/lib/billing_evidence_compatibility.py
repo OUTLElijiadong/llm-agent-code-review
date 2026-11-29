@@ -57,6 +57,17 @@ EXPECTED_MODULES = {
 # The 4.1.67 platform-admin gift implementation is reviewed as a pinned
 # set of billing readers/writers. Keep baseline digests for rollback images.
 REVIEWED_MODULE_PROFILES = {
+    # 4.10.7 production baseline plus the reviewed device-memory release.
+    # The release only extends account-device authorization and AutoLoop
+    # registration; the billing reader ABI itself is unchanged.
+    'api/__init__.py': {
+        EXPECTED_MODULES['api/__init__.py'],
+        '1eef56e083ab7fa1bc180d6e409832a8e440d69e6204fb9871be2c6e72594001',
+    },
+    'core/dependencies.py': {
+        EXPECTED_MODULES['core/dependencies.py'],
+        '30f267dbcd92820c025ce85deb44a5067ad8f5070dbd6f0acac31ddd5f63b160',
+    },
     'services/billing_ledger_service.py': {
         EXPECTED_MODULES['services/billing_ledger_service.py'],
         'c60bcf9c115934242833bd64572aeabea6a6249957db1bfeda2b6e06b3b1a0c7',

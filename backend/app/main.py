@@ -153,7 +153,6 @@ async def lifespan(app: FastAPI):
         start_enterprise_assistant_dispatcher,
         stop_enterprise_assistant_dispatcher,
     )
-    from app.services.autoloop_service import start_autoloop_scheduler, stop_autoloop_scheduler
     from app.services.jarvis_patrol_service import start_jarvis_patrol, stop_jarvis_patrol
     from app.services.project_import_dispatcher import (
         start_project_import_dispatcher,
@@ -252,7 +251,6 @@ async def lifespan(app: FastAPI):
     start_billing_subscription_scheduler()
     start_agent_governance_scheduler()
     start_jarvis_patrol()
-    start_autoloop_scheduler()
     start_project_import_dispatcher()
     from app.services.pentest_service import (
         start_pentest_retention_sweeper,
@@ -312,7 +310,6 @@ async def lifespan(app: FastAPI):
         stop_billing_subscription_scheduler()
         stop_agent_governance_scheduler()
         stop_jarvis_patrol()
-        stop_autoloop_scheduler()
         stop_project_import_dispatcher()
         await stop_runtime_cache_sweeper()
         stop_report_retention_sweeper()
