@@ -119,8 +119,8 @@ cd clients/tauri
 | 项目 | 结果 |
 |---|---|
 | 原生客户端版本 | `0.27.0`，Bundle ID `cn.lijiadong.prism` |
-| DMG | `Prism-0.27.0-macOS-arm64.dmg`，8,551,322 字节 |
-| SHA-256 | `3bf706117fa14d944ae1e4707008d15f92a41aa49cac0d4d5390317f7e275506` |
+| DMG | `Prism-0.27.0-macOS-arm64.dmg`，8,551,342 字节 |
+| SHA-256 | `1ce9e20712a3101abf4dc80103b5bb5c68cf263a255e3a7651e82da3b8c2c607` |
 | 签名 | ad-hoc 临时签名，`codesign --verify --deep --strict` 通过 |
 | 安装启动 | 已从 DMG 复制并实际启动 `prism-client` |
 | 原生 Rust 测试 | 261 passed, 4 ignored |

@@ -606,7 +606,7 @@ impl DesktopAccount {
                     .map(|session| session.scope.to_string())
                     .ok_or_else(|| EXPIRED.to_string())?;
                 let data: Value = self
-                    .authorized(&scope, Method::GET, "/api/copilot-security/devices", None, 64 * 1024)
+                    .authorized(&scope, Method::GET, "/api/admin/copilot-security/devices", None, 64 * 1024)
                     .await?;
                 Ok(AccountReply::DeviceMemory(data))
             }
@@ -623,7 +623,7 @@ impl DesktopAccount {
                     .authorized(
                         &scope,
                         Method::PUT,
-                        "/api/copilot-security/devices/enabled",
+                        "/api/admin/copilot-security/devices/enabled",
                         Some(serde_json::json!({ "enabled": enabled })),
                         64 * 1024,
                     )

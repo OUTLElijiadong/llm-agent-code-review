@@ -71,7 +71,7 @@ pub(crate) async fn ensure_registered(
             .authorized(
                 scope,
                 reqwest::Method::POST,
-                "/api/copilot-security/devices/verify",
+                "/api/admin/copilot-security/devices/verify",
                 Some(json!({ "device_token": token.clone() })),
                 64 * 1024,
             )
@@ -89,7 +89,7 @@ pub(crate) async fn ensure_registered(
         .authorized(
             scope,
             reqwest::Method::GET,
-            "/api/copilot-security/devices",
+            "/api/admin/copilot-security/devices",
             None,
             64 * 1024,
         )
@@ -109,7 +109,7 @@ pub(crate) async fn ensure_registered(
         .authorized(
             scope,
             reqwest::Method::POST,
-            "/api/copilot-security/devices",
+            "/api/admin/copilot-security/devices",
             Some(json!({ "label": "Prism 原生客户端" })),
             64 * 1024,
         )
@@ -127,7 +127,7 @@ pub(crate) async fn ensure_registered(
             .authorized(
                 scope,
                 reqwest::Method::PUT,
-                "/api/copilot-security/devices/enabled",
+                "/api/admin/copilot-security/devices/enabled",
                 Some(json!({ "enabled": true })),
                 64 * 1024,
             )
