@@ -164,6 +164,7 @@ def visible_unread_alert_query(db: Session, admin):
     query = db.query(AgentAlert).filter(
         AgentAlert.status == "open",
         AgentAlert.read_at.is_(None),
+        AgentAlert.severity != "info",
         AgentAlert.user_id == int(admin.id),
     )
     if not rbac_service.is_super_admin_user(db, int(admin.id)):
