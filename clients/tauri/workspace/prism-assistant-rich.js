@@ -1484,6 +1484,12 @@
         answerNode.replaceChildren(banner);
       } else if (turn.status === 'completed' && turn.answer) {
         renderMarkdownInto(answerNode, turn.answer, citations, openCitationFn);
+        if (turn.unconfirmed) {
+          const refreshBtn = el('button', 'prism-mini-chip is-primary', '刷新会话');
+          refreshBtn.type = 'button';
+          refreshBtn.addEventListener('click', () => window.dispatchEvent(new CustomEvent('prism:reload-session')));
+          answerNode.append(refreshBtn);
+        }
         const selCite = activeCitationByTurn.get(turn.id);
         if (selCite) {
           for (const rb of answerNode.querySelectorAll('.prism-cite-ref')) {

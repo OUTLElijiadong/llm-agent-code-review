@@ -1789,9 +1789,9 @@
           clearBinding(chat, problem);
         } else if (visible(current) && current.chat === chat) {
           const raw = typeof problem === 'string' ? problem : (problem?.message || '小菱连接主站失败，请重试。');
-          const separator = raw.indexOf('|');
-          const kind = separator > 0 ? raw.slice(0, separator) : 'other';
-          const errMsg = separator > 0 ? raw.slice(separator + 1) : raw;
+          const parsed = window.PrismStreamErrors?.parseStreamError?.(raw) || { kind: 'other', message: raw };
+          const kind = parsed.kind;
+          const errMsg = kind === 'version' ? '客户端版本过低，请从下载页更新后重试。' : parsed.message;
           if (kind === 'network' || kind === 'timeout') {
             // 只有结构化的网络/超时错误才进入恢复；普通业务失败不再被“连接”文案误判。
             applyTurn(current, {
@@ -1810,11 +1810,12 @@
                   applyTurn(current, {
                     id: attempt.turnId,
                     user_text: attempt.text,
-                    answer: null,
-                    status: 'failed',
-                    error: '连接中断，未能确认服务端结果；可重新发送或稍后刷新会话。',
+                    answer: '连接中断，未能确认服务端结果。请点击“刷新会话”对账，或稍后重新发送。',
+                    status: 'completed',
+                    unconfirmed: true,
+                    error: null,
                   });
-                  setRuntimeState({ phase: 'failed', activeLabel: '未能确认结果', activeAgents: 0, stepText: '恢复重试已用尽' });
+                  setRuntimeState({ phase: 'failed', activeLabel: '未能确认结果', activeAgents: 0, stepText: '恢复重试已用尽，可手动刷新' });
                 }
                 return;
               }
@@ -2327,5 +2328,9 @@
     clearError();
     present(current);
     void readSession(current);
+  });
+
+  window.addEventListener('prism:reload-session', () => {
+    if (current) void readSession(current, true);
   });
 })();
