@@ -264,6 +264,7 @@ impl DesktopAccount {
             .client()
             .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, None))?
             .request(method, format!("{origin}{path}"));
+        request = request.header("X-Prism-Client-Version", env!("CARGO_PKG_VERSION"));
         if let Some(token) = token {
             request = request.header(header::AUTHORIZATION, token);
         }

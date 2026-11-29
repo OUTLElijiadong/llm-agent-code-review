@@ -96,6 +96,8 @@ class Settings(BaseSettings):
     deepseek_timeout: int = Field(default=60, ge=5, le=600)
     # 单轮从请求开始到首个可见输出（正文/工具调用）的最长等待；超时给出可读失败。
     responses_first_visible_timeout_seconds: int = Field(default=180, ge=30, le=1800)
+    # 原生客户端写操作最低版本；无版本头的旧客户端保持兼容。
+    min_native_client_version: str = "0.27.8"
     deepseek_max_retries: int = Field(default=2, ge=0, le=5)
     deepseek_temperature: float = Field(default=0.2, ge=0, le=2)
     deepseek_chunk_threshold: int = 32000
