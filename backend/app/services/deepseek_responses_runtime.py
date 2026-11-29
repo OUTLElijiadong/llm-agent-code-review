@@ -50,6 +50,10 @@ COMPLETED = "completed"
 INCOMPLETE = "incomplete"
 FAILED = "failed"
 MAX_ROUNDS_EXCEEDED = "max_rounds_exceeded"
+
+
+class FirstVisibleOutputTimeout(Exception):
+    """单轮长时间只有推理增量、没有正文或工具调用时触发。"""
 CANCELLED = "cancelled"
 
 # 可通过 retry / 幂等续跑恢复的终态；cancelled 与 completed 不可恢复。
@@ -1688,6 +1692,12 @@ class DeepSeekResponsesRuntime:
                         events=tuple(copy.deepcopy(events)) + round_result.events,
                     )
                 response, turn_events = round_result
+            except FirstVisibleOutputTimeout as exc:
+                checkpoint.status = FAILED
+                checkpoint.pending = None
+                checkpoint.error = str(exc)
+                await self._store.save(checkpoint)
+                return self._result(checkpoint, events=events)
             except Exception as exc:  # noqa: BLE001 - transport 错误转为可恢复检查点
                 # 只有模型不可用且尚未回退时,才在同一轮把 orchestrator 模型降级到
                 # flash/自定义降级模型并重试一次;工具调用或其他异常分支不触发回退。

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const LIMIT: usize = 2 * 1024 * 1024;
-const STREAM_TIMEOUT: Duration = Duration::from_secs(180);
+const STREAM_TIMEOUT: Duration = Duration::from_secs(900);
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]

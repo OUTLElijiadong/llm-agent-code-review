@@ -12,6 +12,7 @@ import inspect
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Literal, Mapping, Optional, Sequence
@@ -1256,12 +1257,31 @@ class NativeResponsesTransport:
                     )
                 event_name = ""
                 data_lines: list[str] = []
+                started_at = time.monotonic()
+                first_visible = False
+                async def guard_visible(event: Mapping[str, Any]) -> None:
+                    nonlocal first_visible
+                    event_type = str(event.get("type") or "")
+                    if event_type in {
+                        "response.output_text.delta",
+                        "response.function_call_arguments.delta",
+                    }:
+                        first_visible = True
+                    elif event_type == "response.output_item.added":
+                        item = event.get("item")
+                        first_visible = not (isinstance(item, Mapping) and item.get("type") == "reasoning")
+                    if not first_visible and time.monotonic() - started_at > settings.responses_first_visible_timeout_seconds:
+                        from app.services.deepseek_responses_runtime import FirstVisibleOutputTimeout
+                        raise FirstVisibleOutputTimeout(
+                            f"模型超过 {settings.responses_first_visible_timeout_seconds} 秒未产生正文或工具调用；已停止本轮，请重试或改用直接执行。"
+                        )
                 async for line in response.aiter_lines():
                     if line == "":
                         event = _decode_sse_event(event_name, data_lines)
                         event_name, data_lines = "", []
                         if event is None:
                             continue
+                        await guard_visible(event)
                         await emit_observed(event)
                         yield event
                         continue
@@ -1273,6 +1293,7 @@ class NativeResponsesTransport:
                         data_lines.append(line[5:].lstrip())
                 event = _decode_sse_event(event_name, data_lines)
                 if event is not None:
+                    await guard_visible(event)
                     await emit_observed(event)
                     yield event
 
