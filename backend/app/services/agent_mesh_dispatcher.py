@@ -1788,6 +1788,18 @@ def dispatch_once(*, limit: int = 4) -> dict[str, int]:
         db.close()
 
 
+def synthesize_terminal_sessions() -> dict[str, int]:
+    """服务端兜底消费团队终态会话消息，避免客户端关闭时小菱永远不作答。"""
+    from app.services import agent_mesh_service
+
+    try:
+        completed = agent_mesh_service.synthesize_pending_terminal_messages(limit=2)
+    except Exception as exc:  # noqa: BLE001 - 调度任务不能因单次异常退出
+        logger.warning("[agent-mesh-dispatcher] terminal synthesis cycle failed: {}", exc)
+        return {"completed": 0}
+    return {"completed": int(completed)}
+
+
 def start_agent_mesh_dispatcher() -> None:
     """启动独立于治理任务开关的 Agent Mesh 消费器。"""
     global _scheduler
@@ -1804,6 +1816,15 @@ def start_agent_mesh_dispatcher() -> None:
         "interval",
         id="agent-mesh-dispatch",
         seconds=max(1, int(settings.agent_mesh_dispatch_interval_seconds)),
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        synthesize_terminal_sessions,
+        "interval",
+        id="agent-mesh-terminal-synthesis",
+        seconds=60,
         replace_existing=True,
         max_instances=1,
         coalesce=True,

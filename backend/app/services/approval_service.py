@@ -630,9 +630,11 @@ def bulk_decide(
     approve: bool,
     note: str = "",
 ) -> dict:
-    """最高管理员一键批量审批；单项失败不影响其余事项。"""
-    if not is_unique_super_admin(db, admin):
-        raise ForbiddenError("一键审批仅允许唯一超级管理员", code=40300)
+    """管理员一键批量审批；单项失败不影响其余事项，权限仍由 decide_item 复核。"""
+    from app.services.rbac_service import is_admin_user
+
+    if not is_admin_user(db, int(admin.id)):
+        raise ForbiddenError("一键审批仅允许管理员", code=40300)
     unique_ids = list(dict.fromkeys(int(value) for value in item_ids if int(value) > 0))[:200]
     if not unique_ids:
         raise ValidationError("请至少选择一个审批事项")

@@ -384,7 +384,7 @@ def list_approvals(
 def bulk_approve_items(
     payload: dict,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin),
+    admin: User = Depends(require_admin),
 ):
     """最高管理员一键通过多个审批事项。"""
     item_ids = [int(value) for value in (payload or {}).get("item_ids") or []]
@@ -397,7 +397,7 @@ def bulk_approve_items(
 def bulk_reject_items(
     payload: dict,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_super_admin),
+    admin: User = Depends(require_admin),
 ):
     """最高管理员一键驳回多个审批事项。"""
     item_ids = [int(value) for value in (payload or {}).get("item_ids") or []]

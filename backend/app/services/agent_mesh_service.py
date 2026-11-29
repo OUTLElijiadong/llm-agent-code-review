@@ -10,6 +10,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
+from loguru import logger
+
 from sqlalchemy import func, inspect, or_, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -2438,6 +2440,93 @@ def prepare_message_run(
             "fallback_text": render_terminal_team_fallback(terminal_snapshot),
         }
     return row, system_input
+
+
+def synthesize_pending_terminal_messages(limit: int = 2, *, min_age_seconds: int = 30) -> int:
+    """服务端兜底汇总：客户端未打开时也把团队终态变成小菱结论。
+
+    原生客户端在线时会自行拉取终态消息并汇总；若用户已关窗或轮询停止，
+    终态消息会长期停留在 queued。这里只处理超过 ``min_age_seconds`` 的
+    终态通知，给在线客户端优先处理窗口，再用同一套服务端校验与原会话续跑。
+    """
+    import asyncio
+
+    from app.core.database import SessionLocal
+    from app.services.agent_response_billing_service import trusted_response_billing_scope
+    from app.services.agent_responses_service import AgentResponsesService
+
+    db = SessionLocal()
+    completed = 0
+    try:
+        cutoff = _now() - timedelta(seconds=max(5, int(min_age_seconds)))
+        rows = (
+            db.query(AgentMeshMessage)
+            .filter(
+                AgentMeshMessage.sent_from == "system:agent_team",
+                AgentMeshMessage.message_type.in_(("task.result", "task.error")),
+                AgentMeshMessage.send_to.like("session:%"),
+                AgentMeshMessage.status == "queued",
+                AgentMeshMessage.create_time <= cutoff,
+                or_(AgentMeshMessage.expires_at.is_(None), AgentMeshMessage.expires_at > _now()),
+                AgentMeshMessage.attempt_count < 3,
+            )
+            .order_by(AgentMeshMessage.id.asc())
+            .limit(max(1, min(int(limit), 10)))
+            .all()
+        )
+        for row in rows:
+            parts = str(row.send_to or "").split(":", 2)
+            if len(parts) != 3 or parts[0] != "session" or parts[1] not in {"user", "admin"}:
+                continue
+            surface, session_key = parts[1], parts[2]
+            user = db.get(User, int(row.user_id))
+            if user is None or int(user.status or 0) != 1:
+                continue
+            message_id = str(row.message_id)
+            try:
+                _, system_input = prepare_message_run(
+                    db, user, message_id, surface=surface, session_key=session_key,
+                )
+                snapshot = system_input.pop("_server_verified_terminal_team_snapshot", None)
+                run_id = f"run_{uuid.uuid4().hex}"
+                service = AgentResponsesService(
+                    db, user, surface=surface, session_key=session_key,
+                )
+                with trusted_response_billing_scope(
+                    SessionLocal, user, surface, run_id=run_id,
+                ):
+                    result = asyncio.run(service.start(
+                        [system_input],
+                        run_id=run_id,
+                        trusted_terminal_team_snapshot=snapshot,
+                    ))
+                ack_message(
+                    db, user, message_id, surface=surface, session_key=session_key,
+                    acknowledgement=AgentMeshAckIn(
+                        status="completed" if str(result.status) == "completed" else "failed",
+                        summary="服务端已自动汇总团队终态" if str(result.status) == "completed"
+                        else f"服务端自动汇总未完成：{str(result.status)[:80]}",
+                    ),
+                )
+                completed += 1
+            except ResponseSessionBusyError:
+                db.rollback()
+                continue
+            except Exception as exc:  # noqa: BLE001 - 单条失败不能拖垮调度
+                db.rollback()
+                logger.warning("[agent-mesh] terminal synthesis failed message_id={} error={}", message_id, exc)
+                try:
+                    ack_message(
+                        db, user, message_id, surface=surface, session_key=session_key,
+                        acknowledgement=AgentMeshAckIn(
+                            status="failed", summary=f"服务端自动汇总失败：{str(exc)[:120]}",
+                        ),
+                    )
+                except Exception:
+                    db.rollback()
+        return completed
+    finally:
+        db.close()
 
 
 _TERMINAL_TEAM_LABELS = {

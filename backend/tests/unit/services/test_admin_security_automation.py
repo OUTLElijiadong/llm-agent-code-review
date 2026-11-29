@@ -32,29 +32,48 @@ def test_device_memory_is_per_account_and_revocable(db, admin_user):
     assert device_memory_service.list_devices(db, admin_user.id) == []
 
 
-def test_bulk_approval_is_super_admin_only(db, admin_user, super_admin_user):
-    items = []
-    for index in range(2):
-        item = ApprovalItem(
-            title=f"生产数据删除 {index}",
-            action="production.delete",
-            resource="database:prod",
-            risk_level="critical",
+def test_second_admin_can_bulk_approve_normal_items(db, admin_user, super_admin_user):
+    normal = [
+        ApprovalItem(
+            title=f"更新内部项目 {index}",
+            action="project.update",
+            resource=f"project:{index}",
+            risk_level="medium",
             status="pending",
             decision="escalate",
         )
-        items.append(item)
-    db.add_all(items)
+        for index in range(2)
+    ]
+    protected = ApprovalItem(
+        title="生产数据删除",
+        action="production.delete",
+        resource="database:prod",
+        risk_level="critical",
+        status="pending",
+        decision="escalate",
+    )
+    db.add_all([*normal, protected])
     db.commit()
 
-    with pytest.raises(ForbiddenError):
-        approval_service.bulk_decide(db, admin_user, [item.id for item in items], approve=True)
-
-    result = approval_service.bulk_decide(db, super_admin_user, [item.id for item in items], approve=True)
-    assert result["succeeded"] == [item.id for item in items]
+    result = approval_service.bulk_decide(
+        db, admin_user, [item.id for item in normal], approve=True,
+    )
+    assert result["succeeded"] == [item.id for item in normal]
     assert result["failed"] == []
+
+    # 生产数据删除仍由单项 decide_item 的最高管理员硬门拦截。
+    denied = approval_service.bulk_decide(
+        db, admin_user, [protected.id], approve=True,
+    )
+    assert denied["succeeded"] == []
+    assert denied["failed"][0]["item_id"] == protected.id
+
+    passed = approval_service.bulk_decide(
+        db, super_admin_user, [protected.id], approve=True,
+    )
+    assert passed["succeeded"] == [protected.id]
     db.expire_all()
-    assert {db.get(ApprovalItem, item.id).status for item in items} == {"approved"}
+    assert db.get(ApprovalItem, protected.id).status == "approved"
 
 
 def test_signed_approval_link_is_single_use(db, super_admin_user):

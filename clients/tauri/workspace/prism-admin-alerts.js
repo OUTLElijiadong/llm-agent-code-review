@@ -255,13 +255,21 @@
         const ids = data.approvals.map((item) => String(item.id)).filter((id) => /^[1-9]\d*$/.test(id));
         if (!ids.length) return;
         try {
-          await invokeRuntime('bulk_decide_approvals', {
+          const result = await invokeRuntime('bulk_decide_approvals', {
             item_ids: ids,
             approve: true,
-            note: '最高管理员一键审批通过',
+            note: '管理员一键审批通过',
           });
-          for (const id of ids) removePopCard(`approval:${id}`);
-          window.prismUX?.toast?.(`已一键通过 ${ids.length} 项审批`);
+          const succeeded = Array.isArray(result?.succeeded) ? result.succeeded.map(String) : [];
+          const failed = Array.isArray(result?.failed) ? result.failed : [];
+          for (const id of succeeded) removePopCard(`approval:${id}`);
+          if (failed.length) {
+            window.prismUX?.toast?.(
+              `已通过 ${succeeded.length} 项，${failed.length} 项未处理：${String(failed[0]?.reason || '需回原会话处理').slice(0, 80)}`,
+            );
+          } else {
+            window.prismUX?.toast?.(`已一键通过 ${succeeded.length} 项审批`);
+          }
           await refresh(true);
         } catch (err) {
           window.prismUX?.toast?.(String(err?.message || err || '一键审批失败'));

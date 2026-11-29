@@ -1189,8 +1189,8 @@ impl AgentRuntimeRequest {
                     .await
             }
             Self::BulkDecideApprovals { item_ids, approve, note } => {
-                if !is_super_admin {
-                    return Err("仅平台最高管理员可批量审批重大操作。".into());
+                if !is_admin {
+                    return Err("仅管理员可批量审批。".into());
                 }
                 if item_ids.is_empty() || item_ids.len() > 200 {
                     return Err("批量审批事项数量无效。".into());
