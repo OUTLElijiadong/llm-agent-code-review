@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-update-check"
+description = "Enables the workspace_update_check command without any pre-configured scope."
+commands.allow = ["workspace_update_check"]
+
+[[permission]]
+identifier = "deny-workspace-update-check"
+description = "Denies the workspace_update_check command without any pre-configured scope."
+commands.deny = ["workspace_update_check"]

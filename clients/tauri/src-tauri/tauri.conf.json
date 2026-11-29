@@ -109,7 +109,8 @@
             "allow-workspace-undo-edit",
             "allow-workspace-undo-status",
             "allow-workspace-version-actions",
-            "allow-workspace-wallet-admin"
+            "allow-workspace-wallet-admin",
+            "allow-workspace-update-check"
           ]
         }
       ]

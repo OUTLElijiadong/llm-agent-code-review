@@ -541,4 +541,16 @@
     renderRail();
     syncLocalSwitcher();
   }
+
+  // 原生启动后静默检查下载清单；只在发现更高版本时提示，不自动替换。
+  window.setTimeout(async () => {
+    try {
+      const info = await window.__TAURI__?.core?.invoke?.('workspace_update_check');
+      if (info?.update_available && info.latest) {
+        window.prismUX?.toast?.(`发现新版本 ${info.latest}，请打开下载页更新（当前 ${info.current}）`);
+      }
+    } catch {
+      /* 断网或清单不可达时保持静默 */
+    }
+  }, 5000);
 })();

@@ -79,6 +79,7 @@ fn main() {
             "workspace_local_assistant_proposal",
             "workspace_analytics",
             "workspace_agent_runtime",
+            "workspace_update_check",
         ])),
     )
     .expect("failed to generate Prism build context");

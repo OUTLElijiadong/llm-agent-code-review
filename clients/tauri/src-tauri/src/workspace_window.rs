@@ -2063,6 +2063,54 @@ async fn workspace_reveal(
     .map_err(|_| "无法在文件管理器中定位。".to_string())?
 }
 
+#[derive(serde::Serialize)]
+struct NativeUpdateInfo {
+    current: String,
+    latest: Option<String>,
+    update_available: bool,
+    download_url: Option<String>,
+    sha256: Option<String>,
+    notarized: bool,
+}
+
+fn version_parts(value: &str) -> Vec<u64> {
+    value
+        .split('.')
+        .map(|part| part.parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+#[tauri::command]
+async fn workspace_update_check() -> Result<NativeUpdateInfo, String> {
+    // 同源静态清单；CSP 只放行 IPC，因此更新检查必须在 Rust 侧发起。
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        .map_err(|_| "无法初始化更新检查。".to_string())?;
+    let response = client
+        .get("https://www.lijiadong.cn/downloads/latest-macos.json")
+        .send()
+        .await
+        .map_err(|_| "暂时无法检查更新。".to_string())?;
+    if !response.status().is_success() {
+        return Err("暂时无法检查更新。".to_string());
+    }
+    let data: serde_json::Value = response.json().await.map_err(|_| "更新清单格式无效。".to_string())?;
+    let latest = data.get("version").and_then(|value| value.as_str()).map(str::to_string);
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let update_available = latest
+        .as_deref()
+        .is_some_and(|value| version_parts(value) > version_parts(&current));
+    Ok(NativeUpdateInfo {
+        current,
+        latest,
+        update_available,
+        download_url: data.get("download_url").and_then(|value| value.as_str()).map(str::to_string),
+        sha256: data.get("sha256").and_then(|value| value.as_str()).map(str::to_string),
+        notarized: data.get("notarized").and_then(|value| value.as_bool()).unwrap_or(false),
+    })
+}
+
 pub(crate) fn open_or_focus(app: &AppHandle) -> tauri::Result<()> {
     let state = app.state::<WorkspaceState>();
     let Ok(_opening) = state.opening_window.lock() else {
@@ -2225,6 +2273,7 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             workspace_account_assistant,
             workspace_analytics,
             workspace_agent_runtime,
+            workspace_update_check,
             workspace_account_community,
             workspace_account_wallet,
             workspace_records,
