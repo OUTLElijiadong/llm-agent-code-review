@@ -129,6 +129,76 @@ _OTHER_PREFIXES = (
     "mcp.", "sandbox.", "report_templates.", "jobs.", "observability.",
     "rewards.", "evolution.", "skills.", "tools.", "audit.", "ai_logs.", "overview.", "governance.", "users.list",
 )
+_RESPONSE_TOOL_CLASSES = {
+    # 删除/账号/角色/密码/权限：生产用户数据删除或修改，人工。
+    "admin_delete_user": DATA_CLASS_PROD_USER,
+    "admin_delete_users": DATA_CLASS_PROD_USER,
+    "admin_set_user_role": DATA_CLASS_PROD_USER,
+    "change_own_password": DATA_CLASS_PROD_USER,
+    # 服务器运维与外部目标：人工。
+    "admin_execute_operation": DATA_CLASS_SERVER_OPS,
+    "admin_execute_capability": DATA_CLASS_SERVER_OPS,
+    "start_pentest_engagement": DATA_CLASS_SERVER_OPS,
+    "create_pentest_engagement": DATA_CLASS_SERVER_OPS,
+    # 普通项目删除保持人工，等待可恢复软删。
+    "delete_project": DATA_CLASS_OTHER_MANUAL,
+    # 未知/任意用户能力调用 fail closed。
+    "user_execute_capability": DATA_CLASS_UNKNOWN,
+    # 其余明确非生产用户数据的写操作或只读操作：自动。
+    "create_project": DATA_CLASS_OTHER,
+    "update_project": DATA_CLASS_OTHER,
+    "queue_remote_project_import": DATA_CLASS_OTHER,
+    "import_remote_project": DATA_CLASS_OTHER,
+    "start_review": DATA_CLASS_OTHER,
+    "review_code": DATA_CLASS_OTHER,
+    "save_knowledge_note": DATA_CLASS_OTHER,
+    "start_roundtable_discussion": DATA_CLASS_OTHER,
+    "control_roundtable_discussion": DATA_CLASS_OTHER,
+    "create_agent_team": DATA_CLASS_OTHER,
+    "cancel_agent_team": DATA_CLASS_OTHER,
+    "cancel_agent_team_task": DATA_CLASS_OTHER,
+    "retry_agent_team": DATA_CLASS_OTHER,
+    "admin_toggle_agent": DATA_CLASS_OTHER,
+    "admin_decide_agent_release": DATA_CLASS_OTHER,
+    "trigger_evolution": DATA_CLASS_OTHER,
+    "invoke_published_agent": DATA_CLASS_OTHER,
+    "send_message": DATA_CLASS_OTHER,
+    "admin_governance_overview": DATA_CLASS_OTHER,
+    "admin_list_agent_release_approvals": DATA_CLASS_OTHER,
+    "admin_list_agents": DATA_CLASS_OTHER,
+    "admin_list_approvals": DATA_CLASS_OTHER,
+    "admin_list_roles": DATA_CLASS_OTHER,
+    "admin_list_users": DATA_CLASS_OTHER,
+    "admin_system_status": DATA_CLASS_OTHER,
+    "analyze_project": DATA_CLASS_OTHER,
+    "audit_security_for_file": DATA_CLASS_OTHER,
+    "audit_security_for_project": DATA_CLASS_OTHER,
+    "audit_security_for_task": DATA_CLASS_OTHER,
+    "close_sandbox": DATA_CLASS_OTHER,
+    "dashboard_summary": DATA_CLASS_OTHER,
+    "deploy_project_sandbox": DATA_CLASS_OTHER,
+    "detect_language": DATA_CLASS_OTHER,
+    "extend_sandbox": DATA_CLASS_OTHER,
+    "generate_ai_prompt_for_issue": DATA_CLASS_OTHER,
+    "generate_ai_prompt_for_project": DATA_CLASS_OTHER,
+    "generate_ai_prompt_for_task": DATA_CLASS_OTHER,
+    "get_agent_team": DATA_CLASS_OTHER,
+    "get_pentest_status": DATA_CLASS_OTHER,
+    "get_project_detail": DATA_CLASS_OTHER,
+    "list_agent_skills": DATA_CLASS_OTHER,
+    "list_agents": DATA_CLASS_OTHER,
+    "list_code_files": DATA_CLASS_OTHER,
+    "list_projects": DATA_CLASS_OTHER,
+    "list_reports": DATA_CLASS_OTHER,
+    "list_review_issues": DATA_CLASS_OTHER,
+    "list_review_tasks": DATA_CLASS_OTHER,
+    "list_rules": DATA_CLASS_OTHER,
+    "recall_knowledge": DATA_CLASS_OTHER,
+    "run_full_project_validation": DATA_CLASS_OTHER,
+    "run_project_tests": DATA_CLASS_OTHER,
+    "search_published_agents": DATA_CLASS_OTHER,
+}
+
 _OTHER_MANUAL_ACTIONS = {
     # 普通项目删除尚未证明可恢复，先保留人工门；等软删校验上线后再改 other。
     "project.delete",
@@ -156,6 +226,28 @@ def approval_data_class(item: ApprovalItem) -> str:
     """Explicit data classification; unknown actions fail closed to human review."""
     text = _approval_text(item)
     if not text:
+        return DATA_CLASS_UNKNOWN
+    action = (item.action or "").strip().lower()
+    if action.startswith("responses."):
+        tool = action[len("responses."):]
+        if tool == "admin_execute_capability":
+            payload = _request_payload(item)
+            arguments = payload.get("arguments")
+            capability = ""
+            if isinstance(arguments, dict):
+                capability = str(arguments.get("capability") or "").strip().lower()
+            if capability:
+                if any(token in capability for token in _PROD_USER_DATA_PREFIXES):
+                    return DATA_CLASS_PROD_USER
+                if any(token in capability for token in _CORE_PROD_PREFIXES):
+                    return DATA_CLASS_CORE_DELETE
+                if any(token in capability for token in _SERVER_OPS_PREFIXES):
+                    return DATA_CLASS_SERVER_OPS
+                if any(action_text in capability for action_text in _OTHER_MANUAL_ACTIONS):
+                    return DATA_CLASS_OTHER_MANUAL
+            return DATA_CLASS_SERVER_OPS
+        if tool in _RESPONSE_TOOL_CLASSES:
+            return _RESPONSE_TOOL_CLASSES[tool]
         return DATA_CLASS_UNKNOWN
     if any(token in text for token in _PROD_USER_DATA_PREFIXES):
         return DATA_CLASS_PROD_USER

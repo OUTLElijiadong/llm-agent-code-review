@@ -428,3 +428,34 @@ def test_protected_responses_actions_stay_pending(db, admin_user, action, payloa
     )
     assert item.status == "pending"
     assert approval_service.requires_super_admin(db, item) is True
+
+
+def test_all_response_tool_names_have_explicit_classification(db):
+    from app.agents.tool_contracts import get_fixed_tool_names
+
+    manual = {
+        "admin_delete_user", "admin_delete_users", "admin_set_user_role",
+        "change_own_password", "admin_execute_operation", "admin_execute_capability",
+        "start_pentest_engagement", "create_pentest_engagement", "delete_project",
+        "user_execute_capability",
+    }
+    names = set(get_fixed_tool_names()) | manual | {"import_remote_project"}
+    for name in sorted(names):
+        item = ApprovalItem(
+            title=name, action=f"responses.{name}", resource="response_run:1",
+            risk_level="medium", status="pending", request_json="{}",
+        )
+        classification = approval_service.approval_data_class(item)
+        if name in manual:
+            assert classification != "other", name
+            assert approval_service.requires_super_admin(db, item) is True, name
+        else:
+            assert classification == "other", name
+            assert approval_service.requires_super_admin(db, item) is False, name
+
+    unknown = ApprovalItem(
+        title="unknown", action="responses.new_unregistered_tool", resource="response_run:1",
+        risk_level="medium", status="pending", request_json="{}",
+    )
+    assert approval_service.approval_data_class(unknown) == "unknown"
+    assert approval_service.requires_super_admin(db, unknown) is True
