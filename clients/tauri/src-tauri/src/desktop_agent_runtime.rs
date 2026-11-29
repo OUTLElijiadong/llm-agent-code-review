@@ -640,28 +640,49 @@ fn emit_progress(channel: &Option<Channel<Value>>, phase: &str, text: &str) {
     }
 }
 
-fn progress_for_frame(channel: &Option<Channel<Value>>, frame: &SseFrame) -> bool {
-    let event = frame.event.as_str();
-    if event == "response.reasoning_text.delta" {
-        if let Ok(data) = serde_json::from_str::<Value>(&frame.data) {
-            if let Some(text) = data.get("delta").and_then(Value::as_str) {
-                emit_progress(channel, "reasoning", text);
-            }
+fn progress_for_frame(frame: &SseFrame) -> Option<(&'static str, String)> {
+    let data = serde_json::from_str::<Value>(&frame.data).ok();
+    let kind = data
+        .as_ref()
+        .and_then(|value| value.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or(frame.event.as_str());
+    match kind {
+        // 服务端在等待期唯一会透传的进度类事件；只取工具/Agent 标签，不显示参数或输出。
+        "response.tool.started" | "response.tool.completed" | "response.tool.failed" => {
+            let label = data
+                .as_ref()
+                .and_then(|value| value.get("tool_name").or_else(|| value.get("agent_code")))
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("工具执行");
+            Some(("tool", label.chars().take(80).collect()))
         }
-        return false;
-    }
-    if event == "response.output_text.delta" || event == "response.function_call_arguments.delta" {
-        if let Ok(data) = serde_json::from_str::<Value>(&frame.data) {
-            if let Some(text) = data.get("delta").and_then(Value::as_str) {
-                emit_progress(channel, if event.starts_with("response.output_text") { "answering" } else { "tool" }, text);
-            }
+        // 服务端阶段白名单事件；label 由服务端固定，不含模型原文。
+        "response.progress" => {
+            let label = data
+                .as_ref()
+                .and_then(|value| value.get("label"))
+                .and_then(Value::as_str)
+                .unwrap_or("处理中");
+            Some(("progress", label.chars().take(80).collect()))
         }
-        return true;
+        // 以下内部事件不会出现在公开流（_public_stream_event 有意过滤），保留兼容但不应依赖。
+        "response.output_text.delta" => data
+            .as_ref()
+            .and_then(|value| value.get("delta"))
+            .and_then(Value::as_str)
+            .map(|text| ("answering", text.chars().take(160).collect())),
+        "response.function_call_arguments.delta" => Some(("tool", "正在准备工具调用".to_string())),
+        _ => None,
     }
-    if event == "response.output_item.added" {
-        emit_progress(channel, "thinking", "");
-    }
-    false
+}
+
+fn frame_is_visible(frame: &SseFrame) -> bool {
+    matches!(
+        frame.event.as_str(),
+        "response.output_text.delta" | "response.function_call_arguments.delta"
+    )
 }
 
 async fn read_stream_with_progress(
@@ -686,11 +707,17 @@ async fn read_stream_with_progress(
         let Some(chunk) = chunk else { break };
         raw.extend_from_slice(&chunk);
         for frame in parser.push(&chunk) {
-            visible = progress_for_frame(on_event, &frame) || visible;
+            visible = frame_is_visible(&frame) || visible;
+            if let Some((phase, text)) = progress_for_frame(&frame) {
+                emit_progress(on_event, phase, &text);
+            }
         }
     }
     for frame in parser.finish() {
-        visible = progress_for_frame(on_event, &frame) || visible;
+        visible = frame_is_visible(&frame) || visible;
+        if let Some((phase, text)) = progress_for_frame(&frame) {
+            emit_progress(on_event, phase, &text);
+        }
     }
     Ok(String::from_utf8_lossy(&raw).into_owned())
 }
@@ -1848,6 +1875,39 @@ mod tests {
         }
         frames.extend(parser.finish());
         assert_eq!(frames, expected);
+    }
+
+    #[test]
+    fn progress_uses_tool_labels_and_ignores_unknown_events() {
+        let started = SseFrame {
+            event: "response.tool.started".into(),
+            data: serde_json::json!({"type":"response.tool.started","tool_name":"code_reviewer","arguments":{"secret":"x"}}).to_string(),
+        };
+        assert_eq!(progress_for_frame(&started), Some(("tool", "code_reviewer".to_string())));
+        let completed = SseFrame {
+            event: "response.tool.completed".into(),
+            data: serde_json::json!({"type":"response.tool.completed","agent_code":"security"}).to_string(),
+        };
+        assert_eq!(progress_for_frame(&completed), Some(("tool", "security".to_string())));
+        assert_eq!(progress_for_frame(&SseFrame { event: "response.unknown".into(), data: "{}".into() }), None);
+    }
+
+    #[test]
+    fn progress_falls_back_to_event_line_when_data_has_no_type() {
+        let frame = SseFrame {
+            event: "response.tool.failed".into(),
+            data: serde_json::json!({"tool_name":"planner"}).to_string(),
+        };
+        assert_eq!(progress_for_frame(&frame), Some(("tool", "planner".to_string())));
+    }
+
+    #[test]
+    fn progress_maps_server_progress_label() {
+        let frame = SseFrame {
+            event: "response.progress".into(),
+            data: serde_json::json!({"type":"response.progress","phase":"model_round","label":"模型正在推理"}).to_string(),
+        };
+        assert_eq!(progress_for_frame(&frame), Some(("progress", "模型正在推理".to_string())));
     }
 
 }
