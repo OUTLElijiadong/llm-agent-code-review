@@ -20,7 +20,9 @@ case "$ARCH" in
   *) DMG_ARCH="$ARCH" ;;
 esac
 
-npx --yes @tauri-apps/cli@2 build --bundles app,dmg
+# 固定 CLI 2.12.x，避免每次构建拉最新 2.x 导致产物漂移。
+./check-native.sh
+npx --yes @tauri-apps/cli@2.12.6 build --bundles app,dmg
 
 APP_PATH="src-tauri/target/release/bundle/macos/Prism.app"
 DMG_PATH="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -1)"

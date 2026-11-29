@@ -1,0 +1,31 @@
+name: native-client
+
+on:
+  pull_request:
+    paths:
+      - 'clients/tauri/**'
+      - '.github/workflows/native.yml'
+  push:
+    branches:
+      - main
+      - 'fix/**'
+    paths:
+      - 'clients/tauri/**'
+      - '.github/workflows/native.yml'
+
+jobs:
+  check:
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: clients/tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/tauri/src-tauri
+      - name: Contract + Rust tests
+        run: ./check-native.sh

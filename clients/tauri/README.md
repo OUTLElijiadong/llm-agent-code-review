@@ -2,7 +2,7 @@
 
 Prism 在当前电脑直接登录。打开本地项目后，可浏览源码、差异和本机审查报告。小菱、账户、任务、内存和模型选项在同一窗口打开。界面资源随安装包交付。原生端使用当前账号访问 Prism 的授权接口。
 
-当前版本：`0.27.2`。macOS 客户端关闭窗口后隐藏到菜单栏继续接收重大审批通知；管理小菱支持微信扫码绑定二维码，并可在对话中直接显示二维码图片。
+当前版本：`0.27.3`。macOS 客户端关闭窗口后隐藏到菜单栏继续接收重大审批通知；管理小菱支持微信扫码绑定二维码，并可在对话中直接显示二维码图片。
 
 ## 构建本机 macOS DMG（网页直链分发）
 
@@ -10,7 +10,7 @@ Prism 在当前电脑直接登录。打开本地项目后，可浏览源码、�
 clients/tauri/build-macos-dmg.sh
 ```
 
-脚本会生成 `Prism-0.27.2-macOS-arm64.dmg`，校验临时签名后复制到
+脚本会生成 `Prism-0.27.3-macOS-arm64.dmg`，校验临时签名后复制到
 `frontend/public/downloads/`，同时写入 `latest-macos.json`（版本、SHA-256、大小、最低系统版本）。
 网页入口为 `/download`，生产 Nginx 的 `/downloads/` 不经过 SPA fallback。
 正式对外分发时改用 `build-macos-signed.sh` 配置 Developer ID 与 Apple 公证。
@@ -70,4 +70,4 @@ tauri build --bundles dmg --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}
 
 在欢迎页直接输入账号和密码；注册也在当前窗口完成。账号登录使用主站，凭证保存在原生进程中；关闭应用需要重新登录。现有主站采用单会话策略，新登录可能使同一账号的旧网页登录失效。企业派单和其他设备授权操作另需设备配对。本机试装使用临时签名，打包参数可加 `--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'`，随后对 DMG 中的应用执行 `codesign --verify --deep --strict`。
 
-在仓库根运行 `node frontend/scripts/check-mac-parity.mjs --check` 核对清单。页面详情和迁移流程见 `docs/原生客户端/网页与Mac功能对照.md` 与 `docs/原生客户端/原生前端迁移.md`。
+原生端验收以 [DMG 与微信功能验收标准](../../docs/原生客户端/DMG与微信功能验收标准.md) 为准；版本号唯一来源是 `src-tauri/Cargo.toml`。原 `check-mac-parity.mjs` 对照脚本已停止维护，不再作为发布门禁。

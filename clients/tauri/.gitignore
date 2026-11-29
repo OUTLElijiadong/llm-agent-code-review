@@ -2,3 +2,6 @@
 /src-tauri/gen/
 /src-tauri/icons/
 /sandbox/target/
+
+# Finder/iCloud 生成的重复副本
+* 2.*
