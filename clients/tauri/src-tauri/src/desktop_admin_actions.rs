@@ -200,7 +200,7 @@ impl AdminActionRequest {
             ReadAllAlerts { merge_duplicates } => (
                 Method::POST,
                 format!(
-                    "/api/admin/observability/alerts/read-all?merge_duplicates={}",
+                    "/api/admin/observability/alerts/0/read?all=true&merge_duplicates={}",
                     if *merge_duplicates { "true" } else { "false" }
                 ),
                 None,
@@ -383,7 +383,7 @@ mod tests {
         let request = parse(json!({"action":"read_all_alerts"}));
         let (method, url, body) = request.http().unwrap();
         assert_eq!(method, Method::POST);
-        assert_eq!(url, "/api/admin/observability/alerts/read-all?merge_duplicates=true");
+        assert_eq!(url, "/api/admin/observability/alerts/0/read?all=true&merge_duplicates=true");
         assert!(body.is_none());
     }
 
