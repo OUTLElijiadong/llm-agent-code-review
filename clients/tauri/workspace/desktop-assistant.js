@@ -239,7 +239,7 @@
   function rememberRuntimeTurnSnapshot(chat, sessionId, turn) {
     if (!chat?.runtimeSnapshots || !sessionId || !turn) return;
     chat.runtimeSnapshots.set(sessionId, {
-      ...turn,
+      ...(window.PrismTurnState?.withoutUnconfirmed?.(turn) || turn),
       savedAt: Date.now(),
     });
   }
@@ -833,6 +833,7 @@
       team: detail ? { ...detail, events: events || detail.events || [] } : baseTurn?.team,
       team_pending_synthesis: false,
       synthesis_failed: false,
+      unconfirmed: false,
       completed_at: Date.now(),
     };
     rememberRuntimeTurnSnapshot(chat, sessionId, finalTurn);

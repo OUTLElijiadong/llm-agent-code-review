@@ -16,5 +16,10 @@
     return Boolean(previous && TERMINAL.has(previous.status) && !previous.unconfirmed);
   }
 
-  return { TERMINAL, shouldBlockRunningUpdate, shouldRetainTerminal };
+  function withoutUnconfirmed(turn) {
+    if (!turn) return turn;
+    return { ...turn, unconfirmed: false };
+  }
+
+  return { TERMINAL, shouldBlockRunningUpdate, shouldRetainTerminal, withoutUnconfirmed };
 });
