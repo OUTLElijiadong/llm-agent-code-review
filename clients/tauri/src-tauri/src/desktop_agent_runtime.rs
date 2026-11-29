@@ -532,6 +532,15 @@ pub(crate) fn parse_agent_sse_stream(raw_text: &str) -> ParsedSseTrace {
     trace
 }
 
+fn decide_allowed(is_admin: bool, is_super_admin: bool) -> Result<(), String> {
+    if !is_admin {
+        return Err("仅管理员可审批。".into());
+    }
+    // 真正的数据边界在后端 decide_item/_can_access；这里只放行管理员角色。
+    let _ = is_super_admin;
+    Ok(())
+}
+
 fn inbox_scope(is_admin: bool, is_super_admin: bool) -> Result<(bool, bool), String> {
     if !is_admin {
         return Err("仅管理员可读取审批收件箱。".into());
@@ -1209,9 +1218,7 @@ impl AgentRuntimeRequest {
                     .await
             }
             Self::DecideApproval { item_id, approve, note } => {
-                if !is_super_admin {
-                    return Err("仅平台最高管理员可审批重大操作。".into());
-                }
+                decide_allowed(is_admin, is_super_admin)?;
                 let iid = valid_id(&item_id)?;
                 let verb = if approve { "approve" } else { "reject" };
                 let clean_note: String = note.trim().chars().take(500).collect();
@@ -1630,6 +1637,13 @@ mod tests {
         assert_eq!(inbox_scope(true, false).unwrap(), (true, false));
         assert_eq!(inbox_scope(true, true).unwrap(), (true, true));
         assert!(inbox_scope(false, false).is_err());
+    }
+
+    #[test]
+    fn decide_allowed_only_requires_admin_role() {
+        assert!(decide_allowed(true, false).is_ok());
+        assert!(decide_allowed(true, true).is_ok());
+        assert!(decide_allowed(false, false).is_err());
     }
 
 }

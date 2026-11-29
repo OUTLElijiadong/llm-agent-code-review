@@ -58,6 +58,16 @@
 
   const isSuper = (r) => Boolean(r && (r.super_admin === true || r.role === 'super_admin' || r.finance === true));
   const isAdmin = (r) => Boolean(r && (isSuper(r) || r.role === 'admin'));
+  const approvalUi = (item) => window.PrismApprovalActions?.actionsFor(item, {
+    role: isSuper(rights) ? 'super_admin' : (isAdmin(rights) ? 'admin' : 'user'),
+  }) || {
+    group: item?.approval_group || 'actionable',
+    showApprove: isAdmin(rights),
+    showReject: isAdmin(rights),
+    note: item?.approval_group === 'needs_session' ? '请回原会话处理' : '',
+    badge: '待审批',
+  };
+  const noteRole = () => (isSuper(rights) ? '最高管理员' : '管理员');
   const notifiedKeys = new Set();
 
   function poppedSetKey(scope) {
@@ -132,7 +142,8 @@
     const card = el('article', 'prism-major-alert-card');
     card.dataset.popKey = key;
 
-    const badgeText = kind === 'approval' ? '重大操作 · 需最高管理员审批' : '高危安全/运维告警';
+    const approval = kind === 'approval' ? approvalUi(item) : null;
+    const badgeText = kind === 'approval' ? approval.badge : '高危安全/运维告警';
     const sev = String(item.severity || item.risk_level || 'critical').toLowerCase();
     const head = el('div', 'prism-major-alert-head');
     head.append(
@@ -149,7 +160,7 @@
       : (item.title || `重大告警 #${idStr}`);
     let summaryText = '';
     if (kind === 'approval') {
-      summaryText = item.reason || item.resource || '管理小菱发起需最高管理员批准的重大操作，请在客户端或微信确认。';
+      summaryText = item.reason || item.resource || `管理小菱发起需${noteRole()}批准的重大操作，请在客户端或微信确认。`;
     } else if (item.detail_json) {
       try {
         const d = typeof item.detail_json === 'string' ? JSON.parse(item.detail_json) : item.detail_json;
@@ -166,7 +177,7 @@
       const approveBtn = btn('批准执行', 'primary', async () => {
         approveBtn.disabled = true;
         try {
-          await invokeRuntime('decide_approval', { item_id: idStr, approve: true, note: '最高管理员通过弹窗批准' });
+          await invokeRuntime('decide_approval', { item_id: idStr, approve: true, note: `${noteRole()}通过弹窗批准` });
           poppedSet.add(key);
           savePopped(scope, poppedSet);
           removePopCard(key);
@@ -180,7 +191,7 @@
       const rejectBtn = btn('驳回', 'prism-btn-danger', async () => {
         rejectBtn.disabled = true;
         try {
-          await invokeRuntime('decide_approval', { item_id: idStr, approve: false, note: '最高管理员通过弹窗驳回' });
+          await invokeRuntime('decide_approval', { item_id: idStr, approve: false, note: `${noteRole()}通过弹窗驳回` });
           poppedSet.add(key);
           savePopped(scope, poppedSet);
           removePopCard(key);
@@ -194,7 +205,10 @@
       const askBtn = btn('交由管理小菱处理', '', () => {
         openXiaolingWithIncident(`请协助核查并跟进重大审批单 #${idStr}（${item.action || ''}）：${summaryText}`);
       });
-      actRow.append(approveBtn, rejectBtn, askBtn);
+      if (approval.showApprove) actRow.append(approveBtn);
+      if (approval.showReject) actRow.append(rejectBtn);
+      if (approval.note) actRow.append(el('span', 'prism-muted-note', approval.note));
+      actRow.append(askBtn);
     } else {
       const readBtn = btn('标记已读', 'primary', async () => {
         readBtn.disabled = true;
@@ -300,23 +314,35 @@
     const list = el('div', 'prism-alert-drawer-list');
     for (const ap of data.approvals) {
       const row = el('div', 'prism-alert-drawer-item');
+      const approval = approvalUi(ap);
       row.append(
         el('strong', '', `[待审批 #${ap.id}] ${ap.action || ''}`),
         el('small', 'prism-muted-note', ap.reason || ap.resource || ''),
       );
       const ops = el('div', 'prism-major-alert-actions');
-      ops.append(
-        btn('批准执行', 'primary', async () => {
-          await invokeRuntime('decide_approval', { item_id: String(ap.id), approve: true, note: '最高管理员审批通过' });
-          removePopCard(`approval:${ap.id}`);
-          await refresh(true);
-        }),
-        btn('驳回', 'prism-btn-danger', async () => {
-          await invokeRuntime('decide_approval', { item_id: String(ap.id), approve: false, note: '最高管理员驳回' });
-          removePopCard(`approval:${ap.id}`);
-          await refresh(true);
-        }),
-      );
+      if (approval.showApprove) {
+        ops.append(btn('批准执行', 'primary', async () => {
+          try {
+            await invokeRuntime('decide_approval', { item_id: String(ap.id), approve: true, note: `${noteRole()}审批通过` });
+            removePopCard(`approval:${ap.id}`);
+            await refresh(true);
+          } catch (err) {
+            window.prismUX?.toast?.(String(err?.message || err || '审批提交失败'));
+          }
+        }));
+      }
+      if (approval.showReject) {
+        ops.append(btn('驳回', 'prism-btn-danger', async () => {
+          try {
+            await invokeRuntime('decide_approval', { item_id: String(ap.id), approve: false, note: `${noteRole()}驳回` });
+            removePopCard(`approval:${ap.id}`);
+            await refresh(true);
+          } catch (err) {
+            window.prismUX?.toast?.(String(err?.message || err || '驳回失败'));
+          }
+        }));
+      }
+      if (approval.note) ops.append(el('span', 'prism-muted-note', approval.note));
       row.append(ops);
       list.append(row);
     }
