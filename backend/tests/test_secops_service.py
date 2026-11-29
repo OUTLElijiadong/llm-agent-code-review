@@ -53,6 +53,10 @@ def ops_stub(monkeypatch):
             ]}}
         if action == "security_block_candidates":
             return {"ok": True, "result": {"candidates": [{"ip": "45.135.228.155", "hits": 4}]}}
+        if action == "security_block_apply_ip":
+            return {"ok": True, "result": {"ok": True, "active_blocks": [
+                {"ip": (params or {}).get("ip"), "status": "active"},
+            ]}}
         if action == "certificate_status":
             return {"data": {"not_after": "2027-01-01"}}
         if action == "security_surface_audit":
@@ -144,7 +148,9 @@ class TestBlocking:
             db, super_admin, ip="45.135.228.155", reason="暴力破解", duration_seconds=600, confirm=True,
         )
         assert result["blocked"] is True
-        assert any(call["action"] == "security_block_apply_anomalies" for call in ops_stub)
+        calls = [call for call in ops_stub if call["action"] == "security_block_apply_ip"]
+        assert len(calls) == 1
+        assert calls[0]["params"] == {"ip": "45.135.228.155", "reason": "暴力破解", "duration_seconds": 600}
         row = db.query(AuditLog).filter(AuditLog.action == "secops.block_apply").first()
         assert row is not None and row.status == "success"
 
@@ -215,3 +221,22 @@ class TestBaseline:
         assert result["auto_blocked"] == []
         row = db.query(AuditLog).filter(AuditLog.action == "secops.patrol").first()
         assert row is not None
+
+
+def test_manual_block_action_validates_public_ip_and_bounds():
+    from app.services import ops_service
+
+    assert ops_service.validate_action_params(
+        "security_block_apply_ip",
+        {"ip": "45.135.228.155", "reason": "人工确认", "duration_seconds": 600},
+    )["ip"] == "45.135.228.155"
+    with pytest.raises(ValueError):
+        ops_service.validate_action_params(
+            "security_block_apply_ip",
+            {"ip": "10.1.2.3", "reason": "私网", "duration_seconds": 600},
+        )
+    with pytest.raises(ValueError):
+        ops_service.validate_action_params(
+            "security_block_apply_ip",
+            {"ip": "45.135.228.155", "reason": "", "duration_seconds": 600},
+        )

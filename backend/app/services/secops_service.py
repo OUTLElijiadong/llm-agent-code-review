@@ -464,24 +464,29 @@ def apply_block(
 
     if policy_ip_allowlist and rules.ip_allowed(target, policy_ip_allowlist):
         raise ValidationError("该地址在小菱安全中心的白名单内，拒绝封禁（先确认不是自家出口）")
-    # 复用执行器的白名单配置：把目标并入"本次封禁"，不改动既有策略其它字段。
-    current = _run(db, actor, "security_block_status")
-    result = _run(db, actor, "security_block_configure", {"enabled": True})
-    applied = _run(db, actor, "security_block_apply_anomalies", {
-        "decisions": [{"ip": target, "action": "block", "reason": str(reason or "")[:200],
-                       "duration_seconds": duration}],
+    # 执行器的手动处置动作只接受单个公网 IP + 原因 + 时长；白名单/本机/
+    # 当前管理连接由执行器再次校验，这里不关闭任何自动防御策略。
+    applied = _run(db, actor, "security_block_apply_ip", {
+        "ip": target,
+        "reason": str(reason or "")[:200],
+        "duration_seconds": duration,
     })
+    payload = _unwrap_payload(applied)
+    active = payload.get("active_blocks") if isinstance(payload.get("active_blocks"), list) else []
+    blocked = not applied.get("error") and any(
+        isinstance(row, dict) and row.get("ip") == target and row.get("status") == "active"
+        for row in active
+    )
     _audit(
         db, kind="block_apply", actor=actor, target=target, client_ip=client_ip,
         detail={"ip": target, "duration_seconds": duration, "reason": str(reason or "")[:200],
-                "status_ok": not current.get("error"), "apply_ok": not applied.get("error")},
+                "apply_ok": blocked, "error": applied.get("error")},
     )
     return {
         "ip": target,
         "duration_seconds": duration,
-        "blocked": not applied.get("error"),
+        "blocked": blocked,
         "result": applied,
-        "configure": result,
     }
 
 

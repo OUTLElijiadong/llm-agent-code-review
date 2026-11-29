@@ -472,3 +472,43 @@ def test_ipv6_kernel_set_failure_is_reported_without_disabling_ipv4(controller):
     assert result["verified"] is True and result["family_support"]["ipv4"] is True
     assert result["family_support"]["ipv6"] is False
     assert any("IPv6" in error for error in result["errors"])
+
+
+def test_manual_ip_block_creates_bounded_lease(controller):
+    ctl, host = controller
+    ctl.configure(config())
+    result = ctl.apply_block_ip({"ip": "8.8.8.8", "reason": "人工确认攻击源", "duration_seconds": 600})
+    active = result["active_blocks"][0]
+    assert active["ip"] == "8.8.8.8"
+    assert active["source"] == "manual_admin"
+    assert active["duration_seconds"] == 600
+    assert host.sets[security.SETS[4]]["entries"]["8.8.8.8"] == host.now + 600
+
+
+@pytest.mark.parametrize("params", [
+    {"ip": "127.0.0.1", "reason": "本机", "duration_seconds": 600},
+    {"ip": "10.0.0.8", "reason": "私网", "duration_seconds": 600},
+    {"ip": "8.8.8.8", "reason": "", "duration_seconds": 600},
+    {"ip": "8.8.8.8", "reason": "测试", "duration_seconds": 10},
+    {"ip": "8.8.8.8", "reason": "测试", "duration_seconds": 90_000},
+])
+def test_manual_ip_block_rejects_unsafe_input(controller, params):
+    ctl, host = controller
+    ctl.configure(config())
+    with pytest.raises(ValueError):
+        ctl.apply_block_ip(params)
+    assert not any(args[:2] == ["ipset", "add"] for args in host.commands)
+
+
+def test_manual_ip_block_rejects_protected_source(controller):
+    ctl, host = controller
+    ctl.configure(config(allowlist_cidrs=["8.8.8.0/24"]))
+    with pytest.raises(ValueError, match="白名单"):
+        ctl.apply_block_ip({"ip": "8.8.8.8", "reason": "误伤", "duration_seconds": 600})
+    assert not any(args[:2] == ["ipset", "add"] for args in host.commands)
+
+
+def test_executor_exposes_manual_ip_action():
+    from deploy import prism_ops_executor as executor
+
+    assert executor.ACTION_PARAM_KEYS["security_block_apply_ip"] == {"ip", "reason", "duration_seconds"}

@@ -52,6 +52,7 @@ ACTION_RISKS = {
     "security_block_release": "medium",
     "security_block_candidates": "low",
     "security_block_apply_anomalies": "medium",
+    "security_block_apply_ip": "medium",
     "security_ip_trace": "low",
     "security_surface_audit": "low",
     "security_traffic_summary": "low",
@@ -62,7 +63,7 @@ ACTION_RISKS = {
 # 仅由安全中心/API 与固定防御调度使用；不能进入模型工具枚举。
 INTERNAL_SECURITY_ACTIONS = frozenset({
     "security_block_status", "security_block_configure", "security_block_reconcile", "security_block_release",
-    "security_block_candidates", "security_block_apply_anomalies",
+    "security_block_candidates", "security_block_apply_anomalies", "security_block_apply_ip",
     "security_ip_trace", "security_surface_audit", "security_traffic_summary",
     "security_decoy_status", "security_decoy_apply", "security_decoy_install",
 })
@@ -122,6 +123,7 @@ ACTION_PARAM_KEYS = {
     "security_block_release": {"ip", "reason"},
     "security_block_candidates": set(),
     "security_block_apply_anomalies": {"decisions"},
+    "security_block_apply_ip": {"ip", "reason", "duration_seconds"},
     "security_ip_trace": {"ip"},
     "security_surface_audit": set(),
     "security_traffic_summary": {"since_hours"},
@@ -140,6 +142,7 @@ ACTION_REQUIRED_PARAMS = {
     "security_block_configure": {"enabled"},
     "security_block_release": {"ip", "reason"},
     "security_block_apply_anomalies": {"decisions"},
+    "security_block_apply_ip": {"ip", "reason", "duration_seconds"},
     "security_ip_trace": {"ip"},
 }
 ACTION_PARAM_TYPES = {
@@ -368,7 +371,7 @@ def execute(
             "security_decoy_install",
         }
         interactive = actor is not None and source == "security_center" and action in {
-            "security_block_status", "security_block_configure", "security_block_release",
+            "security_block_status", "security_block_configure", "security_block_release", "security_block_apply_ip",
             "security_ip_trace", "security_surface_audit", "security_traffic_summary",
             "security_decoy_status", "security_decoy_apply",
         }
@@ -578,6 +581,18 @@ def validate_action_params(action: str, params: dict[str, Any]) -> dict[str, Any
     elif action == "security_traffic_summary":
         if not 1 <= int(params["since_hours"]) <= 72:
             raise ValueError("流量元数据窗口必须在 1 到 72 小时之间")
+    elif action == "security_block_apply_ip":
+        try:
+            address = ipaddress.ip_address(str(params["ip"]).strip())
+        except ValueError as exc:
+            raise ValueError("封禁 IP 不合法") from exc
+        if (address.is_loopback or address.is_private or address.is_link_local
+                or address.is_multicast or address.is_unspecified or address.is_reserved):
+            raise ValueError("拒绝封禁环回、私网、链路本地、组播或保留地址")
+        if not 1 <= len(params["reason"].strip()) <= 200:
+            raise ValueError("封禁原因长度必须在 1 到 200 之间")
+        if not 60 <= int(params["duration_seconds"]) <= 86_400:
+            raise ValueError("封禁时长必须在 60 到 86400 秒之间")
     elif action == "security_block_apply_anomalies":
         import re
 

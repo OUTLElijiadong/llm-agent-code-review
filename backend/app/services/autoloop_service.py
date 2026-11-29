@@ -552,25 +552,15 @@ def run_autoloop_cycle(
         if state.get("auto_secops_defense", True):
             try:
                 if secops_sensor is not None:
-                    cand_data = secops_sensor(db)
-                else:
-                    from app.services import secops_service
-
-                    cand_fn = getattr(secops_service, "get_candidates", None)
-                    cand_data = cand_fn(db) if callable(cand_fn) else {"items": []}
-
-                candidates = list((cand_data or {}).get("items") or (cand_data or {}).get("candidates") or [])
-                for cand in candidates[: int(state.get("max_iterations_per_cycle") or 3)]:
-                    ip = str(cand.get("ip") or "").strip()
-                    hits = int(cand.get("hit_count") or cand.get("score") or 0)
-                    severity = str(cand.get("severity") or "high").lower()
-                    if not ip:
-                        continue
-                    if hits >= 5 or cand.get("auto_block_eligible") is True:
+                    # 测试/自定义传感器仍走 IP 审核路径；生产默认使用执行器候选编号。
+                    candidates = list((secops_sensor(db) or {}).get("items") or [])
+                    for cand in candidates[: int(state.get("max_iterations_per_cycle") or 3)]:
+                        ip = str(cand.get("ip") or "").strip()
+                        hits = int(cand.get("hit_count") or cand.get("score") or 0)
+                        if not ip:
+                            continue
                         if secops_blocker is not None:
                             secops_blocker(ip=ip, reason="AutoLoop 7x24 自动攻防拦截")
-                        else:
-                            exec_fn("security_block_apply_anomalies", {"ip": ip, "reason": "AutoLoop 7x24 自动攻防拦截"})
                         auto_blocked += 1
                         auto_resolved += 1
                         cycle_steps.append({
@@ -580,24 +570,34 @@ def run_autoloop_cycle(
                             "verdict": "kept",
                             "summary": f"高频攻击源 {ip} (命中 {hits} 次) 已自动封禁",
                         })
-                    elif severity == "critical":
-                        if _raise_major_alert_and_push(
-                            db,
-                            state,
-                            fingerprint=f"autoloop:sec:{ip}:{hits}",
-                            title=f"重大网络安全攻击告警：{ip}",
-                            summary=f"检测到来自 {ip} 的高危攻击信号（命中 {hits} 次），需最高管理员确认是否永久封禁或启动深度应急隔离。",
-                            category="attack",
-                            wechat_sender=wechat_sender,
-                            llm_analyzer=llm_analyzer,
-                        ):
-                            major_escalated += 1
+                else:
+                    from app.services import secops_service
+
+                    candidate_rows = list((secops_service.block_candidates(db).get("candidates") or []))[
+                        : int(state.get("max_iterations_per_cycle") or 3)
+                    ]
+                    applied = secops_service.apply_anomaly_candidates(
+                        db,
+                        candidate_rows,
+                        reason="AutoLoop 7x24 自动攻防拦截",
+                    )
+                    auto_blocked += len(applied["blocked"])
+                    auto_resolved += len(applied["blocked"])
+                    for candidate_id in applied["blocked"]:
                         cycle_steps.append({
                             "at": now_iso,
                             "phase": "secops_defense",
-                            "action": f"escalate:{ip}",
-                            "verdict": "escalated",
-                            "summary": f"危急攻击源 {ip} 已推送超管审批与微信告警",
+                            "action": f"auto_block:{candidate_id[:8]}",
+                            "verdict": "kept",
+                            "summary": f"执行器候选 {candidate_id[:8]} 已自动封禁",
+                        })
+                    if applied["errors"]:
+                        cycle_steps.append({
+                            "at": now_iso,
+                            "phase": "secops_defense",
+                            "action": "auto_block_error",
+                            "verdict": "skipped",
+                            "summary": "；".join(applied["errors"])[:240],
                         })
             except Exception as exc:
                 cycle_steps.append({

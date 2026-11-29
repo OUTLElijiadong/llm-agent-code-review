@@ -35,6 +35,7 @@ _SECURITY_ACTIONS = (
     "security_block_reconcile",
     "security_block_release",
     "security_block_apply_anomalies",
+    "security_block_apply_ip",
 )
 _ACTION_LABELS = {
     "ssh_login_events": "读取 SSH 登录日志",
@@ -49,6 +50,7 @@ _ACTION_LABELS = {
     "security_block_reconcile": "自动封禁规则核验",
     "security_block_release": "人工解封来源 IP",
     "security_block_apply_anomalies": "小菱异常候选处置",
+    "security_block_apply_ip": "最高管理员手动封禁来源 IP",
 }
 _AUDIT_ACTION_LABELS = {
     "login": "账号登录记录",

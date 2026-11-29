@@ -105,6 +105,7 @@ ACTION_PARAM_KEYS = {
     "security_block_release": {"ip", "reason"},
     "security_block_candidates": set(),
     "security_block_apply_anomalies": {"decisions"},
+    "security_block_apply_ip": {"ip", "reason", "duration_seconds"},
     "security_ip_trace": {"ip"},
     "security_surface_audit": set(),
     "security_traffic_summary": {"since_hours"},

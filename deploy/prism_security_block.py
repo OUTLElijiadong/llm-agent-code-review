@@ -919,6 +919,62 @@ class SecurityBlockController:
             return self._snapshot(state)
 
 
+    def apply_block_ip(self, params: dict[str, Any]) -> dict[str, Any]:
+        """最高管理员按单个 IP 手动封禁；严格校验公网地址、保护来源与时长。
+
+        与异常候选处置不同，手动处置不依赖模型生成的候选编号，但同样拒绝
+        环回/私网/链路本地/保留地址、策略白名单、当前管理连接与服务器本机地址。
+        """
+        if set(params) != {"ip", "reason", "duration_seconds"}:
+            raise ValueError("手动封禁必须提供 ip、reason、duration_seconds")
+        address = _ip(params["ip"])
+        if (address.is_loopback or address.is_private or address.is_link_local
+                or address.is_multicast or address.is_unspecified or address.is_reserved):
+            raise ValueError("拒绝封禁环回、私网、链路本地、组播或保留地址")
+        reason = params["reason"]
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 200:
+            raise ValueError("封禁原因必须是 1–200 字")
+        try:
+            duration = int(params["duration_seconds"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("封禁时长必须是整数秒") from exc
+        if not 60 <= duration <= 86_400:
+            raise ValueError("封禁时长必须在 60 到 86400 秒之间")
+        address_text = str(address)
+        with self._locked():
+            state = self._read()
+            if not state["policy"]["enabled"]:
+                raise RuntimeError("自动封禁未启用，无法执行手动封禁")
+            protected = self._protected_sources(state["policy"])
+            if any(address.version == network.version and address in network
+                   for network in (ipaddress.ip_network(row["cidr"]) for row in protected)):
+                raise ValueError("该地址属于白名单、管理员连接或服务器本机，拒绝封禁")
+            supported, errors = self._capabilities()
+            if not supported[address.version]:
+                raise RuntimeError(f"IPv{address.version} 防御链路不可用，拒绝封禁")
+            self._ensure_paths(supported)
+            self._sync(state, supported, errors)
+            self._release_protected(state, protected)
+            self._create_block(
+                state,
+                address_text,
+                "manual_admin",
+                {"manual_admin": {"target": "manual_admin"}},
+                self.clock(),
+                duration,
+                errors,
+                source="manual_admin",
+                reason=reason.strip(),
+            )
+            state["errors"] = errors[-20:]
+            self._write(state)
+            snapshot = self._snapshot(state)
+            if not any(row.get("ip") == address_text and row.get("status") == "active"
+                       for row in snapshot.get("active_blocks", [])):
+                detail = "；".join(str(item) for item in snapshot.get("errors", [])[:3]) or "封禁结果未确认"
+                raise RuntimeError(f"手动封禁未生效：{detail}")
+            return snapshot
+
     def _defense_record(self, address: str) -> list[dict[str, Any]]:
         """从租约账本提取与该来源相关的处置记录，不含保护来源与本机地址。"""
         records = []
@@ -1463,6 +1519,8 @@ def execute(action: str, params: dict[str, Any]) -> dict[str, Any]:
         return controller.candidates()
     if action == "security_block_apply_anomalies":
         return controller.apply_anomalies(params)
+    if action == "security_block_apply_ip":
+        return controller.apply_block_ip(params)
     if action == "security_decoy_install":
         if params:
             raise ValueError("诱捕层引流安装不接收参数")
