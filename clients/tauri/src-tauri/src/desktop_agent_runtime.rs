@@ -539,6 +539,16 @@ fn inbox_scope(is_admin: bool, is_super_admin: bool) -> Result<(bool, bool), Str
     Ok((true, is_super_admin))
 }
 
+fn http_error_kind(status: u16) -> &'static str {
+    if matches!(status, 401 | 403) {
+        "auth"
+    } else if status == 426 {
+        "version"
+    } else {
+        "other"
+    }
+}
+
 fn response_surface(requested: &str, is_admin: bool) -> Result<&'static str, String> {
     if is_admin {
         // 管理员账号永远只能进入管理面小菱，不能通过传 user 降级到用户面。
@@ -819,20 +829,27 @@ impl AgentRuntimeRequest {
                     .json(&body)
                     .send()
                     .await
-                    .map_err(|_| "连接智能体流式服务超时或网络中断，请稍后重试。".to_owned())?;
+                    .map_err(|error| {
+                        if error.is_timeout() {
+                            "timeout|智能体流式服务超时，正在尝试恢复。".to_owned()
+                        } else {
+                            "network|无法连接智能体流式服务，正在尝试恢复。".to_owned()
+                        }
+                    })?;
                 account.proof(scope).await?;
                 let http_status = resp.status();
                 let raw = resp
                     .text()
                     .await
-                    .map_err(|_| "读取智能体响应流失败。".to_owned())?;
+                    .map_err(|_| "network|读取智能体响应流失败，正在尝试恢复。".to_owned())?;
                 if !http_status.is_success() {
+                    let kind = http_error_kind(http_status.as_u16());
                     if let Ok(err_json) = serde_json::from_str::<Value>(&raw) {
                         if let Some(msg) = err_json["message"].as_str().or_else(|| err_json["detail"].as_str()) {
-                            return Err(format!("智能体服务拒绝 ({}): {}", http_status.as_u16(), msg));
+                            return Err(format!("{kind}|智能体服务拒绝 ({}): {}", http_status.as_u16(), msg));
                         }
                     }
-                    return Err(format!("智能体服务返回状态 {}。", http_status.as_u16()));
+                    return Err(format!("{kind}|智能体服务返回状态 {}。", http_status.as_u16()));
                 }
                 let mut trace = parse_agent_sse_stream(&raw);
 
@@ -1600,6 +1617,14 @@ mod tests {
             "reason": "暴力爆破"
         })).is_ok());
     }
+    #[test]
+    fn stream_http_error_kinds_are_structured() {
+        assert_eq!(http_error_kind(401), "auth");
+        assert_eq!(http_error_kind(403), "auth");
+        assert_eq!(http_error_kind(426), "version");
+        assert_eq!(http_error_kind(500), "other");
+    }
+
     #[test]
     fn inbox_scope_opens_approvals_but_not_privileged_sections_for_admin() {
         assert_eq!(inbox_scope(true, false).unwrap(), (true, false));

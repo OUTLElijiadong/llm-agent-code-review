@@ -1788,10 +1788,12 @@
         if (AUTHORITY_LOST.has(problem)) {
           clearBinding(chat, problem);
         } else if (visible(current) && current.chat === chat) {
-          const errMsg = typeof problem === 'string' ? problem : (problem?.message || '小菱连接主站失败，请重试。');
-          const recoverable = /timeout|timed out|connect|network|stream|中断|超时|连接|断开/i.test(errMsg);
-          if (recoverable) {
-            // 流断开不等于运行失败：服务端可能已保存部分或完整结果，先从会话对账。
+          const raw = typeof problem === 'string' ? problem : (problem?.message || '小菱连接主站失败，请重试。');
+          const separator = raw.indexOf('|');
+          const kind = separator > 0 ? raw.slice(0, separator) : 'other';
+          const errMsg = separator > 0 ? raw.slice(separator + 1) : raw;
+          if (kind === 'network' || kind === 'timeout') {
+            // 只有结构化的网络/超时错误才进入恢复；普通业务失败不再被“连接”文案误判。
             applyTurn(current, {
               id: attempt.turnId,
               user_text: attempt.text,
@@ -1800,11 +1802,33 @@
               error: null,
             });
             setRuntimeState({ phase: 'thinking', activeLabel: '连接中断，正在恢复', activeAgents: 0, stepText: '正在对账服务端已保存的运行结果' });
-            window.setTimeout(() => {
-              if (visible(current) && current.chat === chat && current.sessionId === attempt.sessionId) {
-                void readSession(current, true);
+            const delays = [2500, 5000, 10000];
+            let attemptIndex = 0;
+            const recoverOnce = () => {
+              if (attemptIndex >= delays.length) {
+                if (visible(current) && current.chat === chat) {
+                  applyTurn(current, {
+                    id: attempt.turnId,
+                    user_text: attempt.text,
+                    answer: null,
+                    status: 'failed',
+                    error: '连接中断，未能确认服务端结果；可重新发送或稍后刷新会话。',
+                  });
+                  setRuntimeState({ phase: 'failed', activeLabel: '未能确认结果', activeAgents: 0, stepText: '恢复重试已用尽' });
+                }
+                return;
               }
-            }, 2500);
+              const delay = delays[attemptIndex++];
+              window.setTimeout(async () => {
+                if (!visible(current) || current.chat !== chat || current.sessionId !== attempt.sessionId) return;
+                await readSession(current, true);
+                const turns = current.turns || [];
+                const recovered = [...turns].reverse().find((turn) => turn.id === attempt.turnId || turn.user_text === attempt.text);
+                const stillRecovering = !recovered || recovered.status === 'running' || /正在从服务端恢复/.test(recovered.answer || '');
+                if (stillRecovering) recoverOnce();
+              }, delay);
+            };
+            recoverOnce();
           } else {
             applyTurn(current, {
               id: attempt.turnId,
@@ -1813,7 +1837,7 @@
               status: 'failed',
               error: errMsg,
             });
-            setRuntimeState({ phase: 'failed', activeLabel: '通信失败', activeAgents: 0, stepText: errMsg });
+            setRuntimeState({ phase: 'failed', activeLabel: kind === 'auth' ? '登录失效' : '执行失败', activeAgents: 0, stepText: errMsg });
             error(errMsg);
           }
         }
