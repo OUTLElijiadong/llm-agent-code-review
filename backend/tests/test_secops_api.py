@@ -78,6 +78,10 @@ def ops_stub(monkeypatch):
             return {"events": []}
         if action == "security_block_candidates":
             return {"candidates": [{"ip": "45.135.228.155"}]}
+        if action == "security_block_apply_ip":
+            return {"ok": True, "result": {"active_blocks": [
+                {"ip": (params or {}).get("ip"), "status": "active"},
+            ]}}
         if action == "certificate_status":
             return {"data": {"not_after": "2027-01-01"}}
         if action == "security_surface_audit":
