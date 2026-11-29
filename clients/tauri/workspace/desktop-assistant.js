@@ -2335,6 +2335,8 @@
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && current) void readSession(current, true);
+    const hasPending = (current?.turns || []).some((turn) => turn.unconfirmed || turn.status === 'running');
+    // readSession 的 fromBg 守卫还会挡住发送中的 attempt；这里再限制只处理未确认/运行中的回合。
+    if (!document.hidden && current && hasPending) void readSession(current, true);
   });
 })();
