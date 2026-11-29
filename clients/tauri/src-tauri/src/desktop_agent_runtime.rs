@@ -1828,4 +1828,24 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&raw), full);
     }
 
+    #[test]
+    fn incremental_sse_matches_whole_parse_with_pseudorandom_chunks() {
+        let full = "event: response.reasoning_text.delta\r\ndata: {\"delta\":\"推理\"}\r\n\r\nevent: response.output_text.delta\r\ndata: {\"delta\":\"答案\"}\r\n\r\n";
+        let expected = parse_sse_frames(full);
+        let mut parser = IncrementalSse::default();
+        let mut frames = Vec::new();
+        let bytes = full.as_bytes();
+        let mut offset = 0;
+        let mut seed = 17u32;
+        while offset < bytes.len() {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            let size = 1 + (seed as usize % 9);
+            let end = (offset + size).min(bytes.len());
+            frames.extend(parser.push(&bytes[offset..end]));
+            offset = end;
+        }
+        frames.extend(parser.finish());
+        assert_eq!(frames, expected);
+    }
+
 }
