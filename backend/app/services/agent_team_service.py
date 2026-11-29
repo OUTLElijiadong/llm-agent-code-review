@@ -1418,6 +1418,7 @@ def _serialize_member(row: AgentTeamMember) -> dict[str, Any]:
         "status": row.status,
         "started_at": iso_utc(row.started_at),
         "completed_at": iso_utc(row.completed_at),
+        "updated_at": iso_utc(row.update_time),
     }
 
 
