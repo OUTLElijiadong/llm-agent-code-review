@@ -377,6 +377,35 @@ async def _rate_limit_handler(request: Request, exc: RateLimitExceeded):
 
 
 register_handlers(app)
+def _native_version_tuple(value: str) -> tuple[int, ...]:
+    parts = []
+    for part in str(value or "").split("."):
+        try:
+            parts.append(int(part))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts)
+
+
+@app.middleware("http")
+async def native_client_version_gate(request, call_next):
+    """Reject writes from an outdated native client that explicitly advertises its version."""
+    version = request.headers.get("x-prism-client-version", "").strip()
+    if version and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        minimum = str(getattr(settings, "min_native_client_version", "") or "")
+        if minimum and _native_version_tuple(version) < _native_version_tuple(minimum):
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(
+                status_code=426,
+                content={
+                    "code": 42600,
+                    "message": f"原生客户端版本过低（当前 {version}，最低 {minimum}），请从 /download 更新后重试",
+                },
+            )
+    return await call_next(request)
+
+
 app.include_router(api_router, prefix="/api")
 app.include_router(responses_router)
 app.add_api_websocket_route("/api/ws/discuss/{session_id}", ws_discuss)

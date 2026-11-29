@@ -34,7 +34,7 @@ EXPECTED_MODULES = {
     'core/security.py': '4cb6ad192bb5f4a3d0633da8a6cedc64ef3a745ffce7df0a369cd0abe9bbcde9',
     'core/super_admin.py': '5acabc74bd3119c3dec2fcc8023088ad473cd75ee0d0f7d5504dff2f355e0b55',
     'schemas/common.py': 'c61d1d397875b379159ca6418cf2ac3a52acccf52c16bea6aa78de99d993509e',
-    'main.py': '3d428170583111645a53c8e083b003ffa3025cb37f30ac26e0a1f71bf5493cc6',
+    'main.py': '612fad8af9e9531e335e373960b7067d1ea559725be85dab9368653d9ff90e42',
     'core/error_handlers.py': '772b02866283691617cee1748227af6eef6abbd69188fc50cb89caf1c0efb930',
     'core/uvicorn_log_filter.py': 'de73f5eafc59e05b3968f67c08082f708ced0d32410f4be7b35e84c75350bcb7',
     'services/enterprise_assistant_runtime_service.py': '5f55251dae0c1adf7ad66fece72f3e72066fdbc14ebd761afe8f51cf8fb9a5e4',
@@ -105,8 +105,8 @@ REVIEWED_MODULE_PROFILES = {
 # new handler/hook, and the hook must be absent for the old image.
 REVIEWED_ENTRY_PROFILES = {
     (
-        '0debff8636df3f2fb8759dd1ebd8cf6145e3abfb4cddd252782a383715e02c5d',
-        '33e6b79d3e605b840564af8e26da07b16e2246506df5cd65476ad96d0b3c711c',
+        '612fad8af9e9531e335e373960b7067d1ea559725be85dab9368653d9ff90e42',
+        '772b02866283691617cee1748227af6eef6abbd69188fc50cb89caf1c0efb930',
         None,
     ),
     (
