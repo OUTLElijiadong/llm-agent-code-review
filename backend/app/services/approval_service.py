@@ -239,16 +239,17 @@ def approval_data_class(item: ApprovalItem) -> str:
             if capability:
                 if capability in {"jobs.run", "jobs.update"}:
                     return DATA_CLASS_OTHER
+                if any(action_text in capability for action_text in _OTHER_MANUAL_ACTIONS):
+                    return DATA_CLASS_OTHER_MANUAL
                 if any(token in capability for token in _PROD_USER_DATA_PREFIXES):
                     return DATA_CLASS_PROD_USER
                 if any(token in capability for token in _CORE_PROD_PREFIXES):
                     return DATA_CLASS_CORE_DELETE
                 if any(token in capability for token in _SERVER_OPS_PREFIXES):
                     return DATA_CLASS_SERVER_OPS
-                if any(action_text in capability for action_text in _OTHER_MANUAL_ACTIONS):
-                    return DATA_CLASS_OTHER_MANUAL
                 if any(token in capability for token in _OTHER_PREFIXES):
                     return DATA_CLASS_OTHER
+            # 未识别能力默认服务端保护。
             return DATA_CLASS_SERVER_OPS
         if tool in _RESPONSE_TOOL_CLASSES:
             return _RESPONSE_TOOL_CLASSES[tool]
