@@ -8,6 +8,14 @@ if [[ -f "$HOME/.cargo/env" ]]; then
   source "$HOME/.cargo/env"
 fi
 python3 scripts/check-native-contract.py
+if command -v node >/dev/null 2>&1; then
+  node --test scripts/*.test.cjs
+elif [[ -n "${CI:-}" ]]; then
+  printf 'CI 环境缺少 node，无法运行 JS 测试\n' >&2
+  exit 1
+else
+  printf '跳过 JS 测试：未安装 node\n' >&2
+fi
 cargo test --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol
 if cargo clippy --version >/dev/null 2>&1; then
   # 现有代码仍有一批历史 clippy 警告；先作为可见告警，不阻断本地发布。
