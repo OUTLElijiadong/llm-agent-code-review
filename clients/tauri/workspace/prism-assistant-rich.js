@@ -1564,6 +1564,9 @@
     if (meta.opsProposal) {
       li.append(buildOpsProposalCard(meta.opsProposal));
     }
+    // 小菱结论始终放在最下面；思考、团队卡、引用、审批均为辅助信息。
+    if (answerNode) li.append(answerNode);
+
   }
 
   function buildOpsProposalCard(proposal) {
