@@ -45,24 +45,107 @@
     return svg;
   }
 
-  // Toast feedback helper
+  // Toast feedback helper (supports optional undo action)
   const toastEl = document.createElement('div');
   toastEl.id = 'prism-toast';
   toastEl.setAttribute('aria-live', 'polite');
   document.body.append(toastEl);
   let toastTimer = 0;
-  function toast(message, tone = 'info') {
+  function hideToast() {
+    toastEl.classList.remove('is-visible');
+    toastEl.replaceChildren();
+  }
+  function toast(message, toneOrOpts = 'info') {
     if (!message) return;
+    const opts = typeof toneOrOpts === 'string' ? { tone: toneOrOpts } : (toneOrOpts || {});
+    const tone = opts.tone || 'info';
     const host = document.activeElement?.closest('dialog[open]') || document.body;
     if (toastEl.parentElement !== host) host.append(toastEl);
-    toastEl.textContent = String(message);
+    toastEl.replaceChildren();
+    const span = document.createElement('span');
+    span.textContent = String(message);
+    toastEl.append(span);
+    if (typeof opts.onUndo === 'function') {
+      const undoBtn = document.createElement('button');
+      undoBtn.type = 'button';
+      undoBtn.className = 'prism-toast-undo';
+      undoBtn.textContent = opts.undoLabel || '撤销';
+      undoBtn.addEventListener('click', () => {
+        clearTimeout(toastTimer);
+        hideToast();
+        void opts.onUndo();
+      });
+      toastEl.append(undoBtn);
+    }
     toastEl.dataset.tone = tone;
     toastEl.classList.add('is-visible');
     clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => {
-      toastEl.classList.remove('is-visible');
-      toastEl.textContent = '';
-    }, 2600);
+    const delay = Number(opts.durationMs) > 0 ? Number(opts.durationMs) : (typeof opts.onUndo === 'function' ? 5000 : 2800);
+    toastTimer = window.setTimeout(hideToast, delay);
+  }
+
+  function copyButton(value, label = '复制') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'prism-copy-btn';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    btn.append(createIcon('copy'));
+    const txt = document.createElement('span');
+    txt.textContent = label;
+    btn.append(txt);
+    let revertTimer = 0;
+    btn.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const ok = window.prismDiff?.copyClipboard
+        ? await window.prismDiff.copyClipboard(String(value ?? ''))
+        : false;
+      if (ok) {
+        btn.replaceChildren(createIcon('check'), Object.assign(document.createElement('span'), { textContent: '已复制' }));
+        btn.dataset.copied = '1';
+        clearTimeout(revertTimer);
+        revertTimer = window.setTimeout(() => {
+          btn.removeAttribute('data-copied');
+          btn.replaceChildren(createIcon('copy'), Object.assign(document.createElement('span'), { textContent: label }));
+        }, 1600);
+      }
+    });
+    return btn;
+  }
+
+  function emptyState({ icon = 'sparkles', title = '暂无内容', description = '', primaryLabel = '', onPrimary = null, secondaryLabel = '', onSecondary = null } = {}) {
+    const box = document.createElement('section');
+    box.className = 'prism-empty-state';
+    const ico = createIcon(icon, 'prism-empty-state-icon');
+    const heading = document.createElement('h4');
+    heading.textContent = title;
+    box.append(ico, heading);
+    if (description) {
+      const desc = document.createElement('p');
+      desc.textContent = description;
+      box.append(desc);
+    }
+    if ((primaryLabel && onPrimary) || (secondaryLabel && onSecondary)) {
+      const actions = document.createElement('div');
+      actions.className = 'prism-empty-state-actions';
+      if (primaryLabel && onPrimary) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'primary';
+        b.textContent = primaryLabel;
+        b.addEventListener('click', onPrimary);
+        actions.append(b);
+      }
+      if (secondaryLabel && onSecondary) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = secondaryLabel;
+        b.addEventListener('click', onSecondary);
+        actions.append(b);
+      }
+      box.append(actions);
+    }
+    return box;
   }
 
   function spaceKey() {
@@ -77,6 +160,8 @@
   window.prismUX = Object.freeze({
     icon: createIcon,
     toast,
+    copyButton,
+    emptyState,
     getTheme: () => readStorage(THEME_KEY, 'system'),
     setTheme(mode) {
       if (!['system', 'light', 'dark'].includes(mode)) return;
@@ -178,7 +263,7 @@
       exportBtn.addEventListener('click', async () => {
         const statusEl = document.getElementById('workspace-resume-status');
         const payload = {
-          app_version: '0.27.17',
+          app_version: '0.27.18',
           exported_at: new Date().toISOString(),
           account_scope: window.prismAccount?.scope?.() || null,
           role: window.prismRoleRights?.role || 'guest',

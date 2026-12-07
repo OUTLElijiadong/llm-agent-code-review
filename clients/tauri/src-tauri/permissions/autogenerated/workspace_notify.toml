@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-notify"
+description = "Enables the workspace_notify command without any pre-configured scope."
+commands.allow = ["workspace_notify"]
+
+[[permission]]
+identifier = "deny-workspace-notify"
+description = "Denies the workspace_notify command without any pre-configured scope."
+commands.deny = ["workspace_notify"]

@@ -113,6 +113,22 @@
     const v = ++turn;
     titleEl.textContent = '云端代码审查启动与重跑';
     body.replaceChildren(statusEl);
+    if (!contextArgs.rerunTaskId && window.prismQualityReview?.open) {
+      statusEl.textContent = '';
+      const guideBox = el('section', null, 'prism-perm-module');
+      guideBox.append(
+        el('h3', '新版云端代码审查向导'),
+        el('p', '已整合项目记忆、文件筛选与场景预设，可在完整向导中更顺畅地发起云端审查。', 'role-note'),
+      );
+      const goBtn = btn('打开云端审查向导', () => {
+        const trg = origin;
+        dialog.close();
+        window.prismQualityReview.open(trg);
+      }, 'primary');
+      guideBox.append(goBtn);
+      body.append(guideBox);
+      return;
+    }
     statusEl.textContent = '正在加载可审查项目…';
 
     if (contextArgs.rerunTaskId) {
@@ -147,7 +163,7 @@
       if (!valid(v)) return;
       statusEl.textContent = '';
       if (!setup.can_start) {
-        if (!contextArgs.rerunTaskId) statusEl.textContent = '当前账号无 review:start 权限。';
+        if (!contextArgs.rerunTaskId) statusEl.textContent = '当前账号暂无发起云端审查的权限。';
         return;
       }
 
@@ -164,11 +180,11 @@
       const typeSel = el('select');
       typeSel.setAttribute('aria-label', '审查模式');
       for (const [val, label] of [
-        ['standard', '标准综合审查 (standard)'],
-        ['quick', '快速轻量扫描 (quick)'],
-        ['security', '深度安全专项审查 (security)'],
-        ['performance', '性能与并发瓶颈审查 (performance)'],
-        ['full', '多智能体全量会审 (full)'],
+        ['standard', '标准综合审查'],
+        ['quick', '快速轻量扫描'],
+        ['security', '深度安全专项审查'],
+        ['performance', '性能与并发瓶颈审查'],
+        ['full', '多智能体全量会审'],
       ]) {
         typeSel.add(new Option(label, val));
       }
@@ -293,7 +309,7 @@
 
       if (data.can_scan) {
         const scanBox = el('section', null, 'prism-perm-module');
-        scanBox.append(el('h3', '发起项目级深度安全扫描 (security:scan)'));
+        scanBox.append(el('h3', '发起项目级深度安全扫描'));
         const row = el('div', null, 'prism-filter-bar');
         const projSel = el('select');
         projSel.setAttribute('aria-label', '选择扫描项目');
@@ -302,9 +318,9 @@
         }
         const modeSel = el('select');
         modeSel.setAttribute('aria-label', '扫描模式');
-        modeSel.add(new Option('整包静态 + 有界语义追踪 (static_full)', 'static_full'));
-        modeSel.add(new Option('高危优先快速分诊 (triage)', 'triage'));
-        modeSel.add(new Option('全量跨文件数据流语义审计 (full)', 'full'));
+        modeSel.add(new Option('整包静态 + 有界语义追踪', 'static_full'));
+        modeSel.add(new Option('高危优先快速分诊', 'triage'));
+        modeSel.add(new Option('全量跨文件数据流语义审计', 'full'));
         const runScan = btn('立即扫描项目安全漏洞', async () => {
           if (!valid(v) || !projSel.value || runScan.disabled) return;
           runScan.disabled = true;
@@ -331,16 +347,16 @@
 
       if (data.can_create_rule) {
         const createDetails = el('details', null, 'prism-perm-module');
-        createDetails.append(el('summary', '新建自定义审查规则 (rule:create)'));
+        createDetails.append(el('summary', '新建自定义审查规则'));
         const codeIn = el('input'); codeIn.placeholder = '规则编码，如 SEC_NO_EVAL'; codeIn.maxLength = 50;
         const nameIn = el('input'); nameIn.placeholder = '规则名称，如 禁止动态执行未校验代码'; nameIn.maxLength = 100;
         const typeSel = el('select');
         for (const [k, label] of [
-          ['security', '安全漏洞 (security)'],
-          ['correctness', '逻辑正确性 (correctness)'],
-          ['performance', '性能优化 (performance)'],
-          ['robustness', '健壮性 (robustness)'],
-          ['maintainability', '可维护性 (maintainability)'],
+          ['security', '安全漏洞'],
+          ['correctness', '逻辑正确性'],
+          ['performance', '性能优化'],
+          ['robustness', '健壮性'],
+          ['maintainability', '可维护性'],
         ]) typeSel.add(new Option(label, k));
         const sevSel = el('select');
         for (const s of ['严重', '高', '中', '低']) sevSel.add(new Option(`严重度：${s}`, s));
@@ -440,7 +456,7 @@
 
       if (data.can_start) {
         const createDetails = el('details', null, 'prism-perm-module');
-        createDetails.append(el('summary', '新建远程 HTTPS 网站只读安全评估委托 (pentest:start)'));
+        createDetails.append(el('summary', '新建远程 HTTPS 网站只读安全评估委托'));
         const nameIn = el('input'); nameIn.placeholder = '评估任务名称（如 生产门户月度体检）';
         const urlIn = el('input'); urlIn.placeholder = 'https://example.com';
         const basisIn = el('textarea'); basisIn.rows = 2; basisIn.placeholder = '资产归属与书面授权依据说明（至少 12 个字符）';
@@ -577,7 +593,7 @@
 
       const acts = el('div', null, 'prism-row-actions');
       if (file.can_edit) {
-        const saveBtn = btn('保存为云端新版本 (file:edit)', async () => {
+        const saveBtn = btn('保存为云端新版本', async () => {
           if (!valid(v) || saveBtn.disabled) return;
           saveBtn.disabled = true;
           statusEl.textContent = '正在按乐观锁版本号提交保存…';
@@ -601,7 +617,7 @@
         acts.append(saveBtn);
       }
       if (file.can_delete) {
-        acts.append(btn('删除云端文件 (file:delete)', async () => {
+        acts.append(btn('删除云端文件', async () => {
           try {
             await invoke({ action: 'delete_cloud_file', file_id: fid, confirmed: true });
             if (valid(v)) {

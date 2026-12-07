@@ -67,10 +67,18 @@
       <!-- 文本文件:展示 Monaco 编辑器 -->
       <template v-else-if="fileDetail">
         <div class="editor-toolbar">
-          <span class="toolbar-lang">{{ fileDetail.language }}</span>
-          <el-button v-if="canEdit" type="primary" size="small" :loading="saving" @click="handleSave">
-            保存 (Ctrl+S)
-          </el-button>
+          <div class="toolbar-meta">
+            <span class="toolbar-lang">{{ fileDetail.language }}</span>
+            <span v-if="isDirty" class="dirty-dot">● 未保存更改</span>
+          </div>
+          <div class="toolbar-actions">
+            <el-button size="small" @click="goVersionHistory">版本历史</el-button>
+            <el-button v-if="canStartReview" size="small" @click="goReviewFile">审查此文件</el-button>
+            <el-button v-if="openAgentChat" size="small" @click="openAgentChat()">问小菱</el-button>
+            <el-button v-if="canEdit" type="primary" size="small" :loading="saving" @click="handleSave">
+              保存 ({{ saveShortcutLabel }})
+            </el-button>
+          </div>
         </div>
         <el-alert
           v-if="saveConflict"
@@ -102,9 +110,10 @@ import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
  *  - 移除任何直接以 base64 字符串显示的逻辑
  *  - 支持展示 MD5/SHA-256/MIME 类型等元信息
  */
-import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, inject, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { goBack } from '@/utils/navigation'
+import { useUnsavedGuard } from '@/composables/useUnsavedGuard'
 
 import { Document, Download } from '@element-plus/icons-vue'
 import { formatServerTime } from '@/utils/serverTime'
@@ -119,9 +128,14 @@ import { useUserStore } from '@/stores/user'
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const openAgentChat = inject<(() => void) | undefined>('openAgentChat', undefined)
 const projectWritable = ref(false)
 const canEdit = computed(() => projectWritable.value && userStore.hasPermission('file:edit'))
 const canDownload = computed(() => userStore.hasPermission('file:download'))
+const canStartReview = computed(() => userStore.hasPermission('review:start'))
+const saveShortcutLabel = computed(() => (
+  typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent) ? '⌘S' : 'Ctrl+S'
+))
 
 const fileId = computed(() => Number(route.params.fileId))
 let lifecycleGeneration = 0
@@ -134,6 +148,18 @@ const downloading = ref(false)
 const saveConflict = ref(false)
 const fileDetail = ref<CodeFileDetailOut | null>(null)
 const codeContent = ref('')
+const isDirty = computed(() => canEdit.value && !isBinary.value && fileDetail.value !== null && codeContent.value !== (fileDetail.value.content || ''))
+useUnsavedGuard(isDirty, '当前代码文件尚有未保存修改，确定离开吗？')
+
+function goVersionHistory(): void {
+  if (!Number.isFinite(fileId.value)) return
+  void router.push(`/code/${fileId.value}/versions`)
+}
+
+function goReviewFile(): void {
+  if (!fileDetail.value?.project_id) return
+  void router.push({ path: '/reviews/start', query: { projectId: String(fileDetail.value.project_id) } })
+}
 
 /** 是否二进制文件(根据 is_binary 字段判断) */
 const isBinary = computed(() => fileDetail.value?.is_binary === 1)
@@ -417,6 +443,9 @@ useAgentPageRefresh({ pages: ['/code'], refresh: fetchDetail, canRefresh: () => 
   font-size: 13px;
   color: var(--el-text-color-secondary);
 }
+.toolbar-meta { display: flex; align-items: center; gap: 10px; }
+.dirty-dot { font-size: 12px; font-weight: 600; color: var(--el-color-warning); }
+.toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* v3: 二进制文件下载视图样式 */
 .binary-view {

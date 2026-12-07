@@ -8,17 +8,24 @@
       <p role="status" data-k="status"></p>
       <button type="button" data-k="login" hidden>登录账户</button>
       <section data-k="list"><p data-k="counts"></p>
+        <form data-k="inline-search" class="library-search" role="search">
+          <input name="term" type="search" aria-label="快捷检索知识库" placeholder="输入关键词直接语义检索…">
+          <button type="submit">检索</button>
+        </form>
+        <div class="prism-quick-pills" data-k="source-pills" role="group" aria-label="来源快捷筛选"></div>
         <div class="knowledge-actions">
           <button type="button" data-k="add">添加文档</button>
-          <button type="button" data-k="search">检索</button>
-          <button type="button" data-k="options">列表选项</button>
+          <button type="button" data-k="inline-sync">从平台同步</button>
+          <button type="button" data-k="search">检索页</button>
+          <button type="button" data-k="options">更多选项</button>
         </div><ul class="activity-list" data-k="items"></ul>
+        <div data-k="empty"></div>
         <div class="knowledge-actions"><button type="button" data-k="prev">上一页</button>
           <span data-k="position"></span><button type="button" data-k="next">下一页</button></div>
       </section>
       <form data-k="editor" hidden><label>标题<input name="title" required></label>
-        <label>正文<textarea name="content" required rows="8"></textarea></label>
-        <div class="knowledge-actions"><button type="button" data-back>取消</button><button>保存文档</button></div></form>
+        <label>正文（支持拖入 .md / .txt 文件）<textarea name="content" required rows="8" placeholder="输入或粘贴知识内容，也可以直接把 .md / .txt 文件拖到这里…"></textarea></label>
+        <div class="knowledge-actions"><button type="button" data-back>取消</button><button class="primary">保存文档</button></div></form>
       <section data-k="find" hidden><form data-k="query"><label>检索内容<input name="term" required></label>
         <button>查找</button></form><div data-k="hits"></div><button type="button" data-back>返回列表</button></section>
       <section data-k="settings" hidden><label>文档来源<select data-k="filter"></select></label>
@@ -33,6 +40,21 @@
   const sources = {'':'全部来源',upload:'手动上传',manual:'小菱笔记',preference:'小菱偏好',code:'项目代码',
     issue:'审查问题',forum:'论坛',feedback:'反馈',ticket:'工单'};
   for (const [key,label] of Object.entries(sources)) $('filter').add(new Option(label,key));
+  const pillContainer = $('source-pills');
+  const quickSources = [['', '全部'], ['manual', '小菱笔记'], ['upload', '手动上传'], ['code', '项目代码'], ['issue', '审查问题']];
+  function syncSourcePills() {
+    if (!pillContainer) return;
+    pillContainer.replaceChildren();
+    for (const [k, labelText] of quickSources) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'prism-quick-pill';
+      b.textContent = labelText;
+      b.setAttribute('aria-pressed', String(source === k));
+      b.addEventListener('click', () => { source = k; page = 1; void load(); });
+      pillContainer.append(b);
+    }
+  }
   const text = (tag,value)=>{ const el=document.createElement(tag); el.textContent=value; return el; };
   const pending = new Set();
   let generation=0, sheetEpoch=0, scope=null, page=1, pages=0, source='', mode='list', target, opener, returnTo;
@@ -93,9 +115,24 @@
       }
       $('counts').textContent=stats.status==='fulfilled' ?
         '共 '+stats.value.doc_total+' 篇 · '+stats.value.chunk_total+' 个切片 · '+(stats.value.remote_embedding?'语义向量':'本地检索') : '统计暂未读到';
+      syncSourcePills();
+      if ($('empty')) {
+        $('empty').replaceChildren();
+        if (!result.items.length && window.prismUX?.emptyState) {
+          $('empty').append(window.prismUX.emptyState({
+            icon: 'book',
+            title: source ? '该来源暂无知识文档' : '知识库还没有文档',
+            description: '手动添加笔记，或从平台项目/审查问题同步内容供小菱参考。',
+            primaryLabel: '添加第一篇文档',
+            onPrimary: () => enter('editor', $('add')),
+            secondaryLabel: '从平台同步',
+            onSecondary: () => confirm({ action: 'sync' }, '将本账户可访问的平台内容同步到个人知识库？', $('add')),
+          }));
+        }
+      }
       $('position').textContent='第 '+page+' 页，共 '+result.total+' 篇';
       $('prev').disabled=page<=1; $('next').disabled=page>=pages;
-      $('status').textContent=notice || (result.items.length?'':'暂无符合条件的文档。');
+      $('status').textContent=notice || (result.items.length || window.prismUX?.emptyState ?'':'暂无符合条件的文档。');
     } catch(err) { if(current(g)) $('items').replaceChildren(); await fail(err,g); }
   }
   function enter(next,button) {
@@ -153,22 +190,74 @@
   $('apply').onclick=()=>{source=$('filter').value;page=1;void load();$('options').focus();};
   $('refresh').onclick=()=>{void load();$('options').focus();};
   $('sync').onclick=()=>confirm({action:'sync'},'将本账户可访问的平台内容同步到个人知识库？',$('options'));
+  $('inline-sync').onclick=()=>confirm({action:'sync'},'将本账户可访问的平台内容同步到个人知识库？',$('inline-sync'));
+  $('inline-search').onsubmit=e=>{
+    e.preventDefault();
+    const q=$('inline-search').elements.term.value.trim();
+    if(!q)return;
+    $('query').elements.term.value=q;
+    enter('find',$('inline-search').querySelector('button'));
+    $('query').requestSubmit();
+  };
+  const editorTextarea=$('editor').elements.namedItem('content');
+  editorTextarea?.addEventListener('dragover',e=>{e.preventDefault();});
+  editorTextarea?.addEventListener('drop',e=>{
+    const file=e.dataTransfer?.files?.[0];
+    if(!file)return;
+    e.preventDefault();
+    if(file.size>256*1024){$('status').textContent='文档超过 256 KB，请精简后再导入。';return;}
+    const reader=new FileReader();
+    reader.onload=()=>{
+      const titleInput=$('editor').elements.namedItem('title');
+      if(!titleInput.value.trim())titleInput.value=file.name.replace(/\.[^.]+$/,'');
+      editorTextarea.value=String(reader.result||'');
+      $('status').textContent='已导入文件内容，可检查后保存。';
+    };
+    reader.readAsText(file);
+  });
   $('confirm-write').onclick=()=>{if(target)void mutate(target);};
   $('editor').onsubmit=e=>{
     e.preventDefault();
     const title=$('editor').elements.namedItem('title').value, content=$('editor').elements.namedItem('content').value;
     void mutate({action:'add',title,content});
   };
+  function appendHighlighted(container, rawText, term) {
+    const clean = String(rawText || '');
+    const kw = String(term || '').trim();
+    if (!kw) { container.textContent = clean; return; }
+    const low = clean.toLowerCase(), qLow = kw.toLowerCase();
+    let idx = 0, pos;
+    while ((pos = low.indexOf(qLow, idx)) !== -1) {
+      if (pos > idx) container.append(document.createTextNode(clean.slice(idx, pos)));
+      const mark = document.createElement('mark');
+      mark.textContent = clean.slice(pos, pos + kw.length);
+      container.append(mark);
+      idx = pos + kw.length;
+    }
+    if (idx < clean.length) container.append(document.createTextNode(clean.slice(idx)));
+  }
   $('query').onsubmit=async e=>{
     e.preventDefault();
     const g=++generation;
+    const term=$('query').elements.term.value;
     $('hits').replaceChildren(); $('status').textContent='正在检索…';
     try {
-      const rows=await call({action:'search',query:$('query').elements.term.value},g);
+      const rows=await call({action:'search',query:term},g);
       if(!current(g))return;
       for(const hit of rows){
         const group=document.createElement('article');
-        group.append(text('h3',hit.title),text('small',(sources[hit.source_type]||hit.source_type)+' · 相似度 '+hit.score.toFixed(3)),text('p',hit.content));
+        const pct = Math.max(0, Math.min(100, Math.round(Number(hit.score || 0) * 100)));
+        const metaRow = document.createElement('div');
+        metaRow.className = 'prism-kb-hit-score';
+        const bar = document.createElement('span');
+        bar.className = 'prism-kb-hit-bar';
+        const fill = document.createElement('i');
+        fill.style.width = `${pct}%`;
+        bar.append(fill);
+        metaRow.append(text('small', sources[hit.source_type]||hit.source_type), bar, text('small', `相关度 ${pct}%`));
+        const snippet = document.createElement('p');
+        appendHighlighted(snippet, hit.content, term);
+        group.append(text('h3',hit.title), metaRow, snippet);
         $('hits').append(group);
       }
       $('status').textContent=rows.length?'找到 '+rows.length+' 个相关片段。':'未找到相关片段。';

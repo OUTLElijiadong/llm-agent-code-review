@@ -14,24 +14,24 @@
     super_admin: 'danger',
   };
   const MODULE_NAMES = {
-    project: '项目管理 (project)',
-    file: '代码文件 (file)',
-    review: '代码审查 (review)',
-    issue: '缺陷追踪 (issue)',
-    rule: '审查规则 (rule)',
-    report: '审查报告 (report)',
-    agent: '智能体工坊 (agent)',
-    security: '安全中心 (security)',
-    pentest: '渗透与远程评估 (pentest)',
-    user: '用户与组织 (user)',
-    audit: '安全审计 (audit)',
-    server_ops: '服务器运维 (server_ops · 超管专属)',
+    project: '项目管理',
+    file: '代码文件',
+    review: '代码审查',
+    issue: '缺陷追踪',
+    rule: '审查规则',
+    report: '审查报告',
+    agent: '智能体工坊',
+    security: '安全中心',
+    pentest: '渗透与远程评估',
+    user: '用户与组织',
+    audit: '安全审计',
+    server_ops: '服务器运维（超管专属）',
   };
   const SCOPE_LABELS = [
-    ['all', '全部项目数据 (all) — 可访问平台内所有项目与报告'],
-    ['project_member', '参与项目数据 (project_member) — 仅限本人创建或加入的项目'],
-    ['project_own', '仅本人创建项目 (project_own) — 严格隔离为本人创建的项目'],
-    ['custom', '自定义指定项目 (custom) — 手动勾选允许访问的项目集合'],
+    ['all', '全部项目数据 — 可访问平台内所有项目与报告'],
+    ['project_member', '参与项目数据 — 仅限本人创建或加入的项目'],
+    ['project_own', '仅本人创建项目 — 严格隔离为本人创建的项目'],
+    ['custom', '自定义指定项目 — 手动勾选允许访问的项目集合'],
   ];
 
   const el = (tag, text, cls) => {
@@ -57,7 +57,7 @@
   dialog.setAttribute('aria-labelledby', 'prism-rbac-title');
 
   const head = el('header', null, 'prism-modal-head');
-  const titleEl = el('h2', '用户与权限管理中心 (RBAC)', null);
+  const titleEl = el('h2', '用户与权限中心', null);
   titleEl.id = 'prism-rbac-title';
   titleEl.tabIndex = -1;
   const closeBtn = btn('关闭', () => dialog.close());
@@ -117,7 +117,7 @@
   const TABS = [
     ['users', '用户管理与角色分配'],
     ['roles', '角色权限树与数据范围'],
-    ['permissions', '权限点字典 (全量)'],
+    ['permissions', '权限点字典'],
   ];
 
   function renderTabs() {

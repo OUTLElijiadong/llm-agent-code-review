@@ -21,7 +21,7 @@
   const notice=node('p');notice.className='status';notice.setAttribute('role','status');
   const rows=node('div'), bottom=node('div');bottom.className='sheet-actions';
   wrap.append(header,tools,notice,rows,bottom);sheet.append(wrap);document.body.append(sheet);
-  let session, opener, kind='refunds', generation=0, records=[], busy=false, more=false;
+  let session, opener, kind='refunds', statusFilter='all', generation=0, records=[], busy=false, more=false;
   const channels={wallet:'积分钱包',alipay:'支付宝',wechat:'微信支付',wechatpay:'微信支付'};
   const states={manual_review:'待人工审核',requested:'待渠道处理',approved:'已批准',pending:'待处理',created:'已创建',paid:'已支付',refunded:'已退款',cancelled:'已取消',expired:'已过期',pending_payment:'待支付',processing:'渠道处理中',unknown:'结果未知',failed:'失败',succeeded:'已成功',rejected:'已拒绝',closed:'已关闭',not_started:'未发起',ready:'待支付',creating:'创建中'};
   const products={reviewer_month:'个人审查员月度会员',enterprise_create:'企业首购',enterprise_renew:'企业续费',personal_credits:'个人积分充值',enterprise_credits:'企业积分充值'};
@@ -46,18 +46,59 @@
   const active=(turn,scope)=>sheet.open&&generation===turn&&session?.scope===scope;
   const query=(scope,request)=>window.__TAURI__.core.invoke('workspace_finance',{scope,request});
   function setTools() {
-    tools.replaceChildren(button(kind==='refunds'?'查看平台订单':'查看退款申请',()=>{kind=kind==='refunds'?'orders':'refunds';void load();}),button('刷新',()=>load()));
+    const seg = node('div');
+    seg.className = 'prism-segmented';
+    seg.setAttribute('role', 'tablist');
+    for (const [k, label] of [['refunds', '退款申请'], ['orders', '平台订单']]) {
+      const b = button(label, () => {
+        if (kind === k) return;
+        kind = k;
+        statusFilter = 'all';
+        void load();
+      });
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(kind === k));
+      seg.append(b);
+    }
+    const pills = node('div');
+    pills.className = 'prism-quick-pills';
+    for (const [fKey, fLabel] of [['all', '全部'], ['pending', '待处理'], ['done', '已完成'], ['issue', '异常']]) {
+      const p = button(fLabel, () => { statusFilter = fKey; list(); });
+      p.className = 'prism-quick-pill';
+      p.setAttribute('aria-pressed', String(statusFilter === fKey));
+      pills.append(p);
+    }
+    tools.replaceChildren(seg, pills, button('刷新', () => load()));
+  }
+  function matchesFilter(row) {
+    if (statusFilter === 'all') return true;
+    const st = String(row.status || '');
+    if (statusFilter === 'pending') return ['manual_review', 'requested', 'approved', 'pending', 'created', 'pending_payment', 'processing', 'ready', 'creating'].includes(st);
+    if (statusFilter === 'done') return ['paid', 'refunded', 'succeeded'].includes(st);
+    return ['unknown', 'failed', 'rejected', 'cancelled', 'expired', 'closed'].includes(st);
   }
   function list(){
     title.textContent=titleFor(kind);setTools();rows.replaceChildren();bottom.replaceChildren();
-    const list=node('ul');list.className='activity-list';
-    for(const row of records){
+    const visible = records.filter(matchesFilter);
+    const listEl=node('ul');listEl.className='activity-list';
+    for(const row of visible){
       const item=node('li'), a=button('',()=>detail(row));
       const heading=node('strong',amount(row)+' · '+(states[row.status]||row.status));
       const facts=node('small',reference(row)+' · '+owner(row)+' · '+when(row.updated_at||row.created_at));
-      a.className='desktop-finance-row';a.append(heading,facts);item.append(a);list.append(item);
+      a.className='desktop-finance-row';a.append(heading,facts);item.append(a);listEl.append(item);
     }
-    rows.append(list); if(more)bottom.append(button('加载更多',()=>load(true)));
+    if (!visible.length && records.length && window.prismUX?.emptyState) {
+      rows.append(window.prismUX.emptyState({
+        icon: 'filter',
+        title: '当前筛选条件下无记录',
+        description: '可切换为“全部”查看所有流水记录。',
+        primaryLabel: '查看全部',
+        onPrimary: () => { statusFilter = 'all'; list(); },
+      }));
+    } else {
+      rows.append(listEl);
+    }
+    if(more)bottom.append(button('加载更多',()=>load(true)));
   }
   async function handleFailure(error,turn,scope){
     if(!active(turn,scope))return;
@@ -95,14 +136,59 @@
       if(!active(turn,scope))return;
       const data=result.find(r=>r.id===row.id&&reference(r)===reference(row));
       if(!data){notice.textContent='该记录已不可见。';return;}
-      const facts=[['退款单号',data.refund_no],[kind==='orders'?'订单号':'原订单号',data.order_no],['归属',owner(data)],['商品',products[data.product]||data.product],
-        ['数量',data.quantity==null?null:String(data.quantity)],['金额',amount(data)],['渠道',channels[data.channel]||data.channel],
-        ['状态',states[data.status]||data.status],['支付状态',states[data.payment_status]||data.payment_status],['渠道状态',data.provider_status],
-        ['退款原因',data.reason],['审核记录',data.review_note],['创建时间',when(data.created_at)],['付款时间',data.paid_at?when(data.paid_at):null],
-        ['更新时间',data.updated_at?when(data.updated_at):null],['完成时间',data.completed_at?when(data.completed_at):null]];
-      const dl=node('dl');dl.className='desktop-finance-facts';
-      for(const [name,value] of facts)if(value!=null&&value!==''){dl.append(node('dt',name),node('dd',value));}
-      notice.textContent='';rows.replaceChildren(dl);
+      const hero = node('section');
+      hero.className = 'prism-report-hero';
+      const heroTop = node('div');
+      heroTop.className = 'prism-report-hero-top';
+      const heroMeta = node('div');
+      heroMeta.className = 'prism-report-hero-meta';
+      const heroTitle = node('h3', amount(data));
+      const refNo = reference(data);
+      const subRow = node('div');
+      subRow.className = 'prism-detail-quick-actions';
+      subRow.append(node('small', `${products[data.product] || data.product || ''} · ${owner(data)}`));
+      if (refNo && window.prismUX?.copyButton) subRow.append(window.prismUX.copyButton(refNo, '复制单号'));
+      heroMeta.append(heroTitle, subRow);
+      const stPill = node('span', states[data.status] || data.status);
+      stPill.className = 'prism-score-pill';
+      stPill.dataset.tier = ['paid', 'refunded', 'succeeded', 'approved'].includes(data.status)
+        ? 'good'
+        : ['failed', 'rejected', 'unknown'].includes(data.status) ? 'risk' : 'warn';
+      heroTop.append(heroMeta, stPill);
+      hero.append(heroTop);
+
+      const makeGroup = (headingText, pairs) => {
+        const filtered = pairs.filter(([, v]) => v != null && v !== '');
+        if (!filtered.length) return null;
+        const sec = node('section');
+        sec.className = 'library-group';
+        sec.append(node('h4', headingText));
+        const dl = node('dl');
+        dl.className = 'desktop-finance-facts';
+        for (const [k, v] of filtered) dl.append(node('dt', k), node('dd', v));
+        sec.append(dl);
+        return sec;
+      };
+      const tradeGroup = makeGroup('交易信息', [
+        ['退款单号', data.refund_no],
+        [kind === 'orders' ? '订单号' : '原订单号', data.order_no],
+        ['渠道', channels[data.channel] || data.channel],
+        ['数量', data.quantity == null ? null : String(data.quantity)],
+        ['支付状态', states[data.payment_status] || data.payment_status],
+        ['渠道状态', data.provider_status],
+      ]);
+      const timeGroup = makeGroup('时间节点', [
+        ['创建时间', when(data.created_at)],
+        ['付款时间', data.paid_at ? when(data.paid_at) : null],
+        ['更新时间', data.updated_at ? when(data.updated_at) : null],
+        ['完成时间', data.completed_at ? when(data.completed_at) : null],
+      ]);
+      const noteGroup = makeGroup('原因与备注', [
+        ['退款原因', data.reason],
+        ['审核记录', data.review_note],
+      ]);
+      notice.textContent = '';
+      rows.replaceChildren(hero, ...[tradeGroup, timeGroup, noteGroup].filter(Boolean));
     }catch(e){await handleFailure(e,turn,scope);}
     finally{if(active(turn,scope))busy=false;}
   }

@@ -29,10 +29,10 @@ use std::{
 use uuid::Uuid;
 use tauri::{
     async_runtime::spawn_blocking,
-    menu::{Menu, MenuItem, MenuItemBuilder, SubmenuBuilder},
+    menu::{Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Builder, Manager, State, Url, WebviewUrl, Webview, WebviewWindowBuilder,
-    WindowEvent, Wry,
+    AppHandle, Builder, DragDropEvent, Emitter, Manager, State, Url,
+    UserAttentionType, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -2112,6 +2112,153 @@ fn version_parts(value: &str) -> Vec<u64> {
         .collect()
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+struct WindowGeometry {
+    width: f64,
+    height: f64,
+    x: Option<i32>,
+    y: Option<i32>,
+}
+
+fn clamp_window_geometry(width: f64, height: f64, x: Option<i32>, y: Option<i32>) -> WindowGeometry {
+    let w = if width.is_finite() { width.clamp(720.0, 3840.0) } else { 1240.0 };
+    let h = if height.is_finite() { height.clamp(520.0, 2160.0) } else { 800.0 };
+    let safe_x = x.filter(|v| (-16000..=16000).contains(v));
+    let safe_y = y.filter(|v| (-16000..=16000).contains(v));
+    WindowGeometry { width: w, height: h, x: safe_x, y: safe_y }
+}
+
+fn geometry_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_data_dir().ok().map(|dir| dir.join("window_geometry.json"))
+}
+
+fn load_window_geometry(app: &AppHandle) -> WindowGeometry {
+    let fallback = WindowGeometry { width: 1240.0, height: 800.0, x: None, y: None };
+    let Some(path) = geometry_path(app) else {
+        return fallback;
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return fallback;
+    };
+    let Ok(parsed) = serde_json::from_str::<WindowGeometry>(&raw) else {
+        return fallback;
+    };
+    clamp_window_geometry(parsed.width, parsed.height, parsed.x, parsed.y)
+}
+
+fn save_window_geometry(window: &tauri::Window) {
+    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let Ok(size) = window.inner_size() else {
+        return;
+    };
+    let width = f64::from(size.width) / scale;
+    let height = f64::from(size.height) / scale;
+    let pos = window.outer_position().ok();
+    let geo = clamp_window_geometry(width, height, pos.map(|p| p.x), pos.map(|p| p.y));
+    let Some(path) = geometry_path(window.app_handle()) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(&geo) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn validate_official_external_url(raw: &str) -> Result<Url, String> {
+    let parsed = Url::parse(raw.trim()).map_err(|_| "链接格式无效。".to_string())?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("www.lijiadong.cn")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("仅支持打开 Prism 官方网站链接。".to_string());
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+async fn workspace_open_url(window: Webview, url: String) -> Result<(), String> {
+    require_workspace(&window)?;
+    let parsed = validate_official_external_url(&url)?;
+    tauri_plugin_opener::open_url(parsed.as_str(), None::<&str>)
+        .map_err(|_| "无法在系统浏览器中打开链接。".to_string())
+}
+
+#[tauri::command]
+async fn workspace_notify(window: Webview, _title: String, _body: String) -> Result<(), String> {
+    require_workspace(&window)?;
+    let app = window.app_handle().clone();
+    if let Some(main_win) = app.get_webview_window(WINDOW_LABEL) {
+        let focused = main_win.is_focused().unwrap_or(true);
+        let visible = main_win.is_visible().unwrap_or(true);
+        if !focused || !visible {
+            let _ = main_win.request_user_attention(Some(UserAttentionType::Informational));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn workspace_open_path(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    path: String,
+) -> Result<serde_json::Value, String> {
+    require_code_workspace(&window)?;
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("请拖入有效的文件或项目文件夹。".into());
+    }
+    let canon = std::path::PathBuf::from(trimmed)
+        .canonicalize()
+        .map_err(|_| "无法读取拖入的路径。".to_string())?;
+    if canon.is_dir() {
+        let workspace = bind_local_workspace(&window, &state, &canon)?;
+        return serde_json::to_value(serde_json::json!({
+            "kind": "workspace",
+            "workspace": workspace,
+        }))
+        .map_err(|_| "无法序列化工作区结果。".to_string());
+    }
+    if canon.is_file() {
+        if let Ok((_epoch, active)) = state.current() {
+            if let Ok(rel) = canon.strip_prefix(active.root_path()) {
+                let relative = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !relative.is_empty() {
+                    return Ok(serde_json::json!({
+                        "kind": "file",
+                        "relative": relative,
+                    }));
+                }
+            }
+        }
+        let parent = canon
+            .parent()
+            .ok_or_else(|| "无法定位该文件所在目录。".to_string())?;
+        let relative = canon
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "文件名无效。".to_string())?;
+        let workspace = bind_local_workspace(&window, &state, parent)?;
+        return Ok(serde_json::json!({
+            "kind": "workspace_and_file",
+            "workspace": workspace,
+            "relative": relative,
+        }));
+    }
+    Err("仅支持打开本地文件夹或源码文件。".into())
+}
+
 #[tauri::command]
 async fn workspace_update_check() -> Result<NativeUpdateInfo, String> {
     // 同源静态清单；CSP 只放行 IPC，因此更新检查必须在 Rust 侧发起。
@@ -2153,32 +2300,47 @@ pub(crate) fn open_or_focus(app: &AppHandle) -> tauri::Result<()> {
         window.show()?;
         return window.set_focus();
     }
-    WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+    let geo = load_window_geometry(app);
+    let mut builder = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
         .title("Prism")
-        .inner_size(960.0, 640.0)
+        .inner_size(geo.width, geo.height)
         .min_inner_size(560.0, 400.0)
-        .disable_drag_drop_handler()
         .on_navigation(local_navigation)
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .build()?;
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    if let (Some(x), Some(y)) = (geo.x, geo.y) {
+        builder = builder.position(f64::from(x), f64::from(y));
+    }
+    builder.build()?;
     Ok(())
 }
 
 pub(crate) fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "打开 Prism", true, None::<&str>)?;
+    let new_review = MenuItem::with_id(app, "new-review", "发起云端审查", true, None::<&str>)?;
+    let reports = MenuItem::with_id(app, "reports", "查看审查报告", true, None::<&str>)?;
+    let tasks = MenuItem::with_id(app, "tasks", "任务进度中心", true, None::<&str>)?;
+    let check_update = MenuItem::with_id(app, "check-update", "检查更新", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Prism", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &new_review, &reports, &tasks, &check_update, &sep, &quit],
+    )?;
     TrayIconBuilder::new()
         .icon(tauri::include_image!("assets/tray.png"))
         .tooltip("Prism · 棱镜")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => {
-                let _ = open_or_focus(app);
+        .on_menu_event(|app, event| {
+            let id = event.id.as_ref().to_string();
+            if id == "quit" {
+                app.exit(0);
+                return;
             }
-            "quit" => app.exit(0),
-            _ => {}
+            let _ = open_or_focus(app);
+            if id != "show" {
+                let _ = app.emit_to(WINDOW_LABEL, "prism:tray-action", id);
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -2232,9 +2394,32 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     // 关闭主窗口只隐藏，进程留在菜单栏继续接收重大审批通知。
+                    save_window_geometry(window);
                     api.prevent_close();
                     let _ = window.hide();
                 }
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                    save_window_geometry(window);
+                }
+                WindowEvent::DragDrop(drop_event) => match drop_event {
+                    DragDropEvent::Enter { .. } => {
+                        let _ = window.emit("prism:drag-state", true);
+                    }
+                    DragDropEvent::Leave => {
+                        let _ = window.emit("prism:drag-state", false);
+                    }
+                    DragDropEvent::Drop { paths, .. } => {
+                        let _ = window.emit("prism:drag-state", false);
+                        let list = paths
+                            .iter()
+                            .filter_map(|p| p.to_str().map(str::to_owned))
+                            .collect::<Vec<_>>();
+                        if !list.is_empty() {
+                            let _ = window.emit("prism:drop-paths", list);
+                        }
+                    }
+                    _ => {}
+                },
                 WindowEvent::Destroyed => {
                     let state = window.state::<WorkspaceState>();
                     if let Ok(mut session) = state.session() {
@@ -2324,6 +2509,9 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             workspace_assistant_resume,
             workspace_local_assistant,
             workspace_local_assistant_proposal,
+            workspace_open_path,
+            workspace_open_url,
+            workspace_notify,
         ])
 }
 
@@ -2498,5 +2686,35 @@ mod tests {
         let reopened = session.begin_selection().unwrap();
         assert!(session.ensure_current(original).is_err());
         assert!(session.ensure_current(reopened).is_ok());
+    }
+
+    #[test]
+    fn official_external_url_allows_only_https_lijiadong() {
+        assert!(super::validate_official_external_url("https://www.lijiadong.cn/download").is_ok());
+        assert!(super::validate_official_external_url("https://www.lijiadong.cn/reports/42").is_ok());
+        for bad in [
+            "http://www.lijiadong.cn/download",
+            "https://evil.example.com/download",
+            "https://user@www.lijiadong.cn/download",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+        ] {
+            assert!(super::validate_official_external_url(bad).is_err(), "{bad} should fail");
+        }
+    }
+
+    #[test]
+    fn window_geometry_clamp_enforces_sane_bounds() {
+        let clamped = super::clamp_window_geometry(300.0, 200.0, Some(99999), Some(-100));
+        assert_eq!(clamped.width, 720.0);
+        assert_eq!(clamped.height, 520.0);
+        assert_eq!(clamped.x, None);
+        assert_eq!(clamped.y, Some(-100));
+
+        let valid = super::clamp_window_geometry(1440.0, 900.0, Some(120), Some(80));
+        assert_eq!(valid.width, 1440.0);
+        assert_eq!(valid.height, 900.0);
+        assert_eq!(valid.x, Some(120));
+        assert_eq!(valid.y, Some(80));
     }
 }

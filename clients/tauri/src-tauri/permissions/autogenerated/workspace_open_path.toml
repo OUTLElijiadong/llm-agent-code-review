@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-open-path"
+description = "Enables the workspace_open_path command without any pre-configured scope."
+commands.allow = ["workspace_open_path"]
+
+[[permission]]
+identifier = "deny-workspace-open-path"
+description = "Denies the workspace_open_path command without any pre-configured scope."
+commands.deny = ["workspace_open_path"]

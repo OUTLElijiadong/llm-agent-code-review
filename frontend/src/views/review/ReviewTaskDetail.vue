@@ -1,12 +1,16 @@
 <template>
   <div class="review-detail-page">
     <!-- ============ 页面加载中 ============ -->
-    <PrismLoading
-      v-if="pageLoading"
-      label="正在加载审查详情"
-      sublabel="正在请求审查数据与问题列表"
-      overlay
-    />
+    <div v-if="pageLoading" class="task-skeleton" aria-busy="true" aria-label="正在加载审查详情">
+      <div class="sk-head">
+        <div class="sk-bar sk-w40" />
+        <div class="sk-bar sk-w20" />
+      </div>
+      <div class="sk-grid">
+        <div class="sk-pane" />
+        <div class="sk-pane" />
+      </div>
+    </div>
 
     <!-- ============ 加载失败 ============ -->
     <div v-else-if="pageError" class="page-error" role="alert">
@@ -122,6 +126,14 @@
           @click="aiPromptVisible = true"
         >
           AI 修复包
+        </el-button>
+        <el-button
+          v-if="task?.id"
+          size="small"
+          plain
+          @click="openTaskInDesktop"
+        >
+          在桌面端打开
         </el-button>
         <span class="status-pill" :class="`s-${task?.status ?? 'pending'}`">
           <span class="pill-dot"></span>{{ statusLabel(task?.status ?? '') }}
@@ -420,8 +432,8 @@ import CodeViewer from '@/components/code/CodeViewer.vue'
 import IssueDetailDrawer from '@/components/issue/IssueDetailDrawer.vue'
 import AiPromptModal from '@/components/issue/AiPromptModal.vue'
 import SecurityScanModal from '@/components/security/SecurityScanModal.vue'
+import { ElMessage } from 'element-plus/es/components/message/index'
 import EmptyState from '@/components/common/EmptyState.vue'
-import PrismLoading from '@/components/common/PrismLoading.vue'
 import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { getReviewTaskDetail, getTaskIssues } from '@/api/review'
 import { getDetail as getCodeFileDetail, getVersion as getCodeFileVersion } from '@/api/codeFile'
@@ -623,6 +635,12 @@ const codeContent = ref('')
 const currentIsBinary = ref(false)
 /** v3: 当前二进制文件的元信息(仅 currentIsBinary 为 true 时使用) */
 const currentBinaryMeta = ref<CodeFileMetaOut | null>(null)
+function openTaskInDesktop(): void {
+  if (!task.value?.id) return
+  const deepUrl = `prism://open?kind=review&id=${encodeURIComponent(String(task.value.id))}`
+  window.location.href = deepUrl
+  ElMessage.info('已尝试唤醒 Prism macOS 桌面客户端；如未安装可前往下载中心获取')
+}
 const loadingCode = ref(false)
 const previewSource = ref<'snapshot' | 'current' | null>(null)
 const previewVerified = ref(false)
@@ -1870,5 +1888,50 @@ useAgentPageRefresh({ pages: ['/reviews', '/issues', '/security'], refresh: load
   padding: 8px 12px;
   display: flex;
   justify-content: center;
+}
+
+.task-skeleton {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sk-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.sk-bar {
+  height: 22px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--gray-100) 25%, var(--gray-200) 50%, var(--gray-100) 75%);
+  background-size: 200% 100%;
+  animation: skShimmer 1.4s ease infinite;
+}
+
+.sk-w40 { width: 40%; }
+.sk-w20 { width: 120px; }
+
+.sk-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.sk-pane {
+  height: 380px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: linear-gradient(90deg, var(--gray-50) 25%, var(--gray-100) 50%, var(--gray-50) 75%);
+  background-size: 200% 100%;
+  animation: skShimmer 1.4s ease infinite;
+}
+
+@keyframes skShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }
 </style>

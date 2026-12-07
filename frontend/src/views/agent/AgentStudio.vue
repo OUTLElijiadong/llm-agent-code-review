@@ -86,6 +86,49 @@ const readonlyTools = [
   'analyze_project', 'dashboard_summary', 'detect_language', 'list_agents', 'list_code_files',
   'list_projects', 'list_reports', 'list_review_issues', 'list_review_tasks', 'list_rules',
 ]
+const readonlyToolLabels: Record<string, string> = {
+  analyze_project: '项目结构分析 · 统计语言与依赖特征',
+  dashboard_summary: '工作台概览 · 读取项目与风险摘要',
+  detect_language: '语言识别 · 判断文件编程语言',
+  list_agents: '查看可用 Agent · 列出平台专员',
+  list_code_files: '列出代码文件 · 检索项目文件清单',
+  list_projects: '列出项目 · 读取可访问项目列表',
+  list_reports: '列出审查报告 · 读取历史报告',
+  list_review_issues: '列出缺陷问题 · 按条件查看已发现风险',
+  list_review_tasks: '列出审查任务 · 查询执行进度',
+  list_rules: '列出审查规则 · 查看生效安全规范',
+}
+const agentTemplates = [
+  {
+    code: 'auth_guard_reviewer',
+    name: '鉴权安全审计专员',
+    description: '专注排查越权访问、认证绕过与敏感凭据硬编码。',
+    focus: '接口鉴权校验、越权 IDOR、Token 校验、敏感信息泄露与注入风险。',
+    prompt: '请扮演资深应用安全审计专家，逐函数检查鉴权边界与输入验证，每个发现必须引用精确文件路径与行号。',
+  },
+  {
+    code: 'clean_code_reviewer',
+    name: '可维护性审查专员',
+    description: '聚焦重复代码、过深嵌套、异常处理与可测试性。',
+    focus: '函数单一职责、重复逻辑提取、异常兜底与边界条件校验。',
+    prompt: '请以资深软件工程师视角审查代码可维护性与可读性，优先给出清晰可落地的重构方案。',
+  },
+  {
+    code: 'perf_concurrency_reviewer',
+    name: '性能与并发诊断专员',
+    description: '排查 N+1 查询、内存泄漏、锁竞争与阻塞异步调用。',
+    focus: '数据库循环查询、未释放定时器与订阅、并发竞态与大对象拷贝。',
+    prompt: '请专注定位性能瓶颈与并发隐患，估算影响面并给出低改动高收益的修复代码。',
+  },
+]
+function applyAgentTemplate(tpl: typeof agentTemplates[number]): void {
+  if (savedAgentVersionId.value || currentAgent.value) return
+  agentForm.code = tpl.code
+  agentForm.name = tpl.name
+  agentForm.description = tpl.description
+  agentForm.review_focus = tpl.focus
+  agentForm.prompt = tpl.prompt
+}
 
 async function loadAssets(): Promise<void> {
   loading.value = true
@@ -366,6 +409,10 @@ useAgentPageRefresh({ pages: ['/agents', '/agent-studio', '/admin/governance'], 
 
       <div class="step-body">
         <el-form v-if="activeStep === 0" :model="agentForm" label-position="top">
+          <div v-if="!savedAgentVersionId && !currentAgent" class="template-bar">
+            <span class="template-label">快速套用模板：</span>
+            <el-button v-for="tpl in agentTemplates" :key="tpl.code" size="small" plain @click="applyAgentTemplate(tpl)">{{ tpl.name }}</el-button>
+          </div>
           <div class="form-grid three">
             <el-form-item label="Agent 编码"><el-input v-model="agentForm.code" :disabled="!!savedAgentVersionId || !!currentAgent" placeholder="reliability_reviewer" /></el-form-item>
             <el-form-item label="名称"><el-input v-model="agentForm.name" :disabled="!!savedAgentVersionId || !!currentAgent" maxlength="120" /></el-form-item>
@@ -396,7 +443,7 @@ useAgentPageRefresh({ pages: ['/agents', '/agent-studio', '/admin/governance'], 
             <el-form-item label="说明"><el-input v-model="skillForm.description" :disabled="!!createdSkillVersionId" /></el-form-item>
             <el-form-item v-if="skillForm.skill_type === 'llm_transform'" label="转换提示词"><el-input v-model="skillForm.prompt" :disabled="!!createdSkillVersionId" type="textarea" :rows="6" /></el-form-item>
             <template v-else-if="skillForm.skill_type === 'readonly_tool'">
-              <el-form-item label="只读工具"><el-select v-model="skillForm.tool_code" :disabled="!!createdSkillVersionId" filterable><el-option v-for="tool in readonlyTools" :key="tool" :label="tool" :value="tool" /></el-select></el-form-item>
+              <el-form-item label="只读工具"><el-select v-model="skillForm.tool_code" :disabled="!!createdSkillVersionId" filterable><el-option v-for="tool in readonlyTools" :key="tool" :label="readonlyToolLabels[tool] || tool" :value="tool" /></el-select></el-form-item>
               <el-form-item label="固定参数 JSON"><el-input v-model="skillForm.arguments_json" :disabled="!!createdSkillVersionId" type="textarea" :rows="5" class="mono-input" /></el-form-item>
             </template>
             <el-form-item v-else-if="skillForm.skill_type === 'agent_delegate'" label="已发布 Agent 编码"><el-input v-model="skillForm.agent_code" :disabled="!!createdSkillVersionId" /></el-form-item>
@@ -456,6 +503,8 @@ useAgentPageRefresh({ pages: ['/agents', '/agent-studio', '/admin/governance'], 
 
 <style scoped lang="scss">
 .studio-page { display: grid; gap: 20px; }
+.template-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.template-label { font-size: 12.5px; color: var(--gray-500); }
 
 /* ── 头部英雄区 ── */
 .studio-hero {

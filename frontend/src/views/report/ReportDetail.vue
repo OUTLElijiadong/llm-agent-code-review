@@ -7,6 +7,12 @@
       </el-button>
       <h1 class="font-display">审查报告</h1>
       <div class="head-actions">
+        <el-button
+          size="small"
+          plain
+          title="在 Prism macOS 桌面端打开此报告"
+          @click="openInDesktopClient"
+        >在桌面端打开</el-button>
         <template v-if="canCustomizeReport">
           <el-button
             size="small"
@@ -1008,6 +1014,13 @@ const reportExecutionStatusLabel = computed(() => {
   return labels[status] || '状态未知'
 })
 const reportExecutionError = computed(() => String(report.value?.task?.error_message || '').trim())
+function openInDesktopClient(): void {
+  const id = route.params.id
+  if (!id) return
+  window.location.href = `prism://open?view=report&id=${encodeURIComponent(String(id))}`
+  ElMessage.info('正在尝试唤起 Prism 桌面端；若未安装可前往“下载中心”获取。')
+}
+
 const reportNeedsAttention = computed(() => {
   const status = String(report.value?.task?.status || '').toLowerCase()
   const badStatus = ['failed', 'partial', 'cancelled', 'stopped', 'expired'].includes(status)

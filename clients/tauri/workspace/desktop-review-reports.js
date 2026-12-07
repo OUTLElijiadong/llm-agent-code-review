@@ -232,6 +232,13 @@
           heroKpis.append(item);
         }
         hero.append(heroTop, heroKpis);
+        const linkRow = el('div', undefined, 'prism-detail-quick-actions');
+        const webReportUrl = `https://www.lijiadong.cn/reports/${encodeURIComponent(id)}`;
+        if (window.prismUX?.copyButton) linkRow.append(window.prismUX.copyButton(webReportUrl, '复制网页链接'));
+        linkRow.append(makeButton('在浏览器打开', () => {
+          void window.__TAURI__?.core?.invoke?.('workspace_open_url', { url: webReportUrl });
+        }));
+        hero.append(linkRow);
         section.replaceChildren(hero);
         title.focus();
         if (report.summary) {

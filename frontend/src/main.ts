@@ -8,7 +8,9 @@ import router from './router'
 import { createPinia } from 'pinia'
 import './assets/styles/index.scss'
 import { registerElementPlus } from './plugins/elementPlus'
+import { initTheme } from './composables/useTheme'
 
+initTheme()
 const app = createApp(App)
 app.use(createPinia())
 app.use(router)

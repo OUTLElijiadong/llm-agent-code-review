@@ -50,7 +50,7 @@ function onAction(): void {
   align-items: center;
   justify-content: center;
   padding: 56px 24px;
-  color: #6E7689;
+  color: var(--gray-500, #6E7689);
 
   &.compact {
     padding: 24px 12px;

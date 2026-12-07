@@ -373,8 +373,17 @@ function createDesktopWalletCheckout({
       finance.push([quote.product === 'enterprise_create' ? '首期席位' : '下期总席位', String(quote.quantity)]);
     }
     finance.push(['应扣积分', credits(quote.amount_milli)], ['当前可用', credits(quote.available_milli)]);
-    body.append(facts(finance));
-    const insufficient = BigInt(quote.available_milli) < BigInt(quote.amount_milli);
+    const availMilli = BigInt(quote.available_milli);
+    const costMilli = BigInt(quote.amount_milli);
+    const insufficient = availMilli < costMilli;
+    const remainText = insufficient ? '余额不足' : credits(String(availMilli - costMilli));
+    const triple = node('section', '', 'prism-billing-triple');
+    for (const [k, v] of [['当前可用积分', credits(quote.available_milli)], ['本次支付扣除', '− ' + credits(quote.amount_milli)], ['支付后预计剩余', remainText]]) {
+      const col = node('div');
+      col.append(node('small', k), node('strong', v));
+      triple.append(col);
+    }
+    body.append(triple, facts(finance));
     if (insufficient) body.append(node('p', '可用积分不足。', 'client-community-meta'));
     if (!insufficient) {
       const form = node('form', '', 'wallet-checkout-form');

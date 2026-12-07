@@ -75,6 +75,23 @@
         <h3 class="block-title">账户操作</h3>
         <div class="action-row">
           <div>
+            <p class="action-title">界面外观</p>
+            <p class="action-desc">在浅色、深色或跟随系统外观之间一键切换</p>
+          </div>
+          <div class="theme-switch-group" role="group" aria-label="界面外观">
+            <el-button
+              v-for="[val, label] in [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']] as const"
+              :key="val"
+              size="small"
+              :type="themeMode === val ? 'primary' : 'default'"
+              @click="setTheme(val)"
+            >
+              {{ label }}
+            </el-button>
+          </div>
+        </div>
+        <div class="action-row">
+          <div>
             <p class="action-title">偏好设置(小菱)</p>
             <p class="action-desc">技术栈、关注方向与兴趣,小菱据此更懂你</p>
           </div>
@@ -121,6 +138,9 @@ import UserAvatar from '@/components/common/UserAvatar.vue'
 import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { getToken } from '@/utils/token'
 import { BUILTIN_AVATARS, invalidateAvatarCache } from '@/constants/avatars'
+import { useTheme } from '@/composables/useTheme'
+
+const { themeMode, setTheme } = useTheme()
 
 const router = useRouter()
 const userStore = useUserStore()

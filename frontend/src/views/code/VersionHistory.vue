@@ -63,6 +63,10 @@
     >
       <div v-loading="contentLoading" class="version-content-wrap">
         <template v-if="versionDetail && !contentLoading">
+          <div class="version-view-switch" role="group" aria-label="版本查看方式">
+            <el-button size="small" :type="viewMode === 'raw' ? 'primary' : 'default'" @click="viewMode = 'raw'">查看原文</el-button>
+            <el-button size="small" :type="viewMode === 'diff' ? 'primary' : 'default'" @click="switchToDiff">对比当前版本</el-button>
+          </div>
           <el-alert
             v-if="versionDetail?.change_desc"
             :title="`变更描述: ${versionDetail.change_desc}`"
@@ -70,14 +74,24 @@
             :closable="false"
             class="version-alert"
           />
-          <p v-if="versionContent === ''" class="empty-content">此版本内容为空。</p>
-          <el-input
-            :model-value="versionContent"
-            type="textarea"
-            :rows="20"
-            readonly
-            class="content-textarea"
+          <MonacoDiffViewer
+            v-if="viewMode === 'diff'"
+            :original="versionContent"
+            :modified="currentFileContent"
+            :original-label="selectedVersion === null ? '历史版本' : `版本 v${selectedVersion}`"
+            modified-label="当前最新版本"
+            height="460px"
           />
+          <template v-else>
+            <p v-if="versionContent === ''" class="empty-content">此版本内容为空。</p>
+            <el-input
+              :model-value="versionContent"
+              type="textarea"
+              :rows="20"
+              readonly
+              class="content-textarea"
+            />
+          </template>
         </template>
         <div v-else-if="!contentLoading && contentError" class="version-content-error" role="alert">
           <span>{{ contentError }}</span>
@@ -105,6 +119,18 @@ import { getProjectDetail } from '@/api/project'
 import { getDetail, listVersions, getVersion, restoreVersion } from '@/api/codeFile'
 import type { VersionOut, VersionDetailOut } from '@/types/project'
 import { ElMessage } from 'element-plus/es/components/message/index'
+import MonacoDiffViewer from '@/components/editor/MonacoDiffViewer.vue'
+
+const viewMode = ref<'raw' | 'diff'>('raw')
+const currentFileContent = ref('')
+async function switchToDiff(): Promise<void> {
+  viewMode.value = 'diff'
+  if (currentFileContent.value || !Number.isFinite(fileId.value)) return
+  try {
+    const file = await getDetail(fileId.value)
+    currentFileContent.value = file?.content || ''
+  } catch { /* 保持空白对比基准 */ }
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -177,6 +203,7 @@ async function handleView(versionNo: number): Promise<void> {
   const token = activeToken()
   if (!token || !canView.value || !Number.isFinite(fileId.value) || fileId.value <= 0) return
   const context = contextGeneration, request = ++previewGeneration, requestedFile = fileId.value
+  viewMode.value = 'raw'
   selectedVersion.value = versionNo
   contentDialogVisible.value = true
   contentLoading.value = true

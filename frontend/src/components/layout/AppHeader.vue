@@ -10,6 +10,7 @@ import type { UserRole } from '@/utils/roleHome'
 import { isNavigationPathAllowed } from '@/utils/agentNavigation'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import PrismMascot from '@/components/ai/PrismMascot.vue'
+import { useTheme } from '@/composables/useTheme'
 import { adminAssistantUnreadKey } from '@/utils/assistantSurface'
 
 const route = useRoute()
@@ -38,6 +39,7 @@ const activeCommandIndex = ref(0)
 const recentCommandPaths = ref<string[]>([])
 const openAgentChat = inject<() => void>('openAgentChat', () => {})
 const adminUnread = inject(adminAssistantUnreadKey, ref(0))
+const { themeLabel, cycleTheme } = useTheme()
 
 const crumbs = computed(() => {
   const titles: string[] = []
@@ -345,6 +347,16 @@ onBeforeUnmount(() => {
         <span class="search-kbd font-mono">⌘K</span>
       </button>
 
+      <button
+        class="theme-trigger"
+        type="button"
+        :aria-label="`切换外观模式（当前：${themeLabel}）`"
+        :title="`切换外观：${themeLabel}`"
+        @click="cycleTheme"
+      >
+        <span>{{ themeLabel }}</span>
+      </button>
+
       <button v-if="canUseAgent" class="agent-trigger" type="button" aria-label="打开小菱助手" title="打开小菱助手" @click="openAgent">
         <PrismMascot class="agent-mascot" :size="26" />
         <span>小菱助手</span>
@@ -555,7 +567,8 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.search-trigger {
+.search-trigger,
+.theme-trigger {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -564,7 +577,7 @@ onBeforeUnmount(() => {
   padding: 0 10px 0 12px;
   border: var(--hairline);
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--surface-2, rgba(255, 255, 255, 0.72));
   color: var(--color-text-secondary);
   font-size: 12.5px;
   cursor: pointer;
@@ -572,7 +585,7 @@ onBeforeUnmount(() => {
 
   &:hover {
     border-color: var(--brand-200);
-    background: #fff;
+    background: var(--el-bg-color, #fff);
     color: var(--color-text-primary);
     box-shadow: var(--shadow-1);
   }
@@ -580,6 +593,13 @@ onBeforeUnmount(() => {
   .el-icon {
     font-size: 14px;
   }
+}
+
+.theme-trigger {
+  min-width: auto;
+  height: 36px;
+  padding: 0 11px;
+  font-weight: 500;
 }
 
 .search-label {

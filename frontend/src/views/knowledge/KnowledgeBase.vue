@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { useAgentChatScope } from '@/composables/useAgentChatScope'
 import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
 
 import { formatDate } from '@/utils/format'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
@@ -30,6 +31,12 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
 const sourceFilter = ref('')
+const titleKeyword = ref('')
+const filteredDocs = computed(() => {
+  const kw = titleKeyword.value.trim().toLowerCase()
+  if (!kw) return docs.value
+  return docs.value.filter(d => d.title.toLowerCase().includes(kw))
+})
 const loading = ref(false)
 const syncing = ref(false)
 const adding = ref(false)
@@ -202,12 +209,37 @@ useAgentPageRefresh({ pages: ['/knowledge'], refresh: refreshKnowledge, canRefre
     <el-card shadow="never">
       <div class="list-head">
         <h3 class="block-title">知识文档</h3>
-        <el-select v-model="sourceFilter" placeholder="全部来源" clearable size="small" style="width: 140px"
-          @change="() => { page = 1; loadDocs() }">
-          <el-option v-for="(label, val) in SOURCE" :key="val" :label="label" :value="val" />
-        </el-select>
+        <div class="list-filters">
+          <input
+            v-model="titleKeyword"
+            class="title-filter-input"
+            type="search"
+            aria-label="筛选文档标题"
+            placeholder="筛选当前页文档标题…"
+          />
+          <el-select v-model="sourceFilter" placeholder="全部来源" clearable size="small" style="width: 140px"
+            @change="() => { page = 1; loadDocs() }">
+            <el-option v-for="(label, val) in SOURCE" :key="val" :label="label" :value="val" />
+          </el-select>
+        </div>
       </div>
-      <el-table v-loading="loading" :data="docs" style="width: 100%">
+      <div class="source-pills" role="group" aria-label="文档来源快捷筛选">
+        <button
+          type="button"
+          class="source-pill"
+          :class="{ active: sourceFilter === '' }"
+          @click="() => { sourceFilter = ''; page = 1; loadDocs() }"
+        >全部</button>
+        <button
+          v-for="(label, val) in SOURCE"
+          :key="val"
+          type="button"
+          class="source-pill"
+          :class="{ active: sourceFilter === val }"
+          @click="() => { sourceFilter = val; page = 1; loadDocs() }"
+        >{{ label }}</button>
+      </div>
+      <el-table v-if="filteredDocs.length || loading" v-loading="loading" :data="filteredDocs" style="width: 100%">
         <el-table-column prop="title" label="标题" min-width="220" show-overflow-tooltip />
         <el-table-column label="来源" width="110">
           <template #default="{ row }">
@@ -225,6 +257,14 @@ useAgentPageRefresh({ pages: ['/knowledge'], refresh: refreshKnowledge, canRefre
           </template>
         </el-table-column>
       </el-table>
+      <EmptyState
+        v-else
+        :description="titleKeyword ? '没有匹配的文档标题' : '暂无知识文档，可手动添加或从平台同步'"
+        compact
+      >
+        <el-button type="primary" size="small" @click="addVisible = true">添加第一篇文档</el-button>
+        <el-button size="small" :loading="syncing" @click="sync">从平台同步</el-button>
+      </EmptyState>
       <div class="pager">
         <el-pagination layout="total, prev, pager, next" :total="total" :page-size="pageSize"
           :current-page="page" @current-change="(p: number) => { page = p; loadDocs() }" />
@@ -289,6 +329,20 @@ useAgentPageRefresh({ pages: ['/knowledge'], refresh: refreshKnowledge, canRefre
 .hit-score { color: var(--el-text-color-secondary); font-size: 12px; margin-left: auto; }
 .hit-content { color: var(--el-text-color-regular); font-size: 13px; margin-top: 6px; line-height: 1.6;
   white-space: pre-wrap; overflow-wrap: anywhere; }
-.list-head { display: flex; justify-content: space-between; align-items: center; }
+.list-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.list-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.title-filter-input {
+  height: 28px; padding: 0 10px; font-size: 12.5px; border-radius: 6px;
+  border: 1px solid var(--el-border-color); background: var(--el-bg-color); color: var(--el-text-color-primary);
+}
+.source-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+.source-pill {
+  border: 1px solid var(--el-border-color); background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular); border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+}
+.source-pill.active {
+  background: var(--el-color-primary-light-9); border-color: var(--el-color-primary);
+  color: var(--el-color-primary); font-weight: 600;
+}
 .pager { display: flex; justify-content: flex-end; margin-top: 12px; }
 </style>

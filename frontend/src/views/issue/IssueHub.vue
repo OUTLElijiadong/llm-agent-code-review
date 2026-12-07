@@ -256,6 +256,7 @@ import { severityClass, severityDisplayLabel } from '@/constants/severity'
 import { dimLabel } from '@/constants/dim'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import { ElMessage } from 'element-plus/es/components/message/index'
+import { showUndoToast } from '@/composables/useUndoToast'
 import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
@@ -690,14 +691,32 @@ async function onSetStatus(row: IssueListItemOut, status: string): Promise<void>
   const isCurrent = captureAccountTarget()
   const requestedScope = scopeGeneration
   const requestedPermission = actionPermissionGeneration
+  const prevStatus = row.status || 'open'
   try {
     await updateStatus(row.id, { status })
     if (!isCurrent() || requestedScope !== scopeGeneration || requestedPermission !== actionPermissionGeneration || !canHandleIssues.value || row.can_handle !== true) return
-    ElMessage.success('状态已更新')
     if (status === 'fixed' || status === 'ignored') {
       loadIssues()
     } else {
       row.status = status
+    }
+    if (prevStatus !== status) {
+      showUndoToast({
+        message: '状态已更新',
+        duration: 5000,
+        onUndo: async () => {
+          if (!isCurrent() || requestedScope !== scopeGeneration || requestedPermission !== actionPermissionGeneration) return
+          await updateStatus(row.id, { status: prevStatus })
+          if (status === 'fixed' || status === 'ignored' || prevStatus === 'fixed' || prevStatus === 'ignored') {
+            loadIssues()
+          } else {
+            row.status = prevStatus
+          }
+          ElMessage.success('已撤销状态变更')
+        },
+      })
+    } else {
+      ElMessage.success('状态已更新')
     }
   } catch {
     if (!isCurrent()) return

@@ -101,7 +101,7 @@
       <header class="card-head token-usage-head">
         <div class="token-heading">
           <h3><el-icon><TrendCharts /></el-icon>每日 Token 用量</h3>
-          <span class="muted sm">模型调用日志 · UTC 自然日</span>
+          <span class="muted sm" title="按模型调用日志统计，自然日以 UTC 00:00 切分">按日汇总 · 模型调用</span>
         </div>
         <div class="token-controls" role="group" aria-label="Token 趋势时间范围">
           <button

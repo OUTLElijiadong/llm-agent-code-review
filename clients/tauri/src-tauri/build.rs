@@ -80,6 +80,9 @@ fn main() {
             "workspace_analytics",
             "workspace_agent_runtime",
             "workspace_update_check",
+            "workspace_open_path",
+            "workspace_open_url",
+            "workspace_notify",
         ])),
     )
     .expect("failed to generate Prism build context");

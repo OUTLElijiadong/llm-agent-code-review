@@ -5,6 +5,16 @@
         <h1>我的 Token 用量</h1>
       </div>
       <div class="controls">
+        <div class="period-segmented" role="group" aria-label="快捷切换统计时间">
+          <button
+            v-for="period in usagePeriods"
+            :key="period"
+            type="button"
+            class="period-seg-btn"
+            :class="{ active: days === period }"
+            @click="selectQuickPeriod(period)"
+          >{{ period }} 天</button>
+        </div>
         <button
           type="button"
           aria-haspopup="dialog"
@@ -103,17 +113,21 @@
         <section><span>模型内 Search / Fetch 计数请求</span><strong>{{ number(billingTotals.toolUsageReportedCalls) }}</strong></section>
       </div>
       <p class="note">企业钱包扣费 {{ credits(billingTotals.enterpriseMilli) }} 积分；个人钱包扣费 {{ credits(billingTotals.personalMilli) }} 积分。</p>
-      <div class="table-wrap">
+      <div class="ledger-density-bar" role="group" aria-label="账本表格列密度">
+        <button type="button" :aria-pressed="!showAllBillingCols" @click="showAllBillingCols = false">简洁视图 (5列)</button>
+        <button type="button" :aria-pressed="showAllBillingCols" @click="showAllBillingCols = true">完整账本明细 (12列)</button>
+      </div>
+      <div class="table-wrap" :class="{ 'compact-billing-cols': !showAllBillingCols }">
         <table>
-          <thead><tr><th>日期（UTC）</th><th>输入 Token</th><th>输出 Token</th><th>已知模型调用</th><th>未知模型调用</th><th>待结算模型调用</th><th>独立 Search 成功 / 未知 / 待处理</th><th>Search 扣费 / 不计费</th><th>独立 Fetch 成功 / 未知 / 待处理</th><th>Fetch 扣费 / 不计费</th><th>模型内 Search / Fetch 计数</th><th>模型扣费积分</th></tr></thead>
+          <thead><tr><th>日期（UTC）</th><th>输入 Token</th><th>输出 Token</th><th class="extra-col">已知模型调用</th><th class="extra-col">未知模型调用</th><th class="extra-col">待结算模型调用</th><th class="extra-col">独立 Search 成功 / 未知 / 待处理</th><th class="extra-col">Search 扣费 / 不计费</th><th class="extra-col">独立 Fetch 成功 / 未知 / 待处理</th><th class="extra-col">Fetch 扣费 / 不计费</th><th>模型内 Search / Fetch 计数</th><th>模型扣费积分</th></tr></thead>
           <tbody><tr v-for="day in [...billingUsage.items].reverse()" :key="day.date">
             <td>{{ day.date }}</td><td>{{ number(day.input_tokens) }}</td><td>{{ number(day.output_tokens) }}</td>
-            <td>{{ number(day.reported_calls) }}</td><td>{{ number(day.unknown_calls) }}</td>
-            <td>{{ number(day.pending_calls) }}</td>
-            <td>{{ number(day.search_success_calls) }} / {{ number(day.search_unknown_calls) }} / {{ number(day.search_pending_calls) }}</td>
-            <td>{{ credits(day.search_charged_milli) }} / {{ number(day.search_not_billable_calls) }}</td>
-            <td>{{ number(day.fetch_success_calls) }} / {{ number(day.fetch_unknown_calls) }} / {{ number(day.fetch_pending_calls) }}</td>
-            <td>{{ credits(day.fetch_charged_milli) }} / {{ number(day.fetch_not_billable_calls) }}</td>
+            <td class="extra-col">{{ number(day.reported_calls) }}</td><td class="extra-col">{{ number(day.unknown_calls) }}</td>
+            <td class="extra-col">{{ number(day.pending_calls) }}</td>
+            <td class="extra-col">{{ number(day.search_success_calls) }} / {{ number(day.search_unknown_calls) }} / {{ number(day.search_pending_calls) }}</td>
+            <td class="extra-col">{{ credits(day.search_charged_milli) }} / {{ number(day.search_not_billable_calls) }}</td>
+            <td class="extra-col">{{ number(day.fetch_success_calls) }} / {{ number(day.fetch_unknown_calls) }} / {{ number(day.fetch_pending_calls) }}</td>
+            <td class="extra-col">{{ credits(day.fetch_charged_milli) }} / {{ number(day.fetch_not_billable_calls) }}</td>
             <td>{{ number(day.server_tool_search_calls) }} / {{ number(day.server_tool_fetch_calls) }}（{{ number(day.server_tool_usage_reported_calls) }} 次）</td>
             <td>{{ credits(day.charged_milli) }}</td>
           </tr></tbody>
@@ -151,6 +165,12 @@ const usagePeriods = [7, 30, 90] as const
 const days = ref(30)
 const periodVisible = ref(false)
 const draftDays = ref(days.value)
+const showAllBillingCols = ref(false)
+function selectQuickPeriod(period: 7 | 30 | 90) {
+  if (days.value === period) return
+  days.value = period
+  void loadUsage()
+}
 function openPeriod() {
   draftDays.value = days.value
   periodVisible.value = true
@@ -333,7 +353,14 @@ onBeforeUnmount(() => {
 h1 { margin: 0; font-size: 24px; } h2 { margin: 0 0 14px; font-size: 16px; }
 .page-head p, .caption, .card-head span { color: #69718a; font-size: 13px; }
 .usage-views { display:flex; gap:8px; margin-top:20px; }
-.usage-views [aria-pressed='true'] { background:#eff0ff; color:#424cc5; border-color:#cfd2ff; }
+.usage-views [aria-pressed='true'],
+.ledger-density-bar [aria-pressed='true'] { background: var(--el-color-primary-light-9, #eff0ff); color: var(--el-color-primary, #424cc5); border-color: var(--el-color-primary-light-5, #cfd2ff); }
+.period-segmented { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--el-fill-color-light, #f4f5fa); border: 1px solid var(--el-border-color-light, #e6e8f0); }
+.period-seg-btn { border: 0; background: transparent; padding: 5px 10px; font-size: 12.5px; color: var(--el-text-color-secondary); }
+.period-seg-btn.active { background: var(--el-bg-color, #fff); color: var(--el-color-primary); font-weight: 600; }
+.ledger-density-bar { display: flex; gap: 6px; margin: 10px 0 8px; }
+.ledger-density-bar button { padding: 4px 10px; font-size: 12px; }
+.compact-billing-cols .extra-col { display: none; }
 .billing-details { margin-top:12px; border-top:1px solid #e9eaf3; padding-top:12px; }
 .billing-details summary { cursor:pointer; font-size:13px; font-weight:600; }
 .billing-details summary:focus-visible, .usage-views button:focus-visible { outline:2px solid #7379ec; outline-offset:3px; }

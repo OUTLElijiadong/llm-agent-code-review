@@ -17,6 +17,12 @@ const preview = byId('preview');
 const reveal = byId('reveal');
 const fileActions = byId('file-actions');
 const fileActionsDialog = byId('file-actions-dialog');
+const quickLocalReview = byId('quick-local-review');
+const quickAskLing = byId('quick-ask-ling');
+const entriesFilter = byId('entries-filter');
+const editDirtyBadge = byId('edit-dirty-badge');
+const dropOverlay = byId('prism-drop-overlay');
+let closeArmed = false;
 const edit = byId('edit');
 const editDialog = byId('edit-dialog');
 const editTitle = byId('edit-title');
@@ -126,6 +132,9 @@ function refreshControls() {
   up.disabled = !locationPath;
   reveal.disabled = !activeFile;
   fileActions.hidden = !activeFile;
+  if (quickLocalReview) quickLocalReview.hidden = !activeFile;
+  if (quickAskLing) quickAskLing.hidden = !activeFile;
+  if (entriesFilter) entriesFilter.hidden = workspace.hidden;
   edit.hidden = !activeEditable;
   edit.disabled = !activeEditable;
   checkpointOpenProject.hidden = !startupView;
@@ -250,6 +259,7 @@ directoryMore.addEventListener('click', () => run(async () => {
 async function loadDirectory(relative, targetPath = null) {
   const result = await projectRequest('workspace_list', { relative });
   locationPath = relative;
+  if (entriesFilter) entriesFilter.value = '';
   clearFile();
   paintDirectoryPage(result, 0);
   while (targetPath && !listedFiles.has(targetPath) && directoryOffset !== null) await loadNextPage();
@@ -540,16 +550,19 @@ copy.addEventListener('click', () => run(async () => {
   fileActionsDialog.close();
   const generation = workspaceGeneration;
   const text = `${activeFile}\n\n${selected}`;
-  try {
-    await navigator.clipboard.writeText(text);
+  const copied = window.prismDiff?.copyClipboard
+    ? await window.prismDiff.copyClipboard(text)
+    : false;
+  if (copied) {
     if (generation !== workspaceGeneration) return;
-    status.textContent = '已复制所选片段。';
-  } catch {
-    if (generation !== workspaceGeneration) return;
-    copyText.value = text;
-    copyDialog.showModal();
-    copyText.select();
+    const lines = selected.split(/\r\n|\r|\n/).length;
+    status.textContent = `已复制所选 ${lines} 行代码。`;
+    return;
   }
+  if (generation !== workspaceGeneration) return;
+  copyText.value = text;
+  copyDialog.showModal();
+  copyText.select();
 }));
 
 for (const event of ['select', 'keyup', 'pointerup']) preview.addEventListener(event, refreshControls);
@@ -595,12 +608,20 @@ function currentChange() {
   };
 }
 
+function syncEditDirtyState() {
+  const dirty = Boolean(activeFile && editDialog.open && editText.value !== activeContents);
+  if (editDirtyBadge) editDirtyBadge.hidden = !dirty;
+  if (!dirty) closeArmed = false;
+  return dirty;
+}
+
 function showEditor() {
   byId('edit-source-diff').replaceChildren();
   reviewForm.hidden = true;
   editForm.hidden = false;
   editTitle.textContent = '编辑源码';
   showDiff.disabled = !editBaseAvailable || editText.value === preview.value;
+  syncEditDirtyState();
   refreshReviewDraftActions();
   editText.focus();
 }
@@ -609,6 +630,7 @@ function openEditor(opener, initial, review) {
   sourceNewline(activeContents);
   byId('edit-path').textContent = activeFile;
   editText.value = initial;
+  closeArmed = false;
   reviewDraftState = null;
   reviewDraftNote.textContent = '';
   editError.hidden = true;
@@ -616,6 +638,7 @@ function openEditor(opener, initial, review) {
   editForm.hidden = review;
   reviewForm.hidden = !review;
   editDialog.showModal();
+  syncEditDirtyState();
   if (review) showReviewDiff();
   else {
     showEditor();
@@ -678,6 +701,7 @@ resumeDraft.addEventListener('click', () => {
 editText.addEventListener('input', () => {
   draft = editText.value;
   showDiff.disabled = !editBaseAvailable || draft === preview.value;
+  syncEditDirtyState();
   refreshReviewDraftActions();
 });
 
@@ -735,15 +759,35 @@ forgetReviewDraft.addEventListener('click', () => run(async () => {
   (editForm.hidden ? backEdit : editText).focus();
 }));
 
+function requestCloseEditDialog() {
+  if (pending) return;
+  if (syncEditDirtyState() && !closeArmed) {
+    closeArmed = true;
+    reviewDraftNote.textContent = '当前有未保存修改；再点一次“取消”或按 Esc 将放弃修改并关闭。';
+    window.prismUX?.toast?.('内容尚未保存，再次取消将放弃本次修改', 'warn');
+    return;
+  }
+  closeArmed = false;
+  if (editDirtyBadge) editDirtyBadge.hidden = true;
+  editDialog.close();
+}
+
 backEdit.addEventListener('click', () => { if (!pending) showEditor(); });
-byId('close-edit').addEventListener('click', () => { if (!pending) editDialog.close(); });
+byId('close-edit').addEventListener('click', requestCloseEditDialog);
 editDialog.addEventListener('cancel', (event) => {
   if (pending || !reviewForm.hidden) {
     event.preventDefault();
     if (!pending) showEditor();
+    return;
+  }
+  if (syncEditDirtyState() && !closeArmed) {
+    event.preventDefault();
+    requestCloseEditDialog();
   }
 });
 editDialog.addEventListener('close', () => {
+  closeArmed = false;
+  if (editDirtyBadge) editDirtyBadge.hidden = true;
   byId('edit-source-diff').replaceChildren();
   if (activeFile) focusWorkspaceControl(editOpener === resumeDraft && resumeDraft.hidden ? edit : editOpener);
   editOpener = null;
@@ -1247,6 +1291,25 @@ function startLocalReview(opener, previousFinding = null) {
   }, '正在检查本地规则…');
 }
 reviewFile.addEventListener('click', () => startLocalReview(fileActions));
+if (quickLocalReview) quickLocalReview.addEventListener('click', () => startLocalReview(quickLocalReview));
+if (quickAskLing) {
+  quickAskLing.addEventListener('click', () => {
+    if (!activeFile) return;
+    const panel = byId('assistant-chat-panel');
+    if (panel?.hidden) byId('workspace-chat')?.click();
+    const text = `请结合当前打开的文件 ${activeFile} 为我分析潜在风险并给出改进建议。`;
+    window.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text } }));
+  });
+}
+if (entriesFilter) {
+  entriesFilter.addEventListener('input', () => {
+    const q = entriesFilter.value.trim().toLowerCase();
+    for (const li of entries.querySelectorAll('li')) {
+      const name = (li.textContent || '').toLowerCase();
+      li.hidden = Boolean(q && !name.includes(q));
+    }
+  });
+}
 historyOpener.addEventListener('click', () => showReview(
   historyOpener, () => invoke('workspace_review_history'), '正在读取本地记录…',
 ));
@@ -1371,6 +1434,14 @@ window.prismLocalWorkspace = Object.freeze({
   choose: () => chooseWorkspace(),
   openDownloaded: (nextScope, opener = document.activeElement) =>
     run((showWaiting) => applyOpenedWorkspace(nextScope, opener, showWaiting)),
+  openProposedDiff: (proposedCode) => run(async () => {
+    if (!activeFile || !activeEditable || typeof proposedCode !== 'string') {
+      window.prismUX?.toast?.('请先打开可编辑的本地源码文件再对比差异');
+      return;
+    }
+    openEditor(document.activeElement, proposedCode, true);
+  }),
+  activeFilePath: () => activeFile,
   focusOrChoose: () => {
     window.prismPageHost?.closeAllPages?.();
     if (!scope || workspace.hidden) return chooseWorkspace();
@@ -1379,6 +1450,33 @@ window.prismLocalWorkspace = Object.freeze({
     return Promise.resolve(true);
   },
   currentLabel: () => scope?.label || '',
+});
+
+// Native OS drag-and-drop support (S1)
+window.__TAURI__?.event?.listen?.('prism:drag-state', (event) => {
+  if (dropOverlay) dropOverlay.hidden = !event?.payload;
+});
+window.__TAURI__?.event?.listen?.('prism:drop-paths', (event) => {
+  if (dropOverlay) dropOverlay.hidden = true;
+  const paths = Array.isArray(event?.payload) ? event.payload : [];
+  if (!paths.length) return;
+  void run(async (showWaiting) => {
+    const res = await projectRequest('workspace_open_path', { path: String(paths[0]) });
+    if (res?.workspace) {
+      await applyOpenedWorkspace(res.workspace, document.activeElement, showWaiting);
+    }
+    if (res?.relative) {
+      const folder = parentPath(res.relative);
+      const files = (folder === locationPath && listedFiles.size)
+        ? listedFiles
+        : await loadDirectory(folder, res.relative);
+      const item = files.get(res.relative);
+      if (item && !item.entry.directory) {
+        await openFile(item.entry, res.relative, item.button);
+        preview.focus();
+      }
+    }
+  });
 });
 
 void readResumeHint();

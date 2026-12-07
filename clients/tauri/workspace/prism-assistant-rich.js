@@ -1032,11 +1032,25 @@
           i += 1;
         }
         i += 1;
+        const rawCode = codeLines.join('\n');
+        const codeBox = el('div', 'prism-md-code-box');
+        const codeBar = el('div', 'prism-detail-quick-actions');
+        if (window.prismUX?.copyButton) codeBar.append(window.prismUX.copyButton(rawCode, '复制代码'));
+        if (window.prismLocalWorkspace?.activeFilePath?.()) {
+          const diffBtn = el('button', 'prism-mini-chip', '预览差异');
+          diffBtn.type = 'button';
+          diffBtn.addEventListener('click', () => {
+            void window.prismLocalWorkspace?.openProposedDiff?.(rawCode);
+          });
+          codeBar.append(diffBtn);
+        }
         const pre = el('pre', 'prism-md-pre');
         const code = document.createElement('code');
-        code.textContent = codeLines.join('\n');
+        code.textContent = rawCode;
         pre.append(code);
-        wrap.append(pre);
+        if (codeBar.childElementCount) codeBox.append(codeBar);
+        codeBox.append(pre);
+        wrap.append(codeBox);
         continue;
       }
       const headM = line.match(/^\s*(#{1,4})\s+(.+)$/);
@@ -2313,7 +2327,114 @@
     if (!panelEl.hidden) restoreXlBounds(panelEl);
   }
 
+  // File context chip above compose box + `/` slash command palette (N-L3, X2)
+  function initComposerAddons() {
+    const compose = document.getElementById('assistant-chat-compose');
+    const inp = document.getElementById('assistant-chat-input');
+    const chipBar = document.getElementById('assistant-file-chip-bar');
+    const chipBtn = document.getElementById('assistant-file-chip');
+    if (!compose || !inp || compose.dataset.prismRichBound === '1') return;
+    compose.dataset.prismRichBound = '1';
+    compose.style.position = 'relative';
+
+    const syncFileChip = () => {
+      if (!chipBar || !chipBtn) return;
+      const activePath = window.prismLocalWorkspace?.activeFilePath?.();
+      chipBar.hidden = !activePath || activePanelRef?.mode === 'guest';
+      if (activePath) {
+        const base = String(activePath).split('/').pop() || activePath;
+        chipBtn.textContent = `当前文件：${base}`;
+        const alreadyMentioned = inp.value.includes(activePath);
+        chipBtn.setAttribute('aria-pressed', String(alreadyMentioned));
+      }
+    };
+    if (chipBtn) {
+      chipBtn.addEventListener('click', () => {
+        const activePath = window.prismLocalWorkspace?.activeFilePath?.();
+        if (!activePath || inp.disabled) return;
+        const prefix = `结合文件 ${activePath}：`;
+        if (!inp.value.includes(activePath)) {
+          inp.value = `${prefix}${inp.value}`.slice(0, inp.maxLength);
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        inp.focus();
+        syncFileChip();
+      });
+    }
+    window.addEventListener('prism:workspace-updated', syncFileChip);
+    window.addEventListener('prism:file-opened', syncFileChip);
+    syncFileChip();
+
+    const PINNED_KEY = 'prism.desktop.pinnedPrompts';
+    const SLASH_PRESETS = [
+      { cmd: '/审查', desc: '审查当前文件或项目代码风险', fill: '请重点审查当前代码的注入、鉴权越权与边界异常风险，并给出修复建议：' },
+      { cmd: '/解释', desc: '逐步讲解核心逻辑与调用链路', fill: '请清晰梳理当前文件或模块的核心流程、关键状态流转与潜在注意点：' },
+      { cmd: '/修安全', desc: '给出可落地的安全修复代码', fill: '请针对当前安全风险给出可直接应用替换的完整安全修复代码：' },
+      { cmd: '/补单测', desc: '设计核心分支与异常单测', fill: '请为当前函数和边界路径补充高覆盖率单元测试用例：' },
+      { cmd: '/看报告', desc: '打开审查报告中心', action: () => window.prismLibrary?.openContent?.('reports', inp) },
+    ];
+    const readPinned = () => {
+      try {
+        const raw = localStorage.getItem(PINNED_KEY);
+        const list = raw ? JSON.parse(raw) : [];
+        return Array.isArray(list) ? list.filter(x => x && typeof x.fill === 'string') : [];
+      } catch { return []; }
+    };
+    const menu = document.createElement('div');
+    menu.className = 'prism-slash-menu';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    compose.append(menu);
+    let slashActive = 0;
+    let currentMatches = [];
+
+    const closeSlash = () => { menu.hidden = true; currentMatches = []; };
+    const applySlash = (item) => {
+      closeSlash();
+      if (typeof item.action === 'function') {
+        inp.value = '';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        item.action();
+        return;
+      }
+      inp.value = item.fill.slice(0, inp.maxLength);
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.focus();
+    };
+    const renderSlash = () => {
+      const val = inp.value;
+      if (!val.startsWith('/') || val.includes('\n')) { closeSlash(); return; }
+      const q = val.slice(1).trim().toLowerCase();
+      const all = [...SLASH_PRESETS, ...readPinned().map((p, idx) => ({ cmd: `/收藏${idx + 1}`, desc: p.title || p.fill.slice(0, 18), fill: p.fill }))];
+      currentMatches = all.filter(it => !q || it.cmd.toLowerCase().includes(q) || it.desc.toLowerCase().includes(q));
+      if (!currentMatches.length) { closeSlash(); return; }
+      slashActive = Math.min(slashActive, currentMatches.length - 1);
+      menu.replaceChildren();
+      currentMatches.forEach((it, idx) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'prism-slash-item';
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', String(idx === slashActive));
+        row.append(el('strong', '', it.cmd), el('span', '', it.desc));
+        row.addEventListener('mousedown', (e) => { e.preventDefault(); applySlash(it); });
+        menu.append(row);
+      });
+      menu.hidden = false;
+    };
+    inp.addEventListener('input', () => { renderSlash(); syncFileChip(); });
+    inp.addEventListener('keydown', (e) => {
+      if (menu.hidden || !currentMatches.length) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); slashActive = (slashActive + 1) % currentMatches.length; renderSlash(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); slashActive = (slashActive - 1 + currentMatches.length) % currentMatches.length; renderSlash(); }
+      else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); applySlash(currentMatches[slashActive]); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeSlash(); }
+    });
+    inp.addEventListener('blur', () => window.setTimeout(closeSlash, 150));
+  }
+
   setupAssistantWindowControls();
+  initComposerAddons();
 
   window.prismAssistantRich = Object.freeze({
     onInitialize,

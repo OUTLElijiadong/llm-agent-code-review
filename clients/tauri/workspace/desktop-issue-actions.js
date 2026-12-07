@@ -401,11 +401,20 @@
       detailActions.className = 'prism-detail-quick-actions';
       async function quickTransition(nextStatus) {
         if (busy) return;
+        const prevStatus = item.status;
         lock(true);
         note.textContent = '正在更新状态…';
         try {
           await req({ action: 'set_status', id: item.id, status: nextStatus });
-          if (valid(v)) await detail(item.id, nextStatus);
+          if (!valid(v)) return;
+          await detail(item.id, nextStatus);
+          window.prismUX?.toast?.(`已标记为${names[nextStatus] || nextStatus}`, {
+            undoLabel: '撤销',
+            onUndo: async () => {
+              await req({ action: 'set_status', id: item.id, status: prevStatus });
+              if (dialog.open) await detail(item.id, prevStatus);
+            },
+          });
         } catch (e) {
           fail(v, e, () => detail(item.id, null, true));
         }

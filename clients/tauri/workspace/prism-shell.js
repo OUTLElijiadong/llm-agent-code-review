@@ -32,38 +32,56 @@
   topTabs.className = 'prism-top-tabs';
   topTabs.setAttribute('aria-label', '核心功能快速切换');
   topTabs.hidden = true;
-  for (const spec of [
-    { key: 'home', label: '工作台' },
-    { key: 'projects', label: '项目管理' },
-    { key: 'tasks-progress', label: '任务进度' },
-    { key: 'reports', label: '审查报告' },
-  ]) {
-    const tab = document.createElement('button');
-    tab.type = 'button';
-    tab.className = 'prism-top-tab';
-    tab.dataset.navKey = spec.key;
-    tab.textContent = spec.label;
-    tab.addEventListener('click', () => {
-      if (window.prismPageHost?.hasTrueModal?.()) return;
-      const railMatch = rail.querySelector(`.prism-nav-item[data-nav-key="${spec.key}"]`);
-      if (railMatch) {
-        railMatch.click();
-        return;
-      }
-      if (spec.key === 'home') {
-        window.prismPageHost?.closeAllPages?.();
-        document.getElementById('role-home-link')?.click();
-        return;
-      }
-      if (spec.key === 'tasks-progress') {
-        window.prismDashboards?.openTasksProgress?.(tab);
-        return;
-      }
-      if (window.prismPageHost && !window.prismPageHost.prepareSwitch(spec.key, { stayOnStage: true })) return;
-      window.prismLibrary?.openContent?.(spec.key, tab);
-    });
-    topTabs.append(tab);
+  function buildTopTabs(rights) {
+    topTabs.replaceChildren();
+    const isAdmin = rights?.overview === true || rights?.role === 'admin' || rights?.role === 'super_admin';
+    const specs = isAdmin
+      ? [
+          { key: 'admin-panorama', label: '全景大屏', onOpen: b => window.prismDashboards?.openAdminCommandCenter?.(b) },
+          { key: 'rbac-users', label: '用户权限', onOpen: b => window.prismRbacCenter?.open?.(b, 'users') },
+          { key: 'ops-approvals', label: '治理审批', onOpen: b => window.prismParityOps?.open?.(b, 'approvals') },
+          { key: 'admin-refunds', label: '财务复核', onOpen: b => window.openPrismAdminActions?.(b, 'refunds') },
+        ]
+      : [
+          { key: 'home', label: '工作台' },
+          { key: 'projects', label: '项目管理' },
+          { key: 'tasks-progress', label: '任务进度' },
+          { key: 'reports', label: '审查报告' },
+        ];
+    for (const spec of specs) {
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = 'prism-top-tab';
+      tab.dataset.navKey = spec.key;
+      tab.textContent = spec.label;
+      tab.addEventListener('click', () => {
+        if (window.prismPageHost?.hasTrueModal?.()) return;
+        const railMatch = rail.querySelector(`.prism-nav-item[data-nav-key="${spec.key}"]`);
+        if (railMatch) {
+          railMatch.click();
+          return;
+        }
+        if (typeof spec.onOpen === 'function') {
+          if (window.prismPageHost && !window.prismPageHost.prepareSwitch(spec.key, { stayOnStage: true })) return;
+          spec.onOpen(tab);
+          return;
+        }
+        if (spec.key === 'home') {
+          window.prismPageHost?.closeAllPages?.();
+          document.getElementById('role-home-link')?.click();
+          return;
+        }
+        if (spec.key === 'tasks-progress') {
+          window.prismDashboards?.openTasksProgress?.(tab);
+          return;
+        }
+        if (window.prismPageHost && !window.prismPageHost.prepareSwitch(spec.key, { stayOnStage: true })) return;
+        window.prismLibrary?.openContent?.(spec.key, tab);
+      });
+      topTabs.append(tab);
+    }
   }
+  buildTopTabs(null);
   appIdentity.insertAdjacentElement('afterend', topTabs);
 
   let currentRights = null;
@@ -179,13 +197,39 @@
     return b;
   }
 
+  const COLLAPSED_GROUPS_KEY = 'prism.ux.collapsedNavGroups';
+  function readCollapsedGroups() {
+    try {
+      const raw = localStorage.getItem(COLLAPSED_GROUPS_KEY);
+      return new Set(raw ? JSON.parse(raw) : []);
+    } catch { return new Set(); }
+  }
+  function saveCollapsedGroups(set) {
+    try { localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify([...set])); } catch { /* ignore */ }
+  }
   function navGroup(title, items) {
     if (!items.length) return null;
     const sec = document.createElement('section');
     sec.className = 'prism-nav-group';
-    const heading = document.createElement('div');
+    const collapsed = readCollapsedGroups();
+    if (collapsed.has(title)) sec.classList.add('is-collapsed');
+    const heading = document.createElement('button');
+    heading.type = 'button';
     heading.className = 'prism-nav-group-title';
-    heading.textContent = title;
+    heading.setAttribute('aria-expanded', String(!collapsed.has(title)));
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = title;
+    const caret = document.createElement('span');
+    caret.textContent = collapsed.has(title) ? '▸' : '▾';
+    heading.append(labelSpan, caret);
+    heading.addEventListener('click', () => {
+      const nowCollapsed = sec.classList.toggle('is-collapsed');
+      heading.setAttribute('aria-expanded', String(!nowCollapsed));
+      caret.textContent = nowCollapsed ? '▸' : '▾';
+      const next = readCollapsedGroups();
+      if (nowCollapsed) next.add(title); else next.delete(title);
+      saveCollapsedGroups(next);
+    });
     sec.append(heading, ...items);
     return sec;
   }
@@ -343,14 +387,14 @@
       if (sections.has('projects')) {
         coreItems.push(navItem('云端项目列表', 'folder', b => window.prismLibrary?.openContent?.('projects', b), { navKey: 'projects' }));
       }
-      if (hasPerm('review:start') && window.prismParityOps) {
-        coreItems.push(navItem('发起云端审查', 'sparkles', b => window.prismParityOps.open(b, 'start-review'), { navKey: 'ops-start-review' }));
+      if (hasPerm('review:start') && (window.prismQualityReview || window.prismParityOps)) {
+        coreItems.push(navItem('发起云端审查', 'sparkles', b => {
+          if (window.prismQualityReview?.open) window.prismQualityReview.open(b);
+          else window.prismParityOps.open(b, 'start-review');
+        }, { navKey: 'ops-start-review' }));
       }
       if (sections.has('tasks')) {
         coreItems.push(navItem('云端审查任务', 'tasks', b => window.prismLibrary?.openContent?.('tasks', b), { navKey: 'tasks' }));
-        if (window.prismLibrary?.openTaskStatus) {
-          coreItems.push(navItem('查看审查进度', 'history', b => window.prismLibrary.openTaskStatus(b), { navKey: 'task-status' }));
-        }
       }
       coreItems.push(navItem('任务进度中心', 'tasks', b => window.prismDashboards?.openTasksProgress?.(b), { navKey: 'tasks-progress' }));
       if (sections.has('reports')) {
@@ -416,6 +460,7 @@
       ];
       if (r.report_templates) adminItems.push(navItem('报告模板', 'report', b => window.prismReportTemplates?.open?.(b), { navKey: 'templates' }));
       if (r.refund_review) adminItems.push(navItem('财务复核与退款', 'wallet', b => window.openPrismAdminActions?.(b, 'refunds'), { navKey: 'admin-refunds' }));
+      if (window.prismRateGovernance) adminItems.push(navItem('模型费率目录', 'settings', b => window.prismRateGovernance?.open?.(b), { navKey: 'rates' }));
       if (hasPerm('agent_asset:approve') && window.prismParityOps) {
         adminItems.push(navItem('Agent 资产审批', 'sparkles', b => window.prismParityOps?.open?.(b, 'agent-releases'), { navKey: 'ops-agent-releases' }));
       }
@@ -425,6 +470,7 @@
       if (platformOwner) {
         const superItems = [
           navItem('钱包人工充值', 'plus', b => window.prismWalletAdmin?.open?.(b), { badge: '直充', navKey: 'wallet-admin' }),
+          ...(window.prismFinance ? [navItem('计费与退款流水', 'wallet', b => window.prismFinance.open(b), { navKey: 'finance' })] : []),
           navItem('7×24 自动运维', 'sparkles', b => window.prismDashboards?.openAdminCommandCenter?.(b, { focusAutoLoop: true }), { badge: 'AutoLoop', navKey: 'admin-autoloop' }),
         ];
         if (window.prismParityOps) superItems.push(
@@ -437,6 +483,7 @@
     }
 
     syncVisibility();
+    buildTopTabs(currentRights);
     syncActiveNav();
     if (oldFocus) {
       const equivalent = [...rail.querySelectorAll('button:not(:disabled)')].find(b =>
@@ -542,15 +589,133 @@
     syncLocalSwitcher();
   }
 
-  // 原生启动后静默检查下载清单；只在发现更高版本时提示，不自动替换。
-  window.setTimeout(async () => {
+  const SKIPPED_UPDATE_KEY = 'prism.ux.skippedUpdate';
+  function renderUpdateBanner(info) {
+    const existing = document.getElementById('prism-update-banner');
+    if (existing) existing.remove();
+    if (!info?.update_available || !info.latest) return;
+    try {
+      if (localStorage.getItem(SKIPPED_UPDATE_KEY) === info.latest) return;
+    } catch { /* ignore */ }
+    const header = document.querySelector('header.bar');
+    if (!header) return;
+    const banner = document.createElement('div');
+    banner.id = 'prism-update-banner';
+    banner.className = 'prism-update-banner';
+    banner.setAttribute('role', 'status');
+    const text = document.createElement('span');
+    text.textContent = `发现 Prism 桌面客户端新版本 v${info.latest}（当前 v${info.current}）`;
+    const actions = document.createElement('div');
+    actions.className = 'prism-update-banner-actions';
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = 'primary';
+    dlBtn.textContent = '前往下载新版';
+    dlBtn.addEventListener('click', () => {
+      void window.__TAURI__?.core?.invoke?.('workspace_open_url', { url: 'https://www.lijiadong.cn/download' });
+    });
+    const skipBtn = document.createElement('button');
+    skipBtn.type = 'button';
+    skipBtn.textContent = '本版不再提醒';
+    skipBtn.addEventListener('click', () => {
+      try { localStorage.setItem(SKIPPED_UPDATE_KEY, info.latest); } catch { /* ignore */ }
+      banner.remove();
+    });
+    actions.append(dlBtn, skipBtn);
+    banner.append(text, actions);
+    header.insertAdjacentElement('afterend', banner);
+  }
+
+  async function checkForUpdate(manual = false) {
     try {
       const info = await window.__TAURI__?.core?.invoke?.('workspace_update_check');
+      const statusEl = document.getElementById('workspace-resume-status');
       if (info?.update_available && info.latest) {
-        window.prismUX?.toast?.(`发现新版本 ${info.latest}，请打开下载页更新（当前 ${info.current}）`);
+        if (manual) {
+          try { localStorage.removeItem(SKIPPED_UPDATE_KEY); } catch { /* ignore */ }
+        }
+        renderUpdateBanner(info);
+        if (statusEl && manual) statusEl.textContent = `发现新版本 v${info.latest}，顶部已显示下载引导条。`;
+      } else if (manual) {
+        const msg = `当前 v${info?.current || '0.27.18'} 已是最新版本。`;
+        if (statusEl) statusEl.textContent = msg;
+        window.prismUX?.toast?.(msg);
       }
     } catch {
-      /* 断网或清单不可达时保持静默 */
+      if (manual) window.prismUX?.toast?.('暂时无法连接更新清单，请稍后重试。');
     }
-  }, 5000);
+  }
+
+  document.getElementById('manual-check-update')?.addEventListener('click', () => void checkForUpdate(true));
+
+  // Global macOS keyboard shortcuts (⌘\, ⌘J, ⌘O, ⌘P, ⌘,)
+  document.addEventListener('keydown', (e) => {
+    if (e.isComposing || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+    if (window.prismPageHost?.hasTrueModal?.()) return;
+    const tag = document.activeElement?.tagName;
+    const inEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable;
+    const key = e.key.toLowerCase();
+    if (key === '\\') {
+      e.preventDefault();
+      if (currentRights) toggleBtn.click();
+    } else if (key === 'j') {
+      e.preventDefault();
+      const chatBtn = document.getElementById('workspace-chat');
+      const closeChat = document.getElementById('close-assistant-chat');
+      const panel = document.getElementById('assistant-chat-panel');
+      if (panel && !panel.hidden && closeChat) closeChat.click();
+      else chatBtn?.click();
+    } else if (key === 'o' && !inEditable) {
+      e.preventDefault();
+      if (currentRights && currentRights.overview !== true) document.getElementById('choose')?.click();
+    } else if (key === 'p') {
+      const filterInput = document.getElementById('entries-filter');
+      if (filterInput && !filterInput.hidden) {
+        e.preventDefault();
+        window.prismPageHost?.closeAllPages?.();
+        filterInput.focus();
+        filterInput.select();
+      }
+    } else if (key === ',' && !inEditable) {
+      e.preventDefault();
+      document.getElementById('workspace-options')?.click();
+    }
+  });
+
+  // Listen to tray menu & prism:// deep link events
+  function handleDeepLink(rawUrl) {
+    try {
+      const parsed = new URL(String(rawUrl));
+      if (parsed.protocol !== 'prism:') return;
+      const view = parsed.searchParams.get('view');
+      const id = parsed.searchParams.get('id');
+      if (view === 'report' && id && window.prismLibrary?.openContent) {
+        window.prismLibrary.openContent('reports', document.body, id, true);
+      } else if (view === 'task' && id && window.prismLibrary?.openContent) {
+        window.prismLibrary.openContent('tasks', document.body, id, true);
+      } else if (view === 'project' && id && window.prismLibrary?.openContent) {
+        window.prismLibrary.openContent('projects', document.body, id, true);
+      }
+    } catch { /* ignore malformed deep link */ }
+  }
+
+  window.__TAURI__?.event?.listen?.('prism:tray-action', (event) => {
+    const action = String(event?.payload || '');
+    if (action === 'check-update') {
+      void checkForUpdate(true);
+    } else if (action === 'reports') {
+      window.prismLibrary?.openContent?.('reports', document.body);
+    } else if (action === 'tasks') {
+      window.prismDashboards?.openTasksProgress?.(document.body);
+    } else if (action === 'new-review') {
+      if (window.prismQualityReview?.open) window.prismQualityReview.open(document.body);
+      else window.prismParityOps?.open?.(document.body, 'start-review');
+    }
+  });
+  window.__TAURI__?.event?.listen?.('prism:deep-link', (event) => handleDeepLink(event?.payload));
+
+  window.prismShellUpdate = Object.freeze({ checkForUpdate, handleDeepLink });
+
+  // 原生启动后静默检查下载清单；只在发现更高版本时渲染可操作更新横幅，不自动替换。
+  window.setTimeout(() => void checkForUpdate(false), 5000);
 })();

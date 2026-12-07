@@ -97,6 +97,10 @@ impl Workspace {
         &self.label
     }
 
+    pub(crate) fn root_path(&self) -> &Path {
+        &self.root_path
+    }
+
     pub(crate) fn snapshot_identity(&self) -> Result<String, String> {
         use sha2::{Digest, Sha256};
 

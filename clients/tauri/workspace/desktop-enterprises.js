@@ -99,7 +99,18 @@
         const join = button('使用邀请码加入企业', () => window.prismOrgActions.open({scope:person.scope, trigger:join}));
         toolbar.append(join);
         if (!items.length) {
-          status.textContent = '尚未加入企业。';
+          status.textContent = '';
+          if (window.prismUX?.emptyState) {
+            body.append(window.prismUX.emptyState({
+              icon: 'enterprise',
+              title: '尚未加入任何企业空间',
+              description: '凭企业管理员提供的邀请码加入，或前往个人钱包开通属于你的企业。',
+              primaryLabel: '输入邀请码加入企业',
+              onPrimary: () => window.prismOrgActions.open({ scope: person.scope, trigger: join }),
+            }));
+          } else {
+            status.textContent = '尚未加入企业。';
+          }
           return;
         }
         for (const item of items)
@@ -119,27 +130,48 @@
     status.textContent =
       (roleText[company.role] || company.role) + ' · ' + company.active_member_count + ' 人';
     if (company.status === 'suspended') status.textContent += ' · 已暂停';
+    const addSection = (titleText, nodes) => {
+      if (!nodes.length) return;
+      const sec = el('section');
+      sec.className = 'prism-enterprise-group';
+      const h = el('h4', titleText);
+      h.className = 'prism-enterprise-group-title';
+      const grid = el('div');
+      grid.className = 'prism-enterprise-cards';
+      grid.append(...nodes);
+      sec.append(h, grid);
+      body.append(sec);
+    };
+    const commNodes = [];
+    const teamNodes = [row('企业小组', '按小组查看成员与讨论', groups)];
+    const adminNodes = [];
     if (company.status === 'active') {
-      const org = row(admin() ? '组织与项目管理' : '企业组织', null, () => window.prismOrgActions.open({
-        scope:person.scope,enterprise:company.id,trigger:org,
-      }));
-      body.append(org);
-      const knowledge=row('企业知识库',null,()=>{ const id=company.id, trigger=opener; sheet.close(); window.prismCompanyKnowledge.open(trigger,id); });
-      body.append(knowledge);
-      for (const [section, label] of [['chat', '企业聊天'], ['forum', '企业论坛'], ['announcement', '企业公告'], ['assets', '企业 Agent 与 Skill']]) {
-        const entry = row(label, null, () => window.prismAccountCommunity.open({
+      commNodes.push(row('企业知识库', '共享文档与团队规范', () => { const id = company.id, trigger = opener; sheet.close(); window.prismCompanyKnowledge.open(trigger, id); }));
+      for (const [section, label, desc] of [
+        ['chat', '企业聊天', '内部协作群聊'],
+        ['forum', '企业论坛', '技术问答与公告讨论'],
+        ['announcement', '企业公告', '公司重要通知'],
+        ['assets', '企业 Agent 与 Skill', '团队共享智能体'],
+      ]) {
+        const entry = row(label, desc, () => window.prismAccountCommunity.open({
           section, enterprise: company.id, companyName: company.name, scope: person.scope, trigger: entry,
         }));
-        body.append(entry);
+        (section === 'assets' ? teamNodes : commNodes).push(entry);
       }
+      const org = row(admin() ? '组织与项目管理' : '企业组织', '查看架构与项目归属', () => window.prismOrgActions.open({
+        scope: person.scope, enterprise: company.id, trigger: org,
+      }));
+      teamNodes.unshift(org);
     }
-    body.append(row('小组', null, groups));
     if (admin()) {
-      body.append(row('小菱主动讨论', null, () => proactivePolicy()));
-      if(company.status==='active') body.append(row('月度积分额度',null,()=>quotas(showCompany)));
-      body.append(row('企业成员', null, () => roster(0)));
-      body.append(row('企业 Token 用量', null, () => usage(null, 30, showCompany)));
+      adminNodes.push(row('小菱主动讨论', '配置群聊自动响应预算', () => proactivePolicy()));
+      if (company.status === 'active') adminNodes.push(row('月度积分额度', '设置成员消费上限', () => quotas(showCompany)));
+      adminNodes.push(row('企业成员', '查看花名册与权限', () => roster(0)));
+      adminNodes.push(row('企业 Token 用量', '统计各模型消费趋势', () => usage(null, 30, showCompany)));
     }
+    addSection('协作沟通', commNodes);
+    addSection('团队与资产', teamNodes);
+    addSection('企业管理', adminNodes);
   }
   function proactivePolicy(verified = null, notice = '') {
     const enterprise = company.id;

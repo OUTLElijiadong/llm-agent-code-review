@@ -870,6 +870,16 @@
         return;
       }
       body.append(el('h3', row.title, 'library-detail-title'), recordFacts(row));
+      if (key === 'tasks' || key === 'projects') {
+        const webPath = key === 'tasks' ? `/reviews/${encodeURIComponent(id)}` : `/projects/${encodeURIComponent(id)}`;
+        const webUrl = `https://www.lijiadong.cn${webPath}`;
+        const shareRow = el('div', undefined, 'prism-detail-quick-actions');
+        if (window.prismUX?.copyButton) shareRow.append(window.prismUX.copyButton(webUrl, '复制网页链接'));
+        shareRow.append(button('在浏览器打开', () => {
+          void window.__TAURI__?.core?.invoke?.('workspace_open_url', { url: webUrl });
+        }));
+        body.append(shareRow);
+      }
       if (key === 'tasks') {
         addTaskReport(row, step);
         if ((isSuperAdminRole || currentPermissions.has('review:rerun')) && window.prismParityOps) {

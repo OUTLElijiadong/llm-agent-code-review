@@ -12,6 +12,18 @@
         </p>
       </div>
       <div class="page-actions">
+        <div class="period-segmented" role="group" aria-label="快速切换统计时间">
+          <button
+            v-for="p in ([7, 30, 90] as const)"
+            :key="p"
+            type="button"
+            class="period-seg-btn"
+            :class="{ active: timeRange === p }"
+            @click="changePeriod(p)"
+          >
+            {{ p }} 天
+          </button>
+        </div>
         <el-button data-testid="chart-period-trigger" aria-haspopup="dialog"
                    :aria-label="`更改统计时间，${rangeLabel}`" @click="openPeriod">
           {{ rangeLabel }}
@@ -1015,6 +1027,29 @@ button.link {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.period-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--el-border-color-light);
+}
+.period-seg-btn {
+  border: 0;
+  background: transparent;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  border-radius: 6px;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+}
+.period-seg-btn.active {
+  background: var(--el-bg-color);
+  color: var(--el-color-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-1);
 }
 
 /* ============ 6 卡 ============ */

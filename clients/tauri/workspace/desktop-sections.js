@@ -50,6 +50,28 @@
     back.hidden = true;
     search.hidden = false;
     const term = search.value.toLocaleLowerCase().trim();
+    const rawValue = search.value.trim();
+    const urlMatch = rawValue.match(/(?:https:\/\/www\.lijiadong\.cn\/(reports|reviews|projects)\/(\d+)|prism:\/\/open\?(?:.*&)?view=(report|task|project)&id=(\d+))/i);
+    if (urlMatch) {
+      const kind = (urlMatch[1] || urlMatch[3] || '').toLowerCase();
+      const targetId = urlMatch[2] || urlMatch[4];
+      const mapSection = kind === 'reports' || kind === 'report'
+        ? ['reports', '审查报告']
+        : kind === 'reviews' || kind === 'task'
+          ? ['tasks', '审查任务']
+          : ['projects', '云端项目'];
+      const directGroup = element('section');
+      directGroup.append(element('h3', '链接直达'));
+      const directList = element('div');
+      directList.className = 'sections-options';
+      directList.append(action(`打开${mapSection[1]} #${targetId}`, () => {
+        const trigger = origin;
+        dialog.close();
+        window.prismLibrary?.openContent?.(mapSection[0], trigger, targetId, true);
+      }));
+      directGroup.append(directList);
+      body.append(directGroup);
+    }
     const visibleSections = menu.filter(section => {
       if (platformAdmin() && codeSection(section.key)) return false;
       return (section.group + section.title + section.key).toLocaleLowerCase().includes(term);

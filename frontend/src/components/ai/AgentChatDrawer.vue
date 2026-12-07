@@ -203,6 +203,30 @@ const historyHasMore = ref(false)
 const historyLoading = ref(false)
 let latestHistorySession: AgentResponseSession | null = null
 const inputText = ref('')
+const slashIndex = ref(0)
+const slashPresets = [
+  { cmd: '/审查', desc: '全面排查注入、越权与边界漏洞', fill: '请帮我重点审查目标代码中的鉴权越权、注入及异常边界问题，并给出修复建议：' },
+  { cmd: '/解释', desc: '梳理核心逻辑与调用链路', fill: '请帮我梳理当前页面或代码模块的完整运行流程与关键注意点：' },
+  { cmd: '/修安全', desc: '给出可落地的安全修复代码', fill: '请给出可直接落地的安全加固方案和修改前后对照代码：' },
+  { cmd: '/补单测', desc: '补充高覆盖率单元测试', fill: '请为关键函数和边界异常分支补充完整单元测试用例：' },
+  { cmd: '/看报告', desc: '前往审查报告中心', route: '/reports' },
+]
+const slashMatches = computed(() => {
+  const val = inputText.value
+  if (!val.startsWith('/') || val.includes('\n')) return []
+  const q = val.slice(1).trim().toLowerCase()
+  return slashPresets.filter(item => !q || item.cmd.toLowerCase().includes(q) || item.desc.toLowerCase().includes(q))
+})
+function selectSlashItem(item: typeof slashPresets[number]): void {
+  if (item.route) {
+    inputText.value = ''
+    void router.push(item.route)
+    close()
+    return
+  }
+  inputText.value = item.fill || ''
+  void nextTick(() => chatInputRef.value?.focus())
+}
 const loading = ref(false)
 const showTyping = ref(false)
 /** 思考城市(想法可视化)展开态:默认收起，按需查看静态详情 */
@@ -2277,6 +2301,29 @@ async function submitInput(message: ChatMessage, selectedAnswer?: string): Promi
 
 function handleKeydown(e: KeyboardEvent): void {
   if (e.isComposing || e.keyCode === 229) return
+  if (slashMatches.value.length > 0) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      slashIndex.value = (slashIndex.value + 1) % slashMatches.value.length
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      slashIndex.value = (slashIndex.value - 1 + slashMatches.value.length) % slashMatches.value.length
+      return
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      const picked = slashMatches.value[slashIndex.value] || slashMatches.value[0]
+      if (picked) selectSlashItem(picked)
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      inputText.value = ''
+      return
+    }
+  }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     sendMessage()
@@ -3329,11 +3376,26 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
             >
               正在等待服务端确认停止…
             </p>
+            <div v-if="slashMatches.length" class="slash-command-menu" role="listbox" aria-label="快捷指令">
+              <button
+                v-for="(item, idx) in slashMatches"
+                :key="item.cmd"
+                type="button"
+                class="slash-command-item"
+                :class="{ active: idx === slashIndex }"
+                role="option"
+                :aria-selected="idx === slashIndex"
+                @mousedown.prevent="selectSlashItem(item)"
+              >
+                <strong>{{ item.cmd }}</strong>
+                <span>{{ item.desc }}</span>
+              </button>
+            </div>
             <textarea
               ref="chatInputRef"
               v-model="inputText"
               class="chat-input"
-              :placeholder="sessionRestoring ? '正在恢复 Agent 会话' : sessionBusy ? (isAgentResponseSessionWaiting(sessionRun?.status) ? '请先处理待办，或 + 新建对话' : '任务进行中，可 + 新建对话') : '输入问题,Enter 发送'"
+              :placeholder="sessionRestoring ? '正在恢复 Agent 会话' : sessionBusy ? (isAgentResponseSessionWaiting(sessionRun?.status) ? '请先处理待办，或 + 新建对话' : '任务进行中，可 + 新建对话') : '输入问题，或输入 / 调用快捷指令（Enter 发送）'"
               rows="2"
               :disabled="loading || uploading || sessionRestoring || sessionBusy"
               @keydown="handleKeydown"
@@ -4827,6 +4889,42 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
   .stop-btn,
   .upload-btn { min-height: 40px; }
 }
+.chat-input-area { position: relative; }
+.slash-command-menu {
+  position: absolute;
+  bottom: 100%;
+  left: 12px;
+  right: 12px;
+  margin-bottom: 6px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--el-bg-color-overlay, #fff);
+  border: 1px solid var(--el-border-color);
+  box-shadow: var(--shadow-3);
+  display: grid;
+  gap: 2px;
+  z-index: 20;
+}
+.slash-command-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--el-text-color-primary);
+  cursor: pointer;
+}
+.slash-command-item.active,
+.slash-command-item:hover {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+.slash-command-item span { font-size: 12px; color: var(--el-text-color-secondary); }
 </style>
 
 <style scoped src="./floatingChat.css"></style>

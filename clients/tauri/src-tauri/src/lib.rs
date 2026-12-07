@@ -58,11 +58,30 @@ mod local_rule_sandbox;
 mod workspace_window;
 
 pub fn run() -> tauri::Result<()> {
-    workspace_window::configure(tauri::Builder::default())
+    use tauri::Emitter;
+
+    let app = workspace_window::configure(tauri::Builder::default())
         .setup(|app| {
             workspace_window::open_or_focus(app.handle())?;
             workspace_window::build_tray(app.handle())?;
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?;
+    app.run(|_app_handle, _event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = _event {
+            let links = urls
+                .into_iter()
+                .filter(|u| u.scheme() == "prism")
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>();
+            if !links.is_empty() {
+                let _ = workspace_window::open_or_focus(_app_handle);
+                for link in links {
+                    let _ = _app_handle.emit_to("workspace", "prism:deep-link", link);
+                }
+            }
+        }
+    });
+    Ok(())
 }

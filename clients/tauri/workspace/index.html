@@ -143,6 +143,7 @@
     <aside id="project-rail" class="project-rail" aria-label="项目与记录">
       <div class="project-tree">
         <h2>项目</h2>
+        <input id="entries-filter" class="prism-entries-filter" type="search" aria-label="筛选文件" placeholder="筛选文件… (⌘P)" autocomplete="off" hidden>
         <nav id="workspace-directory" class="location" aria-label="目录" hidden>
           <button id="up" type="button">上一级</button>
           <h3 id="directory" tabindex="-1"></h3>
@@ -196,6 +197,8 @@
               <p id="source-facts" class="workspace-facts" hidden></p>
             </div>
             <div class="actions">
+              <button id="quick-local-review" type="button" hidden>本地审查</button>
+              <button id="quick-ask-ling" type="button" hidden>问小菱</button>
               <button id="edit" type="button" hidden disabled>编辑源码</button>
               <button id="file-actions" type="button" aria-haspopup="dialog" hidden>文件操作</button>
               <button id="startup-open-project" class="primary" type="button" hidden>打开项目</button>
@@ -281,7 +284,10 @@
         </div>
 
         <form id="assistant-chat-compose" class="assistant-chat-compose">
-          <textarea id="assistant-chat-input" aria-label="给小菱发消息" placeholder="给小菱发消息" maxlength="4096" rows="2" disabled></textarea>
+          <div id="assistant-file-chip-bar" class="prism-file-chip-bar" hidden>
+            <button id="assistant-file-chip" type="button" class="prism-file-chip" title="一键引用或取消当前文件作为小菱上下文"></button>
+          </div>
+          <textarea id="assistant-chat-input" aria-label="给小菱发消息" placeholder="给小菱发消息，输入 / 使用快捷指令" maxlength="4096" rows="2" disabled></textarea>
           <p id="assistant-source-receipt" class="status assistant-source-receipt" hidden></p>
           <div class="sheet-actions">
             <button id="assistant-source-options" type="button" aria-haspopup="dialog" hidden>引用当前文件</button>
@@ -324,6 +330,10 @@
         <button id="export-local-diagnostics" type="button">导出本地诊断信息</button>
       </div>
       <p id="checkpoint-storage-policy" class="status" hidden>在此 Mac 保存文件列表、当前源码和待应用草稿。</p>
+      <div class="prism-pref-row prism-version-row">
+        <span class="prism-pref-label">当前版本 · <strong id="prism-client-version">0.27.18</strong></span>
+        <button id="manual-check-update" type="button">检查客户端更新</button>
+      </div>
       <p id="workspace-resume-status" class="status" role="status"></p>
       <div class="dialog-actions"><button id="close-workspace-options" type="button">关闭</button></div>
     </div>
@@ -411,16 +421,19 @@
   <dialog id="copy-dialog" aria-labelledby="copy-title">
     <div class="dialog-content">
       <h2 id="copy-title">复制选中片段</h2>
-      <p>使用系统复制快捷键。</p>
+      <p>点击下方按钮复制到系统剪贴板，或按 ⌘C 复制。</p>
       <textarea id="copy-text" aria-label="待复制片段" readonly></textarea>
       <div><button id="close-copy" type="button">关闭</button></div>
     </div>
   </dialog>
   <dialog id="edit-dialog" aria-labelledby="edit-title">
     <div class="dialog-content">
-      <header>
-        <h2 id="edit-title">编辑源码</h2>
-        <p id="edit-path" class="path"></p>
+      <header class="prism-edit-header">
+        <div>
+          <h2 id="edit-title">编辑源码</h2>
+          <p id="edit-path" class="path"></p>
+        </div>
+        <span id="edit-dirty-badge" class="prism-dirty-badge" hidden>已修改未保存</span>
       </header>
       <div id="review-draft-actions" class="review-draft-actions">
         <p id="review-draft-note" class="status" aria-live="polite"></p>
@@ -624,12 +637,18 @@
       </form>
       <div id="desktop-account-identity" hidden>
         <h3 id="desktop-account-person"></h3><p id="desktop-account-handle"></p>
-        <label class="desktop-account-device"><input id="desktop-account-device-memory" type="checkbox"> 记住这台设备（换网后不再被管理小菱 IP 白名单拦截）</label>
+        <label id="desktop-account-device-wrap" class="desktop-account-device" hidden><input id="desktop-account-device-memory" type="checkbox"> 信任这台 Mac（切换网络后免重新验证）</label>
         <button id="desktop-account-logout" type="button">退出账户</button>
       </div>
       <p id="desktop-account-message" class="status" role="status" aria-live="polite"></p>
       <button id="desktop-account-switch" type="button">注册账户</button>
     </div>
   </dialog>
+  <div id="prism-drop-overlay" class="prism-drop-overlay" hidden aria-hidden="true">
+    <div class="prism-drop-card">
+      <strong>松开即可打开本地项目或文件</strong>
+      <span>拖入代码文件夹挂载工作区，或拖入单个源码文件直接预览</span>
+    </div>
+  </div>
 </body>
 </html>

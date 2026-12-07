@@ -146,7 +146,26 @@
   function ticketDetail(row) {
     const seq = start('工单处理');
     toolbar.append(navigation());
-    body.append(
+      const hero = el('section');
+      hero.className = 'prism-report-hero';
+      const heroTop = el('div');
+      heroTop.className = 'prism-report-hero-top';
+      const meta = el('div');
+      meta.className = 'prism-report-hero-meta';
+      meta.append(el('h3', row.title || `工单 #${row.id}`), el('small', `分类：${row.category || '默认'} · 优先级：${display(row.priority)}`));
+      const pill = el('span', display(row.status));
+      pill.className = 'prism-score-pill';
+      pill.dataset.tier = ['resolved', 'closed'].includes(row.status) ? 'good' : 'warn';
+      heroTop.append(meta, pill);
+      hero.append(heroTop);
+      if (window.prismUX?.copyButton) {
+        const actRow = el('div');
+        actRow.className = 'prism-detail-quick-actions';
+        actRow.append(window.prismUX.copyButton(String(row.id), '复制工单编号'));
+        hero.append(actRow);
+      }
+      body.append(hero);
+      body.append(
       facts([
         ['工单编号', row.id],
         ['标题', row.title],

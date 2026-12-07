@@ -110,7 +110,10 @@
             "allow-workspace-undo-status",
             "allow-workspace-version-actions",
             "allow-workspace-wallet-admin",
-            "allow-workspace-update-check"
+            "allow-workspace-update-check",
+            "allow-workspace-open-path",
+            "allow-workspace-open-url",
+            "allow-workspace-notify"
           ]
         }
       ]

@@ -73,6 +73,63 @@
           >更改购买选项</button>
         </div>
 
+        <div class="quick-plan-strip">
+          <div class="quick-scope-tabs" role="group" aria-label="快捷切换账户范围">
+            <button
+              type="button"
+              :class="{ active: purchaseScope === 'personal' }"
+              :disabled="creating || savingRenewal || checkingPrice"
+              @click="quickSelectScope('personal')"
+            >个人账户</button>
+            <button
+              type="button"
+              :class="{ active: purchaseScope === 'enterprise' }"
+              :disabled="creating || savingRenewal || checkingPrice"
+              @click="quickSelectScope('enterprise')"
+            >企业账户</button>
+          </div>
+          <div v-if="purchaseScope === 'personal'" class="quick-product-cards" role="group" aria-label="快捷选择个人商品">
+            <button
+              type="button"
+              class="quick-plan-card"
+              :class="{ selected: personalProduct === 'personal_credits' }"
+              @click="personalProduct = 'personal_credits'"
+            >
+              <strong>个人积分充值</strong>
+              <span>{{ number(pricing.credit_pack.credits) }} 积分 / 份 · {{ money(pricing.credit_pack.price_fen) }}</span>
+            </button>
+            <button
+              type="button"
+              class="quick-plan-card"
+              :class="{ selected: personalProduct === 'reviewer_month' }"
+              @click="personalProduct = 'reviewer_month'; quantity = 1"
+            >
+              <strong>审查员月度会员</strong>
+              <span>{{ number(pricing.reviewer_month.credits) }} 积分 / 月 · {{ money(pricing.reviewer_month.price_fen) }}</span>
+            </button>
+          </div>
+          <div v-else-if="selectedEnterprise" class="quick-product-cards" role="group" aria-label="快捷选择企业商品">
+            <button
+              type="button"
+              class="quick-plan-card"
+              :class="{ selected: enterpriseProduct === 'enterprise_renew' }"
+              @click="enterpriseProduct = 'enterprise_renew'"
+            >
+              <strong>续费企业席位</strong>
+              <span>{{ number(pricing.enterprise_seat_month.credits) }} 积分 / 席 · {{ money(pricing.enterprise_seat_month.price_fen) }}</span>
+            </button>
+            <button
+              type="button"
+              class="quick-plan-card"
+              :class="{ selected: enterpriseProduct === 'enterprise_credits' }"
+              @click="enterpriseProduct = 'enterprise_credits'"
+            >
+              <strong>企业积分充值</strong>
+              <span>{{ number(pricing.credit_pack.credits) }} 积分 / 份 · {{ money(pricing.credit_pack.price_fen) }}</span>
+            </button>
+          </div>
+        </div>
+
         <p v-if="purchaseScope === 'enterprise' && loadingEnterprises && !enterprises.length" role="status">正在加载企业列表…</p>
         <div v-else-if="purchaseScope === 'enterprise' && enterpriseListError" class="purchase-enterprise-error">
           <p class="error-note" role="alert">{{ enterpriseListError }}</p>
@@ -1326,6 +1383,14 @@ function submitOptionsForm() {
   applyOptions()
 }
 
+function quickSelectScope(nextScope: PurchaseScope) {
+  if (creating.value || savingRenewal.value || checkingPrice.value || paymentDialogVisible.value) return
+  purchaseScope.value = nextScope
+  if (nextScope === 'enterprise' && !enterprises.value.length && !loadingEnterprises.value) {
+    void loadEnterprises()
+  }
+}
+
 function createCurrentOrder() {
   if (purchaseScope.value === 'personal') createPersonalOrder()
   else createEnterpriseOrder()
@@ -2263,6 +2328,15 @@ h2 { margin: 0; font-size: 17px; }
 .purchase-label { color: var(--el-text-color-secondary); font-size: 12px; }
 .purchase-account-name { font-size: 17px; font-weight: 650; overflow-wrap: anywhere; }
 .purchase-options-btn { flex: none; min-height: 40px; }
+.quick-plan-strip { display: grid; gap: 10px; margin-top: 12px; }
+.quick-scope-tabs { display: inline-flex; gap: 4px; width: fit-content; padding: 3px; border-radius: 10px; background: var(--surface-3); border: 1px solid var(--surface-border); }
+.quick-scope-tabs button { border: 0; background: transparent; padding: 5px 12px; font-size: 13px; border-radius: 7px; color: var(--el-text-color-secondary); }
+.quick-scope-tabs button.active { background: var(--el-bg-color); color: var(--el-color-primary); font-weight: 600; box-shadow: var(--shadow-1); }
+.quick-product-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.quick-plan-card { display: grid; gap: 4px; text-align: left; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--surface-border-strong); background: var(--surface-3); transition: border-color .15s ease, background .15s ease; }
+.quick-plan-card strong { font-size: 13.5px; }
+.quick-plan-card span { font-size: 12px; color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; }
+.quick-plan-card.selected { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .purchase-enterprise-error, .options-enterprise-error { display: grid; gap: 10px; justify-items: start; margin-top: 12px; }
 .purchase-summary {
   display: grid;

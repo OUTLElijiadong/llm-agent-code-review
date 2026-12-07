@@ -8,6 +8,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { usePreferredReducedMotion } from '@vueuse/core'
+import { useTheme } from '@/composables/useTheme'
 import * as monaco from 'monaco-editor'
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker'
 import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker'
@@ -50,7 +51,7 @@ const props = withDefaults(defineProps<{
   readonly: false,
   height: '400px',
   highlightLines: () => [],
-  theme: 'light',
+  theme: undefined,
 })
 
 const emit = defineEmits<{
@@ -64,9 +65,11 @@ let decorations: string[] = []
 let locationDecorations: string[] = []
 const locatedLine = ref<number | null>(null)
 const reducedMotion = usePreferredReducedMotion()
+const { resolvedTheme } = useTheme()
 
 function resolveTheme() {
-  return props.theme === 'dark' ? PRISM_DARK_THEME : PRISM_LIGHT_THEME
+  const effective = props.theme ?? resolvedTheme.value
+  return effective === 'dark' ? PRISM_DARK_THEME : PRISM_LIGHT_THEME
 }
 
 function createEditor() {
@@ -148,7 +151,7 @@ watch(() => props.language, (lang) => {
   }
 })
 
-watch(() => props.theme, () => {
+watch([() => props.theme, resolvedTheme], () => {
   if (editor) monaco.editor.setTheme(resolveTheme())
 })
 
@@ -180,7 +183,7 @@ defineExpose({ revealLine, updateOptions })
   border: 1px solid var(--el-border-color-light);
   border-radius: 8px;
   overflow: hidden;
-  background: #fff;
+  background: var(--el-bg-color, #fff);
 }
 .monaco-editor-surface { width: 100%; height: 100%; }
 .code-location-hint {

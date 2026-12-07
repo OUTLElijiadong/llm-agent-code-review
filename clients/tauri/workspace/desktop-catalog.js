@@ -13,7 +13,7 @@
   const status = sheet.querySelector('[data-status]');
   const back = sheet.querySelector('[data-back]');
   const sources = {exchange:'开源 Agent', enterprise:'企业共享 Agent 与 Skill', personal:'公开个人 Agent'};
-  let generation = 0, origin, scope, source, cursor, previous = [], view;
+  let generation = 0, origin, scope, source = 'exchange', cursor, previous = [], view, catalogKeyword = '', kindFilter = '';
   const el = (tag, label) => {
     const node = document.createElement(tag);
     if (label !== undefined) node.textContent = label;
@@ -24,6 +24,27 @@
     control.type = 'button';
     control.addEventListener('click', click);
     return control;
+  }
+  function renderModeTabs(activeKey) {
+    const seg = el('div');
+    seg.className = 'prism-segmented';
+    seg.setAttribute('role', 'tablist');
+    for (const [key, labelText] of [...Object.entries(sources), ['installed', '我已安装']]) {
+      const b = button(labelText, () => {
+        cursor = null;
+        previous = [];
+        if (key === 'installed') {
+          void installed();
+        } else {
+          source = key;
+          void list();
+        }
+      });
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(activeKey === key));
+      seg.append(b);
+    }
+    return seg;
   }
   function reset(screen, heading) {
     ++generation;
@@ -77,18 +98,52 @@
   async function list(focusId) {
     const gate = reset('list',sources[source]);
     await request(gate,{action:'list', source, cursor}, page => {
-      const items = el('ul');
-      items.className = 'library-list';
-      if (!page.items.length) items.append(el('li','暂无已公开的资产。'));
-      for (const entry of page.items) {
-        const row = el('li');
-        const control = button(entry.title,()=>void detail(entry));
-        control.className = 'library-row-button';
-        row.append(control,el('small',(entry.kind === 'skill' ? 'Skill' : 'Agent') + ' · v' + entry.version));
-        items.append(row);
-        if (focusId === entry.id) queueMicrotask(() => { if (current(gate)) control.focus(); });
+      const topControls = el('div');
+      topControls.className = 'prism-quick-bar';
+      topControls.append(renderModeTabs(source));
+      const filterRow = el('div');
+      filterRow.className = 'prism-quick-bar';
+      const searchIn = el('input');
+      searchIn.type = 'search';
+      searchIn.placeholder = '按名称筛选 Agent / Skill…';
+      searchIn.setAttribute('aria-label', '按名称筛选共享资产');
+      searchIn.value = catalogKeyword;
+      const kindGroup = el('div');
+      kindGroup.className = 'prism-quick-pills';
+      const items = el('div');
+      items.className = 'prism-catalog-grid';
+      const paintFiltered = () => {
+        items.replaceChildren();
+        const kw = catalogKeyword.trim().toLowerCase();
+        const visible = page.items.filter(entry =>
+          (!kindFilter || entry.kind === kindFilter) && (!kw || String(entry.title || '').toLowerCase().includes(kw))
+        );
+        if (!visible.length) {
+          items.append(el('p', page.items.length ? '当前筛选条件无匹配资产。' : '暂无已公开的资产。'));
+          return;
+        }
+        for (const entry of visible) {
+          const card = button('', () => void detail(entry));
+          card.className = 'prism-catalog-card';
+          const cHead = el('div');
+          cHead.className = 'prism-catalog-card-head';
+          cHead.append(el('strong', entry.title), el('span', entry.kind === 'skill' ? 'Skill' : 'Agent'));
+          card.append(cHead, el('small', `版本 v${entry.version}${entry.description ? ' · ' + entry.description.slice(0, 48) : ''}`));
+          items.append(card);
+          if (focusId === entry.id) queueMicrotask(() => { if (current(gate)) card.focus(); });
+        }
+      };
+      for (const [kVal, kLab] of [['', '全部'], ['agent', 'Agent'], ['skill', 'Skill']]) {
+        const kp = button(kLab, () => { kindFilter = kVal; for (const btnNode of kindGroup.children) btnNode.setAttribute('aria-pressed', String(btnNode.dataset.kind === kindFilter)); paintFiltered(); });
+        kp.dataset.kind = kVal;
+        kp.className = 'prism-quick-pill';
+        kp.setAttribute('aria-pressed', String(kindFilter === kVal));
+        kindGroup.append(kp);
       }
-      content.append(items);
+      searchIn.addEventListener('input', () => { catalogKeyword = searchIn.value; paintFiltered(); });
+      filterRow.append(searchIn, kindGroup);
+      paintFiltered();
+      content.append(topControls, filterRow, items);
       const nav = el('nav');
       nav.className = 'library-paging';
       nav.setAttribute('aria-label','共享目录分页');
@@ -118,23 +173,30 @@
   async function installed() {
     const gate = reset('installed', '我安装的 Agent');
     await request(gate, {action:'installations', cursor}, page => {
-      const list = el('ul');
-      list.className = 'library-list';
-      if (!page.items.length) list.append(el('li', '当前账号尚未安装共享 Agent。'));
+      content.append(renderModeTabs('installed'));
+      const listEl = el('div');
+      listEl.className = 'prism-catalog-grid';
+      if (!page.items.length) listEl.append(el('p', '当前账号尚未安装共享 Agent。'));
       for (const entry of page.items) {
-        const row = el('li');
+        const row = el('article');
+        row.className = 'prism-catalog-card';
         if (entry.available) {
-          row.append(el('strong', entry.title), el('small', 'v' + entry.version + ' · ' +
-            (entry.bound_to_xiaoling ? '已绑定到我的小菱' : '未绑定到我的小菱')));
-          row.append(button(entry.bound_to_xiaoling ? '解除绑定' : '绑定到我的小菱',
+          const cardHead = el('div');
+          cardHead.className = 'prism-catalog-card-head';
+          cardHead.append(el('strong', entry.title), el('span', entry.bound_to_xiaoling ? '已绑定小菱' : '未绑定'));
+          row.append(cardHead, el('small', 'v' + entry.version));
+          const cardActs = el('div');
+          cardActs.className = 'prism-detail-quick-actions';
+          cardActs.append(button(entry.bound_to_xiaoling ? '解除绑定' : '绑定到我的小菱',
             () => void change(entry.bound_to_xiaoling ? 'unbind' : 'bind', entry)));
+          cardActs.append(button('移除安装', () => void change('uninstall', entry)));
+          row.append(cardActs);
         } else {
-          row.append(el('strong', '已失效的共享 Agent'), el('small', '发布编号 ' + entry.id + ' · 当前无法绑定'));
+          row.append(el('strong', '已失效的共享 Agent'), el('small', '发布编号 ' + entry.id + ' · 当前无法绑定'), button('移除安装', () => void change('uninstall', entry)));
         }
-        row.append(button('移除安装', () => void change('uninstall', entry)));
-        list.append(row);
+        listEl.append(row);
       }
-      content.append(list);
+      content.append(listEl);
       const nav = el('nav');
       nav.className = 'library-paging';
       nav.setAttribute('aria-label', '已安装目录分页');
@@ -152,10 +214,21 @@
       const facts = el('dl');
       facts.className = 'library-fields';
       for (const [label,value] of [['类型',entry.kind === 'skill'?'Skill':'Agent'], ['来源',sources[source]],
-        ['版本',String(entry.version)], ['协议',entry.license], ['署名',entry.attribution], ['SHA-256',entry.digest]]) {
+        ['版本',String(entry.version)], ['协议',entry.license], ['署名',entry.attribution]]) {
         if (value) facts.append(el('dt',label),el('dd',value));
       }
       content.append(facts);
+      if (entry.digest) {
+        const secDetails = el('details');
+        secDetails.className = 'library-reply';
+        secDetails.append(el('summary', '安全校验信息 (SHA-256)'));
+        const hashRow = el('div');
+        hashRow.className = 'prism-detail-quick-actions';
+        hashRow.append(el('code', entry.digest));
+        if (window.prismUX?.copyButton) hashRow.append(window.prismUX.copyButton(entry.digest, '复制摘要'));
+        secDetails.append(hashRow);
+        content.append(secDetails);
+      }
       if (entry.description) {
         const description = el('p',entry.description);
         description.className = 'catalog-description';
@@ -199,7 +272,10 @@
       }
       scope = who.scope;
       if (!sheet.open) sheet.showModal();
-      choose();
+      source = 'exchange';
+      cursor = null;
+      previous = [];
+      void list();
     } catch (error) {
       if (gate !== generation || otherModal()) return;
       if (!sheet.open) sheet.showModal();

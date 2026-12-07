@@ -12,8 +12,11 @@
   const close = byId('desktop-account-close');
   const message = byId('desktop-account-message');
   const deviceMemory = byId('desktop-account-device-memory');
+  const deviceMemoryWrap = byId('desktop-account-device-wrap');
   const invoke = (request) => window.__TAURI__.core.invoke('workspace_account', {request});
   let identity = null;
+  let cooldownUntil = 0;
+  let cooldownTimer = 0;
   let version = 0;
   let turn = 0;
   let check = 0;
@@ -47,7 +50,9 @@
     return observed === version ? sync(next) : identity;
   }
   async function refreshDeviceMemory() {
-    if (!identity) {
+    const isAdmin = identity?.role === 'admin' || identity?.role === 'super_admin';
+    if (deviceMemoryWrap) deviceMemoryWrap.hidden = !identity || !isAdmin;
+    if (!identity || !isAdmin) {
       deviceMemory.checked = false;
       deviceMemory.disabled = true;
       return;
@@ -92,8 +97,30 @@
     if (byId('welcome-account')) byId('welcome-account').hidden = false;
   }
   function note(text) { message.textContent = text; }
+  function remainingCooldown() {
+    return Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+  }
+  function startCooldown(seconds) {
+    window.clearInterval(cooldownTimer);
+    cooldownUntil = Date.now() + Math.max(1, seconds) * 1000;
+    const tick = () => {
+      const left = remainingCooldown();
+      updateControls();
+      if (left > 0) {
+        note(`登录请求过于频繁，请等待 ${left} 秒后重试。`);
+      } else {
+        cooldownUntil = 0;
+        window.clearInterval(cooldownTimer);
+        cooldownTimer = 0;
+        note('等待时间已结束，可以重新登录。');
+        updateControls();
+      }
+    };
+    tick();
+    cooldownTimer = window.setInterval(tick, 1000);
+  }
   function updateControls() {
-    submit.disabled = pending || (mode === 'register' && (!challenge || captchaBusy));
+    submit.disabled = pending || remainingCooldown() > 0 || (mode === 'register' && (!challenge || captchaBusy));
     close.disabled = pending;
     swap.disabled = pending;
     byId('desktop-account-refresh').disabled = pending || captchaBusy;
@@ -236,7 +263,13 @@
         if (inlineLogin) window.dispatchEvent(new Event('prism:inline-login'));
       }
     } catch (error) {
-      note(typeof error === 'string' ? error : '未能完成操作，请重试。');
+      const text = typeof error === 'string' ? error : '未能完成操作，请重试。';
+      const secMatch = text.match(/(?:等待|冷却|稍后|重试)[^\d]*(\d+)\s*秒/) || text.match(/(\d+)\s*s/i);
+      if (!register && secMatch && Number(secMatch[1]) > 0) {
+        startCooldown(Number(secMatch[1]));
+      } else {
+        note(text);
+      }
       if (register) void refreshChallenge(false);
     } finally { pending = false; updateControls(); }
   });

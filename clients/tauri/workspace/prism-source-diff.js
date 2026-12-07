@@ -98,7 +98,9 @@
     host.replaceChildren(summary);
     if (!hunks.length) { summary.textContent = '两份源码相同。'; return; }
 
-    let active = 0, page = 0;
+    let active = 0, page = 0, unified = false;
+    const totalDel = hunks.reduce((sum, h) => sum + (h.leftEnd - h.leftStart), 0);
+    const totalAdd = hunks.reduce((sum, h) => sum + (h.rightEnd - h.rightStart), 0);
     const button = (label, change) => {
       const btn = element('button', label);
       btn.type = 'button';
@@ -110,13 +112,39 @@
     const next = button('下一处差异', () => { active++; page = 0; });
     const pagePrev = button('上一页行', () => page--);
     const pageNext = button('下一页行', () => page++);
-    host.append(toolbar, grid);
+    const viewToggle = button('切换统一视图', () => { unified = !unified; viewToggle.textContent = unified ? '切换并排视图' : '切换统一视图'; });
+    const chips = element('div');
+    chips.className = 'prism-quick-pills';
+    chips.setAttribute('aria-label', '快速跳转差异块');
+    const chipButtons = hunks.map((_, idx) => {
+      const c = element('button', `#${idx + 1}`);
+      c.type = 'button';
+      c.className = 'prism-diff-hunk-chip';
+      c.onclick = () => { active = idx; page = 0; paint(); };
+      chips.append(c);
+      return c;
+    });
+    host.append(toolbar, chips, grid);
+
+    function appendLine(pre, lineText, lineNum, changeKind) {
+      const ending = lineText.endsWith('\r\n') ? 'CRLF' : lineText.endsWith('\n') ? 'LF' : lineText.endsWith('\r') ? 'CR' : '无换行';
+      const code = element('code', lineText.replace(/(?:\r\n|\r|\n)$/, ''));
+      code.className = 'prism-source-line';
+      code.dataset.line = String(lineNum + 1);
+      code.dataset.ending = ending;
+      if (changeKind) code.dataset.change = changeKind;
+      code.title = '第 ' + (lineNum + 1) + ' 行 · ' + ending;
+      code.setAttribute('aria-label', code.title + '，' + code.textContent);
+      pre.append(code);
+    }
 
     function pane(label, kind, source, start, end, precise) {
+      const ctxStart = Math.max(0, start - 3);
+      const ctxEnd = Math.min(source.length, end + 3);
       const section = element('section');
-      const first = Math.min(start + page * PAGE_SIZE, end);
-      const last = Math.min(first + PAGE_SIZE, end);
-      const range = first === last ? '无对应行' : `第 ${first+1}–${last} 行`;
+      const first = Math.min(ctxStart + page * PAGE_SIZE, ctxEnd);
+      const last = Math.min(first + PAGE_SIZE, ctxEnd);
+      const range = start === end ? `第 ${first+1}–${last} 行（上下文）` : `第 ${first+1}–${last} 行`;
       const heading = element('h3', label + ' · ' + range);
       section.append(heading);
       const pre = element('pre');
@@ -124,17 +152,25 @@
       pre.tabIndex = 0;
       pre.setAttribute('aria-label', heading.textContent);
       for (let i = first; i < last; i++) {
-        const line = source[i];
-        const ending = line.endsWith('\r\n') ? 'CRLF' : line.endsWith('\n') ? 'LF' : line.endsWith('\r') ? 'CR' : '无换行';
-        const code = element('code', line.replace(/(?:\r\n|\r|\n)$/, ''));
-        code.className = 'prism-source-line';
-        code.dataset.line = String(i+1);
-        code.dataset.ending = ending;
-        if (precise) code.dataset.change = kind;
-        code.title = '第 ' + (i+1) + ' 行 · ' + ending;
-        code.setAttribute('aria-label', code.title + '，' + code.textContent);
-        pre.append(code);
+        const insideHunk = i >= start && i < end;
+        appendLine(pre, source[i], i, !insideHunk ? 'ctx' : (precise ? kind : undefined));
       }
+      section.append(pre);
+      grid.append(section);
+    }
+
+    function paintUnified(h) {
+      const section = element('section');
+      section.style.gridColumn = '1 / -1';
+      section.append(element('h3', `统一对照 · 修改前 L${h.leftStart + 1} / 修改后 L${h.rightStart + 1}`));
+      const pre = element('pre');
+      pre.tabIndex = 0;
+      const beforeCtxStart = Math.max(0, h.leftStart - 3);
+      for (let i = beforeCtxStart; i < h.leftStart; i++) appendLine(pre, '  ' + left[i], i, 'ctx');
+      for (let i = h.leftStart; i < Math.min(h.leftEnd, h.leftStart + PAGE_SIZE); i++) appendLine(pre, '- ' + left[i], i, h.precise ? 'del' : undefined);
+      for (let i = h.rightStart; i < Math.min(h.rightEnd, h.rightStart + PAGE_SIZE); i++) appendLine(pre, '+ ' + right[i], i, h.precise ? 'add' : undefined);
+      const afterCtxEnd = Math.min(right.length, h.rightEnd + 3);
+      for (let i = h.rightEnd; i < afterCtxEnd; i++) appendLine(pre, '  ' + right[i], i, 'ctx');
       section.append(pre);
       grid.append(section);
     }
@@ -142,16 +178,20 @@
     function paint() {
       grid.replaceChildren();
       const h = hunks[active];
-      const pages = Math.max(1, Math.ceil(Math.max(h.leftEnd-h.leftStart, h.rightEnd-h.rightStart) / PAGE_SIZE));
+      const pages = Math.max(1, Math.ceil(Math.max(h.leftEnd - h.leftStart + 6, h.rightEnd - h.rightStart + 6) / PAGE_SIZE));
       prev.disabled = active === 0; next.disabled = active+1 === hunks.length;
-      pagePrev.hidden = pageNext.hidden = pages === 1;
+      pagePrev.hidden = pageNext.hidden = unified || pages === 1;
       pagePrev.disabled = page === 0; pageNext.disabled = page+1 === pages;
-      const counts = h.precise ? `删除 ${h.leftEnd-h.leftStart} 行，新增 ${h.rightEnd-h.rightStart} 行`
+      chipButtons.forEach((c, idx) => c.setAttribute('aria-current', String(idx === active)));
+      const counts = h.precise ? `本处 -${h.leftEnd-h.leftStart} / +${h.rightEnd-h.rightStart}（全文共 -${totalDel} / +${totalAdd} 行）`
         : '区段过大，逐页对照原文';
-      const currentPage = pages === 1 ? '' : ` · 第 ${page+1} / ${pages} 页`;
+      const currentPage = (unified || pages === 1) ? '' : ` · 第 ${page+1} / ${pages} 页`;
       summary.textContent = `第 ${active+1} / ${hunks.length} 处 · ${counts}${currentPage}`;
-      pane('修改前','del',left,h.leftStart,h.leftEnd,h.precise);
-      pane('修改后','add',right,h.rightStart,h.rightEnd,h.precise);
+      if (unified) paintUnified(h);
+      else {
+        pane('修改前','del',left,h.leftStart,h.leftEnd,h.precise);
+        pane('修改后','add',right,h.rightStart,h.rightEnd,h.precise);
+      }
     }
     paint();
   }

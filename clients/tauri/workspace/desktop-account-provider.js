@@ -127,18 +127,49 @@
     provider.value = Object.hasOwn(labels, row.provider)
       ? row.provider
       : 'custom';
+    const PRESETS = {
+      deepseek: { base_url: 'https://api.deepseek.com/v1', models: ['deepseek-chat', 'deepseek-reasoner'] },
+      openai: { base_url: 'https://api.openai.com/v1', models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'] },
+      custom: { base_url: '', models: [] },
+    };
+    const modelList = node('datalist');
+    modelList.id = 'prism-provider-models';
+    const applyPreset = (isInitial = false) => {
+      const preset = PRESETS[provider.value] || PRESETS.custom;
+      modelList.replaceChildren();
+      for (const m of preset.models) {
+        const opt = node('option');
+        opt.value = m;
+        modelList.append(opt);
+      }
+      if (!isInitial) {
+        if (preset.base_url) address.value = preset.base_url;
+        if (preset.models.length) model.value = preset.models[0];
+      }
+    };
+    provider.addEventListener('change', () => applyPreset(false));
     address.type = 'url';
     address.required = true;
     address.maxLength = 512;
-    address.value = row.base_url || '';
+    address.value = row.base_url || PRESETS[provider.value]?.base_url || '';
     model.required = true;
     model.maxLength = 128;
-    model.value = row.model || '';
+    model.setAttribute('list', modelList.id);
+    model.value = row.model || PRESETS[provider.value]?.models?.[0] || '';
+    applyPreset(true);
     key.required = true;
     key.type = 'password';
     key.autocomplete = 'new-password';
     key.maxLength = 256;
-    key.placeholder = '输入本次使用的密钥';
+    key.placeholder = row.has_key ? '出于安全考虑，保存或测试前请重新输入 API Key' : '输入本次使用的密钥';
+    const keyWrap = node('div');
+    keyWrap.className = 'prism-detail-quick-actions';
+    const eyeBtn = button('显示密钥', () => {
+      const showing = key.type === 'text';
+      key.type = showing ? 'password' : 'text';
+      eyeBtn.textContent = showing ? '显示密钥' : '隐藏密钥';
+    });
+    keyWrap.append(key, eyeBtn);
     const confirmation = node('div'),
       test = button('测试连接', prepareTest),
       save = node('button', '保存');
@@ -187,8 +218,8 @@
           });
           if (valid(v))
             note.textContent = result.success
-              ? '连接成功 · ' + result.duration_ms + ' ms'
-              : '连接未成功，请核对配置。';
+              ? `✓ 连接成功（延迟 ${result.duration_ms} ms），可以点击保存。`
+              : '✕ 连接未成功，请检查接口地址、模型名称及密钥权限。';
         } catch {
           if (valid(v)) note.textContent = '连接未成功，请核对配置。';
         } finally {
@@ -220,7 +251,8 @@
       field('服务商', provider),
       field('接口地址', address),
       field('模型名称', model),
-      field('API Key', key),
+      modelList,
+      field('API Key', keyWrap),
       cancel,
       test,
       save,

@@ -94,7 +94,16 @@
         heading.textContent = item.title;
         agentContent(item);
       } else {
+        const hero = element('section', undefined, 'prism-report-hero');
+        const heroTop = element('div', undefined, 'prism-report-hero-top');
+        const meta = element('div', undefined, 'prism-report-hero-meta');
+        meta.append(element('h3', row.action || '操作记录'), element('small', time(row.create_time) || '—'));
+        const badge = element('span', auditState(row.status), 'prism-score-pill');
+        badge.dataset.tier = row.status === 'success' ? 'good' : 'risk';
+        heroTop.append(meta, badge);
+        hero.append(heroTop);
         body.append(
+          hero,
           fields([
             ['时间', time(row.create_time)],
             ['结果', auditState(row.status)],
