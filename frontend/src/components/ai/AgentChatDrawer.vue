@@ -4925,6 +4925,15 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
   color: var(--el-color-primary);
 }
 .slash-command-item span { font-size: 12px; color: var(--el-text-color-secondary); }
+:global(html.dark) :is(.chat-panel, .chat-drawer, .chat-composer, .chat-input-box, .quick-chip, .slash-command-menu) {
+  background: var(--color-bg-card);
+  border-color: var(--color-border-light);
+  color: var(--color-text-primary);
+}
+:global(html.dark) .chat-composer textarea {
+  background: var(--gray-50);
+  color: var(--color-text-primary);
+}
 </style>
 
 <style scoped src="./floatingChat.css"></style>

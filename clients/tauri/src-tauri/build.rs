@@ -10,6 +10,7 @@ fn main() {
             "workspace_forget_review_draft",
             "workspace_list",
             "workspace_read",
+            "workspace_search_text",
             "workspace_sample_memory",
             "workspace_account",
             "workspace_device_status",

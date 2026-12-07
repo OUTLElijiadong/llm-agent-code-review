@@ -27,6 +27,8 @@ import {
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import ProactivePageGuide from '@/components/ai/ProactivePageGuide.vue'
+import NetworkStatusBanner from '@/components/common/NetworkStatusBanner.vue'
+import ShortcutsModal from '@/components/common/ShortcutsModal.vue'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import { isNavigationPathAllowed } from '@/utils/agentNavigation'
 import UserAvatar from '@/components/common/UserAvatar.vue'
@@ -279,6 +281,7 @@ async function logout(): Promise<void> {
       </header>
 
       <main ref="contentRef" class="admin-content">
+        <NetworkStatusBanner />
         <ProactivePageGuide surface="admin" />
         <router-view v-slot="{ Component, route: childRoute }">
           <transition name="admin-route" mode="out-in">
@@ -287,6 +290,7 @@ async function logout(): Promise<void> {
         </router-view>
       </main>
     </section>
+    <ShortcutsModal />
   </div>
 </template>
 

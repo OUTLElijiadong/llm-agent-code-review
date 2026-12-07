@@ -54,6 +54,23 @@ pub struct WorkspaceEntry {
     pub editable: bool,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSearchMatch {
+    pub path: String,
+    pub line: usize,
+    pub preview: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSearchReply {
+    pub query: String,
+    pub matches: Vec<WorkspaceSearchMatch>,
+    pub truncated: bool,
+    pub scanned_files: usize,
+}
+
 impl DirectoryView {
     pub(crate) fn valid_checkpoint(&self) -> bool {
         self.entries.len() <= MAX_DIRECTORY_ENTRIES
@@ -183,6 +200,105 @@ impl Workspace {
                 .then_with(|| left.name.cmp(&right.name))
         });
         Ok(DirectoryView { entries, truncated: next_offset.is_some(), next_offset })
+    }
+
+    pub fn search_text(&self, query: &str, max_results: usize) -> Result<WorkspaceSearchReply, String> {
+        let needle = query.trim();
+        if needle.is_empty() {
+            return Err("请输入搜索关键词。".into());
+        }
+        let needle_lower = needle.to_lowercase();
+        let limit = max_results.clamp(1, 200);
+        let max_scanned_files = 1200_usize;
+        let root = self.current_root()?;
+        let mut matches = Vec::new();
+        let mut scanned_files = 0_usize;
+        let mut truncated = false;
+        let mut stack: Vec<(Dir, String)> = vec![(root, String::new())];
+
+        while let Some((dir, prefix)) = stack.pop() {
+            let Ok(entries_iter) = dir.entries() else {
+                continue;
+            };
+            let mut names = Vec::new();
+            for item in entries_iter {
+                let Ok(entry) = item else { continue };
+                let name_os = entry.file_name();
+                let Some(name) = name_os.to_str().filter(|n| allowed_name(n)) else {
+                    continue;
+                };
+                if names.len() >= MAX_DIRECTORY_SCAN {
+                    truncated = true;
+                    break;
+                }
+                names.push(name.to_owned());
+            }
+            names.sort();
+            for name in names.into_iter().rev() {
+                let rel = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                if rel.len() > MAX_RELATIVE_BYTES {
+                    continue;
+                }
+                let Ok(meta) = dir.symlink_metadata(&name) else {
+                    continue;
+                };
+                let Some(is_dir) = visible_kind(&meta) else {
+                    continue;
+                };
+                #[cfg(target_os = "macos")]
+                if check_macos_entry_visible(&dir, OsStr::new(&name), is_dir).is_err() {
+                    continue;
+                }
+                if is_dir {
+                    if matches!(name.to_ascii_lowercase().as_str(), "build" | "out" | "coverage") {
+                        continue;
+                    }
+                    if let Ok(sub) = open_child_directory(&dir, OsStr::new(&name)) {
+                        stack.push((sub, rel));
+                    }
+                    continue;
+                }
+                if scanned_files >= max_scanned_files {
+                    truncated = true;
+                    break;
+                }
+                scanned_files += 1;
+                let Ok((content, _)) = read_text(&dir, OsStr::new(&name)) else {
+                    continue;
+                };
+                for (idx, raw_line) in content.lines().enumerate() {
+                    if raw_line.to_lowercase().contains(&needle_lower) {
+                        let preview: String = raw_line.trim().chars().take(180).collect();
+                        matches.push(WorkspaceSearchMatch {
+                            path: rel.clone(),
+                            line: idx + 1,
+                            preview,
+                        });
+                        if matches.len() >= limit {
+                            truncated = true;
+                            break;
+                        }
+                    }
+                }
+                if matches.len() >= limit {
+                    break;
+                }
+            }
+            if matches.len() >= limit || scanned_files >= max_scanned_files {
+                break;
+            }
+        }
+
+        Ok(WorkspaceSearchReply {
+            query: needle.to_owned(),
+            matches,
+            truncated,
+            scanned_files,
+        })
     }
 
     pub fn read(&self, relative: &str) -> Result<String, String> {
@@ -947,13 +1063,36 @@ mod tests {
         assert!(!view.entries[1].directory);
         assert_eq!(workspace.list("源码").unwrap().entries[0].name, "你好.rs");
         assert_eq!(workspace.read("源码/你好.rs").unwrap(), "fn main() {}\n");
-        assert_eq!(workspace.read("curl").unwrap(), "plain text");
+            assert_eq!(workspace.read("curl").unwrap(), "plain text");
         let absolute = fixture.0.canonicalize().unwrap();
         assert_eq!(workspace.reveal_path("").unwrap(), absolute);
         assert_eq!(
             workspace.reveal_path("源码/你好.rs").unwrap(),
             absolute.join("源码/你好.rs")
         );
+    }
+
+    #[test]
+    fn search_text_finds_case_insensitive_matches_and_respects_skips() {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.0.join("src")).unwrap();
+        fs::create_dir(fixture.0.join(".git")).unwrap();
+        fs::create_dir(fixture.0.join("node_modules")).unwrap();
+        fixture.write("src/app.ts", "const TokenValue = 1;\nconsole.log(tokenValue);\n");
+        fixture.write(".git/HEAD", "TokenValue inside git\n");
+        fixture.write("node_modules/pkg.js", "TokenValue inside deps\n");
+
+        let workspace = fixture.open();
+        let reply = workspace.search_text("tokenvalue", 1).unwrap();
+        assert_eq!(reply.scanned_files, 1);
+        assert_eq!(reply.matches.len(), 1);
+        assert_eq!(reply.matches[0].path, "src/app.ts");
+        assert_eq!(reply.matches[0].line, 1);
+        assert!(reply.truncated);
+
+        let full = workspace.search_text("TOKENVALUE", 10).unwrap();
+        assert_eq!(full.matches.len(), 2);
+        assert!(!full.truncated);
     }
 
     #[test]

@@ -22,6 +22,18 @@ const quickAskLing = byId('quick-ask-ling');
 const entriesFilter = byId('entries-filter');
 const editDirtyBadge = byId('edit-dirty-badge');
 const dropOverlay = byId('prism-drop-overlay');
+const openFileTabsEl = byId('open-file-tabs');
+const codeFindBar = byId('code-find-bar');
+const codeFindInput = byId('code-find-input');
+const codeFindCount = byId('code-find-count');
+const workspaceSearchBtn = byId('workspace-search-open');
+const workspaceSearchDialog = byId('workspace-search-dialog');
+const workspaceSearchInput = byId('workspace-search-input');
+const workspaceSearchStatus = byId('workspace-search-status');
+const workspaceSearchResults = byId('workspace-search-results');
+let openTabs = [];
+let findMatches = [];
+let findIndex = -1;
 let closeArmed = false;
 const edit = byId('edit');
 const editDialog = byId('edit-dialog');
@@ -135,6 +147,7 @@ function refreshControls() {
   if (quickLocalReview) quickLocalReview.hidden = !activeFile;
   if (quickAskLing) quickAskLing.hidden = !activeFile;
   if (entriesFilter) entriesFilter.hidden = workspace.hidden;
+  if (workspaceSearchBtn) workspaceSearchBtn.hidden = workspace.hidden || !scope;
   edit.hidden = !activeEditable;
   edit.disabled = !activeEditable;
   checkpointOpenProject.hidden = !startupView;
@@ -297,9 +310,111 @@ async function openFile(entry, relative, button, verifiedSource) {
   draft = keptDraft;
   fileTitle.textContent = relative;
   displaySource(contents);
+  rememberOpenTab(entry, relative);
+  if (codeFindBar && !codeFindBar.hidden && codeFindInput?.value) refreshFindMatches(true);
   entries.querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
-  button.setAttribute('aria-current', 'true');
+  if (button) button.setAttribute('aria-current', 'true');
   status.textContent = refreshed ? '原文已更新，已保留草稿。' : `已打开 ${entry.name}`;
+}
+
+function renderOpenTabs() {
+  if (!openFileTabsEl) return;
+  openFileTabsEl.replaceChildren();
+  openFileTabsEl.hidden = !openTabs.length || workspace.hidden;
+  if (openFileTabsEl.hidden) return;
+  openTabs.forEach((tab, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'prism-open-tab';
+    if (tab.path === activeFile) chip.classList.add('is-active');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'prism-open-tab-btn';
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', String(tab.path === activeFile));
+    btn.title = `${tab.path}${idx < 9 ? ` (⌘${idx + 1})` : ''}`;
+    btn.textContent = tab.name;
+    btn.addEventListener('click', () => {
+      if (tab.path === activeFile || pending) return;
+      void openWorkspaceFileByPath(tab.path);
+    });
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'prism-open-tab-close';
+    close.setAttribute('aria-label', `关闭标签 ${tab.name}`);
+    close.textContent = '×';
+    close.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeOpenTab(tab.path);
+    });
+    chip.append(btn, close);
+    openFileTabsEl.append(chip);
+  });
+}
+
+function rememberOpenTab(entry, relative) {
+  if (!relative) return;
+  const name = entry?.name || relative.split('/').pop() || relative;
+  const idx = openTabs.findIndex(t => t.path === relative);
+  if (idx >= 0) {
+    openTabs[idx] = { path: relative, name, editable: Boolean(entry?.editable) };
+  } else {
+    openTabs = [...openTabs.slice(-9), { path: relative, name, editable: Boolean(entry?.editable) }];
+  }
+  renderOpenTabs();
+}
+
+function closeOpenTab(targetPath) {
+  const idx = openTabs.findIndex(t => t.path === targetPath);
+  if (idx === -1) return;
+  const nextTabs = openTabs.filter(t => t.path !== targetPath);
+  openTabs = nextTabs;
+  if (targetPath === activeFile) {
+    if (nextTabs.length) {
+      const next = nextTabs[Math.min(idx, nextTabs.length - 1)];
+      renderOpenTabs();
+      void openWorkspaceFileByPath(next.path);
+      return;
+    }
+    clearFile();
+    entries.querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
+    refreshControls();
+  }
+  renderOpenTabs();
+}
+
+async function openWorkspaceFileByPath(relative, targetLine = null) {
+  if (!relative || !scope) return false;
+  let opened = false;
+  await run(async () => {
+    const folder = parentPath(relative);
+    const files = (folder === locationPath && listedFiles.size)
+      ? listedFiles
+      : await loadDirectory(folder, relative);
+    const item = files.get(relative);
+    if (!item) throw '未能定位该文件。';
+    await openFile(item.entry, relative, item.button);
+    opened = true;
+    if (targetLine && targetLine > 0) jumpToLine(targetLine);
+    else preview.focus({ preventScroll: true });
+  }, '正在打开文件…');
+  return opened;
+}
+
+function jumpToLine(lineNumber, colStart = null, colEnd = null) {
+  const line = Math.max(1, Number(lineNumber) || 1);
+  if (preview.hidden || !activeContents) return;
+  const lines = activeContents.split(/\r\n|\r|\n/);
+  const clamped = Math.min(line, Math.max(1, lines.length));
+  let offset = 0;
+  for (let i = 0; i < clamped - 1; i++) offset += lines[i].length + 1;
+  const start = colStart !== null ? colStart : offset;
+  const end = colEnd !== null ? colEnd : offset + (lines[clamped - 1]?.length || 0);
+  preview.focus({ preventScroll: true });
+  preview.setSelectionRange(start, end);
+  const lineHeight = Number.parseFloat(getComputedStyle(preview).lineHeight) || 23;
+  preview.scrollTop = Math.max(0, lineHeight * (clamped - 1) - preview.clientHeight / 3);
+  preview.dispatchEvent(new Event('scroll'));
+  window.dispatchEvent(new CustomEvent('prism:highlight-line', { detail: { line: clamped } }));
 }
 
 function renderEntries(list, checkpoint = null, append = false) {
@@ -437,6 +552,8 @@ async function restoreChosenPosition(resume) {
 
 async function applyOpenedWorkspace(nextScope, opener = null, showWaiting = null) {
   if (!nextScope?.label) return false;
+  openTabs = [];
+  renderOpenTabs();
   workspace.hidden = false;
   window.prismPageHost?.closeAllPages?.();
   startupView = null;
@@ -1005,7 +1122,10 @@ function renderFindingContext() {
   const { report, finding, position } = findingContext;
   byId('finding-context').hidden = false;
   const related = finding ? `第 ${finding.line} 行 · ${finding.message}` : '已打开报告对应的文件。';
-  byId('finding-location').textContent = findingContext.recheckNote || (position ? related : '当前文件与报告版本或行号无法核对，可复查当前版本。');
+  const locEl = byId('finding-location');
+  locEl.textContent = findingContext.recheckNote || (position ? related : '当前文件与报告版本或行号无法核对，可复查当前版本。');
+  locEl.style.cursor = finding?.line && position ? 'pointer' : '';
+  locEl.title = finding?.line && position ? '点击跳转并高亮目标行' : '';
   byId('finding-ask').hidden = !finding || !position || !window.prismAccount?.scope?.();
   byId('finding-recheck').textContent = report.mode === 'model' ? '模型复查…' : '复查当前文件';
 }
@@ -1233,6 +1353,8 @@ window.addEventListener('prism:account-changed', () => {
   resumeLabel = locationPath = '';
   editBaseAvailable = false;
   workspace.hidden = true;
+  openTabs = [];
+  renderOpenTabs();
   clearFile();
   entries.replaceChildren();
   preview.dispatchEvent(new CustomEvent('prism:source-painted', {detail:{lines:0}}));
@@ -1442,6 +1564,11 @@ window.prismLocalWorkspace = Object.freeze({
     openEditor(document.activeElement, proposedCode, true);
   }),
   activeFilePath: () => activeFile,
+  jumpToLine,
+  openFileAtLine: openWorkspaceFileByPath,
+  closeActiveTab: () => { if (activeFile) closeOpenTab(activeFile); },
+  openFind: () => openCodeFindBar(),
+  openSearch: () => openWorkspaceSearch(),
   focusOrChoose: () => {
     window.prismPageHost?.closeAllPages?.();
     if (!scope || workspace.hidden) return chooseWorkspace();
@@ -1450,6 +1577,191 @@ window.prismLocalWorkspace = Object.freeze({
     return Promise.resolve(true);
   },
   currentLabel: () => scope?.label || '',
+});
+
+// Clicking #finding-location jumps cleanly to finding line
+byId('finding-location')?.addEventListener('click', () => {
+  if (findingContext?.finding?.line && findingContext.position) {
+    jumpToLine(findingContext.finding.line);
+  }
+});
+
+// In-File Find (⌘F)
+function refreshFindMatches(keepIndex = false) {
+  findMatches = [];
+  const query = codeFindInput?.value || '';
+  if (query && activeContents && !preview.hidden) {
+    const lowerText = activeContents.toLowerCase();
+    const lowerQ = query.toLowerCase();
+    let idx = 0;
+    while (idx <= lowerText.length && findMatches.length < 500) {
+      const pos = lowerText.indexOf(lowerQ, idx);
+      if (pos === -1) break;
+      const line = activeContents.slice(0, pos).split(/\r\n|\r|\n/).length;
+      findMatches.push({ start: pos, end: pos + query.length, line });
+      idx = pos + Math.max(1, lowerQ.length);
+    }
+  }
+  findIndex = findMatches.length ? (keepIndex && findIndex >= 0 && findIndex < findMatches.length ? findIndex : 0) : -1;
+  syncFindMatchDisplay();
+}
+
+function syncFindMatchDisplay() {
+  if (!codeFindCount) return;
+  if (!findMatches.length) {
+    codeFindCount.textContent = codeFindInput?.value ? '0 / 0' : '';
+    return;
+  }
+  codeFindCount.textContent = `${findIndex + 1} / ${findMatches.length}`;
+  const m = findMatches[findIndex];
+  if (m) jumpToLine(m.line, m.start, m.end);
+}
+
+function stepFindMatch(delta) {
+  if (!findMatches.length) return;
+  findIndex = (findIndex + delta + findMatches.length) % findMatches.length;
+  syncFindMatchDisplay();
+}
+
+function openCodeFindBar() {
+  if (!codeFindBar || workspace.hidden || !activeFile) {
+    window.prismUX?.toast?.('请先打开本地源码文件后再使用文件内查找');
+    return;
+  }
+  window.prismPageHost?.closeAllPages?.();
+  codeFindBar.hidden = false;
+  codeFindInput?.focus();
+  codeFindInput?.select();
+  if (codeFindInput?.value) refreshFindMatches(true);
+}
+
+codeFindInput?.addEventListener('input', () => refreshFindMatches(false));
+codeFindInput?.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    stepFindMatch(e.shiftKey ? -1 : 1);
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    codeFindBar.hidden = true;
+    preview.focus({ preventScroll: true });
+  }
+});
+byId('code-find-prev')?.addEventListener('click', () => stepFindMatch(-1));
+byId('code-find-next')?.addEventListener('click', () => stepFindMatch(1));
+byId('code-find-close')?.addEventListener('click', () => {
+  codeFindBar.hidden = true;
+  preview.focus({ preventScroll: true });
+});
+
+// Workspace Global Search (⇧⌘F)
+let wsSearchTimer = 0;
+let wsSearchGen = 0;
+function openWorkspaceSearch() {
+  if (!workspaceSearchDialog) return;
+  if (!scope || workspace.hidden) {
+    window.prismUX?.toast?.('请先打开本地项目文件夹后再执行全局搜索');
+    return;
+  }
+  if (workspaceSearchDialog.open) {
+    workspaceSearchInput?.focus();
+    workspaceSearchInput?.select();
+    return;
+  }
+  window.prismPageHost?.closeAllPages?.();
+  workspaceSearchDialog.showModal();
+  workspaceSearchInput?.focus();
+  workspaceSearchInput?.select();
+}
+
+async function runWorkspaceSearch() {
+  const gen = ++wsSearchGen;
+  const query = workspaceSearchInput?.value?.trim() || '';
+  if (!query) {
+    workspaceSearchResults.replaceChildren();
+    workspaceSearchStatus.textContent = '输入关键词后将搜索项目内所有源码文本。';
+    return;
+  }
+  workspaceSearchStatus.textContent = '正在搜索项目文件…';
+  try {
+    const res = await projectRequest('workspace_search_text', { query, maxResults: 80 });
+    if (gen !== wsSearchGen || !workspaceSearchDialog.open) return;
+    const matches = Array.isArray(res?.matches) ? res.matches : [];
+    workspaceSearchResults.replaceChildren();
+    if (!matches.length) {
+      workspaceSearchStatus.textContent = `已扫描 ${res?.scanned_files ?? 0} 个文件，未找到「${res?.query || query}」。`;
+      return;
+    }
+    workspaceSearchStatus.textContent = `已扫描 ${res.scanned_files} 个文件，找到 ${matches.length} 处匹配${res.truncated ? '（已达上限，请缩小关键词范围）' : ''}`;
+    for (const m of matches) {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'prism-search-hit';
+      const head = document.createElement('div');
+      head.className = 'prism-search-hit-head';
+      const pathSpan = document.createElement('span');
+      pathSpan.className = 'prism-search-hit-path';
+      pathSpan.textContent = m.path;
+      const lineSpan = document.createElement('span');
+      lineSpan.className = 'prism-search-hit-line';
+      lineSpan.textContent = `L${m.line}`;
+      head.append(pathSpan, lineSpan);
+      const snippet = document.createElement('code');
+      snippet.className = 'prism-search-hit-preview';
+      snippet.textContent = m.preview;
+      btn.append(head, snippet);
+      btn.addEventListener('click', () => {
+        workspaceSearchDialog.close();
+        void openWorkspaceFileByPath(m.path, m.line);
+      });
+      li.append(btn);
+      workspaceSearchResults.append(li);
+    }
+  } catch (err) {
+    if (gen !== wsSearchGen) return;
+    workspaceSearchStatus.textContent = typeof err === 'string' ? err : '搜索失败，请重试。';
+  }
+}
+
+workspaceSearchBtn?.addEventListener('click', () => openWorkspaceSearch());
+byId('workspace-search-close')?.addEventListener('click', () => workspaceSearchDialog?.close());
+workspaceSearchInput?.addEventListener('input', () => {
+  window.clearTimeout(wsSearchTimer);
+  wsSearchTimer = window.setTimeout(() => void runWorkspaceSearch(), 200);
+});
+workspaceSearchInput?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault();
+    window.clearTimeout(wsSearchTimer);
+    void runWorkspaceSearch();
+  }
+});
+
+// Keyboard shortcuts for Find (⌘F), Workspace Search (⇧⌘F), Close Tab (⌘W), Tab Switch (⌘1..9)
+document.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.altKey) return;
+  const mod = e.metaKey || e.ctrlKey;
+  if (!mod) return;
+  const blocked = window.prismPageHost?.hasTrueModal?.();
+  if (blocked && e.key.toLowerCase() !== 'f') return;
+  const key = e.key.toLowerCase();
+  if (key === 'f' && e.shiftKey && !blocked) {
+    e.preventDefault();
+    openWorkspaceSearch();
+  } else if (key === 'f' && !e.shiftKey && !workspace.hidden && activeFile && !blocked) {
+    e.preventDefault();
+    openCodeFindBar();
+  } else if (key === 'w' && !e.shiftKey && !workspace.hidden && activeFile && !blocked) {
+    e.preventDefault();
+    closeOpenTab(activeFile);
+  } else if (!e.shiftKey && /^[1-9]$/.test(e.key) && !workspace.hidden && openTabs.length && !blocked) {
+    const idx = Number(e.key) - 1;
+    if (openTabs[idx]) {
+      e.preventDefault();
+      if (openTabs[idx].path !== activeFile) void openWorkspaceFileByPath(openTabs[idx].path);
+    }
+  }
 });
 
 // Native OS drag-and-drop support (S1)

@@ -25,7 +25,7 @@ interface SearchItem {
   title: string
   description: string
   path?: string
-  action?: 'agent'
+  action?: 'agent' | 'theme' | 'shortcuts'
   admin?: boolean
   superAdmin?: boolean
   roles?: UserRole[]
@@ -91,6 +91,8 @@ const searchItems = computed<SearchItem[]>(() => {
     { title: '修改密码', description: '更新当前账号登录密码', path: '/profile/password', roles: ['admin', 'user', 'reviewer'] },
     { title: '个人中心', description: '维护个人资料和账号设置', path: '/profile', roles: ['admin', 'user', 'reviewer'] },
     { title: '小菱助手', description: '打开小菱，咨询代码审查问题或安排 Agent 任务', action: 'agent' },
+    { title: '切换外观模式', description: '在浅色 / 深色 / 跟随系统之间循环切换', action: 'theme' },
+    { title: '查看快捷键速查', description: '查看全局导航、审查流和编辑器快捷键 (?)', action: 'shortcuts' },
     { title: '用户与权限', description: '统一管理用户、角色和权限点', path: '/admin/access', admin: true },
     { title: '运行与审计', description: '查看运行总览、调用日志和系统审计', path: '/admin/operations', admin: true },
     { title: 'Agent 治理', description: '管理 Agent、知识、技能和发布审批', path: '/admin/governance', admin: true },
@@ -151,7 +153,19 @@ const recentSearchItems = computed(() => {
 })
 
 const filteredSearchItems = computed(() => {
-  const keyword = searchKeyword.value.trim().toLowerCase()
+  const raw = searchKeyword.value.trim()
+  const keyword = raw.toLowerCase()
+  const idMatch = raw.match(/^#?(\d+)$/)
+  const idItems: SearchItem[] = []
+  if (idMatch) {
+    const id = idMatch[1]
+    if (!isAdmin.value && userStore.hasPermission('review:view')) {
+      idItems.push({ title: `打开审查任务 #${id}`, description: '直接跳转到对应审查任务详情页', path: `/reviews/${id}` })
+    }
+    if (!isAdmin.value && userStore.hasPermission('report:view')) {
+      idItems.push({ title: `打开审查报告 #${id}`, description: '直接跳转到对应审查报告详情页', path: `/reports/${id}` })
+    }
+  }
   if (!keyword) {
     const recentPaths = new Set(recentSearchItems.value.map((i) => i.path))
     return [
@@ -159,10 +173,13 @@ const filteredSearchItems = computed(() => {
       ...searchItems.value.filter((item) => !item.path || !recentPaths.has(item.path)),
     ]
   }
-  return searchItems.value.filter((item) => {
-    const haystack = `${item.title} ${item.description} ${item.path ?? ''}`.toLowerCase()
-    return haystack.includes(keyword)
-  })
+  return [
+    ...idItems,
+    ...searchItems.value.filter((item) => {
+      const haystack = `${item.title} ${item.description} ${item.path ?? ''}`.toLowerCase()
+      return haystack.includes(keyword)
+    }),
+  ]
 })
 
 watch(filteredSearchItems, (list) => {
@@ -211,6 +228,14 @@ function runSearchItem(item: SearchItem): void {
   closeSearch()
   if (item.action === 'agent') {
     openAgent()
+    return
+  }
+  if (item.action === 'theme') {
+    cycleTheme()
+    return
+  }
+  if (item.action === 'shortcuts') {
+    window.dispatchEvent(new Event('prism:open-shortcuts'))
     return
   }
   if (item.path) {

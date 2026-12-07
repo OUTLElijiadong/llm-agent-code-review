@@ -19,8 +19,8 @@ body:has(#workspace:not([hidden])) .bar button:hover, body:has(#workspace:not([h
 body:has(#workspace:not([hidden])) .bar .surface-switch { display:flex; align-items:center; gap:2px; padding:2px; border:0; border-radius:9px; background:#eceef3; }
 body:has(#workspace:not([hidden])) .bar button[aria-pressed=true] { color:#343645; background:white; box-shadow:0 1px 3px #23273a16; }
 body:has(#workspace:not([hidden])) .bar #desktop-home { color:#47417e; background:#e7e6f5; border-color:#dcdbea; }
-body:has(#workspace:not([hidden])) .workbench-grid { padding:0; margin:0; grid-template-columns:clamp(214px,19vw,292px) minmax(0,1fr); }
-body:has(#workspace:not([hidden])) .project-rail { background:#f6f7fa; border-right:1px solid #d9dce4; }
+body:has(#workspace:not([hidden])) .workbench-grid { padding:0; margin:0; grid-template-columns:var(--rail-width, clamp(214px,19vw,292px)) minmax(0,1fr); }
+body:has(#workspace:not([hidden])) .project-rail { position:relative; background:#f6f7fa; border-right:1px solid #d9dce4; }
 body:has(#workspace:not([hidden])) .project-tree { padding:23px 14px 18px; }
 body:has(#workspace:not([hidden])) .project-tree > h2 { color:#6b7181; font-size:12px; padding:0 7px; font-weight:640; letter-spacing:.05em; }
 body:has(#workspace:not([hidden])) .location { margin:14px 0 9px; padding:0 6px 13px; gap:4px 6px; border-color:#dddfe8; }

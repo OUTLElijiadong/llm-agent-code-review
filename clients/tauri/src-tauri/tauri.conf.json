@@ -113,7 +113,8 @@
             "allow-workspace-update-check",
             "allow-workspace-open-path",
             "allow-workspace-open-url",
-            "allow-workspace-notify"
+            "allow-workspace-notify",
+            "allow-workspace-search-text"
           ]
         }
       ]

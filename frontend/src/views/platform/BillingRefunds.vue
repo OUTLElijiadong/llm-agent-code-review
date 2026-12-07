@@ -216,4 +216,10 @@ tr.selected { background: #f1f3ff; }.reason-cell { min-width: 170px; max-width: 
 dl { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px 22px; margin: 18px 0; }dl div { display: grid; grid-template-columns: 110px 1fr; gap: 8px; }dt { color: #69718a; }dd { margin: 0; overflow-wrap: anywhere; }
 .detail textarea { min-height: 78px; resize: vertical; }.actions { justify-content: flex-start; margin-top: 12px; }.hint { margin: 13px 0 0; }.recovery-hint { padding: 10px; border-radius: 8px; color: #7c4b12; background: #fff7e6; }
 @media (max-width: 680px) { .refund-admin { padding: 15px; }.filters, .page-head, .detail-head { align-items: flex-start; flex-direction: column; }.field { width: 100%; }.count { padding: 0; }dl { grid-template-columns: 1fr; }dl div { grid-template-columns: 100px 1fr; }.actions { flex-wrap: wrap; } }
+:global(html.dark) .refund-admin { color: var(--color-text-primary); }
+:global(html.dark) .refund-admin :is(.panel, button, select, textarea) {
+  background: var(--color-bg-card); border-color: var(--color-border-light); color: var(--color-text-primary);
+}
+:global(html.dark) .refund-admin th { background: var(--gray-100); border-color: var(--color-border-light); }
+:global(html.dark) .refund-admin tr.selected { background: var(--gray-200); }
 </style>

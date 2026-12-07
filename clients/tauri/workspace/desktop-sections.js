@@ -51,15 +51,17 @@
     search.hidden = false;
     const term = search.value.toLocaleLowerCase().trim();
     const rawValue = search.value.trim();
-    const urlMatch = rawValue.match(/(?:https:\/\/www\.lijiadong\.cn\/(reports|reviews|projects)\/(\d+)|prism:\/\/open\?(?:.*&)?view=(report|task|project)&id=(\d+))/i);
+    const urlMatch = rawValue.match(/(?:https:\/\/www\.lijiadong\.cn\/(reports|reviews|projects|issues)\/(\d+)|prism:\/\/open\?(?:.*&)?(?:view|kind)=(report|task|review|project|issue)&id=(\d+))/i);
     if (urlMatch) {
       const kind = (urlMatch[1] || urlMatch[3] || '').toLowerCase();
       const targetId = urlMatch[2] || urlMatch[4];
-      const mapSection = kind === 'reports' || kind === 'report'
+      const mapSection = kind.startsWith('report')
         ? ['reports', '审查报告']
-        : kind === 'reviews' || kind === 'task'
+        : kind.startsWith('review') || kind.startsWith('task')
           ? ['tasks', '审查任务']
-          : ['projects', '云端项目'];
+          : kind.startsWith('issue')
+            ? ['issues', '问题追踪']
+            : ['projects', '云端项目'];
       const directGroup = element('section');
       directGroup.append(element('h3', '链接直达'));
       const directList = element('div');
@@ -71,6 +73,52 @@
       }));
       directGroup.append(directList);
       body.append(directGroup);
+    }
+    const idMatch = !urlMatch && rawValue.match(/^#?(\d+)$/);
+    if (idMatch && !platformAdmin()) {
+      const targetId = idMatch[1];
+      const idGroup = element('section');
+      idGroup.append(element('h3', '按编号直达'));
+      const idList = element('div');
+      idList.className = 'sections-options';
+      idList.append(
+        action(`打开审查任务 #${targetId}`, () => {
+          const trigger = origin;
+          dialog.close();
+          window.prismLibrary?.openContent?.('tasks', trigger, targetId, true);
+        }),
+        action(`打开审查报告 #${targetId}`, () => {
+          const trigger = origin;
+          dialog.close();
+          window.prismLibrary?.openContent?.('reports', trigger, targetId, true);
+        }),
+      );
+      idGroup.append(idList);
+      body.append(idGroup);
+    }
+    const quickActions = [
+      { label: `切换外观（当前：${window.prismUX?.getThemeLabel?.() || '跟随系统'}）`, keys: '主题 深色 浅色 外观 theme dark light', run: () => window.prismShellUpdate?.dispatchTrayAction?.('cycle-theme') },
+      ...(!platformAdmin() ? [
+        { label: '打开本地项目文件夹 (⌘O)', keys: '本地 项目 文件夹 open folder', run: () => window.prismShellUpdate?.dispatchTrayAction?.('open-folder') },
+        { label: '工作区全局搜索 (⇧⌘F)', keys: '全局 搜索 search workspace find', run: () => window.prismShellUpdate?.dispatchTrayAction?.('search-workspace') },
+      ] : []),
+      { label: '打开 / 收起小菱助手 (⌘J)', keys: '小菱 助手 ai chat', run: () => window.prismShellUpdate?.dispatchTrayAction?.('toggle-assistant') },
+      { label: '检查客户端更新', keys: '更新 版本 update', run: () => window.prismShellUpdate?.dispatchTrayAction?.('check-update') },
+      { label: '快捷键速查 (?)', keys: '快捷键 帮助 shortcuts help', run: () => window.prismShellUpdate?.dispatchTrayAction?.('open-shortcuts') },
+    ].filter(item => !term || `${item.label} ${item.keys}`.toLocaleLowerCase().includes(term));
+    if (quickActions.length) {
+      const quickGroup = element('section');
+      quickGroup.append(element('h3', '快捷动作'));
+      const quickList = element('div');
+      quickList.className = 'sections-options';
+      for (const act of quickActions) {
+        quickList.append(action(act.label, () => {
+          dialog.close();
+          act.run();
+        }));
+      }
+      quickGroup.append(quickList);
+      body.append(quickGroup);
     }
     const visibleSections = menu.filter(section => {
       if (platformAdmin() && codeSection(section.key)) return false;

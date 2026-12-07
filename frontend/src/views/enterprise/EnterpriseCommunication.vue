@@ -116,13 +116,14 @@
                   <button v-if="hasMore" class="load-older" type="button" :disabled="loadingMessages" @click="loadOlderMessages">{{ loadingMessages ? '加载中…' : '加载更多消息' }}</button>
                   <p v-if="loadingMessages && !messages.length" class="message-empty">正在加载消息…</p>
                   <p v-else-if="!messages.length" class="message-empty">这里还没有消息，发一条消息开始讨论。</p>
-                  <article v-for="message in messages" :key="message.id" class="message message-row" :class="{ mine: message.sender_type !== 'assistant' && message.sender_id === currentUserId, assistant: message.sender_type === 'assistant' }">
+                  <article v-for="(message, mIdx) in messages" :key="message.id" class="message message-row" :class="{ mine: message.sender_type !== 'assistant' && message.sender_id === currentUserId, assistant: message.sender_type === 'assistant', 'is-followup': mIdx > 0 && messages[mIdx - 1]?.sender_type === message.sender_type && messages[mIdx - 1]?.sender_id === message.sender_id }">
                     <span v-if="message.sender_type === 'assistant'" class="message-avatar assistant-avatar" aria-label="小菱">菱</span>
                     <span v-else-if="message.sender_id !== currentUserId" class="message-avatar">{{ memberName(message.sender_id).slice(0, 1) }}</span>
                     <div class="message-body"><span v-if="message.sender_type === 'assistant'" class="sender">小菱 · 企业助手</span><span v-else-if="message.sender_id !== currentUserId" class="sender">{{ memberName(message.sender_id) }}</span><p class="message-bubble">{{ message.content }}</p><time v-if="message.create_time" class="message-time" :datetime="message.create_time">{{ formatMessageTime(message.create_time) }}</time></div>
                     <span v-if="message.sender_type !== 'assistant' && message.sender_id === currentUserId" class="message-avatar mine-avatar">{{ currentUserName.slice(0, 1) }}</span>
                   </article>
                 </div>
+                <button v-if="!messagesPinned && messages.length" type="button" class="jump-latest-btn" @click="scrollToBottom">回到最新消息 ↓</button>
                 <EnterpriseAgentTeamProgress
                   v-if="teamProgressOpen && companyId && roomId && currentUserId && selectedRoom"
                   :key="`${companyId}:${roomId}:${currentUserId}`"
@@ -1888,5 +1889,38 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .is-floating .chat-pane-header { grid-template-columns: 34px 38px minmax(0, 1fr) auto; }
   .is-floating .chat-drag-handle { display: none; }
   .is-floating .header-avatar { grid-column: 2; }.is-floating .chat-title-block { grid-column: 3; }.is-floating .chat-toolbar { grid-column: 4; }
+}
+.message-row.is-followup { margin-top: -8px; }
+.jump-latest-btn {
+  position: absolute; right: 18px; bottom: 132px; z-index: 6;
+  padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border-subtle, #dce1f0);
+  background: var(--color-bg-card, #fff); color: var(--brand-500, #4f46e5);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14); font-size: 12px; font-weight: 600;
+}
+:global(html.dark) .enterprise-page { color: var(--color-text-primary); }
+:global(html.dark) .enterprise-page :is(.card, .notice, .conversation-list, .chat-pane-header, .assistant-run-card, .clarification-actions button, .message-composer, .assistant-status-note) {
+  background: var(--color-bg-card); border-color: var(--color-border-light); color: var(--color-text-primary);
+}
+:global(html.dark) .enterprise-page :is(.chat-shell, .chat-pane, .conversation-search, .conversation-empty, .room-row:hover, .proactive-toggle:hover, .icon-button:hover) {
+  background: var(--color-bg-page); border-color: var(--color-border-light);
+}
+:global(html.dark) .enterprise-page .room-row { background: var(--color-bg-card); color: var(--color-text-primary); }
+:global(html.dark) .enterprise-page .room-row.selected { background: var(--gray-200); }
+:global(html.dark) .enterprise-page .conversation-quick-actions button { background: var(--color-bg-card); color: var(--color-text-primary); }
+:global(html.dark) .enterprise-page .conversation-quick-actions button:hover { background: var(--gray-100); }
+:global(html.dark) .enterprise-page :is(button, select, input, textarea) {
+  background: var(--gray-50); border-color: var(--color-border-base); color: var(--color-text-primary);
+}
+:global(html.dark) .enterprise-page .message-bubble {
+  background: var(--color-bg-card); border-color: var(--color-border-light); color: var(--color-text-primary);
+}
+:global(html.dark) .enterprise-page .mine .message-bubble {
+  background: rgba(91, 88, 232, 0.24); border-color: rgba(142, 136, 245, 0.36);
+}
+:global(html.dark) .enterprise-page .assistant .message-bubble {
+  background: rgba(56, 189, 248, 0.1); border-color: rgba(142, 136, 245, 0.28);
+}
+:global(html.dark) .enterprise-page :is(.room-title, .chat-title-block h2, .assistant-clarification-action, .chat-welcome h2) {
+  color: var(--color-text-primary);
 }
 </style>

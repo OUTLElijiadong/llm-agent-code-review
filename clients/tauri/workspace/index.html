@@ -135,6 +135,7 @@
         <button id="sections-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" title="快速跳转任意功能 (⌘K)">导航<kbd class="bar-kbd" aria-hidden="true">⌘K</kbd></button>
       </div>
       <span class="bar-divider" aria-hidden="true"></span>
+      <button id="theme-cycle-btn" type="button" title="切换外观（浅色 / 深色 / 跟随系统）" aria-label="切换外观模式">跟随系统</button>
       <button id="desktop-home" type="button" aria-haspopup="dialog" title="查看全部功能与管理入口">全部功能</button>
       <button id="workspace-options" type="button" aria-haspopup="dialog" aria-label="工作区选项" title="外观、服务与偏好设置">设置</button>
     </div>
@@ -142,7 +143,10 @@
   <div class="workbench-grid">
     <aside id="project-rail" class="project-rail" aria-label="项目与记录">
       <div class="project-tree">
-        <h2>项目</h2>
+        <div class="project-tree-head">
+          <h2>项目</h2>
+          <button id="workspace-search-open" type="button" title="工作区全局搜索 (⇧⌘F)" hidden>全文搜索</button>
+        </div>
         <input id="entries-filter" class="prism-entries-filter" type="search" aria-label="筛选文件" placeholder="筛选文件… (⌘P)" autocomplete="off" hidden>
         <nav id="workspace-directory" class="location" aria-label="目录" hidden>
           <button id="up" type="button">上一级</button>
@@ -158,6 +162,7 @@
         <button id="local-review-history" type="button" aria-haspopup="dialog">本地记录</button>
         <button id="workspace-hosting" type="button" aria-haspopup="dialog">云端报告</button>
       </nav>
+      <div id="rail-resizer" class="prism-sash" role="separator" aria-orientation="vertical" aria-label="调整文件树宽度"></div>
     </aside>
     <main class="editor-canvas">
       <section id="role-home" aria-labelledby="role-home-title" hidden>
@@ -191,6 +196,7 @@
       </section>
       <section id="workspace" class="workspace" aria-label="已选工作区" hidden>
         <section class="source" aria-label="文件预览">
+          <div id="open-file-tabs" class="prism-open-tabs" role="tablist" aria-label="已打开文件标签" hidden></div>
           <div class="source-header">
             <div class="source-caption">
               <h2 id="file" tabindex="-1">文件预览</h2>
@@ -222,6 +228,13 @@
               <button id="startup-view-conversation" type="button" aria-controls="assistant-chat-panel" hidden>查看本机对话</button>
             </div>
           </section>
+          <div id="code-find-bar" class="prism-code-find" role="search" aria-label="文件内查找" hidden>
+            <input id="code-find-input" type="search" placeholder="在当前文件中查找… (⌘F)" autocomplete="off">
+            <span id="code-find-count" class="prism-code-find-count">0 / 0</span>
+            <button id="code-find-prev" type="button" title="上一个 (⇧Enter)">↑</button>
+            <button id="code-find-next" type="button" title="下一个 (Enter)">↓</button>
+            <button id="code-find-close" type="button" aria-label="关闭查找">✕</button>
+          </div>
           <div id="code-paper">
             <pre id="code-lines" aria-hidden="true"></pre>
             <pre id="code-ink" aria-hidden="true"></pre>
@@ -331,7 +344,7 @@
       </div>
       <p id="checkpoint-storage-policy" class="status" hidden>在此 Mac 保存文件列表、当前源码和待应用草稿。</p>
       <div class="prism-pref-row prism-version-row">
-        <span class="prism-pref-label">当前版本 · <strong id="prism-client-version">0.27.18</strong></span>
+        <span class="prism-pref-label">当前版本 · <strong id="prism-client-version">0.27.19</strong></span>
         <button id="manual-check-update" type="button">检查客户端更新</button>
       </div>
       <p id="workspace-resume-status" class="status" role="status"></p>
@@ -642,6 +655,48 @@
       </div>
       <p id="desktop-account-message" class="status" role="status" aria-live="polite"></p>
       <button id="desktop-account-switch" type="button">注册账户</button>
+    </div>
+  </dialog>
+  <dialog id="workspace-search-dialog" aria-labelledby="workspace-search-title">
+    <div class="dialog-content prism-global-search">
+      <header class="prism-dialog-head">
+        <h2 id="workspace-search-title">工作区全文搜索</h2>
+        <button id="workspace-search-close" type="button">关闭</button>
+      </header>
+      <input id="workspace-search-input" type="search" aria-label="搜索项目源码内容" placeholder="输入关键词搜索整个本地项目 (⇧⌘F)…" autocomplete="off" spellcheck="false">
+      <p id="workspace-search-status" class="status" role="status"></p>
+      <ul id="workspace-search-results" class="prism-search-results" aria-label="搜索结果"></ul>
+    </div>
+  </dialog>
+  <dialog id="prism-shortcuts-dialog" aria-labelledby="prism-shortcuts-title">
+    <div class="dialog-content prism-shortcuts-sheet">
+      <header class="prism-dialog-head">
+        <h2 id="prism-shortcuts-title">快捷键速查</h2>
+        <button id="prism-shortcuts-close" type="button" autofocus>关闭</button>
+      </header>
+      <div class="prism-shortcuts-grid">
+        <section>
+          <h3>全局导航</h3>
+          <dl>
+            <div><dt><kbd>⌘ K</kbd></dt><dd>功能导航与快捷动作</dd></div>
+            <div><dt><kbd>⌘ \</kbd></dt><dd>展开 / 收起主侧栏</dd></div>
+            <div><dt><kbd>⌘ J</kbd></dt><dd>打开 / 收起小菱助手</dd></div>
+            <div><dt><kbd>⌘ ,</kbd></dt><dd>打开工作区设置</dd></div>
+            <div><dt><kbd>? / ⌘ /</kbd></dt><dd>查看本快捷键面板</dd></div>
+          </dl>
+        </section>
+        <section>
+          <h3>本地工作台与源码</h3>
+          <dl>
+            <div><dt><kbd>⌘ O</kbd></dt><dd>打开本地项目目录</dd></div>
+            <div><dt><kbd>⌘ P</kbd></dt><dd>按文件名筛选项目条目</dd></div>
+            <div><dt><kbd>⌘ F</kbd></dt><dd>在当前文件中查找并定位</dd></div>
+            <div><dt><kbd>⇧ ⌘ F</kbd></dt><dd>整个本地项目全文搜索</dd></div>
+            <div><dt><kbd>⌘ W</kbd></dt><dd>关闭当前已打开文件标签</dd></div>
+            <div><dt><kbd>⌘ 1–9</kbd></dt><dd>切换已打开的文件标签</dd></div>
+          </dl>
+        </section>
+      </div>
     </div>
   </dialog>
   <div id="prism-drop-overlay" class="prism-drop-overlay" hidden aria-hidden="true">

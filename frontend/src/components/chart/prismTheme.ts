@@ -89,3 +89,53 @@ export const prismThemeOption = {
     color: ['#5B58E8', '#8E88F5', '#DCDAFD'],
   },
 }
+
+export const PRISM_DARK_THEME_NAME = 'prism-dark'
+
+export const prismDarkThemeOption = {
+  ...prismThemeOption,
+  title: {
+    textStyle: { color: '#EEF0F4', fontWeight: 600, fontSize: 14 },
+    subtextStyle: { color: '#9BA3B0' },
+  },
+  bar: {
+    itemStyle: { barBorderWidth: 0, barBorderColor: '#2A2F3F' },
+  },
+  pie: {
+    itemStyle: { borderColor: '#1A1E2B', borderWidth: 2 },
+  },
+  categoryAxis: {
+    axisLine: { lineStyle: { color: '#2A2F3F' } },
+    axisTick: { lineStyle: { color: '#2A2F3F' } },
+    axisLabel: { color: '#9BA3B0', fontFamily: '"JetBrains Mono", monospace', fontSize: 11 },
+    splitLine: { lineStyle: { color: '#202430', type: 'dashed' as const } },
+    splitArea: { show: false },
+  },
+  valueAxis: {
+    axisLine: { lineStyle: { color: '#2A2F3F' }, show: false },
+    axisTick: { lineStyle: { color: '#2A2F3F' }, show: false },
+    axisLabel: { color: '#9BA3B0', fontFamily: '"JetBrains Mono", monospace', fontSize: 11 },
+    splitLine: { lineStyle: { color: '#202430', type: 'dashed' as const } },
+    splitArea: { show: false },
+  },
+  legend: {
+    textStyle: { color: '#C8CDD6', fontSize: 12 },
+    itemWidth: 10,
+    itemHeight: 10,
+  },
+  tooltip: {
+    backgroundColor: '#1F2330',
+    borderColor: '#2A2F3F',
+    borderWidth: 1,
+    padding: [8, 12],
+    textStyle: { color: '#EEF0F4', fontSize: 12 },
+    extraCssText: 'box-shadow: 0 10px 28px -4px rgba(0,0,0,.56); border-radius: 8px;',
+    axisPointer: {
+      lineStyle: { color: '#8E88F5', width: 1, type: 'dashed' as const },
+      crossStyle: { color: '#8E88F5' },
+    },
+  },
+  toolbox: {
+    iconStyle: { borderColor: '#9BA3B0' },
+  },
+}

@@ -154,6 +154,7 @@
     </el-alert>
 
     <!-- ============ 表格视图 ============ -->
+    <ListSkeleton v-if="loading && !projects.length && !loadError" :rows="4" label="正在加载项目列表" />
     <section id="project-table-view" v-show="view === 'table'" class="table-card" v-loading="loading">
       <table class="prism-table">
         <thead>
@@ -413,6 +414,8 @@ import type {
 } from '@/api/project'
 import ProjectForm from './ProjectForm.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import ListSkeleton from '@/components/common/ListSkeleton.vue'
+import { readUrlQuery, syncUrlQuery } from '@/utils/urlFilters'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { mustDiscardReadSnapshot, readableError } from '@/composables/withFeedback'
 import { confirmDanger } from '@/composables/useDangerConfirm'
@@ -425,11 +428,19 @@ const canUpdateProject = computed(() => userStore.hasPermission('project:update'
 const canDeleteProject = computed(() => userStore.hasPermission('project:delete'))
 const canStartReview = computed(() => userStore.hasPermission('review:start'))
 
+const _initProjQuery = readUrlQuery()
 // 默认卡片视图(突出内容本身);表格可切换
-const view = ref<'table' | 'card'>('card')
+const _initView = _initProjQuery.get('view') === 'table' ? 'table' : 'card'
+const view = ref<'table' | 'card'>(_initView)
 function setInlineView(next: 'table' | 'card'): void {
   view.value = next
   optionsDraft.value.view = next
+  syncUrlQuery({
+    keyword: keyword.value,
+    language: languageFilter.value,
+    status: statusFilter.value,
+    view: next !== 'card' ? next : '',
+  }, router)
 }
 
 const loading = ref(false)
@@ -440,9 +451,9 @@ const projects = ref<ProjectOut[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
-const keyword = ref('')
-const languageFilter = ref('')
-const statusFilter = ref('')
+const keyword = ref(_initProjQuery.get('keyword') || '')
+const languageFilter = ref(_initProjQuery.get('language') || '')
+const statusFilter = ref(_initProjQuery.get('status') || '')
 const optionsVisible = ref(false)
 const optionsDraft = ref<{ language: string; status: string; view: 'table' | 'card' }>({
   language: '', status: '', view: 'card',
@@ -958,6 +969,12 @@ async function fetchProjects(): Promise<void> {
     total.value = res.total
     successfulQuery = query
     loadError.value = ''
+    syncUrlQuery({
+      keyword: keyword.value,
+      language: languageFilter.value,
+      status: statusFilter.value,
+      view: view.value !== 'card' ? view.value : '',
+    }, router)
   } catch (error: unknown) {
     if (version !== listRequestVersion || componentDisposed) return
     if (mustDiscardReadSnapshot(error)) {

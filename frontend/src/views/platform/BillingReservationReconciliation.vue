@@ -479,4 +479,10 @@ td small { display: block; margin-top: 4px; color: #7b8292; }.selected { backgro
 .external-counts { display: grid; gap: 8px; margin: 0; padding: 12px; border: 1px solid #dce1ea; border-radius: 8px; }.external-counts label { display: flex; align-items: center; gap: 8px; }.external-counts input { width: auto; }
 .message { padding: 12px 14px; border-radius: 9px; }.error { color: #aa2732; background: #fff1f1; }.notice { color: #256344; background: #edf8f1; }
 @media (max-width: 720px) { .reconciliation-admin { padding: 15px; }.page-head, .detail-head { align-items: flex-start; flex-direction: column; }.facts, .token-inputs { grid-template-columns: 1fr; }.facts div { grid-template-columns: 95px minmax(0,1fr); }.actions { flex-wrap: wrap; } }
+:global(html.dark) .reconciliation-admin { color: var(--color-text-primary); }
+:global(html.dark) .reconciliation-admin :is(.panel, button, select, input, textarea) {
+  background: var(--color-bg-card); border-color: var(--color-border-light); color: var(--color-text-primary);
+}
+:global(html.dark) .reconciliation-admin :is(th, .evidence-note) { background: var(--gray-100); border-color: var(--color-border-light); }
+:global(html.dark) .reconciliation-admin .selected { background: var(--gray-200); }
 </style>

@@ -1452,4 +1452,9 @@ useAgentPageRefresh({ pages: ['/security', '/reviews'], refresh: () => Promise.a
   font-size: 12px;
 }
 
+:global(html.dark) .security-center-page :is(.summary-card, .panel-card, .rule-card, .filter-bar) {
+  background: var(--color-bg-card);
+  border-color: var(--color-border-light);
+  color: var(--color-text-primary);
+}
 </style>

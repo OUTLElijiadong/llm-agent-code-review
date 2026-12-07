@@ -294,10 +294,12 @@ import type { AgentEvent } from '@/types/agentEvent'
 import { useUserStore } from '@/stores/user'
 import { formatAgentActivityUsage } from '@/utils/agentActivityPresentation'
 import { useCountUp } from '@/composables/useCountUp'
+import { useTheme } from '@/composables/useTheme'
 
 echarts.use([GeoComponent, GridComponent, TooltipComponent, VisualMapComponent, ScatterChart, EffectScatterChart, LineChart, CanvasRenderer])
 
 const router = useRouter()
+const { resolvedTheme } = useTheme()
 
 /** 告警即入口:按信号语义跳到对应处置页(开放告警/审计检索)。 */
 function goSignalDetail(signal: { title?: string; detail?: string; severity?: string }): void {
@@ -498,34 +500,36 @@ function renderMap(): void {
     label: `${p.country || ''} ${p.city || ''}`.trim() || p.ip,
   }))
   const max = Math.max(0, ...geoPoints.value.map((p) => p.count))
+  const dark = resolvedTheme.value === 'dark'
   mapChart.setOption({
     animation: initialRender,
-    ...(initialRender ? {
-      backgroundColor: 'transparent',
-      tooltip: {
-        trigger: 'item',
-        appendTo: 'body',
-        formatter: (p: { data?: { label?: string; value?: number[]; ip?: string } }) => {
-          const d = p.data
-          if (!d?.value) return ''
-          return `<b>${d.label || ''}</b><br/>IP:${d.ip || ''}<br/>登录 ${formatMetric(d.value[2])} 次`
-        },
+    backgroundColor: 'transparent',
+    tooltip: {
+      trigger: 'item',
+      appendTo: 'body',
+      backgroundColor: dark ? '#1F2330' : '#252A37',
+      borderColor: dark ? '#2A2F3F' : '#252A37',
+      textStyle: { color: '#EEF0F4', fontSize: 12 },
+      formatter: (p: { data?: { label?: string; value?: number[]; ip?: string } }) => {
+        const d = p.data
+        if (!d?.value) return ''
+        return `<b>${d.label || ''}</b><br/>IP:${d.ip || ''}<br/>登录 ${formatMetric(d.value[2])} 次`
       },
-      geo: {
-        map: 'world',
-        roam: true,
-        zoom: 1.15,
-        label: { show: false },
-        itemStyle: { areaColor: '#EEF1F7', borderColor: '#C9D2E3', borderWidth: 0.5 },
-        emphasis: { itemStyle: { areaColor: '#C7CBE8' }, label: { show: false } },
-      },
-    } : {}),
+    },
+    geo: {
+      map: 'world',
+      roam: true,
+      zoom: 1.15,
+      label: { show: false },
+      itemStyle: { areaColor: dark ? '#1F2535' : '#EEF1F7', borderColor: dark ? '#323A50' : '#C9D2E3', borderWidth: 0.5 },
+      emphasis: { itemStyle: { areaColor: dark ? '#2F3854' : '#C7CBE8' }, label: { show: false } },
+    },
     visualMap: data.length ? {
       show: true,
       min: 0, max, left: 8, bottom: 8,
       text: ['多', '少'], calculable: true,
       inRange: { color: ['#8EA2F8', '#5B58E8', '#C92A6E'] },
-      textStyle: { color: '#6B7280', fontSize: 11 },
+      textStyle: { color: dark ? '#9BA3B0' : '#6B7280', fontSize: 11 },
     } : { show: false },
     series: [
       {
@@ -550,6 +554,7 @@ function renderTokenChart(animate: boolean): void {
   if (renderedTokenData === snapshot) return
   const finiteValues = daily.flatMap((item) => item.tokens === null ? [] : [item.tokens])
   const maximum = Math.max(1, ...finiteValues)
+  const dark = resolvedTheme.value === 'dark'
   const motionEnabled = animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
   tokenChart.setOption({
     animation: motionEnabled,
@@ -560,8 +565,9 @@ function renderTokenChart(animate: boolean): void {
     tooltip: {
       trigger: 'axis',
       appendTo: 'body',
-      backgroundColor: 'rgba(20, 24, 39, .94)',
-      borderWidth: 0,
+      backgroundColor: dark ? 'rgba(31, 35, 48, .96)' : 'rgba(20, 24, 39, .94)',
+      borderColor: dark ? '#2A2F3F' : 'transparent',
+      borderWidth: dark ? 1 : 0,
       textStyle: { color: '#fff', fontSize: 12 },
       formatter: (params: Array<{ dataIndex: number; value?: number | null }>) => {
         const index = params[0]?.dataIndex ?? -1
@@ -576,17 +582,17 @@ function renderTokenChart(animate: boolean): void {
       type: 'category',
       boundaryGap: false,
       data: daily.map((item) => item.date.slice(5)),
-      axisLine: { lineStyle: { color: '#E4E7EF' } },
+      axisLine: { lineStyle: { color: dark ? '#2A2F3F' : '#E4E7EF' } },
       axisTick: { show: false },
-      axisLabel: { color: '#7D8498', fontSize: 11, hideOverlap: true },
+      axisLabel: { color: dark ? '#9BA3B0' : '#7D8498', fontSize: 11, hideOverlap: true },
     },
     yAxis: {
       type: 'value',
       min: 0,
       max: maximum,
       splitNumber: 4,
-      axisLabel: { color: '#7D8498', fontSize: 11, formatter: (value: number) => compactTokens(value) },
-      splitLine: { lineStyle: { color: '#EEF0F5', type: 'dashed' } },
+      axisLabel: { color: dark ? '#9BA3B0' : '#7D8498', fontSize: 11, formatter: (value: number) => compactTokens(value) },
+      splitLine: { lineStyle: { color: dark ? '#202430' : '#EEF0F5', type: 'dashed' } },
     },
     series: [{
       name: 'Token',
@@ -597,8 +603,8 @@ function renderTokenChart(animate: boolean): void {
       symbol: 'circle',
       symbolSize: 6,
       data: daily.map((item) => item.tokens),
-      lineStyle: { color: '#675BEE', width: 3, shadowColor: 'rgba(103,91,238,.34)', shadowBlur: 14 },
-      itemStyle: { color: '#675BEE', borderColor: '#fff', borderWidth: 2 },
+      lineStyle: { color: dark ? '#8E88F5' : '#675BEE', width: 3, shadowColor: 'rgba(103,91,238,.34)', shadowBlur: 14 },
+      itemStyle: { color: dark ? '#8E88F5' : '#675BEE', borderColor: dark ? '#1A1E2B' : '#fff', borderWidth: 2 },
       areaStyle: {
         color: {
           type: 'linear',
@@ -933,6 +939,14 @@ watch(() => userStore.token, (next) => {
     eventStreamStatus.value = 'closed'
   }
 }, { flush: 'sync' })
+
+watch(resolvedTheme, () => {
+  if (disposed) return
+  renderedMapData = null
+  renderedTokenData = null
+  if (mapRef.value && geoPoints.value.length) renderMap()
+  if (tokenChartRef.value && tokenUsage.value) renderTokenChart(false)
+})
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)

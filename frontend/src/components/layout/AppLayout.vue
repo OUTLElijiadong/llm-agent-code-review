@@ -2,6 +2,8 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
+import NetworkStatusBanner from '@/components/common/NetworkStatusBanner.vue'
+import ShortcutsModal from '@/components/common/ShortcutsModal.vue'
 import ProactivePageGuide from '@/components/ai/ProactivePageGuide.vue'
 import XiaolingGreeter from '@/components/ai/XiaolingGreeter.vue'
 const sidebarVisible = ref(false)
@@ -39,6 +41,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeSidebarOnEscape
     </transition>
     <div class="app-layout-right">
       <AppHeader @toggle-sidebar="toggleSidebar" />
+      <NetworkStatusBanner />
       <main class="app-layout-main">
         <ProactivePageGuide surface="user" />
         <router-view v-slot="{ Component, route }">
@@ -49,6 +52,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeSidebarOnEscape
       </main>
     </div>
     <XiaolingGreeter />
+    <ShortcutsModal />
   </div>
 </template>
 
@@ -70,6 +74,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeSidebarOnEscape
   min-height: 0;
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.58), rgba(255, 255, 255, 0) 240px);
+}
+
+:global(html.dark) .app-layout-right {
+  background:
+    linear-gradient(180deg, rgba(26, 30, 43, 0.56), rgba(15, 18, 25, 0) 240px);
 }
 
 .app-layout-main {

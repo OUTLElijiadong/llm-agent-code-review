@@ -4600,3 +4600,391 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
 #assistant-chat-turns details.prism-team-card > summary { cursor: pointer; }
 #assistant-chat-turns details.prism-team-card[open] > :not(summary) { margin-top: 0.5rem; }
 #assistant-chat-turns details.prism-team-card:not([open]) > :not(summary) { display: none; }
+
+/* ==================== Native Desktop IDE Workbench & Dark Mode Closure ==================== */
+.project-tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 7px;
+}
+.project-tree-head h2 {
+  margin: 0;
+  color: var(--prism-muted);
+  font-size: 12px;
+  font-weight: 640;
+  letter-spacing: 0.05em;
+}
+#workspace-search-open {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 6px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-bg-elevated);
+  color: var(--prism-muted);
+  cursor: pointer;
+}
+#workspace-search-open:hover {
+  color: var(--prism-brand);
+  border-color: var(--prism-brand);
+}
+
+.prism-sash {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 6;
+}
+.prism-sash::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+.prism-sash:hover::after,
+body.prism-resizing .prism-sash::after {
+  background: var(--prism-brand);
+}
+body.prism-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+body:has(#workspace:not([hidden])) .source {
+  display: flex !important;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+body:has(#workspace:not([hidden])) #code-paper {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.prism-open-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px 0;
+  border-bottom: 1px solid var(--prism-border);
+  background: var(--prism-rail-bg);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.prism-open-tab {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 8px 8px 0 0;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  background: transparent;
+  max-width: 190px;
+}
+.prism-open-tab.is-active {
+  background: var(--prism-bg-elevated);
+  border-color: var(--prism-border);
+}
+.prism-open-tab-btn {
+  border: 0 !important;
+  background: transparent !important;
+  min-height: 28px !important;
+  padding: 4px 6px 4px 10px !important;
+  font-size: 12px !important;
+  color: var(--prism-muted) !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.prism-open-tab.is-active .prism-open-tab-btn {
+  color: var(--prism-text) !important;
+  font-weight: 600;
+}
+.prism-open-tab-close {
+  border: 0 !important;
+  background: transparent !important;
+  min-height: 20px !important;
+  padding: 0 6px 0 2px !important;
+  font-size: 13px !important;
+  color: var(--prism-faint) !important;
+}
+.prism-open-tab-close:hover {
+  color: var(--prism-danger-fg) !important;
+}
+
+.prism-code-find {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--prism-border);
+  background: var(--prism-surface-muted);
+}
+.prism-code-find input {
+  flex: 1;
+  min-width: 140px;
+  max-width: 320px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-bg-elevated);
+  color: var(--prism-text);
+  font-size: 12.5px;
+}
+.prism-code-find-count {
+  font-size: 11.5px;
+  color: var(--prism-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 48px;
+  text-align: center;
+}
+.prism-code-find button {
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.prism-line-flash {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  background: rgba(99, 102, 241, 0.22);
+  border-left: 3px solid var(--prism-brand);
+  z-index: 2;
+}
+.prism-line-flash.is-active {
+  animation: prismLineFade 1.8s ease-out forwards;
+}
+@keyframes prismLineFade {
+  0% { opacity: 1; }
+  70% { opacity: 0.7; }
+  100% { opacity: 0; }
+}
+
+.prism-global-search {
+  width: min(680px, 88vw);
+  display: grid;
+  gap: 10px;
+}
+.prism-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.prism-global-search input {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-bg-elevated);
+  color: var(--prism-text);
+}
+.prism-search-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 52vh;
+  overflow: auto;
+  display: grid;
+  gap: 6px;
+}
+.prism-search-hit {
+  width: 100%;
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-bg);
+}
+.prism-search-hit:hover {
+  border-color: var(--prism-brand);
+  background: var(--prism-brand-soft);
+}
+.prism-search-hit-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.prism-search-hit-path {
+  font-weight: 600;
+  color: var(--prism-text);
+}
+.prism-search-hit-line {
+  font-family: var(--mono);
+  color: var(--prism-brand);
+}
+.prism-search-hit-preview {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--prism-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prism-shortcuts-sheet {
+  width: min(620px, 88vw);
+  display: grid;
+  gap: 14px;
+}
+.prism-shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.prism-shortcuts-grid h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--prism-muted);
+}
+.prism-shortcuts-grid dl {
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+.prism-shortcuts-grid dl > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--prism-border);
+}
+.prism-shortcuts-grid dt kbd {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-surface-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.prism-shortcuts-grid dd {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--prism-text);
+}
+
+.prism-network-banner {
+  padding: 7px 16px;
+  background: var(--prism-warn-bg);
+  color: var(--prism-warn-fg);
+  border-bottom: 1px solid var(--prism-border);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-align: center;
+}
+
+#theme-cycle-btn {
+  font-size: 12px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--prism-border) !important;
+  border-radius: 8px;
+  background: var(--prism-bg-elevated) !important;
+  color: var(--prism-text) !important;
+}
+
+/* Native Dark Mode complete coverage for Workbench, Assistant, Library, Role Home & Wallet */
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar {
+  background: var(--prism-bg-elevated);
+  border-bottom-color: var(--prism-border);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar .app-identity h1,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .location h3,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .source-caption h2 {
+  color: var(--prism-text);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar button {
+  color: var(--prism-muted);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar .surface-switch {
+  background: var(--prism-surface-muted);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar button[aria-pressed="true"] {
+  background: var(--prism-bg-elevated);
+  color: var(--prism-text);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar #desktop-home {
+  background: var(--prism-brand-soft);
+  color: var(--prism-brand);
+  border-color: var(--prism-border);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .source-header #edit {
+  background: var(--prism-brand);
+  color: var(--prism-brand-ink);
+  border-color: var(--prism-brand);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .source-header .actions button,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .sections-options button {
+  background: var(--prism-surface-muted);
+  color: var(--prism-text);
+  border-color: var(--prism-border);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #workspace-chat {
+  background: #23223b;
+  border-color: #3c3966;
+  color: #e0deff;
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel:not([hidden]),
+:root[data-theme="dark"] #assistant-chat-panel:not([hidden]) {
+  background: var(--prism-bg-elevated);
+  border-color: var(--prism-border-strong);
+  color: var(--prism-text);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel .app-sheet-header,
+:root[data-theme="dark"] #assistant-chat-panel .app-sheet-header {
+  background: var(--prism-surface-muted);
+  border-color: var(--prism-border);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-title,
+:root[data-theme="dark"] #assistant-chat-title {
+  color: var(--prism-text);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel .assistant-chat-compose,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel .assistant-chat-controls select,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel .assistant-chat-controls button {
+  background: var(--prism-bg);
+  border-color: var(--prism-border-strong);
+  color: var(--prism-text);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel .assistant-chat-compose textarea {
+  color: var(--prism-text);
+}
+:root[data-theme="dark"] body.on-role-home .editor-canvas,
+:root[data-theme="dark"] #role-home {
+  background: var(--prism-bg);
+  color: var(--prism-text);
+  color-scheme: dark;
+}
+:root[data-theme="dark"] #role-home button {
+  background: var(--prism-bg-elevated);
+  border-color: var(--prism-border-strong);
+  color: var(--prism-text);
+}
+:root[data-theme="dark"] #desktop-library,
+:root[data-theme="dark"] #sections-dialog {
+  background: var(--prism-bg-elevated);
+  color: var(--prism-text);
+  border-color: var(--prism-border-strong);
+}
+:root[data-theme="dark"] .prism-wallet-action-card,
+:root[data-theme="dark"] .prism-plan-card,
+:root[data-theme="dark"] .prism-wallet-rate-row {
+  background: var(--prism-bg-elevated);
+  border-color: var(--prism-border);
+  color: var(--prism-text);
+}
+

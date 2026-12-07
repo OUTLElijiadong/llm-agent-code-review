@@ -3515,6 +3515,24 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .agent-team-meta { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #6b7280; }
 .agent-team-count { color: #6b7280; }
 .agent-team-working { color: #9ca3af; font-style: italic; }
+
+:global(html.dark) :is(.retry-run-btn, .table-card, .secondary-action, .expand-button, .history-load-button, .copilot-input-area, .image-upload-button, .composer textarea) {
+  background: var(--color-bg-card);
+  border-color: var(--color-border-light);
+  color: var(--color-text-primary);
+}
+:global(html.dark) :is(.copilot-run-badge.run-idle, .table-scroll th, .agent-team-inline, .st-queued) {
+  background: var(--gray-100);
+  border-color: var(--color-border-light);
+  color: var(--color-text-regular);
+}
+:global(html.dark) .quick-question {
+  background: var(--gray-100);
+  border-color: var(--color-border-base);
+  color: var(--el-color-primary);
+  box-shadow: none;
+}
+:global(html.dark) .agent-team-title { color: var(--color-text-primary); }
 </style>
 
 <style scoped src="../ai/floatingChat.css"></style>

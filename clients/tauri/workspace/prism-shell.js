@@ -637,7 +637,7 @@
         renderUpdateBanner(info);
         if (statusEl && manual) statusEl.textContent = `发现新版本 v${info.latest}，顶部已显示下载引导条。`;
       } else if (manual) {
-        const msg = `当前 v${info?.current || '0.27.18'} 已是最新版本。`;
+        const msg = `当前 v${info?.current || '0.27.19'} 已是最新版本。`;
         if (statusEl) statusEl.textContent = msg;
         window.prismUX?.toast?.(msg);
       }
@@ -648,12 +648,70 @@
 
   document.getElementById('manual-check-update')?.addEventListener('click', () => void checkForUpdate(true));
 
-  // Global macOS keyboard shortcuts (⌘\, ⌘J, ⌘O, ⌘P, ⌘,)
+  // Header theme quick cycle (#theme-cycle-btn)
+  const themeCycleBtn = document.getElementById('theme-cycle-btn');
+  function syncThemeCycleLabel() {
+    if (!themeCycleBtn || !window.prismUX?.getThemeLabel) return;
+    const label = window.prismUX.getThemeLabel();
+    themeCycleBtn.textContent = label;
+    themeCycleBtn.setAttribute('aria-label', `切换外观模式（当前：${label}）`);
+  }
+  if (themeCycleBtn) {
+    syncThemeCycleLabel();
+    themeCycleBtn.addEventListener('click', () => {
+      window.prismUX?.cycleTheme?.();
+      syncThemeCycleLabel();
+    });
+    window.addEventListener('prism:ux-prefs-changed', syncThemeCycleLabel);
+  }
+
+  // Shortcuts cheatsheet dialog (#prism-shortcuts-dialog)
+  const shortcutsDialog = document.getElementById('prism-shortcuts-dialog');
+  const shortcutsClose = document.getElementById('prism-shortcuts-close');
+  function openShortcutsModal() {
+    if (!shortcutsDialog || shortcutsDialog.open) return;
+    if (window.prismPageHost?.hasTrueModal?.()) return;
+    shortcutsDialog.showModal();
+  }
+  shortcutsClose?.addEventListener('click', () => shortcutsDialog?.close());
+
+  // Network offline / reconnect banner
+  function syncNetworkBanner() {
+    const existing = document.getElementById('prism-network-banner');
+    if (navigator.onLine !== false) {
+      if (existing) {
+        existing.remove();
+        window.prismUX?.toast?.('网络已恢复连接', { tone: 'success' });
+      }
+      return;
+    }
+    if (existing) return;
+    const header = document.querySelector('header.bar');
+    if (!header) return;
+    const bar = document.createElement('div');
+    bar.id = 'prism-network-banner';
+    bar.className = 'prism-network-banner';
+    bar.setAttribute('role', 'status');
+    bar.textContent = '当前网络连接已断开，本地文件浏览仍可用；恢复网络后将自动重连。';
+    header.insertAdjacentElement('afterend', bar);
+  }
+  window.addEventListener('offline', syncNetworkBanner);
+  window.addEventListener('online', syncNetworkBanner);
+  if (navigator.onLine === false) syncNetworkBanner();
+
+  // Global macOS keyboard shortcuts (⌘\, ⌘J, ⌘O, ⌘P, ⌘,, ⌘/, ?)
   document.addEventListener('keydown', (e) => {
-    if (e.isComposing || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+    if (e.isComposing || e.altKey) return;
     if (window.prismPageHost?.hasTrueModal?.()) return;
     const tag = document.activeElement?.tagName;
     const inEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable;
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod && !e.shiftKey && (e.key === '?' || (e.key === '/' && e.shiftKey)) && !inEditable) {
+      e.preventDefault();
+      openShortcutsModal();
+      return;
+    }
+    if (!mod || e.shiftKey) return;
     const key = e.key.toLowerCase();
     if (key === '\\') {
       e.preventDefault();
@@ -679,28 +737,48 @@
     } else if (key === ',' && !inEditable) {
       e.preventDefault();
       document.getElementById('workspace-options')?.click();
+    } else if (key === '/') {
+      e.preventDefault();
+      openShortcutsModal();
     }
   });
 
-  // Listen to tray menu & prism:// deep link events
+  // Listen to tray menu & prism:// deep link events (supports view= and kind=, queues until login)
+  let pendingDeepLink = '';
   function handleDeepLink(rawUrl) {
     try {
       const parsed = new URL(String(rawUrl));
       if (parsed.protocol !== 'prism:') return;
-      const view = parsed.searchParams.get('view');
+      const scopeNow = window.prismAccount?.scope?.();
+      if (!scopeNow) {
+        pendingDeepLink = String(rawUrl);
+        window.prismUX?.toast?.('请先登录账户，登录后将自动打开目标页面');
+        return;
+      }
+      pendingDeepLink = '';
+      const rawKind = (parsed.searchParams.get('view') || parsed.searchParams.get('kind') || '').toLowerCase();
       const id = parsed.searchParams.get('id');
-      if (view === 'report' && id && window.prismLibrary?.openContent) {
+      if (!window.prismLibrary?.openContent || !id) return;
+      if (rawKind === 'report' || rawKind === 'reports') {
         window.prismLibrary.openContent('reports', document.body, id, true);
-      } else if (view === 'task' && id && window.prismLibrary?.openContent) {
+      } else if (rawKind === 'task' || rawKind === 'tasks' || rawKind === 'review' || rawKind === 'reviews') {
         window.prismLibrary.openContent('tasks', document.body, id, true);
-      } else if (view === 'project' && id && window.prismLibrary?.openContent) {
+      } else if (rawKind === 'project' || rawKind === 'projects') {
         window.prismLibrary.openContent('projects', document.body, id, true);
+      } else if (rawKind === 'issue' || rawKind === 'issues') {
+        window.prismLibrary.openContent('issues', document.body, id, true);
       }
     } catch { /* ignore malformed deep link */ }
   }
+  window.addEventListener('prism:account-changed', () => {
+    if (pendingDeepLink && window.prismAccount?.scope?.()) {
+      const url = pendingDeepLink;
+      pendingDeepLink = '';
+      window.setTimeout(() => handleDeepLink(url), 120);
+    }
+  });
 
-  window.__TAURI__?.event?.listen?.('prism:tray-action', (event) => {
-    const action = String(event?.payload || '');
+  function dispatchTrayAction(action) {
     if (action === 'check-update') {
       void checkForUpdate(true);
     } else if (action === 'reports') {
@@ -710,11 +788,38 @@
     } else if (action === 'new-review') {
       if (window.prismQualityReview?.open) window.prismQualityReview.open(document.body);
       else window.prismParityOps?.open?.(document.body, 'start-review');
+    } else if (action === 'open-folder') {
+      window.prismLocalWorkspace?.choose?.();
+    } else if (action === 'close-tab') {
+      window.prismLocalWorkspace?.closeActiveTab?.();
+    } else if (action === 'toggle-sidebar') {
+      if (currentRights) toggleBtn.click();
+    } else if (action === 'toggle-assistant') {
+      const panel = document.getElementById('assistant-chat-panel');
+      if (panel && !panel.hidden) document.getElementById('close-assistant-chat')?.click();
+      else document.getElementById('workspace-chat')?.click();
+    } else if (action === 'cycle-theme') {
+      window.prismUX?.cycleTheme?.();
+      syncThemeCycleLabel();
+    } else if (action === 'find-in-file') {
+      window.prismLocalWorkspace?.openFind?.();
+    } else if (action === 'search-workspace') {
+      window.prismLocalWorkspace?.openSearch?.();
+    } else if (action === 'open-command') {
+      window.prismSections?.open?.(document.body);
+    } else if (action === 'open-settings') {
+      document.getElementById('workspace-options')?.click();
+    } else if (action === 'open-shortcuts') {
+      openShortcutsModal();
     }
+  }
+
+  window.__TAURI__?.event?.listen?.('prism:tray-action', (event) => {
+    dispatchTrayAction(String(event?.payload || ''));
   });
   window.__TAURI__?.event?.listen?.('prism:deep-link', (event) => handleDeepLink(event?.payload));
 
-  window.prismShellUpdate = Object.freeze({ checkForUpdate, handleDeepLink });
+  window.prismShellUpdate = Object.freeze({ checkForUpdate, handleDeepLink, openShortcutsModal, dispatchTrayAction });
 
   // 原生启动后静默检查下载清单；只在发现更高版本时渲染可操作更新横幅，不自动替换。
   window.setTimeout(() => void checkForUpdate(false), 5000);

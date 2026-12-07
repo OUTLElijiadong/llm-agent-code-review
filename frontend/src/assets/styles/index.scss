@@ -666,3 +666,54 @@ select {
 .el-table .el-loading-mask {
   backdrop-filter: saturate(0.85);
 }
+
+/* ============================================================
+ * 宽表格滚动边缘提示 + 高密度页粘性筛选栏 + 全局暗色语义适配
+ * ============================================================ */
+.el-table__body-wrapper,
+.prism-scroll-table {
+  scrollbar-gutter: stable;
+  background:
+    linear-gradient(to right, var(--color-bg-card) 30%, transparent) left center / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--color-bg-card) 30%, transparent) right center / 24px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgba(15, 23, 42, 0.14), transparent) left center / 10px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgba(15, 23, 42, 0.14), transparent) right center / 10px 100% no-repeat scroll;
+}
+
+.prism-sticky-filter-bar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  background: var(--surface-glass);
+  backdrop-filter: blur(10px);
+}
+
+html.dark {
+  .el-card {
+    background-color: var(--color-bg-card);
+    border-color: var(--color-border-light);
+    color: var(--color-text-primary);
+  }
+  .el-table {
+    --el-table-bg-color: var(--color-bg-card);
+    --el-table-tr-bg-color: var(--color-bg-card);
+    --el-table-header-bg-color: var(--gray-50);
+    --el-table-row-hover-bg-color: var(--gray-100);
+    --el-table-border-color: var(--color-border-light);
+    --el-table-text-color: var(--color-text-regular);
+    --el-table-header-text-color: var(--color-text-secondary);
+  }
+  .el-dialog,
+  .el-drawer {
+    --el-dialog-bg-color: var(--color-bg-overlay);
+    background-color: var(--color-bg-overlay);
+    color: var(--color-text-primary);
+  }
+  .el-input__wrapper,
+  .el-textarea__inner,
+  .el-select__wrapper {
+    background-color: var(--gray-50);
+    box-shadow: 0 0 0 1px var(--color-border-base) inset;
+    color: var(--color-text-primary);
+  }
+}

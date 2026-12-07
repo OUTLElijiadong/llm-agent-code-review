@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   HomeFilled,
@@ -172,14 +172,39 @@ const { count: pendingRemoteApprovals } = usePendingRemoteApprovals({
   currentUserId: () => userStore.profile?.id,
 })
 
+const sidebarCounts = ref<{ runningTasks: number; severeIssues: number }>({
+  runningTasks: 0,
+  severeIssues: 0,
+})
+
+function onSidebarCounts(event: Event): void {
+  const detail = (event as CustomEvent<{ runningTasks?: number; severeIssues?: number }>).detail
+  if (!detail) return
+  if (typeof detail.runningTasks === 'number') sidebarCounts.value.runningTasks = detail.runningTasks
+  if (typeof detail.severeIssues === 'number') sidebarCounts.value.severeIssues = detail.severeIssues
+}
+
+onMounted(() => window.addEventListener('prism:sidebar-counts', onSidebarCounts))
+onBeforeUnmount(() => window.removeEventListener('prism:sidebar-counts', onSidebarCounts))
+
+function formatBadgeCount(value: number): string {
+  if (value <= 0) return ''
+  return value > 99 ? '99+' : String(value)
+}
+
 function badgeText(item: MenuItem): string {
-  if (item.path !== REMOTE_PENTEST_PATH || pendingRemoteApprovals.value <= 0) return ''
-  return pendingRemoteApprovals.value > 99 ? '99+' : String(pendingRemoteApprovals.value)
+  if (item.path === REMOTE_PENTEST_PATH) return formatBadgeCount(pendingRemoteApprovals.value)
+  if (item.path === '/reviews') return formatBadgeCount(sidebarCounts.value.runningTasks)
+  if (item.path === '/issues') return formatBadgeCount(sidebarCounts.value.severeIssues)
+  return ''
 }
 
 function itemTooltip(item: MenuItem): string {
   const badge = badgeText(item)
-  return badge ? `${item.title} · ${badge} 个待审批` : item.title
+  if (!badge) return item.title
+  if (item.path === '/reviews') return `${item.title} · ${badge} 个进行中`
+  if (item.path === '/issues') return `${item.title} · ${badge} 个严重问题`
+  return `${item.title} · ${badge} 个待审批`
 }
 
 const COLLAPSED_KEY = 'prism.sidebar.collapsed'

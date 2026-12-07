@@ -12,7 +12,7 @@ use super::{
         hosting_export, LocalReviewFailure, LocalReviewHistory, LocalReviewReport, LocalReviewStore,
         LocalReviewTaskHistory, ReviewTaskBinding,
     },
-    local_workspace::{DirectoryView, Workspace},
+    local_workspace::{DirectoryView, Workspace, WorkspaceSearchReply},
     local_workspace_snapshot::{
         RestoredWorkspaceView, ReviewDraftState, WorkspaceResumeHint, WorkspaceSnapshotStore,
     },
@@ -445,6 +445,19 @@ async fn workspace_read(
     relative: String,
 ) -> Result<String, String> {
     read_workspace(&window, state.inner(), move |directory| directory.read(&relative)).await
+}
+
+#[tauri::command]
+async fn workspace_search_text(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    query: String,
+    max_results: Option<usize>,
+) -> Result<WorkspaceSearchReply, String> {
+    read_workspace(&window, state.inner(), move |directory| {
+        directory.search_text(&query, max_results.unwrap_or(80))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2366,24 +2379,108 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
         .manage(DesktopDevice::default())
         .manage(AssistantResume::default())
         .menu(|app| {
-            let menu = Menu::default(app)?;
-            let title = if cfg!(target_os = "linux") { "Local Workspace" } else { "本地工作区" };
-            let item = MenuItemBuilder::with_id(MENU_ID, title)
+            let menu = Menu::new(app)?;
+            let app_open = MenuItemBuilder::with_id(MENU_ID, if cfg!(target_os = "linux") { "Local Workspace" } else { "打开 Prism 主窗口" })
                 .accelerator("CmdOrCtrl+Shift+O")
                 .build(app)?;
-            let section = SubmenuBuilder::new(app, "Prism").item(&item).build()?;
-            menu.append(&section)?;
+            let check_update = MenuItemBuilder::with_id("check-update", "检查更新…").build(app)?;
+            let open_settings = MenuItemBuilder::with_id("open-settings", "工作区设置…")
+                .accelerator("CmdOrCtrl+,")
+                .build(app)?;
+            let app_menu = SubmenuBuilder::new(app, "Prism")
+                .item(&app_open)
+                .item(&check_update)
+                .item(&open_settings)
+                .separator()
+                .item(&PredefinedMenuItem::hide(app, Some("隐藏 Prism"))?)
+                .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他应用"))?)
+                .item(&PredefinedMenuItem::show_all(app, Some("显示全部"))?)
+                .separator()
+                .item(&PredefinedMenuItem::quit(app, Some("退出 Prism"))?)
+                .build()?;
+
+            let open_folder = MenuItemBuilder::with_id("open-folder", "打开本地文件夹…")
+                .accelerator("CmdOrCtrl+O")
+                .build(app)?;
+            let new_review = MenuItemBuilder::with_id("new-review", "发起云端审查")
+                .accelerator("CmdOrCtrl+Shift+N")
+                .build(app)?;
+            let close_tab = MenuItemBuilder::with_id("close-tab", "关闭当前文件标签")
+                .accelerator("CmdOrCtrl+W")
+                .build(app)?;
+            let file_menu = SubmenuBuilder::new(app, "文件")
+                .item(&open_folder)
+                .item(&new_review)
+                .separator()
+                .item(&close_tab)
+                .build()?;
+
+            let edit_menu = SubmenuBuilder::new(app, "编辑")
+                .item(&PredefinedMenuItem::undo(app, Some("撤销"))?)
+                .item(&PredefinedMenuItem::redo(app, Some("重做"))?)
+                .separator()
+                .item(&PredefinedMenuItem::cut(app, Some("剪切"))?)
+                .item(&PredefinedMenuItem::copy(app, Some("复制"))?)
+                .item(&PredefinedMenuItem::paste(app, Some("粘贴"))?)
+                .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
+                .separator()
+                .item(&MenuItemBuilder::with_id("find-in-file", "文件内查找…").accelerator("CmdOrCtrl+F").build(app)?)
+                .item(&MenuItemBuilder::with_id("search-workspace", "工作区全局搜索…").accelerator("CmdOrCtrl+Shift+F").build(app)?)
+                .build()?;
+
+            let view_menu = SubmenuBuilder::new(app, "视图")
+                .item(&MenuItemBuilder::with_id("toggle-sidebar", "显示/隐藏文件树").accelerator("CmdOrCtrl+\\").build(app)?)
+                .item(&MenuItemBuilder::with_id("toggle-assistant", "打开/收起小菱助手").accelerator("CmdOrCtrl+J").build(app)?)
+                .item(&MenuItemBuilder::with_id("cycle-theme", "切换外观（浅色/深色/系统）").build(app)?)
+                .build()?;
+
+            let nav_menu = SubmenuBuilder::new(app, "导航")
+                .item(&MenuItemBuilder::with_id("open-command", "功能导航与快捷动作…").accelerator("CmdOrCtrl+K").build(app)?)
+                .item(&MenuItemBuilder::with_id("reports", "查看审查报告").build(app)?)
+                .item(&MenuItemBuilder::with_id("tasks", "任务进度中心").build(app)?)
+                .build()?;
+
+            let win_menu = SubmenuBuilder::new(app, "窗口")
+                .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
+                .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
+                .build()?;
+
+            let help_menu = SubmenuBuilder::new(app, "帮助")
+                .item(&MenuItemBuilder::with_id("open-shortcuts", "快捷键速查…").accelerator("CmdOrCtrl+/").build(app)?)
+                .item(&MenuItemBuilder::with_id("check-update-help", "检查更新…").build(app)?)
+                .build()?;
+
+            menu.append_items(&[
+                &app_menu,
+                &file_menu,
+                &edit_menu,
+                &view_menu,
+                &nav_menu,
+                &win_menu,
+                &help_menu,
+            ])?;
             Ok(menu)
         })
         .on_menu_event(|app, event| {
-            if event.id() != MENU_ID {
+            let id = event.id().as_ref().to_string();
+            let app = app.clone();
+            if id == MENU_ID {
+                // 窗口创建放在菜单回调之外，避免 WebView2 在同步事件中死锁。
+                let _ = spawn_blocking(move || {
+                    if open_or_focus(&app).is_err() {
+                        eprintln!("无法打开本地工作区。");
+                    }
+                });
                 return;
             }
-            let app = app.clone();
-            // 窗口创建放在菜单回调之外，避免 WebView2 在同步事件中死锁。
+            let normalized = if id == "check-update-help" {
+                "check-update".to_string()
+            } else {
+                id
+            };
             let _ = spawn_blocking(move || {
-                if open_or_focus(&app).is_err() {
-                    eprintln!("无法打开本地工作区。");
+                if open_or_focus(&app).is_ok() {
+                    let _ = app.emit_to(WINDOW_LABEL, "prism:tray-action", normalized);
                 }
             });
         })
@@ -2439,6 +2536,7 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             workspace_forget_review_draft,
             workspace_list,
             workspace_read,
+            workspace_search_text,
             workspace_sample_memory,
             workspace_account,
             workspace_device_status,

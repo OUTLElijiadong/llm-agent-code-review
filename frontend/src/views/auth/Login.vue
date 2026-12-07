@@ -23,9 +23,17 @@ function resetPointer(): void {
 
 const formRef = ref<FormInstance>()
 const loading = ref(false)
+const capsLockOn = ref(false)
 const authenticated = computed(() => !!userStore.token)
+const expiredSessionHint = computed(() => router.currentRoute.value.query?.reason === 'expired' ? '登录会话已过期，重新登录后将自动回到刚才的页面。' : '')
 const loginError = ref("")
 const loginStatus = ref("")
+
+function updateCapsLock(event: KeyboardEvent | MouseEvent): void {
+  if (typeof event.getModifierState === 'function') {
+    capsLockOn.value = event.getModifierState('CapsLock')
+  }
+}
 
 watch(() => userStore.token, (token, previous) => {
   if (!token && previous) {
@@ -201,6 +209,7 @@ async function handleLogin(): Promise<void> {
           </div>
         </div>
         <h1 class="form-title font-display">登录</h1>
+        <p v-if="expiredSessionHint" class="expired-hint" role="status">{{ expiredSessionHint }}</p>
         <p class="form-sub">
           没有账号？<RouterLink class="link" to="/register">注册</RouterLink>
         </p>
@@ -229,7 +238,10 @@ async function handleLogin(): Promise<void> {
               size="large"
               show-password
               autocomplete="current-password"
+              @keydown="updateCapsLock"
+              @keyup="updateCapsLock"
             />
+            <p v-if="capsLockOn" class="caps-tip" role="status">当前已开启大写锁定（Caps Lock）</p>
           </el-form-item>
 
           <div class="login-action-slot">
@@ -469,5 +481,26 @@ async function handleLogin(): Promise<void> {
 @media (prefers-reduced-motion: reduce) {
   .login-dots span,
   .btn-login { animation: none !important; transition: none !important; }
+}
+.expired-hint {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.14);
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.caps-tip {
+  margin: 4px 0 0;
+  color: #b45309;
+  font-size: 11.5px;
+}
+:global(html.dark) .expired-hint { color: #fcd34d; }
+:global(html.dark) .caps-tip { color: #fbbf24; }
+:global(html.dark) .login-error {
+  background: rgba(220, 73, 97, 0.14);
+  border-color: rgba(220, 73, 97, 0.35);
+  color: #fda4af;
 }
 </style>

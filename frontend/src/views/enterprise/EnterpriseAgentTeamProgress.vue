@@ -797,4 +797,14 @@ onBeforeUnmount(() => {
   .team-choice { min-width: 170px; }
   .team-control { align-items: flex-start; flex-direction: column; }
 }
+:global(html.dark) .enterprise-team-progress {
+  background: var(--color-bg-card);
+  border-color: var(--color-border-light);
+  color: var(--color-text-primary);
+}
+:global(html.dark) .enterprise-team-progress :is(.security-findings li, .security-report-panel, button, select, input, textarea) {
+  background: var(--gray-100);
+  border-color: var(--color-border-base);
+  color: var(--color-text-primary);
+}
 </style>

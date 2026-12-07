@@ -15,7 +15,13 @@ const app = createApp(App)
 app.use(createPinia())
 app.use(router)
 window.addEventListener('prism:auth-expired', () => {
-  if (router.currentRoute.value.path !== '/login') void router.replace('/login')
+  const current = router.currentRoute.value
+  if (current.path !== '/login') {
+    const query = current.path !== '/register' && current.fullPath && current.fullPath !== '/'
+      ? { redirect: current.fullPath, reason: 'expired' }
+      : { reason: 'expired' }
+    void router.replace({ path: '/login', query })
+  }
 })
 registerElementPlus(app, { locale: zhCn })
 app.mount('#app')

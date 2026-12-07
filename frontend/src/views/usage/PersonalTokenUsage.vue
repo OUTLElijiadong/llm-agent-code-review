@@ -152,6 +152,7 @@ import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import { useTheme } from '@/composables/useTheme'
 import { ElButton } from 'element-plus/es/components/button/index'
 import PlatformCostUsagePanel from '@/components/usage/PlatformCostUsagePanel.vue'
 import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
@@ -275,19 +276,38 @@ function visibleChartElement(): HTMLElement | null {
   return element && element.clientWidth > 0 && element.clientHeight > 0 ? element : null
 }
 
+const { resolvedTheme } = useTheme()
 function drawVisibleChart(): void {
   const element = visibleChartElement()
   if (!element) return
+  const dark = resolvedTheme.value === 'dark'
+  const axisLabelColor = dark ? '#9BA3B0' : '#6E7689'
+  const axisLineColor = dark ? '#2A2F3F' : '#E0E3EA'
+  const splitLineColor = dark ? '#202430' : '#EEF0F4'
+  const tooltipStyle = dark
+    ? { backgroundColor: '#1F2330', borderColor: '#2A2F3F', textStyle: { color: '#EEF0F4' } }
+    : {}
   if (view.value === 'logs' && usage.value) {
     if (chart) chart.resize()
     else chart = echarts.init(element)
     chart.setOption({
       grid: { left: 58, right: 20, top: 28, bottom: 42 },
-      tooltip: { trigger: 'axis' },
-      xAxis: { type: 'category', data: usage.value.daily.map(item => item.date.slice(5)), boundaryGap: false },
-      yAxis: { type: 'value', minInterval: 1 },
+      tooltip: { trigger: 'axis', ...tooltipStyle },
+      xAxis: {
+        type: 'category',
+        data: usage.value.daily.map(item => item.date.slice(5)),
+        boundaryGap: false,
+        axisLabel: { color: axisLabelColor },
+        axisLine: { lineStyle: { color: axisLineColor } },
+      },
+      yAxis: {
+        type: 'value',
+        minInterval: 1,
+        axisLabel: { color: axisLabelColor },
+        splitLine: { lineStyle: { color: splitLineColor, type: 'dashed' } },
+      },
       series: [{ type: 'line', smooth: true, connectNulls: false, data: usage.value.daily.map(item => item.tokens),
-        lineStyle: { color: '#5a63db', width: 3 }, itemStyle: { color: '#5a63db' }, areaStyle: { color: 'rgba(90,99,219,.12)' } }],
+        lineStyle: { color: dark ? '#8E88F5' : '#5a63db', width: 3 }, itemStyle: { color: dark ? '#8E88F5' : '#5a63db' }, areaStyle: { color: dark ? 'rgba(142,136,245,.16)' : 'rgba(90,99,219,.12)' } }],
     })
   }
   if (view.value === 'billing' && billingUsage.value) {
@@ -295,9 +315,20 @@ function drawVisibleChart(): void {
     else billingChart = echarts.init(element)
     billingChart.setOption({
       grid: { left: 58, right: 20, top: 28, bottom: 42 },
-      tooltip: { trigger: 'axis' },
-      xAxis: { type: 'category', data: billingUsage.value.items.map(item => item.date.slice(5)), boundaryGap: false },
-      yAxis: { type: 'value', minInterval: 1 },
+      tooltip: { trigger: 'axis', ...tooltipStyle },
+      xAxis: {
+        type: 'category',
+        data: billingUsage.value.items.map(item => item.date.slice(5)),
+        boundaryGap: false,
+        axisLabel: { color: axisLabelColor },
+        axisLine: { lineStyle: { color: axisLineColor } },
+      },
+      yAxis: {
+        type: 'value',
+        minInterval: 1,
+        axisLabel: { color: axisLabelColor },
+        splitLine: { lineStyle: { color: splitLineColor, type: 'dashed' } },
+      },
       series: [{ type: 'line', smooth: true, connectNulls: false,
         data: billingUsage.value.items.map(item => item.reported_calls ? item.input_tokens + item.output_tokens
           : item.unknown_calls || item.pending_calls ? null : 0),
@@ -305,6 +336,10 @@ function drawVisibleChart(): void {
     })
   }
 }
+
+watch(resolvedTheme, () => {
+  drawVisibleChart()
+})
 
 watch([chartElement, billingChartElement], ([logsElement, ledgerElement], _previous, onCleanup) => {
   if (typeof ResizeObserver === 'undefined' || (!logsElement && !ledgerElement)) return

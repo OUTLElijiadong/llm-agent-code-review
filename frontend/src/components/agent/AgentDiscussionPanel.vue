@@ -1393,4 +1393,23 @@ connectWs()
   .room-progress-track.stage-active::after { animation: none; display: none; }
   .followup-progress-track > span { animation: none !important; }
 }
+
+:global(html.dark) .discuss-room,
+:global(html.dark) .discussion-progress,
+:global(html.dark) .load-earlier,
+:global(html.dark) .part-chip {
+  background: var(--color-bg-card);
+  border-color: var(--color-border-light);
+  color: var(--color-text-primary);
+}
+:global(html.dark) .participants,
+:global(html.dark) .room-body {
+  background: var(--color-bg-page);
+  border-color: var(--color-border-light);
+}
+:global(html.dark) .room-input {
+  background: var(--gray-50);
+  border-color: var(--color-border-base);
+  color: var(--color-text-primary);
+}
 </style>

@@ -69,8 +69,9 @@
       </el-alert>
 
       <div class="task-cards" v-loading="loading" role="list" data-testid="task-cards">
+        <ListSkeleton v-if="loading && !displayedTasks.length && !loadError" :rows="4" label="正在加载审查任务" />
         <EmptyState
-          v-if="hasLoaded && !refreshing && !displayedTasks.length"
+          v-else-if="hasLoaded && !refreshing && !displayedTasks.length"
           :description="loadError ? '任务列表读取失败，请重试' : ((hasFilter || searchKeyword.trim()) ? '当前筛选条件下没有审查任务,试试放宽条件' : '还没有审查任务')"
           :action-text="loadError || hasFilter || searchKeyword.trim() || !canStartReview ? '' : '启动第一个审查'"
           :action-to="loadError || hasFilter || searchKeyword.trim() || !canStartReview ? '' : '/reviews/start'"
@@ -182,7 +183,9 @@
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
 import { taskDisplayTitle } from '@/utils/taskDisplayTitle'
 import EmptyState from '@/components/common/EmptyState.vue'
+import ListSkeleton from '@/components/common/ListSkeleton.vue'
 import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { readUrlQuery, syncUrlQuery } from '@/utils/urlFilters'
 import PrismDateRangeFields from '@/components/common/PrismDateRangeFields.vue'
 import { ref, computed, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -213,10 +216,16 @@ const projects = ref<ProjectOut[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
-const filterStatus = ref('')
-const searchKeyword = ref('')
-const filterProjectId = ref<number | null>(null)
-const dateRange = ref<[string, string] | null>(null)
+const _initTaskQuery = readUrlQuery()
+const _initTaskProj = Number(_initTaskQuery.get('project_id'))
+const filterStatus = ref(_initTaskQuery.get('status') || '')
+const searchKeyword = ref(_initTaskQuery.get('keyword') || '')
+const filterProjectId = ref<number | null>(Number.isInteger(_initTaskProj) && _initTaskProj > 0 ? _initTaskProj : null)
+const dateRange = ref<[string, string] | null>(
+  _initTaskQuery.get('start') && _initTaskQuery.get('end')
+    ? [_initTaskQuery.get('start')!, _initTaskQuery.get('end')!]
+    : null,
+)
 const filtersVisible = ref(false)
 const quickStatusTabs = [
   { value: '', label: '全部' },
@@ -417,6 +426,15 @@ async function loadData(silent = false) {
     loadError.value = ''
     lastUpdatedAt.value = new Date().toISOString()
     failureCount = 0
+    const runningTasks = data.items.filter((item) => item.status === 'running' || item.status === 'pending').length
+    window.dispatchEvent(new CustomEvent('prism:sidebar-counts', { detail: { runningTasks } }))
+    syncUrlQuery({
+      status: filterStatus.value,
+      project_id: filterProjectId.value,
+      keyword: searchKeyword.value,
+      start: dateRange.value?.[0],
+      end: dateRange.value?.[1],
+    }, router)
   } catch (error) {
     if (disposed || request !== loadRequest || account !== accountGeneration) return
     loadError.value = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'

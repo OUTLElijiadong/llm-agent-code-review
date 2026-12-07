@@ -20,11 +20,11 @@ interface ReleaseManifest {
 
 const fallback: ReleaseManifest = {
   product: 'Prism',
-  version: '0.27.18',
+  version: '0.27.19',
   platform: 'macos',
   arch: 'arm64',
   minimum_system_version: '11.0',
-  download_url: '/downloads/Prism-0.27.18-macOS-arm64.dmg',
+  download_url: '/downloads/Prism-0.27.19-macOS-arm64.dmg',
   sha256: '',
   size: 0,
   channel: 'direct-download',
@@ -35,7 +35,9 @@ const fallback: ReleaseManifest = {
 const manifest = ref<ReleaseManifest>(fallback)
 const loading = ref(true)
 const copied = ref(false)
+const copiedQuarantine = ref(false)
 const isMac = /mac/i.test(navigator.platform || navigator.userAgent)
+const quarantineCommand = 'xattr -dr com.apple.quarantine /Applications/Prism.app'
 
 const sizeText = computed(() => {
   if (!manifest.value.size) return '约 4 MB'
@@ -68,6 +70,17 @@ async function copySha(): Promise<void> {
     window.setTimeout(() => { copied.value = false }, 1600)
   } catch {
     ElMessage.warning('浏览器未允许剪贴板，请手动选择校验值')
+  }
+}
+
+async function copyQuarantineCmd(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(quarantineCommand)
+    copiedQuarantine.value = true
+    ElMessage.success('终端解除隔离命令已复制')
+    window.setTimeout(() => { copiedQuarantine.value = false }, 1600)
+  } catch {
+    ElMessage.warning('浏览器未允许剪贴板，请手动复制命令')
   }
 }
 
@@ -170,7 +183,11 @@ onMounted(loadManifest)
           <li>
             <span class="step-index">03</span>
             <h3>首次打开</h3>
-            <p>在启动台打开 Prism。首次如被拦截，右键应用图标选择「打开」即可。</p>
+            <p>在启动台打开 Prism。首次如提示未验证开发者，右键应用选「打开」或在终端运行：</p>
+            <div class="quarantine-cmd">
+              <code>{{ quarantineCommand }}</code>
+              <button type="button" @click="copyQuarantineCmd">{{ copiedQuarantine ? '已复制' : '复制' }}</button>
+            </div>
           </li>
         </ol>
       </section>
@@ -339,4 +356,26 @@ footer a { color: #5b58e8; text-decoration: none; }
   .trust-strip div:first-child, .trust-strip div:last-child { border-radius: 14px; }
   .nav-links a:not(.nav-cta) { display: none; }
 }
+.quarantine-cmd {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 8px; padding: 6px 8px; border-radius: 8px; background: #f2f3f8;
+}
+.quarantine-cmd code { font-size: 10.5px; background: transparent; padding: 0; overflow-wrap: anywhere; }
+.quarantine-cmd button {
+  flex: none; border: 1px solid rgba(91, 88, 232, .24); border-radius: 6px;
+  background: #fff; color: #5b58e8; font-size: 11px; padding: 3px 8px; cursor: pointer;
+}
+:global(html.dark) .download-page {
+  color: var(--color-text-primary);
+  background: radial-gradient(900px 520px at 85% -10%, rgba(91, 88, 232, 0.16), transparent 60%), #0f1219;
+}
+:global(html.dark) .download-page :is(.nav-links a:hover, h1, h2, h3, .trust-strip b, .mock-card b) { color: var(--color-text-primary); }
+:global(html.dark) .download-page :is(.window, .steps li, .sha-card, .platform, .trust-strip div, .web-button) {
+  background: var(--color-bg-card); border-color: var(--color-border-light); color: var(--color-text-primary);
+}
+:global(html.dark) .download-page :is(.window-bar, .mock-sidebar, .mock-card, .steps code, .sha-card > code, .quarantine-cmd) {
+  background: var(--gray-100); border-color: var(--color-border-light); color: var(--color-text-regular);
+}
+:global(html.dark) .download-page .quarantine-cmd button { background: var(--color-bg-card); border-color: var(--color-border-base); color: var(--el-color-primary); }
+:global(html.dark) .download-page :is(.lead, .section-head p:not(.eyebrow), .verify p, .steps p, .platform p, .meta) { color: var(--color-text-secondary); }
 </style>

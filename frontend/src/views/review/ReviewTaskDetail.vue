@@ -436,6 +436,8 @@ import { ElMessage } from 'element-plus/es/components/message/index'
 import EmptyState from '@/components/common/EmptyState.vue'
 import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
 import { getReviewTaskDetail, getTaskIssues } from '@/api/review'
+import { updateStatus } from '@/api/issue'
+import { showUndoToast } from '@/composables/useUndoToast'
 import { getDetail as getCodeFileDetail, getVersion as getCodeFileVersion } from '@/api/codeFile'
 import type { TaskDetailOut, TaskFileOut, IssueOut } from '@/types/review'
 import type { CodeFileMetaOut } from '@/types/project'
@@ -637,7 +639,7 @@ const currentIsBinary = ref(false)
 const currentBinaryMeta = ref<CodeFileMetaOut | null>(null)
 function openTaskInDesktop(): void {
   if (!task.value?.id) return
-  const deepUrl = `prism://open?kind=review&id=${encodeURIComponent(String(task.value.id))}`
+  const deepUrl = `prism://open?view=task&id=${encodeURIComponent(String(task.value.id))}`
   window.location.href = deepUrl
   ElMessage.info('已尝试唤醒 Prism macOS 桌面客户端；如未安装可前往下载中心获取')
 }
@@ -1148,14 +1150,69 @@ watch(taskId, () => {
   void loadAllData()
 })
 
+async function quickMarkSelectedIssue(targetStatus: 'fixed' | 'ignored'): Promise<void> {
+  const cur = selectedIssue.value
+  if (!cur || !userStore.hasPermission('issue:handle') || cur.can_handle !== true || cur.status === targetStatus) return
+  const prevStatus = cur.status || 'unfixed'
+  try {
+    await updateStatus(cur.id, { status: targetStatus })
+    cur.status = targetStatus
+    await onIssueReviewed({ ...cur, status: targetStatus })
+    showUndoToast({
+      message: targetStatus === 'fixed' ? '已标为已修复' : '已标为已忽略',
+      duration: 5000,
+      onUndo: async () => {
+        await updateStatus(cur.id, { status: prevStatus })
+        await onIssueReviewed({ ...cur, status: prevStatus })
+        ElMessage.success('已撤销状态变更')
+      },
+    })
+  } catch {
+    ElMessage.error('更新问题状态失败')
+  }
+}
+
+function handleDetailKeydown(event: KeyboardEvent): void {
+  if (disposed || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
+  if (document.querySelector('[role="dialog"]')) return
+  const el = event.target as HTMLElement | null
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return
+  const k = event.key.toLowerCase()
+  if ((k === 'j' || k === 'k') && issues.value.length) {
+    event.preventDefault()
+    const idx = selectedIssue.value ? issues.value.findIndex((i) => i.id === selectedIssue.value?.id) : -1
+    const nextIdx = k === 'j'
+      ? (idx + 1) % issues.value.length
+      : (idx - 1 + issues.value.length) % issues.value.length
+    const next = issues.value[nextIdx]
+    if (next) onIssueClick(next)
+  } else if ((event.key === '[' || event.key === ']') && fileList.value.length) {
+    event.preventDefault()
+    const idx = fileList.value.findIndex((f) => f.file_id === currentFileId.value)
+    const nextIdx = event.key === ']'
+      ? (idx + 1) % fileList.value.length
+      : (idx - 1 + fileList.value.length) % fileList.value.length
+    const next = fileList.value[nextIdx]
+    if (next) onFilePick(next.file_id)
+  } else if (k === 'f') {
+    event.preventDefault()
+    void quickMarkSelectedIssue('fixed')
+  } else if (k === 'i') {
+    event.preventDefault()
+    void quickMarkSelectedIssue('ignored')
+  }
+}
+
 onMounted(() => {
   loadAllData()
+  window.addEventListener('keydown', handleDetailKeydown)
 })
 
 onUnmounted(() => {
   disposed = true
   viewGeneration++
   stopPolling()
+  window.removeEventListener('keydown', handleDetailKeydown)
 })
 
 useAgentPageRefresh({ pages: ['/reviews', '/issues', '/security'], refresh: loadAllData })

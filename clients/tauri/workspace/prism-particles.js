@@ -157,18 +157,30 @@
     const key = spaceKey();
     return key && readStorage(key, 'personal') === 'enterprise' ? 'enterprise' : 'personal';
   }
+  function themeLabel(mode) {
+    return mode === 'dark' ? '深色' : mode === 'light' ? '浅色' : '跟随系统';
+  }
+  function cycleTheme() {
+    const order = ['system', 'light', 'dark'];
+    const cur = readStorage(THEME_KEY, 'system');
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    window.prismUX.setTheme(next);
+    return next;
+  }
   window.prismUX = Object.freeze({
     icon: createIcon,
     toast,
     copyButton,
     emptyState,
     getTheme: () => readStorage(THEME_KEY, 'system'),
+    getThemeLabel: () => themeLabel(readStorage(THEME_KEY, 'system')),
     setTheme(mode) {
       if (!['system', 'light', 'dark'].includes(mode)) return;
       writeStorage(THEME_KEY, mode);
       applyTheme();
       window.dispatchEvent(new Event('prism:ux-prefs-changed'));
     },
+    cycleTheme,
     getParticles: () => document.documentElement.dataset.particles,
     setParticles(mode) {
       if (!['vivid', 'subtle', 'off'].includes(mode)) return;
@@ -263,7 +275,7 @@
       exportBtn.addEventListener('click', async () => {
         const statusEl = document.getElementById('workspace-resume-status');
         const payload = {
-          app_version: '0.27.18',
+          app_version: '0.27.19',
           exported_at: new Date().toISOString(),
           account_scope: window.prismAccount?.scope?.() || null,
           role: window.prismRoleRights?.role || 'guest',

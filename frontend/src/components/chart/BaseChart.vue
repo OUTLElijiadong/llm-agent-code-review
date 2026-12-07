@@ -26,7 +26,8 @@ import {
   VisualMapComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { PRISM_THEME_NAME, prismThemeOption } from './prismTheme'
+import { PRISM_DARK_THEME_NAME, PRISM_THEME_NAME, prismDarkThemeOption, prismThemeOption } from './prismTheme'
+import { useTheme } from '@/composables/useTheme'
 
 echarts.use([
   BarChart,
@@ -47,11 +48,16 @@ echarts.use([
   CanvasRenderer,
 ])
 
+const { resolvedTheme } = useTheme()
 let themeRegistered = false
 function ensurePrismTheme() {
   if (themeRegistered) return
   echarts.registerTheme(PRISM_THEME_NAME, prismThemeOption)
+  echarts.registerTheme(PRISM_DARK_THEME_NAME, prismDarkThemeOption)
   themeRegistered = true
+}
+function activeThemeName() {
+  return resolvedTheme.value === 'dark' ? PRISM_DARK_THEME_NAME : PRISM_THEME_NAME
 }
 
 const props = withDefaults(defineProps<{
@@ -79,7 +85,7 @@ function resizeChart(): void {
   try {
     if (!chart) {
       ensurePrismTheme()
-      chart = echarts.init(element, PRISM_THEME_NAME)
+      chart = echarts.init(element, activeThemeName())
       chart.setOption(props.option)
     } else {
       chart.resize()
@@ -103,6 +109,17 @@ watch(() => props.option, (option) => {
     failChart()
   }
 }, { deep: true })
+
+watch(resolvedTheme, () => {
+  if (disposed || chartError.value) return
+  try {
+    chart?.dispose()
+    chart = null
+    resizeChart()
+  } catch {
+    failChart()
+  }
+})
 
 onMounted(() => {
   // v-show、侧栏、分栏会改变容器尺寸，却不触发 window.resize。

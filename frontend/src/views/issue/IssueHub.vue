@@ -148,12 +148,13 @@
         <el-button :loading="loading" @click="loadIssues">重新加载问题</el-button>
       </el-alert>
       <div class="issue-cards" v-loading="loading" role="list" data-testid="issue-cards">
-        <EmptyState v-if="!rows.length && !loading && !issueLoadError" description="暂无问题" />
+        <ListSkeleton v-if="loading && !rows.length && !issueLoadError" :rows="4" label="正在加载问题列表" />
+        <EmptyState v-else-if="!rows.length && !loading && !issueLoadError" description="暂无问题" />
         <article
-          v-for="row in rows"
+          v-for="(row, rowIdx) in rows"
           :key="row.id"
           class="issue-card"
-          :class="{ 'is-expanded': expandedIds.has(row.id), 'is-resolved': row.status === 'fixed' || row.status === 'ignored' }"
+          :class="{ 'is-expanded': expandedIds.has(row.id), 'is-resolved': row.status === 'fixed' || row.status === 'ignored', 'is-kbd-active': rowIdx === activeRowIndex }"
           role="listitem"
         >
           <label v-if="canBatchIssues && row.can_handle === true" class="ic-check" @click.stop>
@@ -244,7 +245,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRouter } from 'vue-router'
 
 import EmptyState from '@/components/common/EmptyState.vue'
+import ListSkeleton from '@/components/common/ListSkeleton.vue'
 import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { readUrlQuery, syncUrlQuery } from '@/utils/urlFilters'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { list as listIssues, updateStatus, batchUpdateStatus } from '@/api/issue'
 import { getProjects } from '@/api/project'
@@ -272,6 +275,7 @@ const projectLoadError = ref('')
 const issueLoadError = ref('')
 const lastSuccessfulIssueScope = ref('')
 const rows = ref<IssueListItemOut[]>([])
+const activeRowIndex = ref(-1)
 const selected = ref<IssueListItemOut[]>([])
 const batchSubmitting = ref(false)
 const total = ref(0)
@@ -279,13 +283,15 @@ const page = ref(1)
 const pageSize = ref(20)
 const projects = ref<ProjectOut[]>([])
 
+const _initQuery = readUrlQuery()
+const _initProj = Number(_initQuery.get('project_id'))
 const filters = reactive({
-  project_id: undefined as number | undefined,
-  severity: '',
-  issue_type: '',
+  project_id: Number.isInteger(_initProj) && _initProj > 0 ? _initProj : (undefined as number | undefined),
+  severity: _initQuery.get('severity') || '',
+  issue_type: _initQuery.get('issue_type') || '',
   // 后端未指定状态时只返回未修复与待复查；将该默认范围显式呈现在筛选器里。
-  status: 'active',
-  keyword: '',
+  status: _initQuery.get('status') || 'active',
+  keyword: _initQuery.get('keyword') || '',
 })
 const filtersVisible = ref(false)
 const draft = reactive({
@@ -534,6 +540,15 @@ async function loadIssues(): Promise<void> {
     issueLoadError.value = ''
     // 数据刷新后用新列表中仍可处理的同 id 行替换勾选,禁止保留 can_handle !== true 或已消失的项
     syncSelectedWithRows()
+    const severeCount = data.items.filter((item) => item.severity === '严重' && (item.status === 'unfixed' || item.status === 'pending_review')).length
+    window.dispatchEvent(new CustomEvent('prism:sidebar-counts', { detail: { severeIssues: severeCount } }))
+    syncUrlQuery({
+      status: filters.status !== 'active' ? filters.status : '',
+      severity: filters.severity,
+      issue_type: filters.issue_type,
+      project_id: filters.project_id,
+      keyword: filters.keyword,
+    }, router)
   } catch (error) {
     if (!isCurrent() || requestGeneration !== issueRequestGeneration) return
     const message = requestErrorMessage(error, '暂时无法读取问题，请稍后重试。')
@@ -792,8 +807,41 @@ function goStartReview(): void {
   router.push('/reviews/start')
 }
 
+function onIssueHubKeydown(event: KeyboardEvent): void {
+  if (disposed || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
+  if (document.querySelector('[role="dialog"]')) return
+  const target = event.target as HTMLElement | null
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return
+  if (!rows.value.length) return
+  const key = event.key.toLowerCase()
+  if (key === 'j') {
+    event.preventDefault()
+    activeRowIndex.value = (activeRowIndex.value + 1) % rows.value.length
+  } else if (key === 'k') {
+    event.preventDefault()
+    activeRowIndex.value = (activeRowIndex.value - 1 + rows.value.length) % rows.value.length
+  } else if (event.key === 'Enter' && activeRowIndex.value >= 0) {
+    const row = rows.value[activeRowIndex.value]
+    if (row) {
+      event.preventDefault()
+      toggleExpand(row.id)
+    }
+  } else if ((key === 'f' || key === 'i') && activeRowIndex.value >= 0) {
+    const row = rows.value[activeRowIndex.value]
+    if (row && canHandleIssues.value && row.can_handle === true) {
+      event.preventDefault()
+      void onSetStatus(row, key === 'f' ? 'fixed' : 'ignored')
+    }
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('keydown', onIssueHubKeydown)
   await Promise.all([loadProjects(), loadIssues()])
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onIssueHubKeydown)
 })
 
 useAgentPageRefresh({
@@ -859,6 +907,9 @@ useAgentPageRefresh({
   overflow-wrap: anywhere;
   color: var(--el-text-color-secondary);
   font-size: 13px;
+}
+.issue-card.is-kbd-active {
+  box-shadow: 0 0 0 2px var(--el-color-primary);
 }
 
 .dialog-filter-fields,

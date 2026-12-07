@@ -158,4 +158,11 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .events span { overflow-wrap: anywhere; }
 @media (max-width: 820px) { .margin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.catalog-head { display: grid; }.source-age { white-space: normal; } }
 @media (max-width: 580px) { .catalog-facts, .tool-margin-grid { grid-template-columns: 1fr; }.margin-grid { grid-template-columns: 1fr; }.panel { padding: 14px; }.events li { grid-template-columns: auto 1fr; }.events span { grid-column: 1 / -1; } }
+:global(html.dark) :is(.panel, .field input, button) {
+  background: var(--color-bg-card); border-color: var(--color-border-light); color: var(--color-text-primary);
+}
+:global(html.dark) :is(.margin-item, .decision-box, .status-pill) {
+  background: var(--gray-100); border-color: var(--color-border-light); color: var(--color-text-regular);
+}
+:global(html.dark) :is(.catalog-facts dd, .events li strong) { color: var(--color-text-primary); }
 </style>

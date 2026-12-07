@@ -34,7 +34,8 @@
       </PrismOptionsDialog>
 
       <div class="report-cards" v-loading="loading" role="list" data-testid="report-cards">
-        <section v-if="loadErrorMessage" class="report-list-error" role="alert">
+        <ListSkeleton v-if="loading && !reports.length && !loadErrorMessage" :rows="4" label="正在加载审查报告" />
+        <section v-else-if="loadErrorMessage" class="report-list-error" role="alert">
           <strong>{{ loadErrorMessage }}</strong>
           <el-button size="small" @click="loadData">重试加载</el-button>
         </section>
@@ -169,7 +170,9 @@ import { getReports, deleteReport, exportReport } from '@/api/report'
 import { getProjects } from '@/api/project'
 import type { ReportListItem, ReportFormat } from '@/types/report'
 import EmptyState from '@/components/common/EmptyState.vue'
+import ListSkeleton from '@/components/common/ListSkeleton.vue'
 import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { readUrlQuery, syncUrlQuery } from '@/utils/urlFilters'
 import PrismDateRangeFields from '@/components/common/PrismDateRangeFields.vue'
 import type { ProjectOut } from '@/types/project'
 import { reviewTypeLabel } from '@/constants/reviewType'
@@ -196,14 +199,20 @@ const projects = ref<ProjectOut[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
-const filterProjectId = ref<number | null>(null)
-const includeHistory = ref(false)
+const _initReportQuery = readUrlQuery()
+const _initReportProj = Number(_initReportQuery.get('project_id'))
+const filterProjectId = ref<number | null>(Number.isInteger(_initReportProj) && _initReportProj > 0 ? _initReportProj : null)
+const includeHistory = ref(_initReportQuery.get('history') === '1')
 
 const hasFilter = computed(() => Boolean(filterProjectId.value || dateRange.value))
 const canViewReport = computed(() => userStore.hasPermission('report:view'))
 const canStartReview = computed(() => userStore.hasPermission('review:start'))
 const canDeleteReport = computed(() => userStore.hasPermission('review:cancel'))
-const dateRange = ref<[string, string] | null>(null)
+const dateRange = ref<[string, string] | null>(
+  _initReportQuery.get('start') && _initReportQuery.get('end')
+    ? [_initReportQuery.get('start')!, _initReportQuery.get('end')!]
+    : null,
+)
 const filtersVisible = ref(false)
 const draft = reactive({ projectId: null as number | null, start: '', end: '', includeHistory: false })
 const dateRangeValid = computed(() => draft.start === '' && draft.end === ''
@@ -440,6 +449,12 @@ async function loadData() {
     }
     reports.value = data.items
     total.value = data.total
+    syncUrlQuery({
+      project_id: filterProjectId.value,
+      start: dateRange.value?.[0],
+      end: dateRange.value?.[1],
+      history: includeHistory.value ? '1' : '',
+    }, router)
   } catch {
     if (!current() || requestGeneration !== loadRequestGeneration) return
     reports.value = []

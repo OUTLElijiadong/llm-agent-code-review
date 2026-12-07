@@ -1545,4 +1545,16 @@ progress::-moz-progress-bar { background: var(--brand-500); border-radius: 99px;
   .surface-app-list li { grid-template-columns: minmax(0, 1fr); }
   .surface-app-list .state-pill { grid-row: auto; grid-column: 1; justify-self: start; }
 }
+:global(html.dark) .security-page {
+  color: var(--color-text-primary);
+}
+:global(html.dark) .security-page .security-hero {
+  background: linear-gradient(115deg, var(--color-bg-card), rgba(91, 88, 232, 0.14) 75%, rgba(37, 165, 196, 0.12));
+  border-color: var(--color-border-light);
+}
+:global(html.dark) .security-page :is(.trace-query-panel, .trace-surface-panel, .trace-traffic-panel, .metric-card, .surface-app-list li, button, input, select) {
+  background: var(--color-bg-card);
+  border-color: var(--color-border-light);
+  color: var(--color-text-primary);
+}
 </style>

@@ -165,5 +165,69 @@
   new MutationObserver(() => {
     if (!workspace.hidden && !startupPicker.hidden && preview.hidden && narrow.matches) setTree(true);
   }).observe(workspace,{attributes:true,attributeFilter:['hidden']});
+
+  // Temporary line flash highlight overlay inside #code-paper
+  const lineFlash = document.createElement('div');
+  lineFlash.className = 'prism-line-flash';
+  lineFlash.hidden = true;
+  paper.append(lineFlash);
+  let flashTimer = 0;
+  window.addEventListener('prism:highlight-line', (event) => {
+    const lineNum = Number(event?.detail?.line);
+    if (!Number.isFinite(lineNum) || lineNum < 1 || preview.hidden) return;
+    const lineHeight = parseFloat(getComputedStyle(preview).lineHeight) || 23;
+    const padTop = parseFloat(getComputedStyle(preview).paddingTop) || 19;
+    const top = Math.max(0, padTop + (lineNum - 1) * lineHeight - preview.scrollTop);
+    lineFlash.style.top = `${top}px`;
+    lineFlash.style.height = `${lineHeight}px`;
+    lineFlash.hidden = false;
+    lineFlash.classList.remove('is-active');
+    void lineFlash.offsetWidth;
+    lineFlash.classList.add('is-active');
+    window.clearTimeout(flashTimer);
+    flashTimer = window.setTimeout(() => {
+      lineFlash.hidden = true;
+      lineFlash.classList.remove('is-active');
+    }, 1800);
+  });
+
+  // Draggable project rail split sash
+  const sash = document.getElementById('rail-resizer');
+  const workbenchGrid = document.querySelector('.workbench-grid');
+  const RAIL_WIDTH_KEY = 'prism.desktop.railWidth';
+  function applySavedRailWidth() {
+    if (!workbenchGrid) return;
+    try {
+      const saved = Number(localStorage.getItem(RAIL_WIDTH_KEY));
+      if (saved >= 180 && saved <= 420) workbenchGrid.style.setProperty('--rail-width', `${saved}px`);
+    } catch { /* ignore */ }
+  }
+  applySavedRailWidth();
+  if (sash && workbenchGrid) {
+    let dragging = false;
+    sash.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      sash.setPointerCapture?.(e.pointerId);
+      document.body.classList.add('prism-resizing');
+    });
+    sash.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const railRect = tree.getBoundingClientRect();
+      const next = Math.min(420, Math.max(180, Math.round(e.clientX - railRect.left)));
+      workbenchGrid.style.setProperty('--rail-width', `${next}px`);
+    });
+    const finishDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      document.body.classList.remove('prism-resizing');
+      const cur = parseInt(getComputedStyle(workbenchGrid).getPropertyValue('--rail-width'), 10);
+      if (cur >= 180 && cur <= 420) {
+        try { localStorage.setItem(RAIL_WIDTH_KEY, String(cur)); } catch { /* ignore */ }
+      }
+    };
+    sash.addEventListener('pointerup', finishDrag);
+    sash.addEventListener('pointercancel', finishDrag);
+  }
+
   if (!preview.hidden) paint();
 })();

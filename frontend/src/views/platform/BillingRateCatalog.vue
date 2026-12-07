@@ -660,4 +660,11 @@ tbody th { color: #303a58; font-size: 12px; }
 .empty { padding: 18px; color: #7c8498; text-align: center; font-size: 13px; }
 @media (max-width: 820px) { .rate-catalog-page { padding: 18px; }.form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 580px) { .rate-catalog-page { padding: 14px; }.page-head { display: grid; }.page-head h1 { font-size: 23px; }.form-grid, .current-grid, .tool-rate-grid { grid-template-columns: 1fr; }.current-model { grid-column: auto; grid-template-columns: 1fr !important; }.tool-rate-heading { align-items: flex-start; flex-direction: column; }.panel { padding: 14px; } }
+:global(html.dark) .rate-catalog-page { color: var(--color-text-primary); }
+:global(html.dark) .rate-catalog-page :is(.panel, button, .field input, .field textarea, .fraction input, .money-input, .money-input input, .tool-rate-editor) {
+  background: var(--color-bg-card); border-color: var(--color-border-light); color: var(--color-text-primary);
+}
+:global(html.dark) .rate-catalog-page :is(.current-grid > div, .financial-basis, thead th, .catalog-history-group, .status-pill, .margin-badge.is-pending, .quick-btn, .chip-btn, .version-chip, .count) {
+  background: var(--gray-100); border-color: var(--color-border-light); color: var(--color-text-regular);
+}
 </style>

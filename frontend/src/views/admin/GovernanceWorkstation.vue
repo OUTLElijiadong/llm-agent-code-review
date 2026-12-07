@@ -2126,4 +2126,9 @@ pre {
 .job-last-run-time { font-size: 12px; color: var(--gray-600, #4b5563); white-space: nowrap; }
 .job-last-run-error { flex-basis: 100%; font-size: 11px; color: var(--el-color-danger, #d03050); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .job-last-run-none { font-size: 12px; color: var(--gray-400, #9ca3af); }
+:global(html.dark) .governance-page :is(.panel, .metric, .tab-bar, .filter-bar) {
+  background: var(--color-bg-card);
+  border-color: var(--color-border-light);
+  color: var(--color-text-primary);
+}
 </style>
