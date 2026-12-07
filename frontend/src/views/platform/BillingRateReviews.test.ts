@@ -2,7 +2,11 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), decide: vi.fn(), cancellations: vi.fn(), decideCancellation: vi.fn(), propose: vi.fn() }))
-const account = vi.hoisted(() => ({ profile: { id: 5 }, token: 'review-session', change: null as null | ((id: number, token: string) => void) }))
+const account = vi.hoisted(() => ({
+  profile: { id: 5 } as { id: number; username?: string; role?: string },
+  token: 'review-session',
+  change: null as null | ((id: number, token: string) => void),
+}))
 vi.mock('@/api/billing', () => ({ listBillingRateReviews: api.list, getBillingRateReview: api.get, decideBillingRateReview: api.decide, listBillingRateCancellations: api.cancellations, decideBillingRateCancellation: api.decideCancellation, proposeBillingRateCancellation: api.propose }))
 vi.mock('@/utils/token', () => ({ getToken: () => account.token }))
 vi.mock('@/stores/user', async () => {
@@ -203,6 +207,20 @@ describe('费率待复核', () => {
     await wrapper.get('[data-action="refresh"]').trigger('click'); await flushPromises()
     expect(wrapper.text()).toContain('无费率复核权限')
     expect(wrapper.text()).not.toContain('价格更新')
+    wrapper.unmount()
+  })
+
+  it('唯一超级管理员 admin 可在待复核页直接批准自己的草稿', async () => {
+    account.profile = { id: 1, username: 'admin', role: 'super_admin' }
+    api.get.mockResolvedValueOnce({ ...row, created_by: 1 })
+    const wrapper = mount(BillingRateReviews)
+    await flushPromises()
+    await wrapper.get('[data-review="2"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('不能复核自己的草稿')
+    await wrapper.get('[data-action="approve"]').trigger('click')
+    await flushPromises()
+    expect(api.decide).toHaveBeenCalledWith(2, 'approve', '', 'review-session')
     wrapper.unmount()
   })
 })

@@ -256,11 +256,11 @@ def test_rate_catalog_actual_auth_cannot_approve_or_cancel_with_two_real_account
     assert created.status_code == 200
     catalog_id = created.json()["data"]["id"]
     path = f"/api/billing/admin/rate-catalogs/{catalog_id}"
-    assert client.post(path + "/approve", headers=_headers(owner)).status_code == 409
     assert client.post(path + "/approve", headers=_headers(reviewer)).status_code == 403
-    # Construct the precondition at the service layer solely to probe cancellation.
-    rates.approve_draft(db, catalog_id=catalog_id, actor_id=reviewer.id, now=now)
-    db.commit()
+    direct = client.post(path + "/approve", headers=_headers(owner))
+    assert direct.status_code == 200
+    assert direct.json()["data"]["status"] == "approved"
+    assert direct.json()["data"]["approved_by"] == owner.id
     assert client.post(path + "/cancel", headers=_headers(owner), json={"note": "取消验证"}).status_code == 409
     assert client.post(path + "/cancel", headers=_headers(reviewer), json={"note": "取消验证"}).status_code == 403
 
@@ -340,8 +340,14 @@ def test_independent_rate_review_and_two_person_cancellation(system):
     assert client.put(grant, headers=_headers(owner), json={"active": True, "reason": "费率复核"}).status_code == 200
     assert client.get("/api/billing/rate-reviews", headers=_headers(member)).status_code == 403
     assert client.get("/api/billing/rate-reviews", headers=_headers(reviewer)).status_code == 200
-    assert client.post(path + "/approve", headers=_headers(owner)).status_code == 409
     assert client.post(path + "/approve", headers=_headers(reviewer)).status_code == 200
+    second = client.post("/api/billing/admin/rate-catalogs", headers=_headers(owner),
+                         json={**payload, "effective_at": (now + timedelta(hours=5)).isoformat(),
+                               "change_note": "超管直审验证"})
+    assert second.status_code == 200
+    second_id = second.json()["data"]["id"]
+    second_direct = client.post(f"/api/billing/rate-reviews/{second_id}/approve", headers=_headers(owner))
+    assert second_direct.status_code == 200 and second_direct.json()["data"]["approved_by"] == owner.id
     assert client.post(f"/api/billing/admin/rate-catalogs/{catalog_id}/cancel", headers=_headers(owner),
                        json={"note": "不可单人直接取消"}).status_code == 409
     proposal = client.post(f"/api/billing/rate-catalogs/{catalog_id}/cancel-requests", headers=_headers(owner),

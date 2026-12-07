@@ -270,4 +270,19 @@ describe('平台费率目录工作台', () => {
     expect(api.reject).toHaveBeenCalledWith(3, '来源核验不一致', 'catalog-session')
     wrapper.unmount()
   })
+
+  it('唯一超级管理员 admin 可直接审核批准本人创建的费率草稿', async () => {
+    account.profile = { id: 1, username: 'admin', role: 'super_admin', status: 1 }
+    api.list.mockResolvedValue({ items: [{ ...baseCatalog, id: 5, status: 'draft' as const, created_by: 1, effective_at: '2099-01-01T00:00:00Z' }] })
+    api.approve.mockResolvedValue({ ...baseCatalog, id: 5, status: 'approved', created_by: 1, approved_by: 1 })
+    const wrapper = mountCatalog()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('你是草稿创建人，不能审批本人版本')
+    const approve = wrapper.findAll('button').find(button => button.text() === '批准计划费率')!
+    await approve.trigger('click')
+    await flushPromises()
+    expect(api.approve).toHaveBeenCalledWith(5, 'catalog-session')
+    expect(wrapper.text()).toContain('费率版本已批准')
+    wrapper.unmount()
+  })
 })

@@ -12,6 +12,7 @@ import {
 } from '@/api/billing'
 const user = useUserStore()
 const userId = computed(() => Number(user.profile?.id || 0))
+const isUniqueSuperAdmin = computed(() => user.profile?.role === 'super_admin' && user.profile?.username === 'admin')
 const rows = ref<BillingRateCatalog[]>([])
 const selected = ref<BillingRateCatalog | null>(null)
 const { canApprove, recheckApproval } = useBillingRateApprovalWindow(
@@ -91,7 +92,7 @@ async function open(id: number) {
 }
 async function decide(decision: 'approve' | 'reject') {
   const row = selected.value, id = userId.value, token = getToken(), reason = note.value.trim(), scope = accountScope
-  if (!row || !id || !token || busy.value || loading.value || row.created_by === id || (decision === 'reject' && !reason)) return
+  if (!row || !id || !token || busy.value || loading.value || (row.created_by === id && !isUniqueSuperAdmin.value) || (decision === 'reject' && !reason)) return
   if (decision === 'approve' && !recheckApproval(row.effective_at)) return
   busy.value = true; error.value = ''; message.value = ''
   try {
@@ -219,7 +220,7 @@ onBeforeUnmount(() => { ++accountScope })
         <p>供应商模型成本上涨 {{ selected.supplier_price_diff.increases.length }} 项，下降 {{ selected.supplier_price_diff.decreases.length }} 项；工具成本上涨 {{ selected.tool_supplier_price_diff.increases.length }} 项，下降 {{ selected.tool_supplier_price_diff.decreases.length }} 项。</p>
         <p v-if="selectedDeadline === null" role="status">生效时间无效，无法批准。</p>
         <p v-else-if="!canApprove(selected.effective_at)" role="status">审批已截止。</p>
-        <p v-if="selected.created_by === userId" role="status">不能复核自己的草稿。</p>
+        <p v-if="selected.created_by === userId && !isUniqueSuperAdmin" role="status">不能复核自己的草稿。</p>
         <template v-else><label for="rate-review-note">拒绝原因</label><textarea id="rate-review-note" v-model="note" maxlength="500" rows="3" :disabled="busy" />
           <div class="actions"><button type="button" :disabled="busy || !note.trim()" @click="decide('reject')">拒绝</button><button type="button" data-action="approve" :disabled="busy || !canApprove(selected.effective_at)" @click="decide('approve')">批准</button></div>
         </template>

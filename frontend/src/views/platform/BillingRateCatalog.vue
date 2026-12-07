@@ -3,7 +3,7 @@
     <header class="page-head">
       <div>
         <h1>计费费率目录</h1>
-        <p>费率草稿需由另一名获授权的管理员复核。</p>
+        <p>超级管理员可直接审核通过本人费率草稿；其他管理员草稿需由另一名获授权的管理员复核。</p>
       </div>
       <button type="button" :disabled="loading || busy" @click="load">刷新目录</button>
     </header>
@@ -137,10 +137,10 @@
         <div v-if="catalog.status === 'draft'" class="decision-box">
           <p v-if="billingRateApprovalDeadline(catalog.effective_at) === null" class="hint" role="status">生效时间无效，无法批准。</p>
           <p v-else-if="!canApprove(catalog.effective_at)" class="hint" role="status">审批已截止。请创建新的费率草稿。</p>
-          <p v-else-if="catalog.created_by === currentUserId" class="hint warning">你是草稿创建人，不能审批本人版本；请另一位获授权的费率复核人审批。</p>
+          <p v-else-if="!canDecideDraft(catalog)" class="hint warning">你是草稿创建人，不能审批本人版本；请另一位获授权的费率复核人审批。</p>
           <p v-else class="hint">审批截止 {{ dateTime(billingRateApprovalDeadline(catalog.effective_at)) }}（北京时间）</p>
-          <label v-if="catalog.created_by !== currentUserId" class="field decision-note"><span>拒绝原因（仅拒绝时使用）</span><input v-model.trim="decisionNotes[catalog.id]" maxlength="500" placeholder="说明价格事实或毛利校验问题" :disabled="busy" /></label>
-          <div class="actions"><button v-if="catalog.created_by !== currentUserId" type="button" class="danger" :disabled="busy || !decisionNotes[catalog.id]?.trim()" @click="decide(catalog, 'reject')">拒绝草稿</button><button v-if="catalog.created_by !== currentUserId" type="button" class="primary" :disabled="busy || !canApprove(catalog.effective_at)" @click="decide(catalog, 'approve')">批准计划费率</button></div>
+          <label v-if="canDecideDraft(catalog)" class="field decision-note"><span>拒绝原因（仅拒绝时使用）</span><input v-model.trim="decisionNotes[catalog.id]" maxlength="500" placeholder="说明价格事实或毛利校验问题" :disabled="busy" /></label>
+          <div class="actions"><button v-if="canDecideDraft(catalog)" type="button" class="danger" :disabled="busy || !decisionNotes[catalog.id]?.trim()" @click="decide(catalog, 'reject')">拒绝草稿</button><button v-if="canDecideDraft(catalog)" type="button" class="primary" :disabled="busy || !canApprove(catalog.effective_at)" @click="decide(catalog, 'approve')">批准计划费率</button></div>
         </div>
         <div v-else-if="catalog.status === 'approved' && isFuture(catalog)" class="decision-box">
           <RouterLink to="/admin/billing-rate-reviews">前往费率复核</RouterLink>
@@ -166,6 +166,8 @@ import {
 
 const user = useUserStore()
 const currentUserId = computed(() => Number(user.profile?.id ?? 0))
+const isUniqueSuperAdmin = computed(() => user.profile?.role === 'super_admin' && user.profile?.username === 'admin')
+const canDecideDraft = (catalog: BillingRateCatalog) => isUniqueSuperAdmin.value || catalog.created_by !== currentUserId.value
 const currentPricing = ref<BillingPricing | null>(null)
 const catalogs = ref<BillingRateCatalog[]>([])
 const { canApprove, recheckApproval } = useBillingRateApprovalWindow(
@@ -229,7 +231,7 @@ function statusLabel(catalog: BillingRateCatalog) {
     if (billingRateApprovalDeadline(catalog.effective_at) === null) return '生效时间无效'
     if (!canApprove(catalog.effective_at)) return '审批已截止'
   }
-  return ({ draft: '待另一人审批', approved: '已批准待生效', rejected: '已拒绝', canceled: '已取消' } as Record<string, string>)[catalog.status] || catalog.status
+  return ({ draft: isUniqueSuperAdmin.value ? '待审核' : '待另一人审批', approved: '已批准待生效', rejected: '已拒绝', canceled: '已取消' } as Record<string, string>)[catalog.status] || catalog.status
 }
 function statusClass(catalog: BillingRateCatalog) {
   return catalog.status === 'approved' && !isFuture(catalog) ? 'active' : catalog.status
@@ -349,7 +351,9 @@ async function createDraft() {
     catalogs.value = [created, ...catalogs.value.filter(item => item.id !== created.id)]
     await load()
     if (token === getToken() && userId === currentUserId.value) {
-      notice.value = `草稿已创建，版本 ${created.version_key.slice(0, 12)}；需要另一位获授权的费率复核人审批。`
+      notice.value = isUniqueSuperAdmin.value
+        ? `草稿已创建，版本 ${created.version_key.slice(0, 12)}；超管可直接审核批准。`
+        : `草稿已创建，版本 ${created.version_key.slice(0, 12)}；需要另一位获授权的费率复核人审批。`
     }
   } catch (cause) {
     if (token === getToken() && userId === currentUserId.value) error.value = errorMessage(cause)
@@ -360,7 +364,7 @@ async function createDraft() {
 
 async function decide(catalog: BillingRateCatalog, action: 'approve' | 'reject') {
   const token = getToken(), userId = currentUserId.value
-  if (!token || !userId || busy.value || catalog.status !== 'draft' || catalog.created_by === userId) return
+  if (!token || !userId || busy.value || catalog.status !== 'draft' || !canDecideDraft(catalog)) return
   const note = decisionNotes[catalog.id]?.trim() || ''
   if (action === 'reject' && !note) return
   if (action === 'approve' && !recheckApproval(catalog.effective_at)) return

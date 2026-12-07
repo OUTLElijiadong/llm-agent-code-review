@@ -318,6 +318,8 @@ def test_paid_text_and_433_accept_only_whole_release_profiles(tmp_path, monkeypa
     previous[wallet_model] = profile[wallet_model]
     reconciliation_service = "services/billing_reservation_reconciliation_service.py"
     previous[reconciliation_service] = profile[reconciliation_service]
+    rate_catalog_service = "services/billing_rate_catalog_service.py"
+    previous[rate_catalog_service] = profile[rate_catalog_service]
 
     def digest_with_433_modules(path):
         relative = path.relative_to(tmp_path).as_posix()
@@ -374,6 +376,7 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
             "services/billing_wallet_subscription_service.py", "models/billing_wallet_subscription.py",
             "services/billing_reservation_reconciliation_service.py",
             "services/agent_mesh_dispatcher.py",
+            "services/billing_rate_catalog_service.py",
         }:
             return reader_gate.REVIEWED_ENTERPRISE_PAID_TEXT_PROFILE[relative]
         return previous[relative] if relative in obsolete else current_digest(path)
@@ -401,13 +404,15 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
     reader_gate.REVIEWED_WALLET_ORDER_HISTORY_PROFILE,
     reader_gate.REVIEWED_RECONCILIATION_PROPOSAL_PROFILE,
     reader_gate.REVIEWED_STATIC_VERIFIER_PROFILE,
+    reader_gate.REVIEWED_GENERIC_VERIFIER_PROFILE,
 ], ids=["renewal", "enterprise-history", "personal-receipt", "refund-receipt", "history-refresh", "fee-cancellation",
-        "mention-receipt", "renewal-attempt", "wallet-grants", "wallet-order-history", "reconciliation-proposal", "static-verifier"])
+        "mention-receipt", "renewal-attempt", "wallet-grants", "wallet-order-history", "reconciliation-proposal", "static-verifier",
+        "generic-verifier"])
 def test_current_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, prior_profile):
     _copy_reviewed_reader(tmp_path)
     assert probe(tmp_path)
     original = reader_gate.module_digest
-    current = reader_gate.REVIEWED_GENERIC_VERIFIER_PROFILE
+    current = reader_gate.REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE
     changed = {path for path in current if current[path] != prior_profile[path]}
     assert changed
     checkout = tmp_path / "services/billing_checkout_service.py"
@@ -457,7 +462,7 @@ def test_reconciliation_proposal_contract_requires_matching_api_and_service(tmp_
         assert reader_gate.wallet_reader(tmp_path) == "incompatible"
         assert not probe(tmp_path)
 
-    prior_paths.update((api, service, "services/agent_mesh_dispatcher.py"))
+    prior_paths.update((api, service, "services/agent_mesh_dispatcher.py", "services/billing_rate_catalog_service.py"))
     assert reader_gate.wallet_reader(tmp_path) == "supported_refunds"
     assert probe(tmp_path)
 
@@ -471,7 +476,7 @@ def test_static_verifier_dispatcher_is_pinned_to_the_reviewed_billing_generation
     # No other wallet module may be removed to reclassify the dispatcher as a legacy reader.
     assert reader_gate.wallet_reader(tmp_path / 'old-image', {path: current}) == 'incompatible'
     for prior in reader_gate.REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS:
-        if prior['api/v1/billing.py'] != reader_gate.REVIEWED_RECONCILIATION_PROPOSAL_PROFILE['api/v1/billing.py']:
+        if {**prior, path: current} not in reader_gate.REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS:
             assert reader_gate.wallet_reader(tmp_path, {**prior, path: current}) == 'incompatible'
 
     # Even an otherwise approved image cannot change settlement failure handling.

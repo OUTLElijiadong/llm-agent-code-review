@@ -305,6 +305,12 @@ REVIEWED_GENERIC_VERIFIER_PROFILE = {
     **REVIEWED_STATIC_VERIFIER_PROFILE,
     MESH_DISPATCHER_MODULE: '2a0212a2294cac167d14ffeb9609035004507665c56d26c2058996552fb9d799',
 }
+# Unique super_admin direct rate-catalog approval updates billing.py and billing_rate_catalog_service.py together.
+REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE = {
+    **REVIEWED_GENERIC_VERIFIER_PROFILE,
+    'api/v1/billing.py': '4363e46710861c020f3a6bfae59d255abc4273faf598d9a7452756c867ca55ef',
+    'services/billing_rate_catalog_service.py': '30ea598228e95a407c7ab66f2f5baf981015b5a0adcf52e6a57b010fbe37075e',
+}
 REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
     REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
     REVIEWED_ENTERPRISE_HISTORY_PROFILE,
@@ -319,6 +325,7 @@ REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
     REVIEWED_RECONCILIATION_PROPOSAL_PROFILE,
     REVIEWED_STATIC_VERIFIER_PROFILE,
     REVIEWED_GENERIC_VERIFIER_PROFILE,
+    REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE,
 )
 
 
@@ -327,6 +334,8 @@ def _renewal_profile_present(digests: dict[str, str]) -> bool:
                 REVIEWED_STATIC_VERIFIER_PROFILE[MESH_DISPATCHER_MODULE],
                 REVIEWED_GENERIC_VERIFIER_PROFILE[MESH_DISPATCHER_MODULE],
             }
+            or digests.get('services/billing_rate_catalog_service.py')
+               == REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE['services/billing_rate_catalog_service.py']
             or any(digests.get('api/v1/billing.py') == profile['api/v1/billing.py']
                 for profile in REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS)
             or any(digests.get(path) == digest for path, digest in ENTERPRISE_RENEWAL_CHANGED_MODULES.items())

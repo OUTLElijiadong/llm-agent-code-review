@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_super_admin
 from app.core.exceptions import AuthError, ForbiddenError, NotFoundError
+from app.core.super_admin import is_unique_super_admin
 from app.models.billing_ledger import (
     BillingCreditBatch,
     BillingOrder,
@@ -312,7 +313,10 @@ def approve_rate_catalog(catalog_id: int, db: Session = Depends(get_db),
                          admin: User = Depends(require_super_admin)):
     try:
         row = billing_rate_catalog_service.approve_draft(
-            db, catalog_id=catalog_id, actor_id=int(admin.id),
+            db,
+            catalog_id=catalog_id,
+            actor_id=int(admin.id),
+            allow_self_approval=is_unique_super_admin(db, admin),
         )
         result = billing_rate_catalog_service.catalog_view(db, row)
         db.commit()
@@ -408,7 +412,12 @@ def get_rate_review(catalog_id: int, db: Session = Depends(get_db), user: User =
 def approve_rate_review(catalog_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     billing_rate_reviewer_service.require_reviewer(db, int(user.id), int(user.token_version or 0))
     try:
-        row = billing_rate_catalog_service.approve_draft(db, catalog_id=catalog_id, actor_id=int(user.id))
+        row = billing_rate_catalog_service.approve_draft(
+            db,
+            catalog_id=catalog_id,
+            actor_id=int(user.id),
+            allow_self_approval=is_unique_super_admin(db, user),
+        )
         result = billing_rate_catalog_service.catalog_view(db, row)
         db.commit()
         return Resp(data=result)

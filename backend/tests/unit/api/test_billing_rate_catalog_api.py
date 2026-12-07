@@ -118,6 +118,34 @@ def test_rate_catalog_api_turns_database_duplicate_conflict_into_refreshable_409
 
     with pytest.raises(HTTPException) as conflict:
         billing.create_rate_catalog(payload, session, admin)
-
     assert conflict.value.status_code == 409
-    assert session.rolled_back
+    assert session.rolled_back is True
+
+
+def test_unique_super_admin_can_directly_approve_own_rate_catalog_draft(db):
+    from app.models.rbac import Role, UserRole
+
+    now = datetime.now(timezone.utc)
+    super_role = Role(id=991, name="super_admin", code="super_admin", status="active")
+    super_admin = User(id=1, username="admin", password="x", role="super_admin", status=1)
+    db.add_all([super_role, super_admin, UserRole(user_id=1, role_id=991)])
+    db.commit()
+
+    payload = RateCatalogCreate(
+        effective_at=now + timedelta(hours=2),
+        source_url="https://api-docs.deepseek.com/quick_start/pricing/",
+        source_checked_at=now,
+        model_cny_source_url="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+        model_cny_source_checked_at=now,
+        fx_source_url="https://www.boc.cn/sourcedb/whpj/index.html",
+        fx_source_checked_at=now,
+        fx_cny_per_usd_scaled=67_168,
+        change_note="超管核验价格并直接审核批准。",
+        items=[RateCatalogItemInput(**item) for item in baseline_items()],
+    )
+    created = billing.create_rate_catalog(payload, db, super_admin)
+    assert created.data["status"] == "draft"
+    approved = billing.approve_rate_catalog(created.data["id"], db, super_admin)
+    assert approved.data["status"] == "approved"
+    assert approved.data["created_by"] == 1
+    assert approved.data["approved_by"] == 1

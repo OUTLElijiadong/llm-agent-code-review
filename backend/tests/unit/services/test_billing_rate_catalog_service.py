@@ -411,7 +411,7 @@ def test_public_quote_and_reservation_switch_together_and_keep_old_snapshot(db):
     maximum = catalog_service.quote_milli(db, "deepseek-flash", 10, 5, now=effective)
     reservation = reserve(db, request_key="catalog-rate-request", model_name="deepseek-flash",
                           user_id=84, personal_wallet_id=wallet.id, max_milli=maximum,
-                          provider_identity=identity, now=effective)
+                          provider_identity=identity, now=effective, clock=lambda: effective)
     assert reservation.requested_milli == 60
     assert (reservation.pricing_version, reservation.input_rate_numerator,
             reservation.output_rate_numerator) == (draft.version_key, 2, 8)
@@ -469,3 +469,18 @@ def test_approval_rejects_close_effective_time_and_rejected_drafts_stay_audited(
     assert rejected.status == "rejected"
     assert rejected.rejected_by == 11
     assert db.query(BillingRateCatalogEvent).filter_by(catalog_id=draft.id).count() == 2
+
+
+def test_super_admin_direct_self_approval_records_direct_audit_event(db):
+    draft = _draft(db, actor_id=1)
+    approved = catalog_service.approve_draft(
+        db, catalog_id=draft.id, actor_id=1, allow_self_approval=True, now=NOW,
+    )
+    db.flush()
+    assert approved.status == "approved"
+    assert approved.created_by == 1
+    assert approved.approved_by == 1
+    events = (db.query(BillingRateCatalogEvent).filter_by(catalog_id=draft.id)
+              .order_by(BillingRateCatalogEvent.id).all())
+    assert [event.action for event in events] == ["created", "approved"]
+    assert "超级管理员已直接审核批准" in events[-1].note

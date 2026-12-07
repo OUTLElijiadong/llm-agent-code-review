@@ -735,6 +735,7 @@ def create_draft(db: Session, *, actor_id: int, effective_at: datetime, source_u
 
 
 def approve_draft(db: Session, *, catalog_id: int, actor_id: int,
+                  allow_self_approval: bool = False,
                   now: datetime | None = None, clock=None) -> BillingRateCatalog:
     if type(actor_id) is not int or actor_id <= 0:
         raise RateCatalogError("审批人身份无效")
@@ -745,7 +746,7 @@ def approve_draft(db: Session, *, catalog_id: int, actor_id: int,
     # The row lock may wait across activation or source expiry. Approval
     # checks must use the time after the lock was acquired.
     at = _now(clock() if clock is not None else now)
-    if catalog.created_by == actor_id:
+    if not allow_self_approval and catalog.created_by == actor_id:
         raise RateCatalogError("创建人不能审批自己的费率目录")
     _require_current_model_facts(db, catalog, at=at, effective_at=catalog.effective_at)
     if any((catalog.tool_search_cost_cny_micros_per_success,
@@ -793,9 +794,14 @@ def approve_draft(db: Session, *, catalog_id: int, actor_id: int,
     catalog.status = "approved"
     catalog.approved_by = actor_id
     catalog.approved_at = at
+    event_note = (
+        "超级管理员已直接审核批准；将按 UTC 生效时间自动切换。"
+        if allow_self_approval and catalog.created_by == actor_id
+        else "独立授权复核人已审批；将按 UTC 生效时间自动切换。"
+    )
     db.add(BillingRateCatalogEvent(
         catalog_id=catalog.id, actor_id=actor_id, action="approved",
-        note="独立授权复核人已审批；将按 UTC 生效时间自动切换。", created_at=at,
+        note=event_note, created_at=at,
     ))
     db.flush()
     return catalog
