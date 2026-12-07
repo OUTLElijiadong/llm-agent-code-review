@@ -353,7 +353,7 @@ describe('问题追踪失败恢复', () => {
       vm.draft.issue_type = '安全漏洞'
       vm.draft.status = 'all'
       Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent?.trim() === '取消')!.click()
-      await flushPromises()
+      await settleRealDialog()
       expect(mocks.issues).toHaveBeenCalledTimes(1)
       expect(vm.page).toBe(3)
       expect(vm.filters).toMatchObject({ project_id: undefined, severity: '', issue_type: '', status: 'active' })
