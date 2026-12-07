@@ -14,7 +14,7 @@
     total_files: '文件数',
     total_issues: '问题数',
     processed_files: '已处理文件',
-    duration_ms: '耗时（毫秒）',
+    duration_ms: '耗时',
     score: '评分',
     score_scope: '评分范围',
     score_breakdown: '评分明细',
@@ -88,6 +88,17 @@
     b.addEventListener('click', action);
     return b;
   };
+  function formatDuration(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n < 0) return '未记录';
+    if (n < 1000) return Math.round(n) + ' 毫秒';
+    const sec = n / 1000;
+    if (sec < 60) return sec.toFixed(1) + ' 秒';
+    const wholeSec = Math.round(sec);
+    const m = Math.floor(wholeSec / 60);
+    const s = wholeSec % 60;
+    return s ? `${m} 分 ${s} 秒` : `${m} 分钟`;
+  }
   function fieldList(obj) {
     const dl = el('dl', undefined, 'library-fields');
     for (const [key, value] of Object.entries(obj || {})) {
@@ -107,11 +118,13 @@
         const display =
           key === 'status'
             ? statuses[value] || value
-            : value === true
-              ? '是'
-              : value === false
-                ? '否'
-                : value;
+            : key === 'duration_ms'
+              ? formatDuration(value)
+              : value === true
+                ? '是'
+                : value === false
+                  ? '否'
+                  : value;
         dd.textContent = String(display);
         dd.className = 'library-field-wrap';
       }
@@ -192,14 +205,34 @@
           report.task.task_name || report.task.name || '代码审查报告',
         );
         title.tabIndex = -1;
-        const facts = fieldList({
-          project_name: report.project?.project_name,
-          status: report.task.status,
-          score: report.stats.score,
-          total_files: report.stats.total_files,
-          total_issues: report.stats.total_issues,
-        });
-        section.replaceChildren(title, facts);
+        const hero = el('section', undefined, 'prism-report-hero');
+        const heroTop = el('div', undefined, 'prism-report-hero-top');
+        const heroTitleWrap = el('div', undefined, 'prism-report-hero-meta');
+        const projNote = el('small', [report.project?.project_name || '项目', statuses[report.task.status] || report.task.status || ''].filter(Boolean).join(' · '));
+        heroTitleWrap.append(title, projNote);
+
+        const rawScore = report.stats?.score;
+        const scoreNum = typeof rawScore === 'number' && Number.isFinite(rawScore) ? Math.round(rawScore) : null;
+        const scoreBadge = el('div', scoreNum !== null ? `${scoreNum} 分` : '未评估', 'prism-score-pill');
+        if (scoreNum !== null) {
+          scoreBadge.dataset.tier = scoreNum >= 80 ? 'good' : scoreNum >= 60 ? 'warn' : 'risk';
+        } else {
+          scoreBadge.dataset.tier = 'muted';
+        }
+        heroTop.append(heroTitleWrap, scoreBadge);
+
+        const heroKpis = el('div', undefined, 'prism-report-hero-kpis');
+        for (const [k, v] of [
+          ['审查文件', report.stats?.total_files ?? report.task?.total_files ?? '—'],
+          ['发现问题', report.stats?.total_issues ?? '—'],
+          ['总耗时', report.task?.duration_ms != null ? formatDuration(report.task.duration_ms) : '—'],
+        ]) {
+          const item = el('span');
+          item.append(el('small', k), el('strong', v));
+          heroKpis.append(item);
+        }
+        hero.append(heroTop, heroKpis);
+        section.replaceChildren(hero);
         title.focus();
         if (report.summary) {
           const text = el('p', report.summary, 'library-text library-text-pre');
@@ -251,7 +284,17 @@
             caption.tabIndex = -1;
             issues.replaceChildren(caption);
             for (const row of data.items) {
-              const problem = fold(row.title || row.description || '问题 ' + row.id, row);
+              const sevRaw = String(row.severity || '').toLowerCase();
+              const sevTier = sevRaw.includes('危急') || sevRaw.includes('严重') || sevRaw === 'severe' || sevRaw === 'critical'
+                ? 'severe'
+                : sevRaw.includes('高') || sevRaw === 'high'
+                  ? 'high'
+                  : sevRaw.includes('中') || sevRaw === 'medium'
+                    ? 'medium'
+                    : 'low';
+              const problem = fold((row.severity ? `[${row.severity}] ` : '') + (row.title || row.description || '问题 ' + row.id), row);
+              problem.dataset.severity = sevTier;
+              problem.classList.add('prism-report-issue-fold');
               if (openIssue && ['quick', 'standard'].includes(report.task.review_type)
                   && String(row.task_id) === id && /^[1-9]\d*$/.test(String(row.id))) {
                 problem.append(makeButton('打开问题详情', () => {

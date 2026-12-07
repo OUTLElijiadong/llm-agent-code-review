@@ -48,6 +48,11 @@ pub(crate) enum Request {
         ids: Vec<String>,
         confirmed: bool,
     },
+    BatchStatus {
+        ids: Vec<String>,
+        status: Status,
+        confirmed: bool,
+    },
 }
 fn number(id: &str) -> Result<u64, String> {
     id.parse::<i64>()
@@ -232,28 +237,41 @@ impl Request {
                 Ok(Value::Null)
             }
             Self::BatchFixed { ids, confirmed } => {
-                if !confirmed || ids.is_empty() || ids.len() > 100 {
-                    return Err(INVALID.into());
-                }
-                let ids = ids
-                    .iter()
-                    .map(|id| number(id))
-                    .collect::<Result<Vec<_>, _>>()?;
-                if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
-                    return Err(INVALID.into());
-                }
-                let _: () = account
-                    .authorized(
-                        scope,
-                        Method::POST,
-                        "/api/issues/batch-status",
-                        Some(json!({"status":"fixed","ids":ids})),
-                        LIMIT,
-                    )
-                    .await?;
-                Ok(Value::Null)
+                Self::batch_update(account, scope, ids, Status::Fixed, confirmed).await
+            }
+            Self::BatchStatus { ids, status, confirmed } => {
+                Self::batch_update(account, scope, ids, status, confirmed).await
             }
         }
+    }
+
+    async fn batch_update(
+        account: &DesktopAccount,
+        scope: &str,
+        ids: Vec<String>,
+        status: Status,
+        confirmed: bool,
+    ) -> Result<Value, String> {
+        if !confirmed || ids.is_empty() || ids.len() > 100 {
+            return Err(INVALID.into());
+        }
+        let ids = ids
+            .iter()
+            .map(|id| number(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+            return Err(INVALID.into());
+        }
+        let _: () = account
+            .authorized(
+                scope,
+                Method::POST,
+                "/api/issues/batch-status",
+                Some(json!({"status": status, "ids": ids})),
+                LIMIT,
+            )
+            .await?;
+        Ok(Value::Null)
     }
 }
 
@@ -275,5 +293,15 @@ mod tests {
         assert!(!path.contains("&status="));
         assert!(f.path(0, 20).is_err() && f.path(1, 500).is_err());
         assert!(number("../2").is_err());
+    }
+
+    #[test]
+    fn batch_status_accepts_known_statuses_and_rejects_unknown() {
+        assert!(serde_json::from_str::<Request>(
+            r#"{"action":"batch_status","ids":["1","2"],"status":"ignored","confirmed":true}"#
+        ).is_ok());
+        assert!(serde_json::from_str::<Request>(
+            r#"{"action":"batch_status","ids":["1"],"status":"bogus","confirmed":true}"#
+        ).is_err());
     }
 }

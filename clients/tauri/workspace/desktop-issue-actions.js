@@ -118,24 +118,103 @@
       selected = new Set();
       note.textContent = message || '共 ' + data.total + ' 条';
       const tools = el('div');
-      tools.className = 'dialog-actions';
-      tools.append(btn('筛选', filterPanel));
-      const batch = btn('批量标记已修复', () => confirmBatch([...selected]));
+      tools.className = 'dialog-actions prism-issue-tools';
+      const searchForm = el('form');
+      searchForm.className = 'library-search';
+      searchForm.setAttribute('role', 'search');
+      const kwInput = el('input');
+      kwInput.type = 'search';
+      kwInput.maxLength = 240;
+      kwInput.placeholder = '搜索问题关键词…';
+      kwInput.setAttribute('aria-label', '搜索问题关键词');
+      kwInput.value = filters.keyword || '';
+      const kwSubmit = el('button', '搜索');
+      kwSubmit.type = 'submit';
+      searchForm.append(kwInput, kwSubmit);
+      searchForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        filters.keyword = kwInput.value.trim();
+        page = 1;
+        lastRow = null;
+        void list();
+      });
+      tools.append(searchForm, btn('筛选', filterPanel));
+      const batch = btn('批量标记已修复', () => confirmBatch([...selected], 'fixed'));
+      const batchIgnore = btn('批量标记已忽略', () => confirmBatch([...selected], 'ignored'));
       if (rights.batch) {
         batch.disabled = true;
-        tools.append(batch);
+        batchIgnore.disabled = true;
+        tools.append(batch, batchIgnore);
       }
       body.append(tools);
+
+      const quickBar = el('div');
+      quickBar.className = 'prism-quick-bar';
+      const statusPills = el('div');
+      statusPills.className = 'prism-quick-pills';
+      statusPills.setAttribute('role', 'group');
+      statusPills.setAttribute('aria-label', '快捷状态筛选');
+      for (const [val, labelText] of [
+        ['active', '处理中'],
+        ['unfixed', '未修复'],
+        ['pending_review', '待复查'],
+        ['fixed', '已修复'],
+        ['ignored', '已忽略'],
+        ['all', '全部'],
+      ]) {
+        const chip = btn(labelText, () => {
+          if (filters.status === val) return;
+          filters.status = val;
+          page = 1;
+          lastRow = null;
+          void list();
+        });
+        chip.className = 'prism-quick-pill';
+        chip.setAttribute('aria-pressed', String((filters.status || 'active') === val));
+        statusPills.append(chip);
+      }
+      const sevPills = el('div');
+      sevPills.className = 'prism-quick-pills';
+      sevPills.setAttribute('role', 'group');
+      sevPills.setAttribute('aria-label', '按严重程度筛选');
+      for (const [val, labelText] of [['', '全部'], ['严重', '严重'], ['高', '高'], ['中', '中'], ['低', '低']]) {
+        const chip = btn(labelText, () => {
+          const next = filters.severity === val ? '' : val;
+          filters.severity = next;
+          page = 1;
+          lastRow = null;
+          void list();
+        });
+        chip.className = 'prism-quick-pill';
+        chip.setAttribute('aria-pressed', String((filters.severity || '') === val));
+        sevPills.append(chip);
+      }
+      quickBar.append(statusPills, sevPills);
+      body.append(quickBar);
+
       const rows = el('ul');
       rows.className = 'library-list';
       let focus;
       for (const row of data.items) {
         const li = el('li'),
           title = row.title || '问题 #' + row.id;
+        li.className = 'prism-issue-row';
+        const sevRaw = String(row.severity || '').toLowerCase();
+        li.dataset.severity = sevRaw.includes('严重') || sevRaw.includes('危急') || sevRaw === 'severe'
+          ? 'severe'
+          : sevRaw.includes('高') || sevRaw === 'high'
+            ? 'high'
+            : sevRaw.includes('中') || sevRaw === 'medium'
+              ? 'medium'
+              : 'low';
+        if (row.status === 'fixed' || row.status === 'ignored') {
+          li.dataset.resolved = 'true';
+        }
         const b = btn(title, () => {
           lastRow = row.id;
           detail(row.id);
         });
+        b.className = 'library-row-button';
         if (row.id === lastRow) focus = b;
         if (rights.batch && row.can_handle === true) {
           const check = el('input');
@@ -145,6 +224,7 @@
             if (check.checked) selected.add(row.id);
             else selected.delete(row.id);
             batch.disabled = !selected.size;
+            batchIgnore.disabled = !selected.size;
           });
           li.append(check);
         }
@@ -152,7 +232,12 @@
           b,
           el(
             'small',
-            [row.project, row.severity, names[row.status] || row.status]
+            [
+              row.project,
+              row.severity,
+              row.file ? (row.line ? `${row.file}:${row.line}` : row.file) : '',
+              names[row.status] || row.status,
+            ]
               .filter(Boolean)
               .join(' · '),
           ),
@@ -312,10 +397,32 @@
           dl.append(el('dt', k), el('dd', value));
       }
       body.append(dl);
-      if (rights.handle && item.can_handle === true)
-        body.append(btn('更改状态', () => edit(item)));
+      const detailActions = el('div');
+      detailActions.className = 'prism-detail-quick-actions';
+      async function quickTransition(nextStatus) {
+        if (busy) return;
+        lock(true);
+        note.textContent = '正在更新状态…';
+        try {
+          await req({ action: 'set_status', id: item.id, status: nextStatus });
+          if (valid(v)) await detail(item.id, nextStatus);
+        } catch (e) {
+          fail(v, e, () => detail(item.id, null, true));
+        }
+      }
+      if (rights.handle && item.can_handle === true) {
+        if (item.status !== 'fixed') {
+          const markFixed = btn('标记已修复', () => void quickTransition('fixed'));
+          markFixed.className = 'primary';
+          detailActions.append(markFixed);
+        }
+        if (item.status !== 'ignored') {
+          detailActions.append(btn('标记已忽略', () => void quickTransition('ignored')));
+        }
+        detailActions.append(btn('更改状态', () => edit(item)));
+      }
       if (typeof window.prismLibrary?.openContent === 'function') {
-        body.append(
+        detailActions.append(
           btn('查看审查任务', () => {
             const origin = trigger;
             dialog.close();
@@ -323,6 +430,7 @@
           }),
         );
       }
+      if (detailActions.childElementCount) body.append(detailActions);
     } catch (e) {
       fail(v, e, () => detail(id, expected, uncertain, task));
     }
@@ -354,26 +462,28 @@
     body.append(form);
     status.focus();
   }
-  function confirmBatch(ids) {
+  function confirmBatch(ids, targetStatus = 'fixed') {
     if (!rights.batch || !ids.length) return;
-    const v = begin('批量标记已修复', list);
+    const labelText = targetStatus === 'ignored' ? '已忽略' : '已修复';
+    const v = begin('批量标记' + labelText, list);
     const apply = btn('确认标记', async () => {
       if (busy) return;
       lock(true);
       apply.disabled = true;
       try {
-        await req({ action: 'batch_fixed', ids, confirmed: true });
-        if (valid(v)) verify(ids);
+        await req({ action: 'batch_status', ids, status: targetStatus, confirmed: true });
+        if (valid(v)) verify(ids, targetStatus);
       } catch (e) {
-        fail(v, e, () => verify(ids));
+        fail(v, e, () => verify(ids, targetStatus));
       }
     });
     body.append(
-      el('p', '将选中的 ' + ids.length + ' 条问题标记为已修复。'),
+      el('p', '将选中的 ' + ids.length + ' 条问题标记为' + labelText + '。'),
       apply,
     );
   }
-  async function verify(ids) {
+  async function verify(ids, targetStatus = 'fixed') {
+    const labelText = targetStatus === 'ignored' ? '已忽略' : '已修复';
     const v = begin('核对问题状态', list);
     note.textContent = '正在核对…';
     try {
@@ -386,16 +496,16 @@
         if (!valid(v)) return;
         rows.forEach((r, i) => {
           if (r.id !== batch[i]) throw Error('回读编号不一致。');
-          if (r.status === 'fixed') changed++;
+          if (r.status === targetStatus) changed++;
         });
       }
       await list(
         changed === ids.length
-          ? '已核对 ' + changed + ' 条问题。'
-          : '已修复 ' + changed + ' / ' + ids.length + ' 条，请核对当前记录。',
+          ? '已核对 ' + changed + ' 条问题为' + labelText + '。'
+          : '已标记' + labelText + ' ' + changed + ' / ' + ids.length + ' 条，请核对当前记录。',
       );
     } catch (e) {
-      fail(v, e, () => verify(ids));
+      fail(v, e, () => verify(ids, targetStatus));
     }
   }
   back.addEventListener('click', () => {

@@ -49,7 +49,8 @@
     if (dialog.open) dialog.close();
   });
 
-  async function open(trigger) {
+  const LAST_PROJECT_KEY = 'prism.desktop.lastQualityProject';
+  async function open(trigger, preselectProjectId = null) {
     if (window.prismPageHost ? window.prismPageHost.hasTrueModal() : document.querySelector('dialog[open]')) return;
     origin = trigger || document.activeElement;
     reset();
@@ -73,8 +74,47 @@
       nameLabel.append(name);
       const files = el('fieldset');
       files.append(el('legend', '审查文件'));
+      const fileToolbar = el('div');
+      fileToolbar.className = 'prism-file-toolbar';
+      const fileSearch = el('input');
+      fileSearch.type = 'search';
+      fileSearch.placeholder = '按文件名搜索…';
+      fileSearch.setAttribute('aria-label', '按文件名搜索');
+      const selectAllBtn = button('全选已加载', () => {
+        const inputs = Array.from(rows.querySelectorAll('label:not([hidden]) input[type="checkbox"]'));
+        for (const input of inputs) {
+          if (selected.size >= 500) break;
+          if (!input.checked) {
+            input.checked = true;
+            selected.add(input.dataset.fileId);
+          }
+        }
+        syncSelectionState();
+      });
+      const clearAllBtn = button('清空', () => {
+        selected.clear();
+        for (const input of rows.querySelectorAll('input[type="checkbox"]')) input.checked = false;
+        syncSelectionState();
+      });
+      const selectedSummary = el('span', '已选 0 个');
+      selectedSummary.className = 'prism-file-count';
+      fileToolbar.append(fileSearch, selectAllBtn, clearAllBtn, selectedSummary);
       const rows = el('div');
+      rows.className = 'prism-file-rows';
       const selected = new Set();
+      function syncSelectionState() {
+        selectedSummary.textContent = `已选 ${selected.size} 个`;
+        submit.disabled = !selected.size || selected.size > 500;
+        if (selected.size > 500) status.textContent = '单次最多选择 500 个文件。';
+      }
+      function applyFileSearch() {
+        const kw = fileSearch.value.trim().toLowerCase();
+        for (const row of rows.children) {
+          const nameText = String(row.dataset.fileName || '').toLowerCase();
+          row.hidden = Boolean(kw && !nameText.includes(kw));
+        }
+      }
+      fileSearch.addEventListener('input', applyFileSearch);
       let projectPage = 0;
       let filePage = 0;
       let fileTurn = 0;
@@ -119,7 +159,15 @@
           for (const item of result.items) project.add(new Option(item.name, item.id));
           projectPage = page;
           moreProjects.hidden = !result.more;
-          if (!project.value) status.textContent = project.options.length > 1 ? '' : '当前没有可审查的项目。';
+          const desired = preselectProjectId || (() => {
+            try { return localStorage.getItem(LAST_PROJECT_KEY) || ''; } catch { return ''; }
+          })();
+          if (!project.value && desired && Array.from(project.options).some(o => o.value === String(desired))) {
+            project.value = String(desired);
+            project.dispatchEvent(new Event('change'));
+          } else if (!project.value) {
+            status.textContent = project.options.length > 1 ? '' : '当前没有可审查的项目。';
+          }
         } catch (error) {
           if (active() && !posting) {
             status.textContent = String(error?.message || error);
@@ -138,19 +186,22 @@
           if (!active() || posting || version !== fileTurn) return;
           for (const item of result.items) {
             const label = el('label');
+            label.dataset.fileName = item.name;
             const input = el('input');
             input.type = 'checkbox';
+            input.dataset.fileId = String(item.id);
             input.addEventListener('change', () => {
-              if (input.checked) selected.add(item.id);
-              else selected.delete(item.id);
-              submit.disabled = !selected.size || selected.size > 500;
-              status.textContent = selected.size > 500 ? '单次最多选择 500 个文件。' : '';
+              if (input.checked) selected.add(String(item.id));
+              else selected.delete(String(item.id));
+              syncSelectionState();
             });
             label.append(input, document.createTextNode(item.name));
             rows.append(label);
           }
           filePage = page;
           moreFiles.hidden = !result.more;
+          applyFileSearch();
+          syncSelectionState();
           status.textContent = rows.childElementCount ? '' : '本页没有可审查的文本文件。';
         } catch (error) {
           if (active() && !posting && version === fileTurn) {
@@ -165,14 +216,18 @@
         ++fileTurn;
         filePage = 0;
         selected.clear();
+        fileSearch.value = '';
         rows.replaceChildren();
         moreFiles.hidden = !project.value;
-        submit.disabled = true;
+        syncSelectionState();
+        if (project.value) {
+          try { localStorage.setItem(LAST_PROJECT_KEY, String(project.value)); } catch { /* ignore */ }
+        }
         status.textContent = project.value ? '正在读取文件…' : '';
         if (project.value) void loadFiles();
       });
       moreFiles.hidden = true;
-      files.append(rows, moreFiles);
+      files.append(fileToolbar, rows, moreFiles);
       const panel = el('fieldset');
       panel.className = 'library-form';
       panel.append(project, moreProjects, nameLabel, files, submit);

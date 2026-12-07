@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown, SwitchButton, Search, Menu } from '@element-plus/icons-vue'
 
@@ -26,12 +26,16 @@ interface SearchItem {
   path?: string
   action?: 'agent'
   admin?: boolean
+  superAdmin?: boolean
   roles?: UserRole[]
   topNav?: boolean
 }
 
+const RECENT_COMMANDS_KEY = 'prism.header.recentCommands'
 const searchVisible = ref(false)
 const searchKeyword = ref('')
+const activeCommandIndex = ref(0)
+const recentCommandPaths = ref<string[]>([])
 const openAgentChat = inject<() => void>('openAgentChat', () => {})
 const adminUnread = inject(adminAssistantUnreadKey, ref(0))
 
@@ -76,7 +80,12 @@ const searchItems = computed<SearchItem[]>(() => {
     { title: '开发者论坛', description: '提问、分享经验和交流审查实践', path: '/forum', roles: ['admin', 'user', 'reviewer'] },
     { title: '个人知识库', description: '管理个人 RAG 文档、同步与检索', path: '/knowledge', roles: ['user', 'reviewer'] },
     { title: '我的钱包', description: '查看个人积分余额、充值、会员和订单', path: '/billing' },
+    { title: '我的 Token 用量', description: '查看 AI 调用次数与模型 Token 消耗统计', path: '/usage' },
+    { title: '我的 Agent', description: '管理个人自定义 Agent 草稿与指令', path: '/my-agents' },
+    { title: '共享 Agent 与 Skill', description: '浏览和使用团队或平台共享能力', path: '/agent-assets' },
+    { title: '企业空间', description: '切换企业协作空间、公告与团队沟通', path: '/enterprise' },
     { title: '支持中心', description: '提交支持工单和意见反馈并跟踪处理进度', path: '/support', roles: ['admin', 'user', 'reviewer'] },
+    { title: '下载 macOS 客户端', description: '下载或更新 Prism 原生桌面客户端', path: '/download' },
     { title: '修改密码', description: '更新当前账号登录密码', path: '/profile/password', roles: ['admin', 'user', 'reviewer'] },
     { title: '个人中心', description: '维护个人资料和账号设置', path: '/profile', roles: ['admin', 'user', 'reviewer'] },
     { title: '小菱助手', description: '打开小菱，咨询代码审查问题或安排 Agent 任务', action: 'agent' },
@@ -84,9 +93,19 @@ const searchItems = computed<SearchItem[]>(() => {
     { title: '运行与审计', description: '查看运行总览、调用日志和系统审计', path: '/admin/operations', admin: true },
     { title: 'Agent 治理', description: '管理 Agent、知识、技能和发布审批', path: '/admin/governance', admin: true },
     { title: '平台配置', description: '管理模型、RAG、内测码和运行节点', path: '/admin/platform', admin: true },
+    { title: '费率待复核', description: '复核其他管理员提交的模型费率变更', path: '/admin/billing-rate-reviews', admin: true },
+    { title: '退款待审核', description: '审核用户退款申请', path: '/admin/billing-refund-reviews', admin: true },
+    { title: '账本待复核', description: '复核计费账本差异与调账记录', path: '/admin/billing-reviews', admin: true },
+    { title: '安全中心', description: '查看全平台安全态势与策略告警', path: '/admin/security-center', admin: true, superAdmin: true },
+    { title: '模型费率目录', description: '维护与发布各模型费率及直采毛利核算', path: '/admin/billing-pricing', admin: true, superAdmin: true },
+    { title: '计费与退款', description: '管理平台计费订单与退款处理', path: '/admin/billing-refunds', admin: true, superAdmin: true },
+    { title: '渠道账单对账', description: '核对上游模型渠道账单与结算单', path: '/admin/billing-statements', admin: true, superAdmin: true },
+    { title: '模型账本对账', description: '核对模型调用预占与真实扣费账本', path: '/admin/billing-reservations', admin: true, superAdmin: true },
+    { title: '企业 Agent 全局审批', description: '审批企业共享 Agent 与 Skill 全域发布', path: '/admin/enterprise-asset-publications', admin: true, superAdmin: true },
   ]
   return items.filter((item) => {
     if (item.admin && !isAdmin.value) return false
+    if (item.superAdmin && !userStore.isSuperAdmin()) return false
     if (item.action === 'agent' && !canUseAgent.value) return false
     if (item.path && !isNavigationPathAllowed(router, item.path, userStore)) return false
     if (item.path === '/forum' && workspaceStore.hasEnterpriseMembership !== false) return false
@@ -98,13 +117,60 @@ const searchItems = computed<SearchItem[]>(() => {
 
 const topNavItems = computed(() => searchItems.value.filter((item) => item.topNav && item.path))
 
+function loadRecentCommands(): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    const raw = window.localStorage.getItem(RECENT_COMMANDS_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    recentCommandPaths.value = Array.isArray(parsed)
+      ? parsed.filter((v): v is string => typeof v === 'string').slice(0, 5)
+      : []
+  } catch {
+    recentCommandPaths.value = []
+  }
+}
+
+function recordRecentCommand(path: string): void {
+  const next = [path, ...recentCommandPaths.value.filter((p) => p !== path)].slice(0, 5)
+  recentCommandPaths.value = next
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(next))
+    }
+  } catch { /* ignore storage restrictions */ }
+}
+
+const recentSearchItems = computed(() => {
+  if (searchKeyword.value.trim()) return []
+  const byPath = new Map(searchItems.value.filter((i) => i.path).map((i) => [i.path!, i]))
+  return recentCommandPaths.value
+    .map((p) => byPath.get(p))
+    .filter((item): item is SearchItem => Boolean(item))
+})
+
 const filteredSearchItems = computed(() => {
   const keyword = searchKeyword.value.trim().toLowerCase()
-  if (!keyword) return searchItems.value
+  if (!keyword) {
+    const recentPaths = new Set(recentSearchItems.value.map((i) => i.path))
+    return [
+      ...recentSearchItems.value,
+      ...searchItems.value.filter((item) => !item.path || !recentPaths.has(item.path)),
+    ]
+  }
   return searchItems.value.filter((item) => {
     const haystack = `${item.title} ${item.description} ${item.path ?? ''}`.toLowerCase()
     return haystack.includes(keyword)
   })
+})
+
+watch(filteredSearchItems, (list) => {
+  if (!list.length) {
+    activeCommandIndex.value = 0
+    return
+  }
+  if (activeCommandIndex.value >= list.length) {
+    activeCommandIndex.value = 0
+  }
 })
 
 /**
@@ -120,7 +186,9 @@ function toggleSidebar(): void {
  * @returns void
  */
 function openSearch(): void {
+  loadRecentCommands()
   searchKeyword.value = ''
+  activeCommandIndex.value = 0
   searchVisible.value = true
 }
 
@@ -143,8 +211,27 @@ function runSearchItem(item: SearchItem): void {
     openAgent()
     return
   }
-  if (item.path && item.path !== route.path) {
-    router.push(item.path)
+  if (item.path) {
+    recordRecentCommand(item.path)
+    if (item.path !== route.path) router.push(item.path)
+  }
+}
+
+function onCommandKeydown(event: KeyboardEvent): void {
+  const list = filteredSearchItems.value
+  if (!list.length) return
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    activeCommandIndex.value = (activeCommandIndex.value + 1) % list.length
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    activeCommandIndex.value = (activeCommandIndex.value - 1 + list.length) % list.length
+  } else if (event.key === 'Enter' && !event.isComposing) {
+    const target = list[activeCommandIndex.value] ?? list[0]
+    if (target) {
+      event.preventDefault()
+      runSearchItem(target)
+    }
   }
 }
 
@@ -300,24 +387,32 @@ onBeforeUnmount(() => {
     class="command-dialog"
     append-to-body
   >
-    <div class="command-panel">
+    <div class="command-panel" @keydown="onCommandKeydown">
       <el-input
         v-model="searchKeyword"
-        placeholder="查找功能页面或小菱助手"
+        placeholder="查找功能页面或小菱助手（↑↓ 选择，Enter 直达）"
         aria-label="功能导航"
         clearable
         autofocus
         :prefix-icon="Search"
+        @keydown="onCommandKeydown"
       />
-      <div class="command-list">
+      <div class="command-list" role="listbox" aria-label="功能列表">
         <button
-          v-for="item in filteredSearchItems"
+          v-for="(item, index) in filteredSearchItems"
           :key="item.title"
           type="button"
           class="command-item"
+          :class="{ 'is-selected': index === activeCommandIndex }"
+          role="option"
+          :aria-selected="index === activeCommandIndex"
+          @mouseenter="activeCommandIndex = index"
           @click="runSearchItem(item)"
         >
-          <span class="command-title">{{ item.title }}</span>
+          <span class="command-title-row">
+            <span class="command-title">{{ item.title }}</span>
+            <span v-if="!searchKeyword.trim() && index < recentSearchItems.length" class="command-recent-tag">最近访问</span>
+          </span>
           <span class="command-desc">{{ item.description }}</span>
         </button>
         <div v-if="filteredSearchItems.length === 0" class="command-empty">
@@ -617,11 +712,28 @@ onBeforeUnmount(() => {
   cursor: pointer;
   transition: border-color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
 
-  &:hover {
+  &:hover,
+  &.is-selected {
     border-color: var(--brand-200);
     background: var(--brand-50);
     transform: translateY(-1px);
   }
+}
+
+.command-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.command-recent-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(91, 88, 232, 0.12);
+  color: var(--brand-600);
+  font-weight: 500;
 }
 
 .command-title {

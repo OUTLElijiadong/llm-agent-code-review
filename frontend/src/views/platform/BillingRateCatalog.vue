@@ -192,6 +192,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
+import { useUnsavedGuard } from '@/composables/useUnsavedGuard'
 import BillingC4ReviewerManagement from './BillingC4ReviewerManagement.vue'
 import BillingRateCatalogCard from './BillingRateCatalogCard.vue'
 import { getToken } from '@/utils/token'
@@ -254,6 +255,8 @@ const form = reactive({
   items: [] as BillingRateCatalogItem[],
 })
 const toolRatesEnabled = computed(() => toolNames.some(tool => form[tool.costField] > 0 || form[tool.priceField] > 0))
+const rateFormDirty = computed(() => !busy.value && Boolean(form.changeNote.trim() || form.checkedLocal || form.modelCnyCheckedLocal || form.fxCheckedLocal))
+useUnsavedGuard(rateFormDirty, '费率草稿有尚未提交的更改，离开后当前填写的核价参数将丢失，确定离开吗？')
 const archivedStatuses = new Set(['rejected', 'canceled'])
 const activeAndPendingCatalogs = computed(() => catalogs.value.filter(catalog => !archivedStatuses.has(catalog.status)))
 const archivedCatalogs = computed(() => catalogs.value.filter(catalog => archivedStatuses.has(catalog.status)))

@@ -7,6 +7,37 @@
       </el-button>
       <h1 class="font-display">审查报告</h1>
       <div class="head-actions">
+        <template v-if="canCustomizeReport">
+          <el-button
+            size="small"
+            aria-haspopup="dialog"
+            data-testid="report-generation-options"
+            @click="openReportOptions"
+          >报告选项</el-button>
+          <el-button
+            ref="previewButtonRef"
+            size="small"
+            :loading="previewing"
+            data-testid="report-preview-button"
+            @click="handlePreview"
+          >
+            <el-icon><View /></el-icon>预览 HTML
+          </el-button>
+          <el-dropdown v-if="hasExportFormat" trigger="click" @command="handleExport">
+            <el-button size="small" :loading="exportingFormat !== null" :disabled="exportingFormat !== null">
+              <el-icon><Download /></el-icon>导出报告
+              <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-if="canExport('json')" :command="'json'">JSON</el-dropdown-item>
+                <el-dropdown-item v-if="canExport('html')" :command="'html'">HTML</el-dropdown-item>
+                <el-dropdown-item v-if="canExport('pdf')" :command="'pdf'">PDF</el-dropdown-item>
+                <el-dropdown-item v-if="canExport('word')" :command="'word'">Word</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </template>
         <el-button v-if="canViewReport" @click="onPrint">
           <el-icon><Printer /></el-icon>打印
         </el-button>
@@ -44,83 +75,6 @@
       :closable="false"
       show-icon
     />
-    <section v-if="report && canViewReport" class="card report-execution-status" data-testid="report-execution-status" role="note">
-      <strong>执行状态：{{ reportExecutionStatusLabel }}</strong>
-      <p v-if="reportExecutionError">执行原因：{{ reportExecutionError }}</p>
-      <p>验证覆盖：{{ reportCoverageLabel }}<span v-if="reportCoverageReason">；{{ reportCoverageReason }}</span></p>
-      <p v-if="reportCoverageDetails" data-testid="report-coverage-details">验证项：{{ reportCoverageDetails }}</p>
-      <p v-if="coverageSummary">覆盖明细：{{ coverageSummary }}</p>
-      <ul v-if="coverageEntries.length" class="coverage-details">
-        <li v-for="(entry, index) in coverageEntries" :key="`${index}-${entry}`">{{ entry }}</li>
-      </ul>
-      <p v-if="reportDurationNote">耗时说明：{{ reportDurationNote }}</p>
-    </section>
-    <section v-if="securityReport && canViewReport" class="card security-report-snapshot" data-testid="security-report-snapshot">
-      <header>
-        <div>
-          <strong>{{ securityReport.source === 'fullchain_audit' ? '全链路源码审计' : '安全审计补充报告' }}</strong>
-          <span class="security-report-status">{{ securityExecutionLabel }}</span>
-        </div>
-        <el-button v-if="securityReport.report_md" size="small" @click="showSecurityReport = !showSecurityReport">
-          {{ showSecurityReport ? '收起审计记录' : '展开审计记录' }}
-        </el-button>
-      </header>
-      <p>评分：{{ securityReport.score_available === false ? '未评估' : `${securityReport.risk_score ?? '未提供'}/100` }}</p>
-      <p>覆盖状态：{{ securityCoverageLabel }}。具体问题明细见下方问题清单；未扫描范围不计为安全通过。</p>
-      <div v-if="showSecurityReport && securityReport.report_md" class="security-report-body report-markdown" v-html="securityReportHtml" />
-    </section>
-    <section v-if="domainReportHtml && canViewReport" class="card domain-report-body report-markdown" data-testid="domain-report-body" v-html="domainReportHtml" />
-    <section v-if="canCustomizeReport" class="report-toolbar no-print">
-      <el-button
-        size="small"
-        aria-haspopup="dialog"
-        data-testid="report-generation-options"
-        @click="openReportOptions"
-      >报告选项</el-button>
-      <el-button
-        ref="previewButtonRef"
-        size="small"
-        :loading="previewing"
-        data-testid="report-preview-button"
-        @click="handlePreview"
-      >
-        <el-icon><View /></el-icon>预览 HTML
-      </el-button>
-      <el-dropdown v-if="hasExportFormat" trigger="click" @command="handleExport">
-        <el-button size="small" :loading="exportingFormat !== null" :disabled="exportingFormat !== null">
-          <el-icon><Download /></el-icon>导出报告
-          <el-icon class="el-icon--right"><ArrowDown /></el-icon>
-        </el-button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item v-if="canExport('json')" :command="'json'">JSON</el-dropdown-item>
-            <el-dropdown-item v-if="canExport('html')" :command="'html'">HTML</el-dropdown-item>
-            <el-dropdown-item v-if="canExport('pdf')" :command="'pdf'">PDF</el-dropdown-item>
-            <el-dropdown-item v-if="canExport('word')" :command="'word'">Word</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-    </section>
-
-    <section v-if="isSandboxReport && canViewReport" class="card" role="note">
-      <p>沙箱报告按“问题清单”的独立条目统计；条目数不代表已确认漏洞数，严重度仅采用报告明示标签。</p>
-      <p v-if="report?.source?.report_issue_summary?.total == null">未保存可识别的问题清单，无法确定条目数；历史记录数保留在来源信息中。</p>
-    </section>
-
-    <section v-if="isSandboxReport && canViewReport" class="card report-coverage-note" data-testid="sandbox-report-coverage" role="note">
-      <strong>验证范围：{{ sandboxCoverageLabel }}</strong>
-      <p v-if="sandboxCoverage?.reason">{{ sandboxCoverage.reason }}</p>
-      <p v-if="scoreAvailable && sandboxCoverageStatus !== 'complete'">评分仅表示本次已记录范围的结果，不代表完整黑盒/白盒验证通过。</p>
-    </section>
-
-    <section v-if="isSandboxReport && canViewReport" class="card report-coverage-note" data-testid="sandbox-ai-review-status" role="note">
-      <strong>多 Agent AI 报告：{{ sandboxAiReviewLabel }}</strong>
-      <p v-if="report?.source?.ai_review?.failure_reason">{{ report.source.ai_review.failure_reason }}</p>
-      <p v-else-if="sandboxAiReviewStatus === 'skipped'">{{ report?.source?.ai_review?.skip_reason || '本次任务按执行策略跳过了多 Agent AI 审查。' }}；这不表示该审查已运行。</p>
-      <p v-else-if="sandboxAiReviewStatus === 'unknown'">历史报告未保存 AI 审查状态，不能据此确认多 Agent AI 审查已完成。</p>
-      <p v-else-if="sandboxAiReviewStatus === 'complete'">报告结构和 Agent 执行清单已通过完整性校验；其中模型发现仍按“未核实候选”展示。</p>
-    </section>
-
     <section
       v-if="canViewReport && issuesLoadState === 'forbidden'"
       class="card report-issues-note"
@@ -138,17 +92,6 @@
       <span>问题明细暂时无法加载；报告概览仍可查看，明细统计未按空结果处理。</span>
       <el-button data-testid="report-issues-retry" size="small" :loading="issuesLoading" @click="loadIssues">重试读取明细</el-button>
     </section>
-
-    <section
-      v-if="canViewReport && issuesLoadState === 'loaded' && issueVerificationNotice"
-      class="card report-coverage-note issue-verification-note"
-      data-testid="report-issue-verification"
-      role="note"
-    >
-      <strong>问题复核状态：{{ issueVerificationNotice }}</strong>
-      <p>问题总数、严重度分布、Top 10 和评分按报告记录统计，包含待核实条目；源码引用匹配只证明引用可定位，不证明漏洞条件或影响已成立。</p>
-    </section>
-
     <section v-if="canViewReport && exportErrorMessage" class="report-export-error no-print" role="alert">
       <strong>{{ exportErrorMessage }}</strong>
       <span v-if="exportErrorNextAction">{{ exportErrorNextAction }}</span>
@@ -649,6 +592,81 @@
       </footer>
     </div>
 
+    <section v-if="securityReport && canViewReport" class="card security-report-snapshot" data-testid="security-report-snapshot">
+      <header>
+        <div>
+          <strong>{{ securityReport.source === 'fullchain_audit' ? '全链路源码审计' : '安全审计补充报告' }}</strong>
+          <span class="security-report-status">{{ securityExecutionLabel }}</span>
+        </div>
+        <el-button v-if="securityReport.report_md" size="small" @click="showSecurityReport = !showSecurityReport">
+          {{ showSecurityReport ? '收起审计记录' : '展开审计记录' }}
+        </el-button>
+      </header>
+      <p>评分：{{ securityReport.score_available === false ? '未评估' : `${securityReport.risk_score ?? '未提供'}/100` }}</p>
+      <p>覆盖状态：{{ securityCoverageLabel }}。具体问题明细见下方问题清单；未扫描范围不计为安全通过。</p>
+      <div v-if="showSecurityReport && securityReport.report_md" class="security-report-body report-markdown" v-html="securityReportHtml" />
+    </section>
+    <section v-if="domainReportHtml && canViewReport" class="card domain-report-body report-markdown" data-testid="domain-report-body" v-html="domainReportHtml" />
+
+    <details
+      v-if="report && canViewReport"
+      class="card report-audit-disclosure no-print"
+      :class="{ 'needs-attention': reportNeedsAttention }"
+      data-testid="report-audit-disclosure"
+      :open="reportNeedsAttention"
+    >
+      <summary class="audit-disclosure-summary">
+        <span class="audit-disclosure-title">执行回执与覆盖说明</span>
+        <span class="audit-disclosure-pills">
+          <span class="audit-pill">{{ reportExecutionStatusLabel }}</span>
+          <span class="audit-pill">{{ reportCoverageLabel }}</span>
+          <span v-if="issueVerificationNotice" class="audit-pill is-warn">{{ issueVerificationNotice }}</span>
+        </span>
+      </summary>
+      <div class="audit-disclosure-body">
+        <section class="report-execution-status" data-testid="report-execution-status" role="note">
+          <strong>执行状态：{{ reportExecutionStatusLabel }}</strong>
+          <p v-if="reportExecutionError">执行原因：{{ reportExecutionError }}</p>
+          <p>验证覆盖：{{ reportCoverageLabel }}<span v-if="reportCoverageReason">；{{ reportCoverageReason }}</span></p>
+          <p v-if="reportCoverageDetails" data-testid="report-coverage-details">验证项：{{ reportCoverageDetails }}</p>
+          <p v-if="coverageSummary">覆盖明细：{{ coverageSummary }}</p>
+          <ul v-if="coverageEntries.length" class="coverage-details">
+            <li v-for="(entry, index) in coverageEntries" :key="`${index}-${entry}`">{{ entry }}</li>
+          </ul>
+          <p v-if="reportDurationNote">耗时说明：{{ reportDurationNote }}</p>
+        </section>
+
+        <section v-if="isSandboxReport" class="report-coverage-note" role="note">
+          <p>沙箱报告按“问题清单”的独立条目统计；条目数不代表已确认漏洞数，严重度仅采用报告明示标签。</p>
+          <p v-if="report?.source?.report_issue_summary?.total == null">未保存可识别的问题清单，无法确定条目数；历史记录数保留在来源信息中。</p>
+        </section>
+
+        <section v-if="isSandboxReport" class="report-coverage-note" data-testid="sandbox-report-coverage" role="note">
+          <strong>验证范围：{{ sandboxCoverageLabel }}</strong>
+          <p v-if="sandboxCoverage?.reason">{{ sandboxCoverage.reason }}</p>
+          <p v-if="scoreAvailable && sandboxCoverageStatus !== 'complete'">评分仅表示本次已记录范围的结果，不代表完整黑盒/白盒验证通过。</p>
+        </section>
+
+        <section v-if="isSandboxReport" class="report-coverage-note" data-testid="sandbox-ai-review-status" role="note">
+          <strong>多 Agent AI 报告：{{ sandboxAiReviewLabel }}</strong>
+          <p v-if="report?.source?.ai_review?.failure_reason">{{ report.source.ai_review.failure_reason }}</p>
+          <p v-else-if="sandboxAiReviewStatus === 'skipped'">{{ report?.source?.ai_review?.skip_reason || '本次任务按执行策略跳过了多 Agent AI 审查。' }}；这不表示该审查已运行。</p>
+          <p v-else-if="sandboxAiReviewStatus === 'unknown'">历史报告未保存 AI 审查状态，不能据此确认多 Agent AI 审查已完成。</p>
+          <p v-else-if="sandboxAiReviewStatus === 'complete'">报告结构和 Agent 执行清单已通过完整性校验；其中模型发现仍按“未核实候选”展示。</p>
+        </section>
+
+        <section
+          v-if="issuesLoadState === 'loaded' && issueVerificationNotice"
+          class="report-coverage-note issue-verification-note"
+          data-testid="report-issue-verification"
+          role="note"
+        >
+          <strong>问题复核状态：{{ issueVerificationNotice }}</strong>
+          <p>问题总数、严重度分布、Top 10 和评分按报告记录统计，包含待核实条目；源码引用匹配只证明引用可定位，不证明漏洞条件或影响已成立。</p>
+        </section>
+      </div>
+    </details>
+
     <PrismLoading
       v-else-if="loading"
       label="正在加载审查报告"
@@ -990,6 +1008,16 @@ const reportExecutionStatusLabel = computed(() => {
   return labels[status] || '状态未知'
 })
 const reportExecutionError = computed(() => String(report.value?.task?.error_message || '').trim())
+const reportNeedsAttention = computed(() => {
+  const status = String(report.value?.task?.status || '').toLowerCase()
+  const badStatus = ['failed', 'partial', 'cancelled', 'stopped', 'expired'].includes(status)
+  const incompleteSandbox = isSandboxReport.value && sandboxCoverageStatus.value !== 'complete'
+  return Boolean(reportExecutionError.value)
+    || badStatus
+    || incompleteSandbox
+    || issuesLoadState.value === 'failed'
+    || issuesLoadState.value === 'forbidden'
+})
 const reportDurationNote = computed(() => String(report.value?.source?.duration_note || '').trim())
 const reportCoverageLabel = computed(() => {
   const coverage = report.value?.task?.coverage as TaskCoverageOut | undefined
@@ -2728,20 +2756,76 @@ useAgentPageRefresh({ pages: ['/reports', '/reviews', '/issues'], refresh: loadR
   :deep(pre code) { background: transparent; padding: 0; }
 }
 
-/* ============ T15 报告操作工具栏 ============ */
-.report-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 16px;
-  background: #fff;
-  border: 1px solid var(--gray-100);
-  border-radius: 12px;
-  box-shadow: var(--shadow-1);
-  flex-wrap: wrap;
+.report-audit-disclosure {
+  padding: 14px 20px;
 }
 
-.report-toolbar > .el-button + .el-button,
+.report-audit-disclosure.needs-attention {
+  border-color: var(--warning-200, #f0d9a5);
+  background: var(--warning-50, #fffaf0);
+}
+
+.audit-disclosure-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--gray-700);
+}
+
+.audit-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.audit-disclosure-title::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 6px;
+  transition: transform 0.16s ease;
+}
+
+.report-audit-disclosure[open] .audit-disclosure-title::before {
+  transform: rotate(90deg);
+}
+
+.audit-disclosure-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.audit-pill {
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--gray-100);
+  color: var(--gray-700);
+}
+
+.audit-pill.is-warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.audit-disclosure-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--gray-200);
+}
+
+.head-actions > .el-button + .el-button,
+.head-actions > .el-dropdown {
+  margin-inline-start: 0;
+}
+
 .report-generation-buttons > .el-button + .el-button {
   margin-inline-start: 0;
 }

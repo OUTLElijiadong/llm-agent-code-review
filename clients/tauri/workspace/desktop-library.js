@@ -45,6 +45,7 @@
   let returnFromSources = null;
   let canCreateProject = false,
     keyword = '',
+    taskStatusFilter = '',
     forumCategory = '',
     forumSort = 'default';
   const FORUM_CATS = [
@@ -155,6 +156,7 @@
     const step = reset('工作台', 'menu');
     section = null;
     keyword = '';
+    taskStatusFilter = '';
     forumCategory = '';
     forumSort = 'default';
     canCreateProject = false;
@@ -507,6 +509,59 @@
           ),
         );
       body.append(actions);
+      if (key === 'tasks') {
+        const statusBar = el('div', undefined, 'prism-quick-pills');
+        statusBar.setAttribute('role', 'group');
+        statusBar.setAttribute('aria-label', '筛选当前页任务状态');
+        const list = el('ul', undefined, 'library-list');
+        const applyTaskFilter = () => {
+          let visibleCount = 0;
+          for (const li of list.children) {
+            if (li.classList.contains('library-empty')) continue;
+            const st = li.dataset.taskStatus || '';
+            const show = !taskStatusFilter || st === taskStatusFilter;
+            li.hidden = !show;
+            if (show) visibleCount++;
+          }
+          total.textContent = taskStatusFilter ? `本页匹配 ${visibleCount} / 共 ${result.total} 条` : `${result.total} 条记录`;
+        };
+        for (const [val, textLabel] of [['', '全部'], ['running', '运行中'], ['success', '已完成'], ['failed', '失败']]) {
+          const pill = button(textLabel, () => {
+            taskStatusFilter = val;
+            for (const b of statusBar.children) b.setAttribute('aria-pressed', String(b === pill));
+            applyTaskFilter();
+          }, 'prism-quick-pill');
+          pill.setAttribute('aria-pressed', String(taskStatusFilter === val));
+          statusBar.append(pill);
+        }
+        body.append(statusBar);
+        body.append(list);
+        if (!result.items.length) list.append(el('li', '暂无记录。', 'library-empty'));
+        for (const row of result.items) {
+          const item = el('li');
+          const rowStatus = String(row.status || (row.facts?.find?.(([k]) => k === '状态')?.[1]) || '').toLowerCase();
+          item.dataset.taskStatus = rowStatus;
+          const caption = row.readable
+            ? button(row.title, () => statusOnly ? taskStatus(row.id) : detail(row.id), 'library-row-button')
+            : el('span', row.title);
+          item.append(caption);
+          for (const [label, raw] of row.facts || []) {
+            item.append(el('small', `${label}：${value(label, raw)}`));
+          }
+          list.append(item);
+        }
+        applyTaskFilter();
+        if (next > 1 || next < result.pages) {
+          const nav = el('nav', undefined, 'library-paging');
+          nav.setAttribute('aria-label', '内容翻页');
+          if (next > 1) nav.append(button('上一页', () => showList(key, next - 1)));
+          nav.append(el('span', next + ' / ' + result.pages));
+          if (next < result.pages) nav.append(button('下一页', () => showList(key, next + 1)));
+          body.append(nav);
+        }
+        title.focus({ preventScroll: true });
+        return;
+      }
       const list = el('ul', undefined, 'library-list');
       body.append(list);
       if (!result.items.length) list.append(el('li', '暂无记录。', 'library-empty'));
@@ -831,12 +886,21 @@
       if (key === 'projects') {
         const capturedScope = session.scope;
         const actionBar = el('div', undefined, 'prism-project-actions');
+        if ((isSuperAdminRole || currentPermissions.has('review:start')) && window.prismQualityReview) {
+          actionBar.append(
+            button('发起云端审查', () => {
+              const targetOrigin = origin;
+              panel.close();
+              window.prismQualityReview.open(targetOrigin, String(id));
+            }, 'primary'),
+          );
+        }
         if (canViewFiles) {
           filesButton = button('代码文件', () =>
             showSource({ kind: 'files', project: id, page: 1 }, '代码文件', () =>
               detail(id, false, true),
             ),
-            'primary',
+            (isSuperAdminRole || currentPermissions.has('review:start')) ? '' : 'primary',
           );
           actionBar.append(filesButton);
         }

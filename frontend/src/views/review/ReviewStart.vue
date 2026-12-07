@@ -14,10 +14,40 @@
           <el-input v-model="form.task_name" placeholder="可选，输入任务名称" :maxlength="100" show-word-limit />
         </el-form-item>
 
-        <el-form-item label="审查选项">
-          <div class="review-options-summary">
-            <span>{{ scopeLabels[form.scope] }} · {{ typeLabels[form.review_type] }}</span>
-            <el-button aria-label="审查选项" aria-haspopup="dialog" :disabled="!canStartReview" @click="openOptions">审查选项</el-button>
+        <el-form-item label="审查范围与方式">
+          <div class="inline-review-config">
+            <div class="review-options-summary">
+              <div class="inline-scope-switch" role="group" aria-label="快捷切换审查范围">
+                <button
+                  v-for="opt in scopeOptions"
+                  :key="opt.value"
+                  type="button"
+                  class="inline-scope-btn"
+                  :class="{ active: form.scope === opt.value }"
+                  :aria-pressed="form.scope === opt.value"
+                  :disabled="!canStartReview || (opt.value !== 'files' && form.review_type === 'discuss')"
+                  :data-testid="`review-inline-scope-${opt.value}`"
+                  @click="selectInlineScope(opt.value)"
+                >{{ opt.label }}</button>
+              </div>
+              <el-button aria-label="审查选项" aria-haspopup="dialog" :disabled="!canStartReview" @click="openOptions">审查选项</el-button>
+            </div>
+            <div class="inline-preset-grid" role="group" aria-label="快捷选择审查方式">
+              <button
+                v-for="mode in inlineReviewModes"
+                :key="mode.value"
+                type="button"
+                class="inline-preset-card"
+                :class="{ active: form.review_type === mode.value }"
+                :aria-pressed="form.review_type === mode.value"
+                :disabled="!canStartReview || (mode.value === 'discuss' && form.scope === 'all')"
+                :data-testid="`review-inline-type-${mode.value}`"
+                @click="selectInlineReviewType(mode.value)"
+              >
+                <strong>{{ mode.title }}</strong>
+                <small>{{ mode.desc }}</small>
+              </button>
+            </div>
           </div>
         </el-form-item>
 
@@ -74,20 +104,32 @@
                 全选
               </el-checkbox>
               <span class="file-count-text">已选 {{ form.file_ids.length }} / {{ reviewableFiles.length }} 个有效文件；共 {{ files.length }} 个文本文件，排除 {{ excludedFiles.length }} 个</span>
+              <div class="file-filter-controls">
+                <el-input
+                  v-model="fileKeyword"
+                  data-testid="review-file-search"
+                  size="small"
+                  clearable
+                  placeholder="按文件名过滤…"
+                  aria-label="按文件名过滤"
+                  class="file-search-input"
+                />
+                <el-checkbox v-model="hideExcludedFiles" size="small">仅显示有效文件</el-checkbox>
+              </div>
             </div>
             <el-radio-group v-if="form.review_type === 'discuss'" v-model="singleFileId" class="file-list">
-              <div v-for="file in files" :key="file.id" class="file-item">
+              <div v-for="file in displayedFiles" :key="file.id" class="file-item">
                 <el-radio :value="file.id" :disabled="!isReviewable(file)">
                   {{ file.file_name }} · {{ formatSize(file.size_bytes) }}
                   <span v-if="!isReviewable(file)">（{{ fileExclusionReason(file) }}）</span>
                 </el-radio>
               </div>
-              <EmptyState v-if="files.length === 0" description="该项目暂无代码文件" :image-size="80" />
+              <EmptyState v-if="displayedFiles.length === 0" :description="files.length === 0 ? '该项目暂无代码文件' : '没有匹配过滤条件的文件'" :image-size="80" />
             </el-radio-group>
             <el-checkbox-group v-else v-model="form.file_ids" :max="MAX_FILES">
               <div class="file-list">
                 <div
-                  v-for="f in files"
+                  v-for="f in displayedFiles"
                   :key="f.id"
                   class="file-item"
                 >
@@ -98,7 +140,7 @@
                     <span v-if="!isReviewable(f)">（{{ fileExclusionReason(f) }}）</span>
                   </el-checkbox>
                 </div>
-                <EmptyState v-if="files.length === 0" description="该项目暂无代码文件" :image-size="80" />
+                <EmptyState v-if="displayedFiles.length === 0" :description="files.length === 0 ? '该项目暂无代码文件' : '没有匹配过滤条件的文件'" :image-size="80" />
               </div>
             </el-checkbox-group>
           </template>
@@ -236,6 +278,7 @@ import type { ProjectOut, CodeFileOut } from '@/types/project'
 import type { Page } from '@/types/common'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { useUserStore } from '@/stores/user'
+import { useUnsavedGuard } from '@/composables/useUnsavedGuard'
 
 const MAX_FILES = 500
 
@@ -304,6 +347,63 @@ const typeLabels: Record<string, string> = {
   standard: '代码质量审查', security: '安全审查', performance: '性能审查',
   full: '多 Agent 全面审查', discuss: '多 Agent 圆桌讨论',
 }
+const scopeOptions: Array<{ value: typeof form.scope; label: string }> = [
+  { value: 'whole', label: '整个项目' },
+  { value: 'files', label: '指定文件' },
+  { value: 'all', label: '全部项目' },
+]
+const inlineReviewModes = [
+  { value: 'standard', title: '代码质量审查', desc: '单 Agent 快速通用体检' },
+  { value: 'security', title: '安全审查', desc: '聚焦漏洞与高危安全风险' },
+  { value: 'performance', title: '性能审查', desc: '聚焦性能瓶颈与资源消耗' },
+  { value: 'full', title: '多 Agent 全面审查', desc: '多智能体并行后汇总报告' },
+  { value: 'discuss', title: '多 Agent 圆桌讨论', desc: '针对单文件实时交流探讨' },
+] as const
+const REVIEW_PREFS_KEY = 'prism.reviewStart.prefs'
+function saveReviewPrefs(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(REVIEW_PREFS_KEY, JSON.stringify({ scope: form.scope, review_type: form.review_type }))
+    }
+  } catch { /* ignore storage restrictions */ }
+}
+function loadReviewPrefs(): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    const raw = window.localStorage.getItem(REVIEW_PREFS_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as { scope?: string; review_type?: string }
+    if (parsed.scope && parsed.scope in scopeLabels) {
+      form.scope = parsed.scope as typeof form.scope
+    }
+    if (parsed.review_type && parsed.review_type in typeLabels) {
+      if (parsed.review_type === 'discuss' && form.scope !== 'files') {
+        form.scope = 'files'
+      }
+      form.review_type = parsed.review_type
+    }
+  } catch { /* ignore malformed storage */ }
+}
+function selectInlineScope(nextScope: typeof form.scope): void {
+  if (disposed || submitting.value || !canStartReview.value || form.scope === nextScope) return
+  if (form.review_type === 'discuss' && nextScope === 'all') return
+  form.scope = nextScope
+  submissionError.value = ''
+  formRef.value?.clearValidate()
+  saveReviewPrefs()
+}
+function selectInlineReviewType(nextType: string): void {
+  if (disposed || submitting.value || !canStartReview.value || form.review_type === nextType) return
+  if (nextType === 'discuss' && form.scope === 'all') return
+  form.review_type = nextType
+  if (nextType === 'discuss') {
+    form.scope = 'files'
+    form.file_ids = []
+  }
+  submissionError.value = ''
+  formRef.value?.clearValidate()
+  saveReviewPrefs()
+}
 
 function openOptions(): void {
   if (disposed || submitting.value || !canStartReview.value) return
@@ -328,7 +428,10 @@ function applyOptions(): void {
   form.review_type = optionsDraft.review_type
   if (changedType && form.review_type === 'discuss') form.file_ids = []
   if (changedType) submissionError.value = ''
-  if (changedType || changedScope) formRef.value?.clearValidate()
+  if (changedType || changedScope) {
+    formRef.value?.clearValidate()
+    saveReviewPrefs()
+  }
 }
 watch(() => [form.scope, form.review_type], () => { optionsVisible.value = false }, { flush: 'sync' })
 
@@ -389,6 +492,18 @@ function fileExclusionReason(file: CodeFileOut): string {
 
 const reviewableFiles = computed(() => files.value.filter(isReviewable))
 const excludedFiles = computed(() => files.value.filter(file => !isReviewable(file)))
+const fileKeyword = ref('')
+const hideExcludedFiles = ref(false)
+const displayedFiles = computed(() => {
+  const kw = fileKeyword.value.trim().toLowerCase()
+  return files.value.filter((file) => {
+    if (hideExcludedFiles.value && !isReviewable(file)) return false
+    if (kw && !file.file_name.toLowerCase().includes(kw)) return false
+    return true
+  })
+})
+const reviewFormDirty = computed(() => !submitting.value && !reviewingVisible.value && (Boolean(form.task_name.trim()) || form.file_ids.length > 0))
+useUnsavedGuard(reviewFormDirty, '当前审查任务配置尚未提交，离开后已选文件与任务名将会丢失，确定离开吗？')
 const isAllSelected = computed(() => reviewableFiles.value.length > 0
   && form.file_ids.length === reviewableFiles.value.length
   && reviewableFiles.value.every(file => form.file_ids.includes(file.id)))
@@ -472,6 +587,16 @@ async function readCompletePages<Item extends { id: number }>(
   return []
 }
 
+function requestedProjectId(): number | null {
+  const routerQuery = (router as unknown as { currentRoute?: { value?: { query?: Record<string, unknown> } } })?.currentRoute?.value?.query?.projectId
+  const raw = typeof routerQuery === 'string'
+    ? routerQuery
+    : (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('projectId') : null)
+  if (!raw || !/^\d+$/.test(raw.trim())) return null
+  const num = Number(raw.trim())
+  return Number.isSafeInteger(num) && num > 0 ? num : null
+}
+
 async function loadProjects() {
   if (submitting.value) return
   const request = ++projectsRequest
@@ -488,7 +613,15 @@ async function loadProjects() {
       (loaded, total) => { projectsProgress.value = `已读取 ${loaded} / ${total} 个项目` },
       current,
     )
-    if (current()) projects.value = items.filter(project => project.status === 'active')
+    if (current()) {
+      projects.value = items.filter(project => project.status === 'active')
+      const targetId = requestedProjectId()
+      if (targetId && !form.project_id && canExecuteProject(targetId)) {
+        if (form.scope === 'all') form.scope = 'whole'
+        form.project_id = targetId
+        void onProjectChange(targetId)
+      }
+    }
   } catch (error) {
     if (current()) projectsError.value = errorMessage(error, '项目范围读取失败，请重试')
   } finally {
@@ -731,9 +864,14 @@ function onReset() {
   form.project_id = null
   form.file_ids = []
   form.review_type = 'standard'
+  fileKeyword.value = ''
+  hideExcludedFiles.value = false
 }
 
-onMounted(() => { loadProjects() })
+onMounted(() => {
+  loadReviewPrefs()
+  loadProjects()
+})
 
 watch(() => [userStore.token, userStore.profile?.id], () => {
   accountGeneration++
@@ -761,7 +899,19 @@ onBeforeUnmount(() => {
 .review-start-page { min-width: 0; .page-header { margin-bottom: 20px; h2 { margin: 0; font-size: 20px; font-weight: 600; } } }
 .form-card { max-width: 800px; min-width: 0; }
 .form-card :deep(.el-form-item__content) { min-width: 0; }
-.review-options-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.review-options-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; width: 100%; justify-content: space-between; }
+.inline-review-config { display: grid; gap: 10px; width: 100%; }
+.inline-scope-switch { display: inline-flex; padding: 3px; border-radius: 999px; background: var(--el-fill-color-light); border: 1px solid var(--el-border-color-lighter); }
+.inline-scope-btn { border: 0; background: transparent; padding: 5px 14px; border-radius: 999px; font-size: 12.5px; color: var(--el-text-color-regular); cursor: pointer; transition: all .15s ease; }
+.inline-scope-btn.active { background: #fff; color: var(--el-color-primary); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 23, 42, .08); }
+.inline-scope-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.inline-preset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; width: 100%; }
+.inline-preset-card { display: grid; gap: 2px; text-align: left; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--el-border-color-light); background: #fff; cursor: pointer; transition: border-color .15s ease, background-color .15s ease; strong { font-size: 13px; font-weight: 600; color: var(--el-text-color-primary); } small { font-size: 11.5px; color: var(--el-text-color-secondary); line-height: 1.35; } }
+.inline-preset-card:hover:not(:disabled) { border-color: var(--el-color-primary-light-5); }
+.inline-preset-card.active { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.inline-preset-card:disabled { opacity: 0.45; cursor: not-allowed; }
+.file-filter-controls { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; flex-wrap: wrap; }
+.file-search-input { width: 170px; }
 .review-options-group + .review-options-group { margin-top: 18px; }
 .review-options-group h3 { margin: 0 0 10px; font-size: 14px; }
 .scope-hint { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 6px; line-height: 1.5; }

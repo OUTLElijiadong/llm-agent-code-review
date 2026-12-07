@@ -264,14 +264,12 @@
     const fragment = document.createDocumentFragment();
     const sum = data.summary || {};
 
-    if (!guidanceDismissed) {
+    if (!guidanceDismissed && Number(sum.project_count || 0) === 0) {
       const strip = el('aside', 'prism-guidance-strip');
       strip.setAttribute('aria-label', '下一步建议');
       const copyBox = el('div', 'prism-guidance-copy');
-      const badge = el('span', 'prism-guidance-badge', '工作台 · 下一步建议');
-      const msgText = !Number(sum.project_count || 0)
-        ? '先在本地源码审查工作区选择代码目录，或在云端项目中新建并上传文件，随后即可由小菱自动编排 Agent 团队进行深度分析。'
-        : `当前已有 ${C().fmtNum(sum.project_count)} 个托管项目。可随时发起本地源码审查，或让小菱自动调度多智能体团队并行定位风险。`;
+      const badge = el('span', 'prism-guidance-badge', '新手引导');
+      const msgText = '先选择本地代码目录或上传云端项目，即可让小菱编排多智能体团队进行深度审查。';
       const msg = el('p', 'prism-guidance-text', msgText);
       copyBox.append(badge, msg);
 
@@ -281,9 +279,6 @@
       coachBtn.addEventListener('click', () => {
         openAssistantWithPrompt('请结合我的工作台数据，自动拉起 Agent 团队并给出下一步代码审查建议。');
       });
-      const localBtn = el('button', 'prism-mini-chip', '本地源码审查');
-      localBtn.type = 'button';
-      localBtn.addEventListener('click', () => void openLocalReviewHub(localBtn));
       const dismissBtn = el('button', 'prism-guidance-close', '×');
       dismissBtn.type = 'button';
       dismissBtn.setAttribute('aria-label', '收起下一步建议');
@@ -297,7 +292,7 @@
         }
         strip.remove();
       });
-      actBox.append(coachBtn, localBtn, dismissBtn);
+      actBox.append(coachBtn, dismissBtn);
       strip.append(copyBox, actBox);
       fragment.append(strip);
     }
@@ -306,8 +301,8 @@
     const bar = el('div', 'prism-bento-toolbar');
     const titleBox = el('div', 'prism-bento-titlebox');
     titleBox.append(
-      el('h3', 'prism-bento-heading', `${ROLE_NAMES[role] || '工作台'}总览大屏`),
-      el('span', 'prism-bento-sub', `统计窗口 · 近 ${data.days || homeDays} 天`),
+      el('h3', 'prism-bento-heading', '数据总览'),
+      el('span', 'prism-bento-sub', `近 ${data.days || homeDays} 天`),
     );
     const controls = el('div', 'prism-bento-controls');
     controls.append(makeRangeButtons(homeDays, (d) => { homeDays = d; void refreshHomeDashboard(); }));

@@ -566,6 +566,20 @@ describe('版本历史会话退出读取边界', () => {
     expect(fileApi.listVersions).toHaveBeenCalledExactlyOnceWith(1893)
     expect(fileApi.getDetail).toHaveBeenCalledExactlyOnceWith(1893)
   })
+  it('具备 review:start 与可执行项目时展示一键发起审查并跳转携带 projectId', async () => {
+    useUserStore().permissions = new Set([...fullPermissions, 'review:start'])
+    render(ProjectDetail); await flushPromises()
+    const startBtn = wrapper.find('[data-testid="project-start-review"]')
+    expect(startBtn.exists()).toBe(true)
+    await startBtn.trigger('click')
+    expect(router.push).toHaveBeenCalledWith('/reviews/start?projectId=162')
+  })
+
+  it('缺少 review:start 或不可执行时隐藏一键发起审查按钮', async () => {
+    render(ProjectDetail); await flushPromises()
+    expect(wrapper.find('[data-testid="project-start-review"]').exists()).toBe(false)
+  })
+
   it('退出登录同步清空令牌与权限时不再读取列表或资源授权', async () => {
     const user = useUserStore()
     user.token = 'version-logout-fixture'; user.profile = { id: 11 } as never

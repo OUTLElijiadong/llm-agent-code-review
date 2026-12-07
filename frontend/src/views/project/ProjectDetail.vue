@@ -7,6 +7,14 @@
         </template>
         <template #extra>
           <el-button
+            v-if="canStartReview && project && project.can_execute === true && (project.file_count ?? 0) > 0"
+            data-testid="project-start-review"
+            type="primary"
+            @click="goStartReview"
+          >
+            发起审查
+          </el-button>
+          <el-button
             v-if="canScan && project && (project.file_count ?? 0) > 0"
             type="danger"
             plain
@@ -56,6 +64,16 @@
     <el-alert v-if="loadError" data-testid="detail-load-error" type="warning" :closable="false" show-icon :title="loadError">
       <el-button :loading="loading" @click="fetchDetail">重试读取</el-button>
     </el-alert>
+    <el-alert
+      v-if="uploadSuccessReady && canStartReview && project?.can_execute === true"
+      data-testid="upload-ready-banner"
+      type="success"
+      show-icon
+      title="代码已上传就绪，可直接发起 AI 代码审查"
+      @close="uploadSuccessReady = false"
+    >
+      <el-button type="primary" size="small" @click="goStartReview">立即发起审查 →</el-button>
+    </el-alert>
     <template v-if="project">
       <el-tabs v-model="activeTab" class="detail-tabs">
         <!-- Tab 1: 项目信息 -->
@@ -63,12 +81,9 @@
           <div class="project-summary-cards">
             <article class="summary-tile"><span>代码库文件</span><strong>{{ project.active_file_count ?? '—' }}</strong><small>已入库且有效的代码文件</small></article>
             <article class="summary-tile"><span>整包归档文件</span><strong>{{ project.archive_file_count ?? '—' }}</strong><small>归档成员数量，独立于代码库</small></article>
-            <article class="summary-tile"><span>Agent 工具调用</span><strong>{{ project.agent_run_count ?? 0 }} 次</strong><small>统计此项目关联的 Agent 工具调用记录 · 最近 {{ project.last_agent_run_at ? formatDate(project.last_agent_run_at) : '暂无记录' }}</small></article>
+            <article class="summary-tile"><span>AI 审查记录</span><strong>{{ project.agent_run_count ?? 0 }} 次</strong><small>统计此项目关联的 AI 审查记录 · 最近 {{ project.last_agent_run_at ? formatDate(project.last_agent_run_at) : '暂无记录' }}</small></article>
           </div>
           <p class="project-description">{{ project.description || '暂无项目介绍' }}</p>
-          <div v-if="canDeleteRevision" class="section-actions project-management-actions">
-            <el-button type="danger" plain :loading="deletingProject" @click="handleDeleteProject">删除项目</el-button>
-          </div>
           <details class="project-metadata">
             <summary>项目属性与时间</summary>
             <dl>
@@ -79,6 +94,13 @@
               <div><dt>更新时间</dt><dd>{{ formatDate(project.update_time) }}</dd></div>
             </dl>
           </details>
+          <section v-if="canDeleteRevision" class="danger-zone-card" aria-label="危险操作区">
+            <div class="danger-zone-copy">
+              <strong>危险操作区</strong>
+              <small>删除后该项目及关联记录将从当前列表移除，不可撤销。</small>
+            </div>
+            <el-button type="danger" plain :loading="deletingProject" @click="handleDeleteProject">删除项目</el-button>
+          </section>
         </el-tab-pane>
 
         <!-- Tab 2: 代码文件 -->
@@ -107,23 +129,28 @@
               <el-descriptions :column="2" border size="small">
                 <el-descriptions-item label="归档">{{ project.source_archive.original_filename }}</el-descriptions-item>
                 <el-descriptions-item label="文件">{{ project.source_archive.file_count }}</el-descriptions-item>
-                <el-descriptions-item label="压缩 / 解压">
-                  {{ formatBytes(project.source_archive.compressed_size) }} /
-                  {{ formatBytes(project.source_archive.expanded_size) }}
-                </el-descriptions-item>
-                <el-descriptions-item label="最大压缩比">
-                  {{ project.source_archive.max_compression_ratio.toFixed(1) }}x
-                </el-descriptions-item>
                 <el-descriptions-item label="威胁命中">
                   {{ project.source_archive.threat_count }}
                 </el-descriptions-item>
                 <el-descriptions-item label="审计状态">
                   {{ archiveAuditLabel(project.source_archive.audit_status) }}
                 </el-descriptions-item>
-                <el-descriptions-item label="SHA-256" :span="2">
-                  <span class="font-mono archive-sha">{{ project.source_archive.archive_sha256 }}</span>
-                </el-descriptions-item>
               </el-descriptions>
+              <details class="archive-tech-details">
+                <summary>归档校验明细（压缩比 / SHA-256）</summary>
+                <el-descriptions :column="2" border size="small">
+                  <el-descriptions-item label="压缩 / 解压">
+                    {{ formatBytes(project.source_archive.compressed_size) }} /
+                    {{ formatBytes(project.source_archive.expanded_size) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="最大压缩比">
+                    {{ project.source_archive.max_compression_ratio.toFixed(1) }}x
+                  </el-descriptions-item>
+                  <el-descriptions-item label="SHA-256" :span="2">
+                    <span class="font-mono archive-sha">{{ project.source_archive.archive_sha256 }}</span>
+                  </el-descriptions-item>
+                </el-descriptions>
+              </details>
             </div>
             <CodeFileList
               v-if="canViewFiles && (project.source_mode !== 'audit_archive' || (project.active_file_count ?? 0) > 0)"
@@ -397,6 +424,12 @@ const canManageMembers = computed(() => !memberReadFailed.value && canViewProjec
 const canDeleteRevision = computed(() => canViewProject.value && resourceReady.value && !!project.value?.can_delete && userStore.hasPermission('project:delete'))
 const canDownloadSource = computed(() => canViewProject.value && !!project.value && userStore.hasPermission('file:download'))
 const canScan = computed(() => canViewProject.value && resourceReady.value && project.value?.can_execute === true && userStore.hasPermission('security:scan'))
+const canStartReview = computed(() => canViewProject.value && userStore.hasPermission('review:start'))
+const uploadSuccessReady = ref(false)
+function goStartReview(): void {
+  if (!canStartReview.value) return
+  void router.push(`/reviews/start?projectId=${projectId}`)
+}
 function memberRoleLabel(role: string): string {
   return ({ owner: '负责人', reviewer: '审查员', viewer: '只读成员' } as Record<string, string>)[role] || '未知角色'
 }
@@ -736,6 +769,7 @@ async function onFileSelected(e: Event): Promise<void> {
       }
     }
     fileListKey.value++
+    uploadSuccessReady.value = true
     fetchDetail()
   } catch {
     /* handled by interceptor */
@@ -774,6 +808,7 @@ async function onFolderSelected(e: Event): Promise<void> {
       ElMessage.warning('未找到支持的代码文件')
     }
     fileListKey.value++
+    uploadSuccessReady.value = true
     fetchDetail()
   } catch {
     /* handled by interceptor */
@@ -800,6 +835,7 @@ async function onAuditArchiveSelected(e: Event): Promise<void> {
     if (!isCurrent()) return
     if (result.malware_status === 'clean') {
       ElMessage.success(`审计包已接收，覆盖 ${result.file_count} 个文件`)
+      uploadSuccessReady.value = true
     } else {
       ElMessage.warning(`审计包已隔离，命中 ${result.threat_count} 个威胁`)
     }
@@ -814,6 +850,7 @@ async function onAuditArchiveSelected(e: Event): Promise<void> {
 
 function onFileUploaded(): void {
   fileListKey.value++
+  uploadSuccessReady.value = true
 }
 
 async function handleDeleteProject(): Promise<void> {
@@ -1049,6 +1086,9 @@ onBeforeUnmount(() => {
 .summary-tile { display: flex; flex-direction: column; gap: 10px; strong { font-size: 28px; } small { color: var(--el-text-color-secondary); } }
 .project-description { line-height: 1.8; overflow-wrap: anywhere; }
 .project-metadata { margin-top: 24px; padding: 18px; border-radius: 12px; background: var(--el-fill-color-light); summary { cursor: pointer; } dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 16px; } dt { color: var(--el-text-color-secondary); } dd { margin: 6px 0 0; overflow-wrap: anywhere; } }
+.danger-zone-card { margin-top: 24px; padding: 14px 18px; border-radius: 12px; border: 1px solid rgba(220, 38, 38, 0.24); background: rgba(254, 242, 242, 0.6); display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.danger-zone-copy { display: grid; gap: 2px; strong { font-size: 13.5px; color: #b91c1c; } small { font-size: 12px; color: var(--el-text-color-secondary); } }
+.archive-tech-details { margin-top: 4px; summary { cursor: pointer; font-size: 12.5px; color: var(--el-text-color-secondary); margin-bottom: 8px; } }
 .recent-task-card { > div, p, footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; } footer { color: var(--el-text-color-secondary); font-size: 12px; } }
 
 .project-upload-options {

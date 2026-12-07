@@ -200,7 +200,7 @@
   function applyHomeActions() {
     const admin = isPlatformAdmin();
     byId('role-open-project').hidden = admin;
-    byId('role-all').hidden = admin;
+    byId('role-all').hidden = true;
   }
 
   function visibility() {

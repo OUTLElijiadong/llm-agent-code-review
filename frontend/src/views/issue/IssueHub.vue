@@ -5,7 +5,10 @@
         <h2>问题追踪中心</h2>
         <p class="page-sub">跨项目统一查看所有审查问题，支持筛选与状态流转</p>
       </div>
-      <el-button type="primary" @click="goReviewList">查看审查任务</el-button>
+      <div class="page-header-actions">
+        <el-button @click="goReviewList">查看审查任务</el-button>
+        <el-button v-if="canStartReview" type="primary" @click="goStartReview">发起审查</el-button>
+      </div>
     </div>
 
     <el-card shadow="hover" class="filter-card">
@@ -41,9 +44,40 @@
           筛选
         </el-button>
         <span v-if="filterSummary" class="filter-summary" data-testid="issue-filter-summary">{{ filterSummary }}</span>
-        <el-button v-if="canBatchIssues" type="primary" :loading="batchSubmitting" :disabled="!selected.length" @click="onBatchMarkFixed">
-          批量标记已修复 ({{ selected.length }})
-        </el-button>
+        <div v-if="canBatchIssues" class="batch-actions">
+          <el-button type="primary" :loading="batchSubmitting" :disabled="!selected.length" @click="onBatchMarkFixed">
+            批量标记已修复 ({{ selected.length }})
+          </el-button>
+          <el-button v-if="selected.length" data-testid="issue-batch-ignore" :loading="batchSubmitting" @click="onBatchMarkIgnored">
+            批量忽略 ({{ selected.length }})
+          </el-button>
+        </div>
+      </div>
+      <div v-if="canViewIssues" class="quick-filter-row">
+        <div class="quick-chip-group" role="group" aria-label="快捷状态筛选">
+          <button
+            v-for="tab in quickStatusChips"
+            :key="tab.value"
+            type="button"
+            class="quick-chip"
+            :class="{ active: filters.status === tab.value }"
+            :aria-pressed="filters.status === tab.value"
+            :data-testid="`issue-quick-status-${tab.value}`"
+            @click="applyQuickStatus(tab.value)"
+          >{{ tab.label }}</button>
+        </div>
+        <div class="quick-chip-group" role="group" aria-label="按严重度筛选">
+          <button
+            v-for="sev in quickSeverityChips"
+            :key="sev.value || 'all'"
+            type="button"
+            class="quick-chip"
+            :class="{ active: filters.severity === sev.value }"
+            :aria-pressed="filters.severity === sev.value"
+            :data-testid="`issue-quick-severity-${sev.value || 'all'}`"
+            @click="applyQuickSeverity(sev.value)"
+          >{{ sev.label }}</button>
+        </div>
       </div>
       <PrismOptionsDialog v-if="canViewIssues" v-model="filtersVisible" title="筛选问题">
         <div class="dialog-filter-fields">
@@ -119,7 +153,7 @@
           v-for="row in rows"
           :key="row.id"
           class="issue-card"
-          :class="{ 'is-expanded': expandedIds.has(row.id) }"
+          :class="{ 'is-expanded': expandedIds.has(row.id), 'is-resolved': row.status === 'fixed' || row.status === 'ignored' }"
           role="listitem"
         >
           <label v-if="canBatchIssues && row.can_handle === true" class="ic-check" @click.stop>
@@ -147,6 +181,7 @@
               <span :title="`所属任务 #${row.task_id}`">{{ taskDisplayTitle(row.task_name, `任务 #${row.task_id}`) }}</span>
               <span :title="row.create_time">{{ formatServerTime(row.create_time, 'minute') }}</span>
             </div>
+            <p v-if="!expandedIds.has(row.id) && row.description" class="ic-preview">{{ row.description }}</p>
             <div v-if="expandedIds.has(row.id)" :id="`issue-description-${row.id}`" class="ic-desc">
               <span class="ic-desc-label">问题描述</span>
               <p class="ic-desc-text">{{ row.description || '（无描述）' }}</p>
@@ -165,6 +200,13 @@
             </button>
             <el-button link type="primary" size="small" @click="onJump(row)">查看任务</el-button>
             <span class="ic-status-slot">
+              <el-button
+                v-if="canHandleIssues && row.can_handle === true && row.status !== 'fixed'"
+                link
+                type="success"
+                size="small"
+                @click="onSetStatus(row, 'fixed')"
+              >标已修复</el-button>
               <el-dropdown v-if="canHandleIssues && row.can_handle === true" trigger="click" @command="(s: string) => onSetStatus(row, s)">
                 <el-button link type="primary" size="small">改状态<el-icon><ArrowDown /></el-icon></el-button>
                 <template #dropdown>
@@ -221,6 +263,7 @@ const userStore = useUserStore()
 const canViewIssues = computed(() => userStore.hasPermission('issue:view'))
 const canHandleIssues = computed(() => userStore.hasPermission('issue:handle'))
 const canBatchIssues = computed(() => userStore.hasPermission('issue:batch'))
+const canStartReview = computed(() => userStore.hasPermission('review:start'))
 
 const loading = ref(false)
 const projectsLoading = ref(false)
@@ -257,6 +300,38 @@ const statusFilterLabels: Record<string, string> = {
   fixed: '已修复',
   ignored: '已忽略',
   pending_review: '待复查',
+}
+const quickStatusChips = [
+  { value: 'active', label: '处理中' },
+  { value: 'unfixed', label: '未修复' },
+  { value: 'pending_review', label: '待复查' },
+  { value: 'fixed', label: '已修复' },
+  { value: 'ignored', label: '已忽略' },
+  { value: 'all', label: '全部状态' },
+] as const
+const quickSeverityChips = [
+  { value: '', label: '全部严重度' },
+  { value: '严重', label: '严重' },
+  { value: '高', label: '高' },
+  { value: '中', label: '中' },
+  { value: '低', label: '低' },
+] as const
+function applyQuickStatus(nextStatus: string): void {
+  if (disposed || !canViewIssues.value || filters.status === nextStatus) return
+  clearSearchTimer()
+  filters.status = nextStatus
+  draft.status = nextStatus
+  page.value = 1
+  void loadIssues()
+}
+function applyQuickSeverity(nextSeverity: string): void {
+  if (disposed || !canViewIssues.value) return
+  const resolved = filters.severity === nextSeverity ? '' : nextSeverity
+  clearSearchTimer()
+  filters.severity = resolved
+  draft.severity = resolved
+  page.value = 1
+  void loadIssues()
 }
 const filterSummary = computed(() => [
   filters.project_id && (projects.value.find((item) => item.id === filters.project_id)?.project_name || `项目 #${filters.project_id}`),
@@ -630,7 +705,7 @@ async function onSetStatus(row: IssueListItemOut, status: string): Promise<void>
   }
 }
 
-async function onBatchMarkFixed(): Promise<void> {
+async function onBatchUpdateTarget(targetStatus: 'fixed' | 'ignored'): Promise<void> {
   if (!canBatchIssues.value || batchSubmitting.value) return
   if (
     !selected.value.length
@@ -640,12 +715,13 @@ async function onBatchMarkFixed(): Promise<void> {
   const isCurrent = captureAccountTarget()
   const requestedScope = scopeGeneration
   const requestedPermission = actionPermissionGeneration
+  const isFixed = targetStatus === 'fixed'
   batchSubmitting.value = true
   try {
     // 二次确认,避免误点一次批量改几十条状态
     await ElMessageBox.confirm(
-      `确定将选中的 ${ids.length} 条问题标记为已修复吗?`,
-      '批量标记已修复',
+      `确定将选中的 ${ids.length} 条问题标记为${isFixed ? '已修复' : '已忽略'}吗?`,
+      isFixed ? '批量标记已修复' : '批量标记已忽略',
       { confirmButtonText: '确定', cancelButtonText: '取消', type: 'warning' },
     )
   } catch {
@@ -663,10 +739,10 @@ async function onBatchMarkFixed(): Promise<void> {
   try {
     await batchUpdateStatus({
       ids,
-      status: 'fixed',
+      status: targetStatus,
     })
     if (!isCurrent() || requestedScope !== scopeGeneration) return
-    ElMessage.success(`已批量标记 ${ids.length} 条为已修复`)
+    ElMessage.success(`已批量标记 ${ids.length} 条为${isFixed ? '已修复' : '已忽略'}`)
     selected.value = selected.value.filter((row) => !ids.includes(row.id))
     loadIssues()
   } catch {
@@ -677,12 +753,24 @@ async function onBatchMarkFixed(): Promise<void> {
   }
 }
 
+async function onBatchMarkFixed(): Promise<void> {
+  await onBatchUpdateTarget('fixed')
+}
+
+async function onBatchMarkIgnored(): Promise<void> {
+  await onBatchUpdateTarget('ignored')
+}
+
 function onJump(row: IssueListItemOut): void {
   router.push(`/reviews/${row.task_id}`)
 }
 
 function goReviewList(): void {
   router.push('/reviews')
+}
+
+function goStartReview(): void {
+  router.push('/reviews/start')
 }
 
 onMounted(async () => {
@@ -787,7 +875,7 @@ useAgentPageRefresh({
 
 .issue-card {
   display: grid;
-  grid-template-columns: 16px 4px minmax(0, 1fr) 192px;
+  grid-template-columns: 16px 4px minmax(0, 1fr) 248px;
   grid-template-areas: 'check band main actions';
   gap: 14px;
   align-items: start;
@@ -796,6 +884,10 @@ useAgentPageRefresh({
   background: var(--el-bg-color, #fff);
   border: 1px solid var(--gray-100, #eef0f4);
   transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
+}
+
+.issue-card.is-resolved {
+  opacity: 0.72;
 }
 
 .issue-card:hover {
@@ -833,10 +925,73 @@ useAgentPageRefresh({
   border-radius: 999px;
 }
 
-.ic-band[data-severity='severe'] { background: var(--sev-severe, #dc4961); }
-.ic-band[data-severity='high'] { background: #e6a23c; }
-.ic-band[data-severity='medium'] { background: var(--brand-500, #4078f4); }
-.ic-band[data-severity='low'] { background: var(--gray-300, #cfd4dc); }
+.page-header-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.batch-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quick-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--gray-100, #eef0f4);
+}
+
+.quick-chip-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quick-chip {
+  border: 1px solid var(--gray-200, #e3e6eb);
+  background: var(--gray-50, #f7f8fa);
+  color: var(--gray-600, #4e5969);
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.quick-chip:hover {
+  border-color: var(--brand-300, #a8c4fa);
+  color: var(--gray-900, #1f2937);
+}
+
+.quick-chip.active {
+  background: var(--brand-50, #eff4ff);
+  border-color: var(--brand-400, #6f9df7);
+  color: var(--brand-700, #1d4ed8);
+  font-weight: 600;
+}
+
+.ic-preview {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--gray-600, #4e5969);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ic-band[data-severity='severe'] { background: #dc2626; }
+.ic-band[data-severity='high'] { background: #ea580c; }
+.ic-band[data-severity='medium'] { background: #d97706; }
+.ic-band[data-severity='low'] { background: #64748b; }
 
 .ic-main {
   grid-area: main;
@@ -938,10 +1093,10 @@ useAgentPageRefresh({
 .ic-actions {
   grid-area: actions;
   display: grid;
-  grid-template-columns: 48px 64px 72px;
+  grid-template-columns: 48px 64px 128px;
   align-items: end;
   gap: 4px;
-  width: 192px;
+  width: 248px;
   white-space: nowrap;
 
   :deep(.el-button) {
@@ -953,7 +1108,8 @@ useAgentPageRefresh({
 
 .ic-status-slot {
   display: flex;
-  justify-content: center;
+  justify-content: flex-end;
+  gap: 8px;
   min-width: 0;
 }
 

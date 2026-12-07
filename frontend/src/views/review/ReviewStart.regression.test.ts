@@ -592,4 +592,30 @@ describe('审查选项草稿', () => {
     expect(vm.form.scope).toBe('whole')
     expect(api.start).not.toHaveBeenCalled()
   })
+
+  it('支持 URL projectId 自动预选项目、表单内联快捷模式与文件名过滤', async () => {
+    const originalSearch = window.location.search
+    window.history.replaceState({}, '', '?projectId=1')
+    try {
+      api.files.mockResolvedValueOnce(pageOf([
+        codeFile(1, { file_name: 'src/auth.ts' }),
+        codeFile(2, { file_name: 'src/utils.ts' }),
+      ]))
+      const vm = await render()
+      await flushPromises()
+      expect(vm.form.project_id).toBe(1)
+
+      await wrapper.get('[data-testid="review-inline-scope-files"]').trigger('click')
+      await wrapper.get('[data-testid="review-inline-type-security"]').trigger('click')
+      expect(vm.form.scope).toBe('files')
+      expect(vm.form.review_type).toBe('security')
+
+      vm.fileKeyword = 'auth'
+      await flushPromises()
+      expect(vm.displayedFiles.map((f: any) => f.file_name)).toEqual(['src/auth.ts'])
+    } finally {
+      window.localStorage.removeItem('prism.reviewStart.prefs')
+      window.history.replaceState({}, '', originalSearch || '/')
+    }
+  })
 })

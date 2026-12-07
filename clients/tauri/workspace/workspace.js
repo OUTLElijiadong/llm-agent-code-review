@@ -1262,7 +1262,7 @@ reviewDialog.addEventListener('close', () => {
 function focusWorkspaceControl(control) {
   if (!control?.isConnected) return;
   if (workspaceOptionsDialog.contains(control) && !workspaceOptionsDialog.open) workspaceOptions.focus();
-  else if (!control.getClientRects().length && document.body.classList.contains('on-role-home')) byId('role-all').focus({preventScroll:true});
+  else if (!control.getClientRects().length && document.body.classList.contains('on-role-home')) (byId('role-all').hidden ? byId('desktop-home') : byId('role-all'))?.focus({preventScroll:true});
   else control.focus();
 }
 

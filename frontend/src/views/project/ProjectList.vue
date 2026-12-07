@@ -56,6 +56,18 @@
         :disabled="remoteImportCancelling"
         @click="retryRemoteImport"
       >继续处理</el-button>
+      <template v-else-if="remoteImportTask?.status === 'succeeded' && remoteImportProjectId(remoteImportTask) !== null">
+        <el-button
+          size="small"
+          @click="router.push(`/projects/${remoteImportProjectId(remoteImportTask)}`)"
+        >查看项目</el-button>
+        <el-button
+          v-if="canStartReview"
+          size="small"
+          type="primary"
+          @click="router.push(`/reviews/start?projectId=${remoteImportProjectId(remoteImportTask)}`)"
+        >立即发起审查</el-button>
+      </template>
       <el-button
         v-else-if="remoteImportError || remoteImportTask?.status === 'cancelled'"
         size="small"
@@ -79,6 +91,24 @@
       <span v-if="activeFilterSummary" data-testid="project-filter-summary" class="filter-summary">{{ activeFilterSummary }}</span>
       <el-button @click="handleReset">重置</el-button>
       <div class="filter-spacer"></div>
+      <div class="view-switch view-switch--inline" role="group" aria-label="快捷切换项目视图">
+        <button
+          type="button"
+          class="view-btn"
+          data-testid="project-inline-view-table"
+          :class="{ active: view === 'table' }"
+          :aria-pressed="view === 'table'"
+          @click="setInlineView('table')"
+        >表格</button>
+        <button
+          type="button"
+          class="view-btn"
+          data-testid="project-inline-view-card"
+          :class="{ active: view === 'card' }"
+          :aria-pressed="view === 'card'"
+          @click="setInlineView('card')"
+        >卡片</button>
+      </div>
       <span class="filter-result font-mono">{{ projects.length }} / {{ total }} 条</span>
     </section>
 
@@ -133,7 +163,7 @@
             <th class="col-status">状态</th>
             <th class="col-score">评分</th>
             <th class="col-files">文件</th>
-            <th class="col-runs">Agent 工具调用</th>
+            <th class="col-runs">AI 审查记录</th>
             <th class="col-last">最近审查</th>
             <th class="col-create">创建时间</th>
             <th class="col-act">操作</th>
@@ -248,8 +278,8 @@
         <footer class="card-foot">
           <div class="foot-meta">
             <span class="font-mono">{{ formatDate(row.last_review_at) || '暂未审查' }}</span>
-              <span v-if="(row.agent_run_count ?? 0) > 0" class="font-mono runs-badge" :title="`统计项目关联的 Agent 工具调用，最近 ${formatDate(row.last_agent_run_at ?? undefined) || '暂无记录'}`">
-              Agent 工具调用 {{ row.agent_run_count }} 次
+              <span v-if="(row.agent_run_count ?? 0) > 0" class="font-mono runs-badge" :title="`统计项目关联的 AI 审查记录，最近 ${formatDate(row.last_agent_run_at ?? undefined) || '暂无记录'}`">
+              AI 审查 {{ row.agent_run_count }} 次
             </span>
           </div>
           <div v-if="row.can_update || row.can_delete" class="card-actions" @click.stop @keyup.enter.stop>
@@ -393,9 +423,14 @@ const userStore = useUserStore()
 const canCreateProject = computed(() => userStore.hasPermission('project:create'))
 const canUpdateProject = computed(() => userStore.hasPermission('project:update'))
 const canDeleteProject = computed(() => userStore.hasPermission('project:delete'))
+const canStartReview = computed(() => userStore.hasPermission('review:start'))
 
 // 默认卡片视图(突出内容本身);表格可切换
 const view = ref<'table' | 'card'>('card')
+function setInlineView(next: 'table' | 'card'): void {
+  view.value = next
+  optionsDraft.value.view = next
+}
 
 const loading = ref(false)
 const loadError = ref('')
@@ -1197,6 +1232,12 @@ onBeforeUnmount(() => {
   padding: 4px;
   background: var(--gray-100);
   border-radius: 10px;
+}
+
+.view-switch--inline .view-btn {
+  height: 30px;
+  min-width: 54px;
+  padding: 0 11px;
 }
 
 .view-btn {

@@ -32,15 +32,43 @@
   }
   function current(id) { return dialog.open && id === revision; }
   function problem(error) { return typeof error === 'string' ? error : '暂时无法读取，请重试。'; }
+  const RECENT_SECTIONS_KEY = 'prism.desktop.recentSections';
+  function readRecentSections() {
+    try {
+      const raw = localStorage.getItem(RECENT_SECTIONS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter(v => typeof v === 'string').slice(0, 5) : [];
+    } catch { return []; }
+  }
+  function pushRecentSection(key) {
+    if (!key) return;
+    const next = [key, ...readRecentSections().filter(k => k !== key)].slice(0, 5);
+    try { localStorage.setItem(RECENT_SECTIONS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  }
   function browse(focus = false) {
     reset('功能导航');
     back.hidden = true;
     search.hidden = false;
     const term = search.value.toLocaleLowerCase().trim();
+    const visibleSections = menu.filter(section => {
+      if (platformAdmin() && codeSection(section.key)) return false;
+      return (section.group + section.title + section.key).toLocaleLowerCase().includes(term);
+    });
+    if (!term) {
+      const byKey = new Map(visibleSections.map(s => [s.key, s]));
+      const recents = readRecentSections().map(k => byKey.get(k)).filter(Boolean);
+      if (recents.length) {
+        const recGroup = element('section');
+        recGroup.append(element('h3', '最近访问'));
+        const recList = element('div');
+        recList.className = 'sections-options';
+        for (const item of recents) recList.append(action(item.title, () => detail(item)));
+        recGroup.append(recList);
+        body.append(recGroup);
+      }
+    }
     const groups = new Map();
-    for (const section of menu) {
-      if (platformAdmin() && codeSection(section.key)) continue;
-      if (!(section.group + section.title + section.key).toLocaleLowerCase().includes(term)) continue;
+    for (const section of visibleSections) {
       if (!groups.has(section.group)) {
         const group = element('section');
         group.append(element('h3', section.group));
@@ -105,6 +133,7 @@
     output.append(t);
   }
   function detail(section, index = 0) {
+    pushRecentSection(section.key);
     const id = reset(section.title);
     search.hidden = true; back.hidden = false;
     const form = element('form');
@@ -295,7 +324,22 @@
   }
   search.addEventListener('input', () => browse());
   search.addEventListener('keydown', e => {
-    if (['ArrowDown','Enter'].includes(e.key) && !e.isComposing) { e.preventDefault(); body.querySelector('button')?.[e.key==='Enter'?'click':'focus'](); }
+    if (e.isComposing) return;
+    if (['ArrowDown', 'Enter'].includes(e.key)) {
+      e.preventDefault();
+      body.querySelector('button')?.[e.key === 'Enter' ? 'click' : 'focus']();
+    }
+  });
+  body.addEventListener('keydown', e => {
+    if (e.isComposing || !back.hidden) return;
+    if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+    const buttons = Array.from(body.querySelectorAll('button'));
+    const idx = buttons.indexOf(document.activeElement);
+    if (idx === -1) return;
+    e.preventDefault();
+    if (e.key === 'ArrowDown') buttons[(idx + 1) % buttons.length]?.focus();
+    else if (idx === 0) search.focus();
+    else buttons[idx - 1]?.focus();
   });
   back.addEventListener('click', () => browse(true));
   byId('sections-close').addEventListener('click', () => dialog.close());

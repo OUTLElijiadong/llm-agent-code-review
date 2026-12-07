@@ -318,4 +318,24 @@ describe('审查卡片进度与可操作权限', () => {
     expect(wrapper.text()).not.toContain('停止')
     expect(wrapper.text()).not.toContain('删除')
   })
+  it('顶部状态分段标签可一键筛选，当前页关键词搜索不额外发请求', async () => {
+    api.tasks.mockResolvedValueOnce(pageOf([
+      { id: 1, task_name: '核心认证检查', project_name: 'AuthService', status: 'success', score: 90, total_issues: 0, duration_ms: 1000, create_time: '2026-09-05T00:00:00Z' },
+      { id: 2, task_name: '支付网关检查', project_name: 'PayGateway', status: 'failed', score: 20, total_issues: 3, duration_ms: 1000, create_time: '2026-09-05T00:00:00Z' },
+    ])).mockResolvedValueOnce(pageOf([
+      { id: 2, task_name: '支付网关检查', project_name: 'PayGateway', status: 'failed', score: 20, total_issues: 3, duration_ms: 1000, create_time: '2026-09-05T00:00:00Z' },
+    ]))
+    const vm = await render()
+    expect(wrapper.findAll('.task-card')).toHaveLength(2)
+    vm.searchKeyword = '支付'
+    await flushPromises()
+    expect(wrapper.findAll('.task-card')).toHaveLength(1)
+    expect(wrapper.get('.task-card').text()).toContain('支付网关检查')
+    expect(api.tasks).toHaveBeenCalledTimes(1)
+
+    vm.searchKeyword = ''
+    await wrapper.get('[data-testid="task-status-tab-failed"]').trigger('click')
+    await flushPromises()
+    expect(api.tasks).toHaveBeenLastCalledWith({ page: 1, page_size: 20, status: 'failed' })
+  })
 })

@@ -7,8 +7,8 @@ body.on-role-home .project-rail,body.on-role-home #workspace-empty,body.on-role-
 body.on-role-home .canvas-status,body.on-role-home #tree-toggle,body.on-role-home #workspace-source,
 body.on-role-home #choose,body.on-role-home #desktop-home {display:none}
 body.on-role-home .editor-canvas {display:block;overflow:auto;min-width:0;background:#f7f7fa;color:#252532;scrollbar-gutter:stable}
-#role-home {box-sizing:border-box;max-width:1180px;margin:0 auto;padding:clamp(22px,5vw,72px);color-scheme:light;color:#252532;line-height:1.5}
-#role-home h2 {font:650 clamp(30px,3.2vw,46px)/1.14 -apple-system,BlinkMacSystemFont,"PingFang SC","Prism Workspace SC",sans-serif;letter-spacing:-.045em;margin:0 0 9px}
+#role-home {box-sizing:border-box;max-width:1180px;margin:0 auto;padding:clamp(18px,3vw,32px);color-scheme:light;color:#252532;line-height:1.5}
+#role-home h2 {font:650 clamp(24px,2.4vw,32px)/1.16 -apple-system,BlinkMacSystemFont,"PingFang SC","Prism Workspace SC",sans-serif;letter-spacing:-.035em;margin:0 0 6px}
 #role-home h3 {font-size:16px;letter-spacing:-.016em;font-weight:640;margin:0 0 12px}
 .role-header,.role-session,.role-tools {display:flex;align-items:center;justify-content:space-between;gap:14px}
 .role-header {align-items:flex-end;flex-wrap:wrap}

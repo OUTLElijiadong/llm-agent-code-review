@@ -1028,4 +1028,34 @@ describe('ReportDetail 格式权限', () => {
     expect(wrapper.text()).not.toContain('打印')
     wrapper.unmount()
   })
+
+  it('首屏优先展示报告纸面，常规执行说明默认收起而失败任务自动展开', async () => {
+    reportApi.getReportDetail.mockResolvedValueOnce({
+      project: { project_name: '首屏项目', language: 'typescript' },
+      task: { task_name: '常规完成', status: 'success', review_type: 'standard', total_files: 1 },
+      stats: { score: 92, total_issues: 0 },
+      files: [],
+      rules_snapshot: [],
+    })
+    const cleanWrapper = mountPage()
+    await flushPromises()
+    const html = cleanWrapper.html()
+    expect(html.indexOf('class="report-paper"')).toBeLessThan(html.indexOf('data-testid="report-audit-disclosure"'))
+    const cleanDisclosure = cleanWrapper.get('[data-testid="report-audit-disclosure"]').element as HTMLDetailsElement
+    expect(cleanDisclosure.open).toBe(false)
+    cleanWrapper.unmount()
+
+    reportApi.getReportDetail.mockResolvedValueOnce({
+      project: { project_name: '失败项目', language: 'typescript' },
+      task: { task_name: '执行失败任务', status: 'failed', error_message: '容器超时', review_type: 'standard', total_files: 1 },
+      stats: { score: 0, total_issues: 0 },
+      files: [],
+      rules_snapshot: [],
+    })
+    const failedWrapper = mountPage()
+    await flushPromises()
+    const failedDisclosure = failedWrapper.get('[data-testid="report-audit-disclosure"]').element as HTMLDetailsElement
+    expect(failedDisclosure.open).toBe(true)
+    failedWrapper.unmount()
+  })
 })

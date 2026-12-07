@@ -696,4 +696,25 @@ describe('问题追踪失败恢复', () => {
       wrapper.unmount()
     }
   })
+
+  it('行内快捷状态与严重度胶囊可直接触发查询，且支持批量忽略', async () => {
+    user.permissions = ['issue:view', 'project:view', 'issue:handle', 'issue:batch']
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('[data-testid="issue-quick-status-pending_review"]').trigger('click')
+    await flushPromises()
+    expect(mocks.issues).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'pending_review', page: 1 }))
+
+    await wrapper.get('[data-testid="issue-quick-severity-高"]').trigger('click')
+    await flushPromises()
+    expect(mocks.issues).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'pending_review', severity: '高', page: 1 }))
+
+    const vm = wrapper.vm as any
+    vm.selected = [row]
+    await flushPromises()
+    await wrapper.get('[data-testid="issue-batch-ignore"]').trigger('click')
+    await flushPromises()
+    expect(mocks.batch).toHaveBeenCalledExactlyOnceWith({ ids: [1], status: 'ignored' })
+    wrapper.unmount()
+  })
 })

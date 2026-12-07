@@ -657,3 +657,130 @@
     margin-inline-start: 0;
   }
 }
+
+.prism-report-hero {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: linear-gradient(135deg, rgba(91, 88, 232, 0.08), rgba(31, 41, 55, 0.04));
+}
+.prism-report-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.prism-report-hero-meta {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.prism-report-hero-meta h3 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.prism-report-hero-meta small {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.prism-score-pill {
+  flex: none;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 700;
+  background: var(--rail);
+  color: var(--text);
+}
+.prism-score-pill[data-tier='good'] { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+.prism-score-pill[data-tier='warn'] { background: rgba(217, 119, 6, 0.14); color: #b45309; }
+.prism-score-pill[data-tier='risk'] { background: rgba(220, 38, 38, 0.14); color: #b91c1c; }
+.prism-report-hero-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.prism-report-hero-kpis span {
+  display: grid;
+  gap: 2px;
+}
+.prism-report-hero-kpis small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.prism-report-hero-kpis strong {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.prism-quick-bar,
+.prism-quick-pills,
+.prism-detail-quick-actions,
+.prism-issue-tools,
+.prism-file-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.prism-quick-bar {
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.prism-quick-pill {
+  border: 1px solid var(--line);
+  background: var(--rail);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.prism-quick-pill[aria-pressed='true'] {
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.prism-issue-row {
+  padding-left: 10px !important;
+  border-left: 3px solid var(--line);
+}
+.prism-issue-row[data-severity='severe'] { border-left-color: #dc2626; }
+.prism-issue-row[data-severity='high'] { border-left-color: #ea580c; }
+.prism-issue-row[data-severity='medium'] { border-left-color: #d97706; }
+.prism-issue-row[data-severity='low'] { border-left-color: #64748b; }
+.prism-issue-row[data-resolved='true'] { opacity: 0.68; }
+
+.prism-report-issue-fold[data-severity='severe'] > summary { color: #b91c1c; }
+.prism-report-issue-fold[data-severity='high'] > summary { color: #c2410c; }
+
+.prism-file-toolbar {
+  margin-bottom: 8px;
+}
+.prism-file-toolbar input[type='search'] {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.prism-file-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+.prism-file-rows {
+  max-height: 240px;
+  overflow: auto;
+  display: grid;
+  gap: 4px;
+}
+.prism-file-rows label[hidden] {
+  display: none;
+}

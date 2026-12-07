@@ -9,8 +9,33 @@
 
     <el-card shadow="hover">
       <div class="filter-bar">
+        <div class="status-tabs" role="group" aria-label="按状态快捷筛选">
+          <button
+            v-for="tab in quickStatusTabs"
+            :key="tab.value || 'all'"
+            type="button"
+            class="status-tab-btn"
+            :class="{ active: filterStatus === tab.value }"
+            :aria-pressed="filterStatus === tab.value"
+            :data-testid="`task-status-tab-${tab.value || 'all'}`"
+            @click="selectQuickStatus(tab.value)"
+          >{{ tab.label }}</button>
+        </div>
+        <el-input
+          v-model="searchKeyword"
+          data-testid="task-keyword-input"
+          class="task-search-input"
+          aria-label="搜索任务或项目"
+          placeholder="搜索任务名或项目…"
+          clearable
+        />
         <el-button aria-label="筛选审查任务" aria-haspopup="dialog" @click="openFilters">筛选</el-button>
         <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
+        <div role="status" aria-live="polite" class="task-sync-meta">
+          <span v-if="refreshing" class="sync-text">正在读取任务状态…</span>
+          <span v-else-if="lastUpdatedAt" class="sync-text" :title="`最近成功读取：${formatServerTime(lastUpdatedAt, 'datetime')}`">最近成功读取：{{ formatServerTime(lastUpdatedAt, 'datetime') }}</span>
+          <el-button v-if="!loadError" link size="small" :disabled="refreshing" @click="loadData()">刷新任务状态</el-button>
+        </div>
       </div>
       <PrismOptionsDialog v-model="filtersVisible" title="筛选审查任务">
         <div class="dialog-filter-fields">
@@ -42,23 +67,19 @@
       <el-alert v-if="projectsError" type="warning" :closable="false" :title="projectsError">
         <el-button @click="loadProjects">重试项目筛选加载</el-button>
       </el-alert>
-      <div role="status" aria-live="polite">
-        <span v-if="refreshing">正在读取任务状态…</span>
-        <span v-else-if="lastUpdatedAt">最近成功读取：{{ formatServerTime(lastUpdatedAt, 'datetime') }}</span>
-        <el-button v-if="!loadError" link :disabled="refreshing" @click="loadData()">刷新任务状态</el-button>
-      </div>
 
       <div class="task-cards" v-loading="loading" role="list" data-testid="task-cards">
         <EmptyState
-          v-if="hasLoaded && !refreshing && !tasks.length"
-          :description="loadError ? '任务列表读取失败，请重试' : (hasFilter ? '当前筛选条件下没有审查任务,试试放宽条件' : '还没有审查任务')"
-          :action-text="loadError || hasFilter || !canStartReview ? '' : '启动第一个审查'"
-          :action-to="loadError || hasFilter || !canStartReview ? '' : '/reviews/start'"
+          v-if="hasLoaded && !refreshing && !displayedTasks.length"
+          :description="loadError ? '任务列表读取失败，请重试' : ((hasFilter || searchKeyword.trim()) ? '当前筛选条件下没有审查任务,试试放宽条件' : '还没有审查任务')"
+          :action-text="loadError || hasFilter || searchKeyword.trim() || !canStartReview ? '' : '启动第一个审查'"
+          :action-to="loadError || hasFilter || searchKeyword.trim() || !canStartReview ? '' : '/reviews/start'"
         />
         <article
-          v-for="row in tasks"
+          v-for="row in displayedTasks"
           :key="row.id"
           class="task-card"
+          :class="{ 'is-risk': row.status === 'failed' || (row.status === 'success' && row.score != null && row.score < 60) }"
           :data-status="row.status"
           role="listitem"
           @click="onRowClick(row)"
@@ -193,9 +214,34 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
 const filterStatus = ref('')
+const searchKeyword = ref('')
 const filterProjectId = ref<number | null>(null)
 const dateRange = ref<[string, string] | null>(null)
 const filtersVisible = ref(false)
+const quickStatusTabs = [
+  { value: '', label: '全部' },
+  { value: 'running', label: '进行中' },
+  { value: 'success', label: '已完成' },
+  { value: 'failed', label: '失败' },
+  { value: 'pending', label: '待处理' },
+] as const
+const displayedTasks = computed(() => {
+  const kw = searchKeyword.value.trim().toLowerCase()
+  if (!kw) return tasks.value
+  return tasks.value.filter((row) => {
+    const title = taskDisplayTitle(row.task_name, `审查 #${row.id}`).toLowerCase()
+    const proj = String(row.project_name || '').toLowerCase()
+    return title.includes(kw) || proj.includes(kw)
+  })
+})
+function selectQuickStatus(nextStatus: string) {
+  if (filterStatus.value === nextStatus) return
+  filterStatus.value = nextStatus
+  draft.status = nextStatus
+  selectedRows.value = []
+  page.value = 1
+  void loadData()
+}
 const statusFilterOptions = ['pending', 'running', 'success', 'failed', 'cancelled'] as const
 const draft = reactive({ projectId: null as number | null, start: '', end: '', status: '' })
 const dateRangeValid = computed(() => draft.start === '' && draft.end === ''
@@ -574,6 +620,10 @@ useAgentPageRefresh({ pages: ['/reviews'], refresh: loadData })
   box-shadow: 0 10px 24px rgba(23, 34, 62, .07);
   border-color: var(--brand-300, #a8c4fa);
 }
+.task-card.is-risk {
+  border-color: rgba(220, 73, 97, .24);
+  background: linear-gradient(90deg, rgba(220, 73, 97, .035), #fff 18%);
+}
 .tc-check-slot { grid-area: check; display: grid; place-items: center; }
 .tc-check { display: grid; place-items: center; cursor: pointer; }
 .tc-check input { width: 15px; height: 15px; accent-color: var(--brand-500, #4078f4); cursor: pointer; }
@@ -645,9 +695,55 @@ useAgentPageRefresh({ pages: ['/reviews'], refresh: loadData })
 
 .filter-bar {
   display: flex;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
+}
+
+.status-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--gray-50, #f5f7fa);
+  border: 1px solid var(--gray-100, #e8ecf2);
+}
+
+.status-tab-btn {
+  border: 0;
+  background: transparent;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  color: var(--gray-600, #606266);
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease;
+}
+
+.status-tab-btn:hover {
+  color: var(--gray-900, #1f2937);
+}
+
+.status-tab-btn.active {
+  background: #fff;
+  color: var(--brand-600, #2f5ce0);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .08);
+}
+
+.task-search-input {
+  width: min(210px, 100%);
+}
+
+.task-sync-meta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--gray-400, #9ca3af);
 }
 
 .filter-summary {

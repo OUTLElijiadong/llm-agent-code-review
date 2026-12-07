@@ -215,4 +215,24 @@ describe('AppHeader navigation visibility', () => {
 
     expect(wrapper.find('[data-route="/projects"]').exists()).toBe(true)
   })
+
+  it('命令面板按 superAdmin 过滤费率入口并支持方向键与回车直达', async () => {
+    window.localStorage.removeItem('prism.header.recentCommands')
+    harness.role = 'admin'
+    const adminHeader = mountHeader()
+    expect(((adminHeader.vm as any).searchItems as Array<{ path?: string }>).some(i => i.path === '/admin/billing-pricing')).toBe(false)
+    adminHeader.unmount()
+
+    harness.role = 'super_admin'
+    const superHeader = mountHeader()
+    expect(((superHeader.vm as any).searchItems as Array<{ path?: string }>).some(i => i.path === '/admin/billing-pricing')).toBe(true)
+    await superHeader.get('.search-trigger').trigger('click')
+    const panel = superHeader.get('.command-panel')
+    await panel.trigger('keydown', { key: 'ArrowDown' })
+    expect((superHeader.vm as any).activeCommandIndex).toBe(1)
+    await panel.trigger('keydown', { key: 'Enter' })
+    expect(harness.push).toHaveBeenCalledOnce()
+    superHeader.unmount()
+    window.localStorage.removeItem('prism.header.recentCommands')
+  })
 })

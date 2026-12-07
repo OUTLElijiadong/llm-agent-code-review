@@ -555,3 +555,13 @@ it('入库文件与整包归档文件区分口径，不把全部归档成员当�
   expect(wrapper.text()).not.toContain('4276 files')
   wrapper.unmount()
 })
+
+it('筛选条内联表格/卡片视图按钮可即时切换且不发送额外请求', async () => {
+  const wrapper = mountProjectList()
+  await flushPromises()
+  expect(wrapper.find('.card-grid').isVisible()).toBe(true)
+  await wrapper.get('[data-testid="project-inline-view-table"]').trigger('click')
+  expect(wrapper.find('.table-card').isVisible()).toBe(true)
+  expect(projectApi.getProjects).toHaveBeenCalledTimes(1)
+  wrapper.unmount()
+})

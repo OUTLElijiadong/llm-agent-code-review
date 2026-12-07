@@ -8,12 +8,19 @@ export const ADMIN_NAVIGATION_GROUPS = [
     ],
   },
   {
-    key: 'billing',
-    title: '计费与对账',
+    key: 'billing_ops',
+    title: '计费与对账 · 审批定价',
     paths: [
-      '/admin/billing-refunds', '/admin/billing-entitlements', '/admin/billing-statements', '/admin/billing-reservations',
-      '/admin/billing-reviews', '/admin/billing-rate-reviews', '/admin/billing-refund-reviews',
-      '/admin/billing-pricing', '/billing',
+      '/admin/billing-rate-reviews', '/admin/billing-refund-reviews', '/admin/billing-reviews',
+      '/admin/billing-pricing', '/admin/billing-refunds',
+    ],
+  },
+  {
+    key: 'billing_reconcile',
+    title: '计费与对账 · 核对权益',
+    paths: [
+      '/admin/billing-statements', '/admin/billing-reservations', '/admin/billing-entitlements',
+      '/billing',
     ],
   },
   {
