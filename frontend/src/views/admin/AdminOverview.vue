@@ -822,12 +822,17 @@ function selectTokenUsageRange(days: number): void {
   void loadTokenUsage()
 }
 
+function isLoggedOut(): boolean {
+  return userStore.token === '' || (typeof window !== 'undefined' && Boolean(window.__prismLogoutInProgress))
+}
+
 async function loadAll(): Promise<void> {
+  if (isLoggedOut()) return
   await Promise.all([loadSystem(false), loadPosture(false), loadGeo(false), loadAgents(false)])
 }
 
 function startEventStream(): void {
-  if (disposed || eventStream) return
+  if (disposed || eventStream || isLoggedOut()) return
   eventStreamStatus.value = 'connecting'
   eventStream = subscribeAgentEvents(applyAgentEvent, {
     replay: 10,
@@ -836,16 +841,16 @@ function startEventStream(): void {
 }
 
 function startPolling(): void {
-  if (timer) return
+  if (timer || isLoggedOut()) return
   timer = setInterval(() => {
-    if (document.visibilityState === 'visible') void loadAll()
+    if (document.visibilityState === 'visible' && !isLoggedOut()) void loadAll()
   }, ACTIVITY_REFRESH_INTERVAL_MS)
 }
 
 function startTokenUsagePolling(): void {
-  if (!canViewServer.value || tokenUsageTimer) return
+  if (!canViewServer.value || tokenUsageTimer || isLoggedOut()) return
   tokenUsageTimer = setInterval(() => {
-    if (document.visibilityState === 'visible') void loadTokenUsage(false)
+    if (document.visibilityState === 'visible' && !isLoggedOut()) void loadTokenUsage(false)
   }, 60_000)
 }
 
@@ -860,6 +865,7 @@ function onVisibilityChange(): void {
     eventStreamStatus.value = 'closed'
     return
   }
+  if (isLoggedOut()) return
   void loadAll()
   if (canViewServer.value) void loadTokenUsage(false)
   startEventStream()
@@ -911,10 +917,27 @@ watch(canViewServer, (allowed) => {
   clearTokenUsage()
 }, { flush: 'sync' })
 
+watch(() => userStore.token, (next) => {
+  if (next !== '') return
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+  if (tokenUsageTimer) {
+    clearInterval(tokenUsageTimer)
+    tokenUsageTimer = null
+  }
+  if (eventStream) {
+    eventStream.close()
+    eventStream = null
+    eventStreamStatus.value = 'closed'
+  }
+}, { flush: 'sync' })
+
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('resize', onResize)
-  if (document.visibilityState === 'visible') {
+  if (document.visibilityState === 'visible' && !isLoggedOut()) {
     void loadAll()
     if (canViewServer.value) void loadTokenUsage(false)
     startEventStream()

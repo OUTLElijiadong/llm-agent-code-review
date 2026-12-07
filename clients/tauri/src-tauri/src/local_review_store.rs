@@ -33,6 +33,8 @@ pub(crate) struct LocalReviewReport {
     pub report_key: Uuid,
     pub created_at_ms: u64,
     pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_sha256: Option<String>,
     pub relative_path: String,
     pub content_sha256: String,
     pub findings: Vec<Finding>,
@@ -181,23 +183,25 @@ impl LocalReviewStore {
         source: &str,
         findings: Vec<Finding>,
     ) -> io::Result<LocalReviewReport> {
-        self.save_in_mode(ReportMode::Fixed, workspace, relative_path, source, findings)
+        self.save_in_mode(ReportMode::Fixed, workspace, None, relative_path, source, findings)
     }
 
     pub fn save_model(
         &self,
         workspace: String,
+        workspace_sha256: Option<String>,
         relative_path: String,
         source: &str,
         findings: Vec<Finding>,
     ) -> io::Result<LocalReviewReport> {
-        self.save_in_mode(ReportMode::Model, workspace, relative_path, source, findings)
+        self.save_in_mode(ReportMode::Model, workspace, workspace_sha256, relative_path, source, findings)
     }
 
     fn save_in_mode(
         &self,
         mode: ReportMode,
         workspace: String,
+        workspace_sha256: Option<String>,
         relative_path: String,
         source: &str,
         findings: Vec<Finding>,
@@ -209,6 +213,7 @@ impl LocalReviewStore {
             report_key: Uuid::new_v4(),
             created_at_ms,
             workspace,
+            workspace_sha256,
             relative_path,
             content_sha256: hex::encode(Sha256::digest(source.as_bytes())),
             findings,
@@ -297,6 +302,7 @@ impl LocalReviewStore {
             report_key: start.report_key,
             created_at_ms: timestamp_ms()?.max(start.created_at_ms),
             workspace: start.workspace.clone(),
+            workspace_sha256: start.binding.as_ref().map(|binding| binding.scope_sha256.clone()),
             relative_path: start.relative_path.clone(),
             content_sha256: start.content_sha256.clone(),
             findings,
@@ -695,14 +701,14 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let scoped = |owner| LocalReviewStore::open(&review_owner_area(temp.path(), owner).unwrap()).unwrap();
         let legacy = LocalReviewStore::open(temp.path()).unwrap();
-        let quarantined = legacy.save_model("旧项目".into(), "old.md".into(), "legacy", vec![]).unwrap();
+        let quarantined = legacy.save_model("旧项目".into(), None, "old.md".into(), "legacy", vec![]).unwrap();
         let guest = scoped(None);
-        let guest_report = guest.save_model("访客".into(), "guest.md".into(), "guest", vec![]).unwrap();
+        let guest_report = guest.save_model("访客".into(), None, "guest.md".into(), "guest", vec![]).unwrap();
         let alice = scoped(Some(9_007_199_254_740_993));
         let bob = scoped(Some(9_007_199_254_740_994));
         let task = alice.begin_task("甲项目", "a.md", "private", None).unwrap();
         let fixed = alice.complete_task(&task, vec![]).unwrap();
-        let model = alice.save_model("甲项目".into(), "a.md".into(), "private", vec![]).unwrap();
+        let model = alice.save_model("甲项目".into(), None, "a.md".into(), "private", vec![]).unwrap();
         for other in [&guest, &bob, &legacy] {
             assert!(other.task_report(task.task_key()).unwrap().is_none());
             for key in [fixed.report_key, model.report_key] {
@@ -827,6 +833,7 @@ mod tests {
                 report_key: Uuid::new_v4(),
                 created_at_ms,
                 workspace: "another workspace".into(),
+                workspace_sha256: None,
                 relative_path: "src/other.rs".into(),
                 content_sha256: "a".repeat(64),
                 findings: Vec::new(),
@@ -947,7 +954,7 @@ mod tests {
     fn model_reports_export_categories_without_sending_the_source() {
         let temp = tempfile::tempdir().unwrap();
         let store = LocalReviewStore::open(temp.path()).unwrap();
-        let report = store.save_model("private work".into(), "private file".into(), "private code", vec![
+        let report = store.save_model("private work".into(), None, "private file".into(), "private code", vec![
             Finding { rule: "model_clarity".into(), line: 2, message: "private data".into() },
         ]).unwrap();
         let raw = hosting_export(&report).unwrap();

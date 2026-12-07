@@ -18,6 +18,7 @@ from app.schemas.agent_team import (
     AgentTeamRetryIn,
     AgentTeamRetryPreviewIn,
     AgentTeamTaskCancelIn,
+    AgentTeamSteeringIn,
 )
 from app.schemas.common import Resp
 from app.services import agent_team_service, audit_service
@@ -92,6 +93,18 @@ def get_team(
 ) -> Resp[dict]:
     try:
         return Resp(data=agent_team_service.get_team(db, user, team_id))
+    except agent_team_service.AgentTeamError as exc:
+        _raise_team_error(exc)
+        raise AssertionError("unreachable")
+
+
+@router.post("/{team_id}/steering", response_model=Resp[dict], dependencies=[Depends(require_permission(PermissionCode.AGENT_CHAT))])
+def steer_team(
+    team_id: int, payload: AgentTeamSteeringIn,
+    db: Session = Depends(get_db), user: User = Depends(get_current_user),
+) -> Resp[dict]:
+    try:
+        return Resp(data=agent_team_service.record_review_steering(db, user, team_id, payload))
     except agent_team_service.AgentTeamError as exc:
         _raise_team_error(exc)
         raise AssertionError("unreachable")

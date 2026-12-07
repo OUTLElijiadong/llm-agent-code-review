@@ -22,6 +22,7 @@ from app.core.permission_codes import PermissionCode
 from app.models.agent_team import AgentTeam, AgentTeamEvent, AgentTeamMember, AgentTeamTask
 from app.models.billing_ledger import BillingReservation, BillingWallet
 from app.models.user import User
+from app.services import static_review_plan
 from app.services import agent_team_service, rbac_service
 from app.services import billing_ledger_service as ledger
 from app.services.agent_scheduler_runtime import (
@@ -181,6 +182,7 @@ def _task_billing_scope(db: Session, team: AgentTeam, task: AgentTeamTask,
         raise BillingError("当前 Agent 团队入口没有已配置的可信付款归属")
     from app.services.billing_admin_entitlement_service import effective_token_cap
 
+    static_mode = static_review_plan.verified_static_team(db, team)
     sponsored_only = not settings.billing_commercial_metering_ready
     can_use_gift = agent_team_service._ordinary_model_task(task, member)
     if sponsored_only and not can_use_gift:
@@ -211,6 +213,8 @@ def _task_billing_scope(db: Session, team: AgentTeam, task: AgentTeamTask,
             raise BillingError("Agent 团队任务租约失效，模型请求已阻断") from exc
         if int(active_member.id) != member_id or active_member.address != address:
             raise BillingError("Agent 团队成员已变化，模型请求已阻断")
+        if static_mode and not static_review_plan.verified_static_team(guard_db, _active_team):
+            raise BillingError("静态审查原运行已变化，模型请求已阻断")
         access_error = _owner_access_error(
             guard_db, owner_id, task_input, team_id=team_id, task_id=task_id,
         )
@@ -222,7 +226,8 @@ def _task_billing_scope(db: Session, team: AgentTeam, task: AgentTeamTask,
         user_id=owner_id,
         personal_wallet_id=wallet_id,
         max_input_tokens=int(settings.deepseek_context_window_tokens),
-        max_output_tokens=int(settings.deepseek_max_output_tokens),
+        max_output_tokens=(static_review_plan.output_limit()
+                           if static_mode else int(settings.deepseek_max_output_tokens)),
         allow_personal=False,
         usage_kind="member",
         request_key_prefix=request_prefix,
@@ -255,8 +260,13 @@ def _execute_claimed(team_id: int, claimed: dict[str, Any]) -> dict[str, bool]:
             db.rollback()
             logger.info("[agent-team-dispatcher] skip inactive team={} task={}: {}", team_id, claimed["task_id"], exc)
             return {"success": False}
-        access_error = _owner_access_error(db, int(team.user_id), agent_team_service._unjson(_task.input_json, {}),
-                                           team_id=int(team.id), task_id=int(_task.id))
+        try:
+            static_review_plan.verified_static_team(db, team)
+        except static_review_plan.StaticReviewContractError as exc:
+            access_error = str(exc)
+        else:
+            access_error = _owner_access_error(db, int(team.user_id), agent_team_service._unjson(_task.input_json, {}),
+                                               team_id=int(team.id), task_id=int(_task.id))
         if access_error:
             try:
                 agent_team_service.complete_task(

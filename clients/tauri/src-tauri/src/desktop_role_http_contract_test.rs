@@ -27,12 +27,27 @@ fn fixture_origin() -> String {
 }
 
 #[test]
+#[ignore = "requires the isolated fixture with only repository RBAC routes"]
+fn unversioned_repository_reports_unavailable_role_management() {
+    let origin = fixture_origin();
+    tauri::async_runtime::block_on(async {
+        let (admin, scope) = login(&origin, "admin").await;
+        for request in [json!({"action":"lookup", "username":"basic"}), json!({"action":"pending"})] {
+            let error = call(&admin, &scope, request).await.unwrap_err();
+            assert!(error.contains("当前主站"), "{error}");
+        }
+    });
+}
+
+#[test]
 #[ignore = "requires the isolated FastAPI role fixture; see backend/tests/test_native_role_http_contract.py"]
 fn role_approval_over_http() {
     let origin = fixture_origin();
     tauri::async_runtime::block_on(async {
         let (manager, m) = login(&origin, "manager").await;
         let (owner, s) = login(&origin, "admin").await;
+        let missing = call(&manager, &m, json!({"action":"lookup","username":"absent-in-fixture"})).await.unwrap_err();
+        assert!(missing.contains("找不到该账号"), "{missing}");
         for (index, name) in ["ordinary", "receipt-lost"].into_iter().enumerate() {
             let lookup = json!({"action":"lookup","username":name});
             let before = call(&manager, &m, lookup.clone()).await.unwrap();
@@ -221,5 +236,39 @@ fn internal_author_withdrawal_over_http() {
         let read = asset(&author, &a, "41", json!({"action":"publication","id":submitted["id"]})).await.unwrap();
         assert_eq!(read, result);
         assert_eq!(replay, result);
+    });
+}
+
+#[test]
+#[ignore = "requires the isolated FastAPI role fixture"]
+fn legacy_skill_catalog_approval_over_http() {
+    let origin = fixture_origin();
+    tauri::async_runtime::block_on(async {
+        let (author, a) = login(&origin, "company-admin").await;
+        let (owner, s) = login(&origin, "company-owner").await;
+        let root = "/api/enterprises/41";
+        let definition = json!({"prompt":"概括文字"});
+        let draft: Value = author.authorized(&a, Method::POST, &format!("{root}/asset-drafts"), Some(json!({
+            "kind":"skill","title":"旧式文本摘要","definition":definition,"request_key":uuid::Uuid::new_v4()
+        })), 1 << 20).await.unwrap();
+        let request_path = format!("{root}/asset-drafts/{}/publication-requests", draft["id"]);
+        let row: Value = author.authorized(&a, Method::POST, &request_path, Some(json!({
+            "scope":"enterprise","expected_version":1,"request_key":uuid::Uuid::new_v4()
+        })), 1 << 20).await.unwrap();
+        let id = row["id"].as_i64().unwrap().to_string();
+        let approve = |digest: Value| serde_json::from_value::<crate::desktop_account_assets::Request>(json!({
+            "action":"decide","id":id,"content_sha256":digest,"approve":true,"reason":"已核对定义"
+        })).unwrap();
+        assert!(approve(row["content_sha256"].clone()).execute(&author, &a, 41).await.is_err());
+        assert!(approve(json!("0".repeat(64))).execute(&owner, &s, 41).await.is_err());
+        let decision = approve(row["content_sha256"].clone()).execute(&owner, &s, 41).await.unwrap();
+        assert_eq!(decision["status"], "approved");
+        assert_eq!(decision["decided_by"], "12");
+        assert_eq!(decision["definition"], definition);
+        assert_eq!(decision["content_sha256"], row["content_sha256"]);
+        let catalog: Vec<Value> = author.authorized(&a, Method::GET, &format!("{root}/asset-catalog"), None, 1 << 20).await.unwrap();
+        let item = catalog.iter().find(|item| item["id"] == row["id"]).unwrap();
+        assert_eq!(item["xiaoling_runtime_config_compatible"], false);
+        assert_eq!(item["execution_available"], false);
     });
 }

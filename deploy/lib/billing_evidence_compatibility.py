@@ -14,6 +14,7 @@ import signal
 import sys
 
 GIFT_ENTITLEMENT_MODULE = 'services/billing_admin_entitlement_service.py'
+MESH_DISPATCHER_MODULE = 'services/agent_mesh_dispatcher.py'
 
 # Reviewed with dual-approval, evidence provenance and provider-change regression tests.
 EXPECTED_MODULES = {
@@ -105,8 +106,8 @@ REVIEWED_MODULE_PROFILES = {
 # new handler/hook, and the hook must be absent for the old image.
 REVIEWED_ENTRY_PROFILES = {
     (
-        '612fad8af9e9531e335e373960b7067d1ea559725be85dab9368653d9ff90e42',
-        '772b02866283691617cee1748227af6eef6abbd69188fc50cb89caf1c0efb930',
+        '0debff8636df3f2fb8759dd1ebd8cf6145e3abfb4cddd252782a383715e02c5d',
+        '33e6b79d3e605b840564af8e26da07b16e2246506df5cd65476ad96d0b3c711c',
         None,
     ),
     (
@@ -183,7 +184,7 @@ WALLET_REFUND_ONLY_MODULES = (
 )
 WALLET_REFUND_CHANGED_MODULES = {
     'api/v1/billing.py': '362c65cec56c089142207194a099038c22013af99e9366b4f172e85f60424258',
-    'services/agent_mesh_dispatcher.py': '2e93a8ca2574d46ea1a32ee6523e99ebf4c8348104b27453efe1f510bb83f7b9',
+    MESH_DISPATCHER_MODULE: '2e93a8ca2574d46ea1a32ee6523e99ebf4c8348104b27453efe1f510bb83f7b9',
     'services/billing_admin_entitlement_service.py': '8b19fe009a991e809815ea5390d4fe2fde280dd3c27b83aec3d6815e1b6e69f4',
     'services/billing_checkout_service.py': '8c3d70c4adf16dcbd3a42b52a2318d3c1890bfe2b038c925952a63a8ccaab049',
     'services/billing_ledger_service.py': '51985c913f3270d6dd138dca23d75fc01a392a03d0ba336c4c51ad1b8a0d77f9',
@@ -293,6 +294,17 @@ REVIEWED_RECONCILIATION_PROPOSAL_PROFILE = {
     'api/v1/billing.py': '12101dc243d6d5b5eb9b36f7309d7c1afe3c1a174057d3d3a6fe775aa7b8b77e',
     'services/billing_reservation_reconciliation_service.py': 'd3d00e876cb6c7f003ed37d959be80796668468f10ac082646f0c65add8cf6aa',
 }
+# The ordinary static verification branch uses the existing temporary-agent runtime.
+# Bind its dispatcher to this release's complete billing profile.
+REVIEWED_STATIC_VERIFIER_PROFILE = {
+    **REVIEWED_RECONCILIATION_PROPOSAL_PROFILE,
+    MESH_DISPATCHER_MODULE: '781fc7c388ce58ad46b8b7f7bcefa7e04e14c46986af3f89708ed1fbe8533fe8',
+}
+# The generic verifier routing refinement separates non-site verify_results from site execution.
+REVIEWED_GENERIC_VERIFIER_PROFILE = {
+    **REVIEWED_STATIC_VERIFIER_PROFILE,
+    MESH_DISPATCHER_MODULE: '2a0212a2294cac167d14ffeb9609035004507665c56d26c2058996552fb9d799',
+}
 REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
     REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
     REVIEWED_ENTERPRISE_HISTORY_PROFILE,
@@ -305,11 +317,17 @@ REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
     REVIEWED_WALLET_GRANTS_PROFILE,
     REVIEWED_WALLET_ORDER_HISTORY_PROFILE,
     REVIEWED_RECONCILIATION_PROPOSAL_PROFILE,
+    REVIEWED_STATIC_VERIFIER_PROFILE,
+    REVIEWED_GENERIC_VERIFIER_PROFILE,
 )
 
 
 def _renewal_profile_present(digests: dict[str, str]) -> bool:
-    return (any(digests.get('api/v1/billing.py') == profile['api/v1/billing.py']
+    return (digests.get(MESH_DISPATCHER_MODULE) in {
+                REVIEWED_STATIC_VERIFIER_PROFILE[MESH_DISPATCHER_MODULE],
+                REVIEWED_GENERIC_VERIFIER_PROFILE[MESH_DISPATCHER_MODULE],
+            }
+            or any(digests.get('api/v1/billing.py') == profile['api/v1/billing.py']
                 for profile in REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS)
             or any(digests.get(path) == digest for path, digest in ENTERPRISE_RENEWAL_CHANGED_MODULES.items())
             or any(digests.get(path) == digest

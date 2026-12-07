@@ -129,6 +129,20 @@ class AgentTeamRetryIn(_AgentTeamRetryBase):
     supervisor_plan_sha256: str = Field(default="", max_length=64, pattern=r"^(?:[0-9a-f]{64})?$")
 
 
+class AgentTeamSteeringIn(_StrictModel):
+    surface: Literal["user", "admin"]
+    session_id: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    request_id: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("text")
+    @classmethod
+    def nonblank(cls, text: str) -> str:
+        if not text.strip():
+            raise ValueError("补充说明不能为空")
+        return text.strip()
+
+
 class AgentTeamCancelIn(_StrictModel):
     reason: str = Field(default="用户取消", max_length=1000)
 

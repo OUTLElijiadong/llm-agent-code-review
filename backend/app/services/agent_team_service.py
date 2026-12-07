@@ -27,8 +27,8 @@ from app.models.agent_team import AgentTeam, AgentTeamEvent, AgentTeamMember, Ag
 from app.models.custom_agent import CustomAgent, CustomAgentRelease, CustomAgentVersion
 from app.models.project_source_revision import ProjectSourceRevision
 from app.models.user import User
-from app.schemas.agent_team import AgentTeamCreateIn, TemporaryAgentDefinition
-from app.services import audit_service
+from app.schemas.agent_team import AgentTeamCreateIn, AgentTeamSteeringIn, TemporaryAgentDefinition
+from app.services import audit_service, static_review_plan
 from app.services.agent_team_projection import project_team_result
 from app.services.ai_usage_context import current_attribution, model_attribution, run_attribution
 
@@ -1555,10 +1555,28 @@ def _team_message_page(
     }
 
 
-def _team_metadata_out(team: Any, counts: dict[str, int]) -> dict[str, Any]:
+def _parent_run_ids(db: Session, teams: list) -> dict[int, str]:
+    ids = {value for team in teams for value in (team.agent_run_id, team.root_agent_run_id) if value}
+    if not ids:
+        return {}
+    runs = db.query(AgentResponseRun.id, AgentResponseRun.run_id, AgentResponseRun.user_id,
+                    AgentResponseRun.surface, AgentResponseRun.session_key).filter(AgentResponseRun.id.in_(ids)).all()
+    by_scope = {(r.id, r.user_id, r.surface, r.session_key): r.run_id for r in runs}
+    result = {}
+    for team in teams:
+        for candidate in (team.agent_run_id, team.root_agent_run_id):
+            run_id = by_scope.get((candidate, team.user_id, team.surface, team.session_key))
+            if run_id:
+                result[team.id] = run_id
+                break
+    return result
+
+
+def _team_metadata_out(team: Any, counts: dict[str, int], parent_run_id: Optional[str]) -> dict[str, Any]:
     """列表与详情共用的标识、状态、时间和统计，不读取业务 JSON。"""
     return {
         "team_id": int(team.id),
+        "parent_run_id": parent_run_id,
         "user_id": int(team.user_id),
         "surface": team.surface,
         "session_id": team.session_key,
@@ -1618,7 +1636,7 @@ def _team_out(db: Session, team: AgentTeam, *, include_events: bool = False) -> 
                 "tool": "get_agent_team", "team_id": team.id, "task_id": item.id, "result_path": "",
             }} for item in verification]
     output = {
-        **_team_metadata_out(team, _task_counts(tasks)),
+        **_team_metadata_out(team, _task_counts(tasks), _parent_run_ids(db, [team]).get(team.id)),
         "summary": project_team_result(summary, team_id=team.id,
                                        result_scope="team_summary", budget=24000),
         "error": project_team_result(_unjson(team.error_json, {}), team_id=team.id,
@@ -1674,6 +1692,30 @@ def _create_team(db: Session, user: User, payload: AgentTeamCreateIn) -> dict[st
             or response_run_stop_requested(parent_run)
         ):
             raise AgentTeamValidationError("父级小菱运行已结束，不能再启动子 Agent 团队")
+        if static_review_plan.is_static_run(parent_run):
+            if (parent_run.surface != payload.surface or parent_run.session_key != payload.session_id
+                    or not static_review_plan.permits_graph(
+                        [m.model_dump() for m in payload.members], [t.model_dump() for t in payload.tasks],
+                    )):
+                raise AgentTeamValidationError("静态组队只允许本轮无工具的临时审查和核验任务")
+            # InnoDB may already hold a consistent-read snapshot from the authority checks.
+            # After waiting for the parent lock, a current read observes the previous creator.
+            existing_team = (db.query(AgentTeam.id)
+                             .filter_by(agent_run_id=parent_run.id, user_id=user.id)
+                             .with_for_update().first())
+            if existing_team:
+                raise AgentTeamValidationError(f"本轮静态审查已创建团队 {existing_team.id}，请读取原团队")
+            source = static_review_plan.run_metadata(parent_run).get("static_review_source")
+            if source:
+                static_review_plan.check_source(db, user, source)
+                roles = {member.member_key: member.role for member in payload.members}
+                for item in payload.tasks:
+                    try:
+                        item.input = static_review_plan.bind_source(
+                            item.input, source, worker=roles[item.member_key] == "worker",
+                        )
+                    except ValueError as exc:
+                        raise AgentTeamValidationError(str(exc)) from exc
         if has_browser_tasks and (
             parent_run.surface != payload.surface or parent_run.session_key != payload.session_id
         ):
@@ -1956,6 +1998,7 @@ def list_teams(
         AgentTeam.objective, AgentTeam.status, AgentTeam.max_active_children, AgentTeam.max_attempts,
         AgentTeam.priority, AgentTeam.trace_id, AgentTeam.deadline_at, AgentTeam.started_at,
         AgentTeam.completed_at, AgentTeam.create_time, AgentTeam.update_time, AgentTeam.archived_at,
+        AgentTeam.agent_run_id, AgentTeam.root_agent_run_id,
     ).filter(AgentTeam.user_id == int(user.id))
     if not _is_admin(db, user):
         query = query.filter(AgentTeam.surface == "user")
@@ -1977,8 +2020,10 @@ def list_teams(
         ).all()
         for team_id, task_status, count in task_totals:
             status_totals[int(team_id)][str(task_status)] = int(count)
+    parents = _parent_run_ids(db, rows)
     return {
-        "items": [_team_metadata_out(row, _task_counts_from_status_totals(status_totals[int(row.id)])) for row in rows],
+        "items": [_team_metadata_out(row, _task_counts_from_status_totals(status_totals[int(row.id)]),
+                                    parents.get(row.id)) for row in rows],
         "total": total,
     }
 
@@ -2229,6 +2274,143 @@ def _locked_team_tasks(db: Session, team: AgentTeam) -> list[AgentTeamTask]:
         .with_for_update()
         .all()
     )
+
+
+def _accepts_review_focus(address: str, task: AgentTeamTask, data: dict) -> bool:
+    """Return whether this reviewer consumes instructions; reject non-review teams as a whole."""
+    if not isinstance(data, dict) or any(key in data for key in (
+        "capability", "target_url", "remote_target_url", "action", "command", "args", "url",
+    )):
+        raise AgentTeamValidationError("当前团队含静态审查范围以外的操作")
+    op = data.get("operation")
+    if address == "agent:code_reviewer" and op in (None, "review_code"):
+        return True
+    if address == "agent:project_analyzer" and op in (None, "inspect_project"):
+        # A fixed project listing supplies evidence but cannot incorporate natural language.
+        return op is None and not data.get("project_id")
+    if address == "agent:reporter" and op in (None, "summary"):
+        return False
+    if address.startswith("temporary:") and op in (None, "analyze", "answer_question", "verify_results"):
+        if op != "verify_results" or _unjson(task.dependency_keys_json, []):
+            return True
+    raise AgentTeamValidationError("只有静态审查团队支持在执行中调整关注点")
+
+
+def is_static_review_verification(db: Session, owner_id: int, team_id: int, task_id: int) -> bool:
+    """Select tool-free verification only for a persisted, exclusively static team."""
+    rows = (
+        db.query(AgentTeamTask, AgentTeamMember.address)
+        .join(AgentTeam, AgentTeam.id == AgentTeamTask.team_id)
+        .join(AgentTeamMember, and_(AgentTeamMember.id == AgentTeamTask.member_id,
+                                    AgentTeamMember.team_id == AgentTeam.id))
+        .filter(AgentTeam.id == team_id, AgentTeam.user_id == owner_id)
+        .all()
+    )
+    found = False
+    for task, address in rows:
+        data = _unjson(task.input_json, {})
+        try:
+            _accepts_review_focus(address, task, data)
+        except AgentTeamValidationError:
+            return False
+        if task.id == task_id and address.startswith("temporary:") and data.get("operation") == "verify_results":
+            found = True
+    return found
+
+
+def is_site_verification_task(db: Session, owner_id: int, team_id: int, task_id: int) -> bool:
+    """仅当核验任务的上游依赖包含站点执行或页面操作时，才路由到 site_agent_service。"""
+    task = (
+        db.query(AgentTeamTask)
+        .join(AgentTeam, AgentTeam.id == AgentTeamTask.team_id)
+        .filter(
+            AgentTeam.id == team_id,
+            AgentTeam.user_id == owner_id,
+            AgentTeamTask.id == task_id,
+        )
+        .first()
+    )
+    if task is None:
+        return False
+    dependencies = _unjson(task.dependency_keys_json, [])
+    if not isinstance(dependencies, list) or not dependencies:
+        return False
+    wanted = [str(key) for key in dependencies if isinstance(key, str) and key]
+    if not wanted:
+        return False
+    upstream_rows = (
+        db.query(AgentTeamTask.input_json, AgentTeamMember.address)
+        .join(
+            AgentTeamMember,
+            and_(
+                AgentTeamMember.id == AgentTeamTask.member_id,
+                AgentTeamMember.team_id == AgentTeamTask.team_id,
+            ),
+        )
+        .filter(
+            AgentTeamTask.team_id == team_id,
+            AgentTeamTask.task_key.in_(wanted),
+        )
+        .all()
+    )
+    for input_json, address in upstream_rows:
+        if address == "agent:site_operator":
+            return True
+        upstream_input = _unjson(input_json, {})
+        if isinstance(upstream_input, Mapping) and upstream_input.get("operation") in {
+            "execute_capability",
+            "operate_current_page",
+        }:
+            return True
+    return False
+
+
+def record_review_steering(db: Session, user: User, team_id: int, note: AgentTeamSteeringIn) -> dict:
+    """Serialize with claiming/cancellation; an acknowledgement never rewrites leased work."""
+    team = _team_or_raise(db, user, team_id, lock=True)
+    if (team.surface, team.session_key) != (note.surface, note.session_id):
+        raise AgentTeamAccessError("团队与当前会话不匹配")
+    fingerprint = hashlib.sha256(note.text.encode()).hexdigest()
+    prior = db.query(AgentTeamEvent).filter_by(
+        team_id=team.id, event_type="team.steering", message_id=note.request_id,
+    ).with_for_update().first()
+    if prior:
+        saved = _unjson(prior.detail_json, {})
+        if saved.get("digest") != fingerprint:
+            raise AgentTeamLeaseError("该请求编号已用于另一条补充说明")
+        return {k: saved[k] for k in ("team_id", "request_id", "text", "status", "affected_tasks")}
+    require_parent_run_not_stopped(db, team)
+    if team.status in _TERMINAL_TEAM:
+        raise AgentTeamLeaseError("团队已结束，无法继续插话")
+    tasks = _locked_team_tasks(db, team)
+    members = dict(db.query(AgentTeamMember.id, AgentTeamMember.address).filter_by(team_id=team.id).all())
+    addition = f"用户补充的审查关注点：{note.text}"
+    ready = []
+    for task in tasks:
+        address = members.get(task.member_id, "")
+        data = _unjson(task.input_json, {})
+        if not _accepts_review_focus(address, task, data):
+            continue
+        if task.attempt_count or task.status not in {"queued", "waiting_dependency"}:
+            continue
+        if len(task.instructions) + 2 + len(addition) > 12000:
+            raise AgentTeamValidationError("补充说明超过任务长度限制，请缩短后再发送")
+        ready.append((task, address, data))
+    for task, address, data in ready:
+        task.instructions += f"\n\n{addition}"
+        if address == "agent:code_reviewer":
+            # review_code consumes rules separately from the task's planning instructions.
+            rules = data.get("rules")
+            data["rules"] = [*rules, addition] if isinstance(rules, list) else f"{rules or '通用质量审查'}\n{addition}"
+            task.input_json = _json(data)
+    receipt = {
+        "team_id": str(team.id), "request_id": note.request_id, "text": _public(note.text),
+        "status": "recorded", "affected_tasks": len(ready),
+    }
+    _event(db, team, "team.steering", actor_address=f"user:{user.id}", message_id=note.request_id,
+           detail={**receipt, "digest": fingerprint})
+    db.commit()
+    return receipt
 
 
 def _user_cancelled_task(task: AgentTeamTask) -> bool:

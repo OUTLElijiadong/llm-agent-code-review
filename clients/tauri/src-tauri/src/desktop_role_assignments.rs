@@ -72,6 +72,13 @@ pub(crate) enum AccountAction {
 }
 
 impl AccountAction {
+    fn capability(self) -> &'static str {
+        match self {
+            Self::Permissions | Self::DataScope => "role_template_conditions",
+            _ => "account_approvals",
+        }
+    }
+
     fn code(self) -> &'static str {
         match self {
             Self::Role => "user.set_role",
@@ -193,10 +200,7 @@ impl Request {
         let direct = match &self {
             Self::Assign { .. } => capabilities(account, scope, "account_approvals", None).await?["direct"].as_bool(),
             Self::Decide { kind, .. } => {
-                let feature = if matches!(kind, AccountAction::Permissions | AccountAction::DataScope) {
-                    "role_template_conditions"
-                } else { "account_approvals" };
-                if capabilities(account, scope, feature, None).await?["direct"] != true {
+                if capabilities(account, scope, kind.capability(), None).await?["direct"] != true {
                     return Err("审批需要最高管理员身份。".into());
                 }
                 Some(true)
@@ -206,6 +210,7 @@ impl Request {
         let (method, path, body, expected_id) = match self {
             Self::Pending { kind, before } => {
                 let cursor = before.as_deref().map(id).transpose()?;
+                capabilities(account, scope, kind.capability(), None).await?;
                 let mut path = format!("{APPROVALS}?action={}&status=pending&limit=100", kind.code());
                 if let Some(cursor) = cursor { path.push_str(&format!("&before_id={cursor}")); }
                 let rows: Vec<Approval> = account.authorized(scope, Method::GET, &path, None, 1 << 20).await?;
@@ -236,6 +241,7 @@ impl Request {
                 {
                     return Err("请输入完整账号名。".into());
                 }
+                capabilities(account, scope, "account_approvals", None).await?;
                 let query = Url::parse_with_params("https://localhost", &[("username", value)])
                     .map_err(|_| "账号名无效。")?;
                 (

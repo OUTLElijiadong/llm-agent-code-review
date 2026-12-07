@@ -266,6 +266,11 @@ class AgentPageContext(StrictInputModel):
         return self
 
 
+class StaticReviewSource(StrictInputModel):
+    project_id: int = Field(gt=0, strict=True)
+    file_id: int = Field(gt=0, strict=True)
+
+
 class AgentResponsesRequest(StrictInputModel):
     action: Literal["start", "approve", "reject", "answer", "retry", "cancel"] = "start"
     surface: Literal["user", "admin"] = "user"
@@ -273,6 +278,8 @@ class AgentResponsesRequest(StrictInputModel):
     messages: List[AgentResponseMessage] = Field(default_factory=list, max_length=100)
     # 新客户端只提交本轮用户输入；旧对话由同账号服务端账本恢复并由 runtime 压缩。
     use_server_history: bool = False
+    static_review_plan: bool = Field(default=False, strict=True)
+    static_review_source: Optional[StaticReviewSource] = None
     run_id: str = Field(default="", max_length=80)
     call_id: str = Field(default="", max_length=160)
     answer: str = Field(default="", max_length=20_000)
@@ -314,6 +321,12 @@ class AgentResponsesRequest(StrictInputModel):
 
     @model_validator(mode="after")
     def validate_action_fields(self) -> "AgentResponsesRequest":
+        if self.static_review_source is not None and not self.static_review_plan:
+            raise ValueError("文件来源仅适用于本轮手工静态审查")
+        if self.static_review_plan and (self.surface != "user" or self.action != "start" or self.mesh_message_id
+                                       or len(self.messages) != 1 or self.messages[0].role != "user"
+                                       or self.messages[0].images):
+            raise ValueError("静态审查组队仅接受用户主动发起的纯文本请求")
         if self.action == "start":
             if self.use_server_history and not self.mesh_message_id and (
                 len(self.messages) != 1 or self.messages[0].role != "user"
@@ -411,6 +424,7 @@ def get_agent_response_session(
     session_id: str = Query(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    include_run_ids: bool = False,
 ) -> Resp[dict]:
     """恢复当前用户会话最近一次 Responses 运行及待处理动作。"""
 
@@ -463,7 +477,7 @@ def get_agent_response_session(
         checkpoint = {}
     replay_events = _public_completed_tool_events(db, row, checkpoint)
     history_page = _session_history_page(
-        db, user_id=int(user.id), surface=surface, session_id=session_id, limit=100,
+        db, user_id=int(user.id), surface=surface, session_id=session_id, limit=100, include_run_ids=include_run_ids,
     )
     return Resp(
         data={
@@ -511,6 +525,7 @@ def get_agent_response_session_messages(
     limit: int = Query(default=50, ge=1, le=100),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    include_run_ids: bool = False,
 ) -> Resp[dict]:
     """按会话内稳定的零基序号取更早消息，不传回整段无界历史。"""
 
@@ -518,7 +533,7 @@ def get_agent_response_session_messages(
         raise ForbiddenError("仅管理员可使用管理员 Agent", code=40300)
     return Resp(data=_session_history_page(
         db, user_id=int(user.id), surface=surface, session_id=session_id,
-        before_message=before_message, limit=limit,
+        before_message=before_message, limit=limit, include_run_ids=include_run_ids,
     ))
 
 
@@ -745,7 +760,9 @@ def _public_session_messages(db: Session, row: AgentResponseRun, checkpoint: Map
     return messages
 
 
-def _public_session_history_messages(db: Session, selected: AgentResponseRun) -> list[dict[str, Any]]:
+def _public_session_history_messages(
+    db: Session, selected: AgentResponseRun, *, include_run_ids: bool = False,
+) -> list[dict[str, Any]]:
     """从完整运行账本重建同账号会话的可见消息，不截断模型上下文。"""
     from app.models.agent_multimodal import AgentMultimodalAsset
 
@@ -793,9 +810,13 @@ def _public_session_history_messages(db: Session, selected: AgentResponseRun) ->
             run = run_by_id.get(str(item.run_id)) if item.run_id else None
             if run is not None and run.mesh_message_id and str(transcript_item.get("role") or "") != "assistant":
                 continue
-            history.extend(_public_transcript_messages(
+            visible = _public_transcript_messages(
                 [transcript_item], image_assets=assets_by_run.get(str(item.run_id), {}),
-            ))
+            )
+            if include_run_ids and run is not None:
+                for message in visible:
+                    message["run_id"] = run.run_id
+            history.extend(visible)
         return history
 
     query = (
@@ -841,12 +862,18 @@ def _public_session_history_messages(db: Session, selected: AgentResponseRun) ->
         offset += len(batch)
         if len(batch) < 100:
             break
-    return _merge_public_history_runs(runs, visible_by_run)
+    history = _merge_public_history_runs(runs, visible_by_run)
+    if include_run_ids:
+        # Merge first: run metadata must not change the comparison of overlapping prefixes.
+        for run in runs:
+            for message in visible_by_run[int(run.id)]:
+                message["run_id"] = run.run_id
+    return history
 
 
 def _session_history_page(
     db: Session, *, user_id: int, surface: str, session_id: str,
-    limit: int, before_message: Optional[int] = None,
+    limit: int, before_message: Optional[int] = None, include_run_ids: bool = False,
 ) -> dict[str, Any]:
     """只传回一个有界页面；游标是完整历史中的零基起点。"""
 
@@ -857,7 +884,7 @@ def _session_history_page(
         AgentResponseRun.surface == surface,
         AgentResponseRun.session_key == session_id,
     ).order_by(AgentResponseRun.id.desc()).first()
-    history = _public_session_history_messages(db, selected) if selected is not None else []
+    history = _public_session_history_messages(db, selected, include_run_ids=include_run_ids) if selected is not None else []
     total = len(history)
     end = total if before_message is None else min(total, max(0, before_message))
     start = max(0, end - limit)
@@ -1954,6 +1981,10 @@ async def stream_agent_response(
                                     "event_sink": sink,
                                     "on_created": publish_created,
                                 }
+                                if payload.static_review_plan:
+                                    start_kwargs["static_review_plan"] = True
+                                    if payload.static_review_source is not None:
+                                        start_kwargs["static_review_source"] = payload.static_review_source.model_dump()
                                 if server_history_transcript is not None:
                                     start_kwargs["server_history_transcript"] = server_history_transcript
                                 if isinstance(trusted_terminal_team_snapshot, dict):

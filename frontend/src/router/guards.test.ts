@@ -145,21 +145,22 @@ describe('router guards', () => {
     expect(auth.user.clearSession).toHaveBeenCalledOnce()
   })
 
-  it('enforces legacy roles while allowing admins to operate authenticated user pages', async () => {
-    /** 管理小菱需要跨管理端与用户端工作，管理员不应被二次重定向打断。 */
+  it('enforces legacy roles and isolates admins from member code workspaces', async () => {
+    /** 管理员与代码工作区隔离，访问用户代码空间时回到管理总览，管理面与只读复核详情按策略放行。 */
     const { before } = installHarness()
+    const adminHome = { path: '/admin/operations?section=overview', replace: true }
     auth.user.token = 'token'
     auth.user.profile = { id: 1, role: 'admin' }
     auth.user.isAdmin.mockReturnValue(true)
 
     expect(await before(route('/admin/users', { role: 'reviewer' }), route('/'))).toBe(true)
-    expect(await before(route('/projects'), route('/'))).toBe(true)
-    expect(await before(route('/sandboxes'), route('/'))).toBe(true)
-    expect(await before(route('/agent-studio'), route('/'))).toBe(true)
-    expect(await before(route('/projects/1'), route('/'))).toBe(true)
+    expect(await before(route('/projects'), route('/'))).toEqual(adminHome)
+    expect(await before(route('/sandboxes'), route('/'))).toEqual(adminHome)
+    expect(await before(route('/agent-studio'), route('/'))).toEqual(adminHome)
+    expect(await before(route('/projects/1'), route('/'))).toEqual(adminHome)
     expect(await before(route('/reviews/2'), route('/'))).toBe(true)
     expect(await before(route('/code/3/file/4'), route('/'))).toBe(true)
-    expect(await before(route('/reports/5'), route('/'))).toBe(true)
+    expect(await before(route('/reports/5'), route('/'))).toEqual(adminHome)
 
     auth.user.profile = { id: 2, role: 'user' }
     auth.user.isAdmin.mockReturnValue(false)

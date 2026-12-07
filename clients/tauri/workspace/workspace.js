@@ -7,6 +7,12 @@ const resumeWorkspace = byId('resume-workspace');
 const up = byId('up');
 const directory = byId('directory');
 const entries = byId('entries');
+const directoryMore = byId('directory-more');
+let directoryOffset = null;
+const listedNames = new Set();
+const listedFiles = new Map();
+let listedFolders = 0;
+let findingContext = null;
 const preview = byId('preview');
 const reveal = byId('reveal');
 const fileActions = byId('file-actions');
@@ -184,6 +190,8 @@ async function run(action, waitMessage = '') {
 }
 
 function clearFile() {
+  findingContext = null;
+  byId('finding-context').hidden = true;
   clearResumeContext();
   activeFile = null;
   activeContents = '';
@@ -206,22 +214,56 @@ function parentPath(path) {
   return path.split('/').slice(0, -1).join('/');
 }
 
-async function loadDirectory(relative) {
+function paintDirectoryPage(result, offset) {
+  if (offset === 0) {
+    listedNames.clear();
+    listedFiles.clear();
+    listedFolders = 0;
+  }
+  const additional = result.entries.filter(entry => !listedNames.has(entry.name));
+  for (const entry of additional) {
+    listedNames.add(entry.name);
+    if (entry.directory) listedFolders++;
+  }
+  for (const [path, file] of renderEntries(additional, null, offset !== 0)) listedFiles.set(path, file);
+  directoryOffset = Number.isSafeInteger(result.next_offset) && result.next_offset > offset ? result.next_offset : null;
+  directoryMore.hidden = directoryOffset === null;
+  byId('directory-facts').textContent =
+    factNumber.format(listedFolders) + ' 个文件夹 · ' + factNumber.format(listedNames.size - listedFolders) + ' 个文件';
+}
+
+async function loadNextPage() {
+  if (directoryOffset === null) return;
+  const offset = directoryOffset;
+  const result = await projectRequest('workspace_list', { relative: locationPath, offset });
+  paintDirectoryPage(result, offset);
+}
+
+directoryMore.addEventListener('click', () => run(async () => {
+  const previousCount = entries.children.length;
+  await loadNextPage();
+  const firstNew = entries.children[previousCount]?.querySelector('button');
+  (firstNew || (directoryMore.hidden ? directory : directoryMore)).focus();
+  status.textContent = directoryMore.hidden ? '已显示全部条目。' : '可继续显示更多文件。';
+}, DIRECTORY_WAIT_MESSAGE));
+
+async function loadDirectory(relative, targetPath = null) {
   const result = await projectRequest('workspace_list', { relative });
   locationPath = relative;
   clearFile();
-  const files = renderEntries(result.entries);
-  const folders = result.entries.filter(item => item.directory).length;
-  byId('directory-facts').textContent =
-    factNumber.format(folders) + ' 个文件夹 · ' + factNumber.format(result.entries.length - folders) + ' 个文件';
+  paintDirectoryPage(result, 0);
+  while (targetPath && !listedFiles.has(targetPath) && directoryOffset !== null) await loadNextPage();
   directory.textContent = [scope.label, relative].filter(Boolean).join(' / ');
-  status.textContent = result.truncated
-    ? '目录内容较多，仅显示部分文件。'
-    : (result.entries.length ? '' : '此目录没有可预览文件');
-  return files;
+  status.textContent = directoryOffset !== null ? '可继续显示更多文件。' : (listedNames.size ? '' : '此目录没有可预览文件');
+  return listedFiles;
 }
 
 function displaySource(contents) {
+  if (findingContext && contents !== activeContents) {
+    findingContext.position = null;
+    findingContext.recheckNote = null;
+    renderFindingContext();
+  }
   if (resumeReference && contents !== resumeReference.expected) clearResumeContext();
   activeContents = contents;
   editBaseAvailable = true;
@@ -250,8 +292,8 @@ async function openFile(entry, relative, button, verifiedSource) {
   status.textContent = refreshed ? '原文已更新，已保留草稿。' : `已打开 ${entry.name}`;
 }
 
-function renderEntries(list, checkpoint = null) {
-  entries.replaceChildren();
+function renderEntries(list, checkpoint = null, append = false) {
+  if (!append) entries.replaceChildren();
   const files = new Map();
   for (const entry of list) {
     const item = document.createElement('li');
@@ -359,7 +401,7 @@ function showResumeContext(resume) {
 async function restoreChosenPosition(resume) {
   let files;
   try {
-    files = await loadDirectory(resume?.folder || '');
+    files = await loadDirectory(resume?.folder || '', resume?.selected_file);
   } catch (problem) {
     if (problem === workspaceChanged || !resume?.folder) throw problem;
     await loadDirectory('');
@@ -388,7 +430,7 @@ async function applyOpenedWorkspace(nextScope, opener = null, showWaiting = null
   workspace.hidden = false;
   window.prismPageHost?.closeAllPages?.();
   startupView = null;
-  scope = { label: nextScope.label };
+  scope = { label: nextScope.label, identity: nextScope.identity };
   locationPath = '';
   clearFile();
   entries.replaceChildren();
@@ -575,7 +617,15 @@ function openEditor(opener, initial, review) {
   reviewForm.hidden = !review;
   editDialog.showModal();
   if (review) showReviewDiff();
-  else showEditor();
+  else {
+    showEditor();
+    if (findingContext?.finding && findingContext.position && initial === activeContents) {
+      const { start, end } = findingContext.position;
+      editText.focus();
+      editText.setSelectionRange(start, end);
+      editText.scrollTop = preview.scrollTop;
+    }
+  }
 }
 
 window.openPrismEdit = (opener) => run(async () => {
@@ -710,8 +760,9 @@ saveEdit.addEventListener('click', () => run(async () => {
     editDialog.close();
     status.textContent = `已保存 ${relative}`;
     try {
-      const { entries: updated } = await projectRequest('workspace_list', { relative: locationPath });
-      renderEntries(updated);
+      const updated = await projectRequest('workspace_list', { relative: locationPath });
+      paintDirectoryPage(updated, 0);
+      while (!listedFiles.has(activeFile) && directoryOffset !== null) await loadNextPage();
     } catch (problem) {
       if (problem === workspaceChanged) throw problem;
       status.textContent = `已保存 ${relative}，重新打开目录可查看副本。`;
@@ -906,6 +957,105 @@ const reportDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', time
 let reviewOpener = null;
 let reviewBusy = false;
 
+function renderFindingContext() {
+  const { report, finding, position } = findingContext;
+  byId('finding-context').hidden = false;
+  const related = finding ? `第 ${finding.line} 行 · ${finding.message}` : '已打开报告对应的文件。';
+  byId('finding-location').textContent = findingContext.recheckNote || (position ? related : '当前文件与报告版本或行号无法核对，可复查当前版本。');
+  byId('finding-ask').hidden = !finding || !position || !window.prismAccount?.scope?.();
+  byId('finding-recheck').textContent = report.mode === 'model' ? '模型复查…' : '复查当前文件';
+}
+
+function locateFinding(report, finding) {
+  if (pending || reviewBusy) return;
+  const revision = reviewRevision;
+  void run(async () => {
+    reviewBusy = true;
+    reviewFailure.hidden = true;
+    try {
+      if (!window.prismReportNavigation.matchesProject(report, scope)) {
+        const chosen = await projectRequest('workspace_choose');
+        if (!chosen) return;
+        await applyOpenedWorkspace(chosen);
+        if (!window.prismReportNavigation.matchesProject(report, scope)) {
+          throw '所选项目与这份报告不符，请从本地记录重新选择原项目。';
+        }
+      }
+      const relative = report.relative_path;
+      const folder = parentPath(relative);
+      const item = (folder === locationPath && listedFiles.get(relative))
+        || (await loadDirectory(folder, relative)).get(relative);
+      if (!item) throw '此文件已移动或无法预览，请重新打开原项目核对。';
+      const contents = await projectRequest('workspace_read', { relative });
+      const position = await window.prismReportNavigation.sourcePosition(contents, report.content_sha256, finding?.line ?? 1);
+      if (revision !== reviewRevision) return;
+      await openFile(item.entry, relative, item.button, contents);
+      findingContext = { report, finding, position };
+      renderFindingContext();
+      reviewOpener = preview;
+      if (reviewDialog.open) reviewDialog.close();
+      window.prismPageHost?.closeAllPages?.();
+      workspace.dispatchEvent(new CustomEvent('prism:project-opened', { cancelable: true, detail: preview }));
+      workspace.dispatchEvent(new CustomEvent('prism:file-opened', { detail: preview }));
+      preview.focus();
+      if (position && finding) {
+        preview.setSelectionRange(position.start, position.end);
+        const lineHeight = Number.parseFloat(getComputedStyle(preview).lineHeight) || 20;
+        preview.scrollTop = Math.max(0, lineHeight * (finding.line - 1) - preview.clientHeight / 3);
+      }
+    } catch (problem) {
+      if (revision !== reviewRevision) return;
+      if (!reviewDialog.open) throw problem;
+      reviewFailure.hidden = false;
+      reviewFailure.textContent = typeof problem === 'string' ? problem : '无法打开报告对应的文件。';
+    } finally {
+      if (revision === reviewRevision) reviewBusy = false;
+    }
+  });
+}
+
+function reportLocationButton(report, finding) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'report-source-link';
+  button.textContent = finding ? `第 ${finding.line} 行` : '打开文件';
+  const action = window.prismReportNavigation.matchesProject(report, scope) ? '打开文件' : '选择原项目并打开文件';
+  button.setAttribute('aria-label', `${action} ${report.relative_path}${finding ? ' 第 ' + finding.line + ' 行' : ''}`);
+  button.addEventListener('click', () => locateFinding(report, finding));
+  return button;
+}
+
+byId('finding-ask').addEventListener('click', () => void run(async () => {
+  const context = findingContext;
+  if (!context?.finding || !context.position || !window.prismAccount?.scope?.()) return;
+  const latest = await projectRequest('workspace_read', { relative: activeFile });
+  if (latest !== activeContents) {
+    displaySource(latest);
+    return;
+  }
+  const { report, finding } = context;
+  const question = `请解释本地审查报告中 ${report.relative_path} 第 ${finding.line} 行的发现「${finding.message}」，并给出修复和复查建议。`;
+  window.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: question } }));
+}));
+
+byId('finding-recheck').addEventListener('click', async event => {
+  const context = findingContext;
+  if (pending || !context) return;
+  const opener = event.currentTarget;
+  let ready = false;
+  await run(async () => {
+    const latest = await projectRequest('workspace_read', { relative: activeFile });
+    if (latest !== activeContents) displaySource(latest);
+    ready = true;
+  });
+  if (!ready || findingContext !== context) return;
+  if (context.report.mode === 'model') {
+    window.dispatchEvent(new CustomEvent('prism:model-review', { detail: opener }));
+  } else {
+    startLocalReview(opener, context.finding);
+  }
+});
+
 function paintReports(reports) {
   for (const report of reports) {
     const article = document.createElement('article');
@@ -915,20 +1065,24 @@ function paintReports(reports) {
     timestamp.className = 'path';
     timestamp.textContent = (report.mode === 'model' ? '模型辅助 · ' : '') + reportDate.format(new Date(report.created_at_ms));
     article.append(heading, timestamp);
+    if (!report.workspace_sha256) {
+      const note = document.createElement('p');
+      note.className = 'path';
+      note.textContent = '旧报告未记录项目标识，定位时请核对原项目目录。';
+      article.append(note);
+    }
     if (report.findings.length) {
       const findings = document.createElement('ul');
       for (const finding of report.findings) {
         const item = document.createElement('li');
-        const line = document.createElement('strong');
-        line.textContent = '第 ' + finding.line + ' 行';
-        item.append(line, document.createTextNode(finding.message));
+        item.append(reportLocationButton(report, finding), document.createTextNode(finding.message));
         findings.append(item);
       }
       article.append(findings);
     } else {
       const clean = document.createElement('p');
       clean.textContent = report.mode === 'model' ? '本次模型辅助未列出问题。' : '本次规则未发现问题。';
-      article.append(clean);
+      article.append(clean, reportLocationButton(report, null));
     }
     if (report.report_key) {
       const reportActions = document.createElement('div');
@@ -992,12 +1146,12 @@ async function showReview(opener, request, working) {
   reviewFailure.hidden = true;
   reviewDialog.showModal();
   try {
-    const { reports, unreadable } = await request();
+    const { reports, unreadable, note } = await request();
     if (revision !== reviewRevision) return;
     paintReports(reports);
     reviewMessage.textContent = unreadable
       ? unreadable + ' 份记录无法读取。'
-      : reports.length ? '' : '没有本地审查记录。';
+      : note || (reports.length ? '' : '没有本地审查记录。');
   } catch (problem) {
     if (revision !== reviewRevision) return;
     reviewMessage.textContent = '';
@@ -1027,6 +1181,10 @@ window.addEventListener('prism:account-changed', () => {
   if (reviewDialog.open) reviewDialog.close();
   if (checkpointDiff.open) checkpointDiff.close();
   scope = startupView = resumeReference = fileActionView = editOpener = null;
+  directoryOffset = null;
+  directoryMore.hidden = true;
+  listedNames.clear();
+  listedFiles.clear();
   resumeRevision++;
   resumeLabel = locationPath = '';
   editBaseAvailable = false;
@@ -1068,14 +1226,25 @@ resumeTaskReport.addEventListener('click', () => {
   }, '正在读取上次报告…');
 });
 
-function startLocalReview(opener) {
+function startLocalReview(opener, previousFinding = null) {
   if (!activeFile || pending || reviewBusy) return;
   const relative = activeFile;
   const expected = activeContents;
+  const sourceContext = findingContext;
   fileActionsDialog.close();
-  void showReview(opener, async () => ({
-    reports: [await invoke('workspace_review_file', { relative, expected })], unreadable: 0,
-  }), '正在检查本地规则…');
+  void showReview(opener, async () => {
+    const report = await invoke('workspace_review_file', { relative, expected });
+    let note = '';
+    if (previousFinding?.rule) {
+      const remaining = report.findings.filter(item => item.rule === previousFinding.rule).length;
+      note = remaining ? `复查完成，本次结果列出 ${remaining} 项同规则发现。` : '复查完成，本次结果未再列出同规则发现。';
+      if (sourceContext && findingContext === sourceContext && activeFile === relative && activeContents === expected) {
+        sourceContext.recheckNote = note;
+        renderFindingContext();
+      }
+    }
+    return { reports: [report], unreadable: 0, note };
+  }, '正在检查本地规则…');
 }
 reviewFile.addEventListener('click', () => startLocalReview(fileActions));
 historyOpener.addEventListener('click', () => showReview(
@@ -1107,6 +1276,7 @@ checkpointDiff.addEventListener('close', () => {
 });
 
 function showStartupView(view) {
+  directoryMore.hidden = true;
   clearFile();
   workspace.hidden = false;
   directory.textContent = [resumeLabel, view.folder].filter(Boolean).join(' / ');

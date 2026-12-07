@@ -251,3 +251,12 @@ def test_interleaved_background_replies_are_not_repeated_by_later_user_run(db, m
     assert _session(db, monkeypatch)["messages"] == history + [
         first_reply, question, second_reply, final,
     ]
+
+
+def test_native_messages_retain_originating_runs_across_overlapping_history(db):
+    first = [{"role": "user", "content": "检查命名"}, {"role": "assistant", "content": "已检查"}]
+    a = _run(db, messages=first)
+    b = _run(db, messages=first + [{"role": "user", "content": "继续核对注释"}])
+    data = api._session_history_page(db, user_id=107, surface="user", session_id="session-history",
+                                     limit=3, include_run_ids=True)
+    assert [row["run_id"] for row in data["messages"]] == [a.run_id, a.run_id, b.run_id]

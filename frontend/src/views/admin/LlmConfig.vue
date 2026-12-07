@@ -585,7 +585,9 @@ watch([() => userStore.profile?.id, () => userStore.token, canManage], () => {
   resetScope()
   const revision = scopeRevision
   void nextTick().then(() => {
-    if (revision === scopeRevision) return loadWorkspace()
+    if (revision === scopeRevision && userStore.profile && canManage.value && !(typeof window !== 'undefined' && window.__prismLogoutInProgress)) {
+      return loadWorkspace()
+    }
   })
 }, { flush: 'sync' })
 

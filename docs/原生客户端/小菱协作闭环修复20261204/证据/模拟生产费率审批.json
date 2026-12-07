@@ -1,0 +1,52 @@
+{
+  "environment": "隔离模拟生产，两个测试身份均由自动化操作",
+  "steps": [
+    {
+      "actor": 8101,
+      "method": "POST",
+      "path": "/api/billing/admin/rate-catalogs",
+      "http": 200
+    },
+    {
+      "actor": 8101,
+      "method": "POST",
+      "path": "/api/billing/admin/rate-catalogs/1/approve",
+      "http": 409
+    },
+    {
+      "actor": 8102,
+      "method": "GET",
+      "path": "/api/billing/rate-reviews/1",
+      "http": 403
+    },
+    {
+      "actor": 8101,
+      "method": "PUT",
+      "path": "/api/billing/admin/rate-reviewers/8102",
+      "http": 200
+    },
+    {
+      "actor": 8102,
+      "method": "GET",
+      "path": "/api/billing/rate-reviews/1",
+      "http": 200
+    },
+    {
+      "actor": 8102,
+      "method": "POST",
+      "path": "/api/billing/rate-reviews/1/approve",
+      "http": 200
+    }
+  ],
+  "catalog_id": 1,
+  "version_key": "f321cbadd20702b5690a532a3345e55a21a2f126e876c8569dcc2559edae3c94",
+  "source_sha256": "f56916aa0b589cbdd5a934aea8b4aea1cb302631b2f107ce9f09e3c6c32df8b3",
+  "approved_at_utc": "2026-12-03T17:29:22.063250",
+  "effective_at_utc": "2026-12-03T18:30:22",
+  "created_by": 8101,
+  "approved_by": 8102,
+  "items": 3,
+  "server_catalog_id": 2,
+  "server_seed_catalog_id": 1,
+  "effective_at_taipei": "2026-12-04T02:30:22+08:00"
+}

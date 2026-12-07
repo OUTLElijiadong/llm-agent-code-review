@@ -1,0 +1,15 @@
+{
+  "schema": "prism_static_qa",
+  "engine": "InnoDB",
+  "parent": "qa_lock_parent_d0106b4234ee4ca",
+  "team": "qa_lock_team_d0106b4234ee4ca",
+  "mysql_version": "8.0.46",
+  "connections_distinct": true,
+  "isolation": "REPEATABLE READ",
+  "initial_rows": 0,
+  "consistent_rows_after_parent_lock": 0,
+  "current_read_team_id": 29,
+  "parent_lock_wait_seconds": 0.407,
+  "resulting_rows": 1,
+  "remaining_test_tables": 0
+}

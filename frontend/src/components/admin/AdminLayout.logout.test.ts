@@ -6,6 +6,7 @@ const auth = vi.hoisted(() => ({
   confirm: vi.fn(),
   logout: vi.fn(),
   push: vi.fn(),
+  replace: vi.fn(),
   route: { path: '/admin/overview', fullPath: '/admin/overview', meta: { title: '运行总览' } },
 }))
 
@@ -14,7 +15,7 @@ vi.mock('vue-router', async (importOriginal) => {
   return {
     ...actual,
     useRoute: () => auth.route,
-    useRouter: () => ({ push: auth.push }),
+    useRouter: () => ({ push: auth.push, replace: auth.replace }),
   }
 })
 vi.mock('@/stores/user', () => ({
@@ -60,6 +61,6 @@ it('管理员确认退出按钮文案为“确定”并完成退出流程', asyn
     type: 'warning',
   })
   expect(auth.logout).toHaveBeenCalledOnce()
-  expect(auth.push).toHaveBeenCalledWith('/login')
+  expect(auth.replace).toHaveBeenCalledWith('/login')
   wrapper.unmount()
 })

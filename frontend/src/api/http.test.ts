@@ -80,6 +80,7 @@ import http, {
 /** 重置 Axios 测试桩的返回行为。 */
 function resetHttpHarness(): void {
   delete window.__prismAuthExpiredHandled
+  delete window.__prismLogoutInProgress
   harness.getToken.mockReturnValue(null)
   harness.isCancel.mockReturnValue(false)
   harness.instance.get.mockReset()
@@ -397,5 +398,37 @@ describe('退出或换账号后的迟到401', () => {
     await expect(harness.state.responseRejected!({ config: { url: '/projects', headers: { Authorization: 'Bearer same-token' } }, response: { status: 401, data } })).rejects.toBe(data)
     expect(harness.messageError).toHaveBeenCalledWith('账号已在另一台设备登录，当前设备已下线')
     expect(harness.clearToken).toHaveBeenCalledOnce()
+  })
+
+  it('主动退出后无token的401缺少token静默拒绝，不弹错也不被匿名成功响应提前清除退出标记', async () => {
+    harness.messageError.mockClear()
+    harness.routerReplace.mockClear()
+    harness.clearToken.mockClear()
+    window.__prismLogoutInProgress = true
+    harness.getToken.mockReturnValue(null)
+
+    // 登录页公开接口成功返回 code=0（无 token）不得提前清除 __prismLogoutInProgress
+    harness.state.responseFulfilled!({ config: { url: '/public/release' }, data: { code: 0, message: 'ok', data: {} } })
+    expect(window.__prismLogoutInProgress).toBe(true)
+
+    const missingToken = { code: 40100, message: '缺少token', data: null }
+    await expect(harness.state.responseRejected!({
+      config: { url: '/agent-mesh/conversations', headers: {} },
+      response: { status: 401, data: missingToken },
+    })).rejects.toBe(missingToken)
+    expect(harness.messageError).not.toHaveBeenCalled()
+    expect(harness.routerReplace).not.toHaveBeenCalled()
+    expect(harness.clearToken).not.toHaveBeenCalled()
+
+    // 携带有效 token 后的成功响应会复位退出标记并恢复正常的 401 处理
+    harness.getToken.mockReturnValue('fresh-token')
+    harness.state.responseFulfilled!({ config: { url: '/auth/me' }, data: { code: 0, message: 'ok', data: { id: 1 } } })
+    expect(window.__prismLogoutInProgress).toBe(false)
+
+    await expect(harness.state.responseRejected!({
+      config: { url: '/projects', headers: { Authorization: 'Bearer fresh-token' } },
+      response: { status: 401, data: { code: 40100, message: '登录已过期', data: null } },
+    })).rejects.toMatchObject({ message: '登录已过期' })
+    expect(harness.messageError).toHaveBeenCalledWith('登录已过期')
   })
 })

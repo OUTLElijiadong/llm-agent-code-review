@@ -1,0 +1,96 @@
+{
+  "before": {
+    "environment": "isolated-static-qa",
+    "reservation_id": 5,
+    "wallet_id": 5,
+    "team_id": 1,
+    "task_id": 1,
+    "task_http_attempts": 0,
+    "task_usage_log_ids": [],
+    "reservation_usage_state": "unknown",
+    "held_milli": 8580,
+    "provider_input_tokens": null,
+    "provider_output_tokens": null,
+    "provider_request_id": null,
+    "worker_event_utc": "2026-12-04T01:31:28",
+    "worker_error_type": "ValidationError",
+    "reproduced_pre_http_guard": "pin_public_http_url denied the isolated worker's private DNS address before setting request_sent or http_attempts",
+    "post_change_connectivity": "official public DNS; constrained IPv4 egress; authenticated pinned public HTTPS GET /models 200"
+  },
+  "resolution": {
+    "scope": "isolated-static-qa",
+    "steps": [
+      {
+        "actor_id": 1,
+        "method": "POST",
+        "path": "/api/auth/login",
+        "http": 200
+      },
+      {
+        "actor_id": 8202,
+        "method": "POST",
+        "path": "/api/auth/login",
+        "http": 200
+      },
+      {
+        "actor_id": 1,
+        "method": "PUT",
+        "path": "/api/billing/admin/reconciliation/reviewers/8202",
+        "http": 200
+      },
+      {
+        "actor_id": 1,
+        "method": "POST",
+        "path": "/api/billing/admin/reservations/5/reconciliation/proposals",
+        "http": 200
+      },
+      {
+        "actor_id": 8202,
+        "method": "POST",
+        "path": "/api/billing/admin/reservations/5/reconciliation/decision",
+        "http": 200
+      },
+      {
+        "actor_id": 1,
+        "method": "PUT",
+        "path": "/api/billing/admin/reconciliation/reviewers/8202",
+        "http": 200
+      }
+    ],
+    "reservation": {
+      "id": 5,
+      "user_id": 116,
+      "usage_state": "not_sent",
+      "status": "released",
+      "actual_milli": null,
+      "input_tokens": null,
+      "output_tokens": null
+    },
+    "events": [
+      {
+        "id": 1,
+        "actor_id": 1,
+        "decision": "proposed",
+        "resolution": "release_not_sent",
+        "evidence_sha256": "5c3362e5eafef5a2612fadda9332375e4741660641b97c59256c6c96da565701"
+      },
+      {
+        "id": 2,
+        "actor_id": 8202,
+        "decision": "approved",
+        "resolution": "release_not_sent",
+        "evidence_sha256": "5c3362e5eafef5a2612fadda9332375e4741660641b97c59256c6c96da565701"
+      }
+    ],
+    "wallet_before": {
+      "issued_milli": 100000,
+      "remaining_milli": 77029,
+      "reserved_milli": 8580
+    },
+    "wallet_after": {
+      "issued_milli": 100000,
+      "remaining_milli": 77029,
+      "reserved_milli": 0
+    }
+  }
+}

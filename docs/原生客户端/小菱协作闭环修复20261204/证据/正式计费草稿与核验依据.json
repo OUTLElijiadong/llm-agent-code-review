@@ -1,0 +1,93 @@
+{
+  "official_sources": [
+    {
+      "url": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "checked_at": "2026-12-03T17:21:43+00:00",
+      "sha256": "92048d20fbc5dd6be1f045cb3d09c706a8a60262f638cfe5f2688be0053ed157"
+    },
+    {
+      "url": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+      "checked_at": "2026-12-03T17:21:43+00:00",
+      "sha256": "16bfd0e0bba2faa72b305d156bfc707a7a4676d67f104d57b4930940c75fb689"
+    },
+    {
+      "url": "https://www.boc.cn/sourcedb/whpj/",
+      "checked_at": "2026-12-03T17:21:44+00:00",
+      "sha256": "be6ec1c4ce197b474fbeb86c7638b81e569209e3b4fbe11c16516d4928d07322"
+    }
+  ],
+  "fx": {
+    "quote_time": "2026-12-04T01:19:35+08:00",
+    "basis": "中国银行美元现汇卖出价，每百美元人民币 667.83 元"
+  },
+  "request": {
+    "effective_at": "2026-12-04T03:00:00+08:00",
+    "source_url": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "source_checked_at": "2026-12-03T17:21:43+00:00",
+    "model_cny_source_url": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+    "model_cny_source_checked_at": "2026-12-03T17:21:43+00:00",
+    "fx_source_url": "https://www.boc.cn/sourcedb/whpj/",
+    "fx_source_checked_at": "2026-12-03T17:21:44+00:00",
+    "fx_cny_per_usd_scaled": 66783,
+    "change_note": "2026-12-04 全站模型积分计量。维持现行 Flash 零售价，每 token 输入 1 毫积分、输出 4 毫积分。已核对中英文峰时未命中输入及输出价格和 01:19:35 中国银行美元现汇卖出价，100 美元兑人民币 667.83 元。搜索和取回沿用未开售状态。",
+    "items": [
+      {
+        "model_name": "deepseek-flash",
+        "input_rate_numerator": 1,
+        "input_rate_denominator": 1,
+        "output_rate_numerator": 4,
+        "output_rate_denominator": 1,
+        "provider_input_usd_micros_per_million": 300000,
+        "provider_output_usd_micros_per_million": 1200000,
+        "provider_input_cny_micros_per_million": 2000000,
+        "provider_output_cny_micros_per_million": 8000000
+      },
+      {
+        "model_name": "deepseek-v4-flash",
+        "input_rate_numerator": 1,
+        "input_rate_denominator": 1,
+        "output_rate_numerator": 4,
+        "output_rate_denominator": 1,
+        "provider_input_usd_micros_per_million": 300000,
+        "provider_output_usd_micros_per_million": 1200000,
+        "provider_input_cny_micros_per_million": 2000000,
+        "provider_output_cny_micros_per_million": 8000000
+      },
+      {
+        "model_name": "deepseek-v4-flash-vision-exp",
+        "input_rate_numerator": 1,
+        "input_rate_denominator": 1,
+        "output_rate_numerator": 4,
+        "output_rate_denominator": 1,
+        "provider_input_usd_micros_per_million": 300000,
+        "provider_output_usd_micros_per_million": 1200000,
+        "provider_input_cny_micros_per_million": 2000000,
+        "provider_output_cny_micros_per_million": 8000000
+      }
+    ]
+  },
+  "draft_receipt": {
+    "id": 4,
+    "version_key": "805c6cca73b5843fc80a2a58d6433481583b6fc12848331ac6d950736cb4549a",
+    "status": "draft",
+    "effective_at": "2026-12-03T19:00:00Z",
+    "margin_bps": {
+      "deepseek-flash": {
+        "input_bps": 4991,
+        "output_bps": 4991
+      },
+      "deepseek-v4-flash": {
+        "input_bps": 4991,
+        "output_bps": 4991
+      },
+      "deepseek-v4-flash-vision-exp": {
+        "input_bps": 4991,
+        "output_bps": 4991
+      }
+    },
+    "credit_pack_price_fen": 400,
+    "credit_pack_credits": 1000,
+    "fx_cny_per_usd": 6.6783,
+    "source_sha256": "f56916aa0b589cbdd5a934aea8b4aea1cb302631b2f107ce9f09e3c6c32df8b3"
+  }
+}

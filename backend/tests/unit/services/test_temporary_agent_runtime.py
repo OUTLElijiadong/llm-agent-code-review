@@ -1379,3 +1379,73 @@ def test_http_truncation_retry_records_both_calls_and_raises_budget_once(db, act
     assert result["usage_log_ids"] == [row.id for row in rows]
     assert [row.status for row in rows] == ["failed", "success"]
     assert all(row.user_id == actor.id and row.agent_team_id == 88 for row in rows)
+
+
+def test_answer_question_prompt_and_multiline_dependency_quote_validation(db, actor, monkeypatch):
+    from app.agents.base import AgentResult, BaseAgent
+    from app.services import agent_model_service
+
+    prompts = []
+    responses = [
+        {"summary": "你好！", "findings": [], "limitations": []},
+        {
+            "summary": "核对通过",
+            "findings": [
+                {
+                    "title": "包含多行引文",
+                    "description": "核对结构化依赖中的多行文本",
+                    "kind": "fact",
+                    "severity": "低",
+                    "evidence_refs": ["dependency:draft"],
+                    "evidence_quote": '第一行内容\n包含"引号"的第二行',
+                }
+            ],
+            "limitations": [],
+        },
+        {
+            "summary": "伪造引文",
+            "findings": [
+                {
+                    "title": "未出现文本",
+                    "description": "不应通过校验",
+                    "kind": "fact",
+                    "severity": "低",
+                    "evidence_refs": ["dependency:draft"],
+                    "evidence_quote": "这段文字根本不在依赖结果中",
+                }
+            ],
+            "limitations": [],
+        },
+    ]
+
+    def fake_call_json(instance, message, ctx=None, **kwargs):
+        prompts.append(instance._system_prompt)
+        return AgentResult(
+            success=True,
+            data=responses.pop(0),
+            model="configured-subagent",
+            usage_log_ids=[],
+            http_attempts=1,
+        )
+
+    monkeypatch.setattr(BaseAgent, "call_json", fake_call_json)
+    monkeypatch.setattr(agent_model_service, "configure_subagent", lambda db, agent, user_id=None: agent)
+
+    r1 = run(db, actor, {"operation": "answer_question", "text": "你好"})
+    assert r1["status"] == "completed"
+    assert "findings 默认输出空数组 []" in prompts[0]
+    assert "evidence_quote 必须逐字复制" in prompts[0]
+
+    dep_payload = {
+        "operation": "verify_results",
+        "dependency_context": {
+            "draft": {"status": "completed", "result": {"summary": '第一行内容\n包含"引号"的第二行'}},
+        },
+    }
+    r2 = run(db, actor, dep_payload)
+    assert r2["status"] == "completed"
+    assert r2["findings"][0]["evidence_quote"] == '第一行内容\n包含"引号"的第二行'
+
+    r3 = run(db, actor, dep_payload)
+    assert r3["status"] == "failed"
+    assert r3["errors"][0]["category"] == "quote_not_supported"

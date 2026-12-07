@@ -154,6 +154,13 @@ def list_pending_enterprise_publications(enterprise_id: int, offset: int = Query
     return Resp(data=[_publication(row) for row in rows])
 
 
+@publication_router.get("/enterprises/{enterprise_id}/asset-publications/{publication_id}", response_model=Resp[dict])
+def get_publication(enterprise_id: int, publication_id: int, db: Session = Depends(get_db),
+                    user: User = Depends(get_current_user)):
+    row = service.get_visible_publication(db, enterprise_id, publication_id, user.id)
+    return Resp(data=_publication(row))
+
+
 @publication_router.post("/enterprises/{enterprise_id}/asset-publications/{publication_id}/decision",
                          response_model=Resp[dict])
 def decide_enterprise_publication(enterprise_id: int, publication_id: int,

@@ -69,21 +69,31 @@ describe('全部已注册私有页面的真实路由守卫与用户 store 矩阵
     expect(await installedGuard()(target, resolve('/dashboard'))).toEqual(denied ? { path: '/403' } : true)
   })
 
-  it.each(records)('普通管理员访问 $path 仍受超级管理员限制', async (record) => {
+const adminHome = { path: '/admin/operations?section=overview', replace: true }
+const codeWorkspaces = [
+  '/review', '/projects', '/code-files', '/rules', '/issues', '/reports',
+  '/sandboxes', '/agents', '/agent-studio', '/agent-catalog', '/knowledge',
+  '/evolution', '/security', '/forum', '/feedback', '/maintenance',
+]
+const isCodeWorkspace = (path: string) => codeWorkspaces.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
+
+  it.each(records)('普通管理员访问 $path 仍受超级管理员限制且与代码工作区隔离', async (record) => {
     const user = useUserStore()
     user.token = 'isolated-frontend-fixture'
     user.profile = { id: 105, username: 'manager', role: 'admin', status: 1 }
     user.roles = ['admin']
     const target = resolve(record.path)
-    expect(await installedGuard()(target, resolve('/admin/overview'))).toEqual(target.meta.superAdmin ? { path: '/403' } : true)
+    const expected = target.meta.superAdmin ? { path: '/403' } : (isCodeWorkspace(target.path) ? adminHome : true)
+    expect(await installedGuard()(target, resolve('/admin/overview'))).toEqual(expected)
   })
 
-  it.each(records)('超级管理员访问 $path 正向放行', async (record) => {
+  it.each(records)('超级管理员访问 $path 管理面放行、代码工作区回总览', async (record) => {
     const user = useUserStore()
     user.token = 'isolated-frontend-fixture'
     user.profile = { id: 106, username: 'admin', role: 'super_admin', status: 1 }
     user.roles = ['super_admin']
-    expect(await installedGuard()(resolve(record.path), resolve('/admin/overview'))).toBe(true)
+    const target = resolve(record.path)
+    expect(await installedGuard()(target, resolve('/admin/overview'))).toEqual(isCodeWorkspace(target.path) ? adminHome : true)
   })
 })
 

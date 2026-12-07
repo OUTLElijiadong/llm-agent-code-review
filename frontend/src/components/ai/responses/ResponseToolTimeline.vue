@@ -4,7 +4,7 @@ import { usePreferredReducedMotion } from '@vueuse/core'
 import { CircleCheck, WarningFilled } from '@element-plus/icons-vue'
 
 import { toolDisplayInfo } from '@/utils/toolDisplay'
-import { formatResponseValue, type ResponseToolCall, type ResponseToolCallStatus } from '@/utils/responsesTimeline'
+import { formatResponseValue, recoveredToolCallKeys, type ResponseToolCall, type ResponseToolCallStatus } from '@/utils/responsesTimeline'
 import { messageActivityExpandedKey } from '@/components/ai/agentActivityDisclosure'
 
 /**
@@ -128,16 +128,7 @@ function stepView(call: ResponseToolCall, recoveredKeys: ReadonlySet<string>): S
  * 失败的读取类调用 95% 在同一轮内随后成功）。这类失败已经被修正，红色“出错”只会吓到用户，
  * 因此降为低调记录；最终仍未成功的失败保持红色。
  */
-const recoveredKeys = computed<Set<string>>(() => {
-  const recovered = new Set<string>()
-  const laterSuccess = new Set<string>()
-  for (let index = visibleCalls.value.length - 1; index >= 0; index -= 1) {
-    const call = visibleCalls.value[index]
-    if (call.status === 'completed' || call.status === 'submitted') laterSuccess.add(call.name)
-    else if (call.status === 'failed' && laterSuccess.has(call.name)) recovered.add(call.key)
-  }
-  return recovered
-})
+const recoveredKeys = computed(() => recoveredToolCallKeys(visibleCalls.value))
 
 const steps = computed<StepView[]>(() => visibleCalls.value.map((call) => stepView(call, recoveredKeys.value)))
 const doneCount = computed(() => steps.value.filter((step) => step.done).length)

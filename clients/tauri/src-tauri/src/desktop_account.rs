@@ -186,6 +186,7 @@ fn failure(status: StatusCode, code: Option<i32>) -> Failure {
         (403, _) => "当前账户没有此操作的权限。",
         (400, _) => "提交内容不符合主站规则，请核对后重试。",
         (404 | 410, _) => "内容不存在或已移除。",
+        (405, _) => "当前主站不支持这项操作。",
         (409, _) => "数据已变化，请重新核对。",
         (422, _) => "提交内容格式有误，请核对后重试。",
         (429, _) => "请求过于频繁，请稍后重试。",
@@ -710,6 +711,13 @@ impl DesktopAccount {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_operation_reports_site_capability_and_preserves_login() {
+        let error = failure(StatusCode::METHOD_NOT_ALLOWED, None);
+        assert_eq!(error.message, "当前主站不支持这项操作。");
+        assert!(!error.invalidates);
+    }
 
     fn login() -> LoginResult {
         LoginResult {

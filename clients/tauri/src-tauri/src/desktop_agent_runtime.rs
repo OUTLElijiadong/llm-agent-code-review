@@ -10,6 +10,13 @@ const LIMIT: usize = 2 * 1024 * 1024;
 const STREAM_TIMEOUT: Duration = Duration::from_secs(900);
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StaticReviewSource {
+    project_id: String,
+    file_id: String,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum AgentRuntimeRequest {
     ListCatalog {},
@@ -59,6 +66,11 @@ pub(crate) enum AgentRuntimeRequest {
         team_id: String,
     },
     StreamRun {
+        #[serde(default)]
+        static_review_plan: bool,
+        static_review_source: Option<StaticReviewSource>,
+        #[serde(default)]
+        run_id: Option<String>,
         surface: String,
         session_id: String,
         #[serde(default)]
@@ -75,8 +87,20 @@ pub(crate) enum AgentRuntimeRequest {
         page_path: Option<String>,
         #[serde(default)]
         page_section: Option<String>,
-        #[serde(default)]
-        steering_team_id: Option<String>,
+    },
+    SteerTeam {
+        team_id: String,
+        surface: String,
+        session_id: String,
+        text: String,
+        request_id: String,
+    },
+    AnswerRun {
+        surface: String,
+        session_id: String,
+        run_id: String,
+        call_id: String,
+        answer: String,
     },
     CancelRun {
         surface: String,
@@ -214,11 +238,12 @@ pub(crate) struct ParsedSseTrace {
     pub(crate) run_id: String,
     pub(crate) status: String,
     pub(crate) answer: String,
-    pub(crate) reasoning: Vec<String>,
+    pub(crate) error: Option<String>,
     pub(crate) tool_calls: Vec<Value>,
     pub(crate) browser_actions: Vec<Value>,
     pub(crate) team_ids: Vec<i64>,
     pub(crate) approvals: Vec<Value>,
+    pub(crate) pending_input: Option<Value>,
     pub(crate) deferred: bool,
     pub(crate) retry_after_seconds: u64,
     pub(crate) tool_knowledge_hits: Vec<Value>,
@@ -346,9 +371,32 @@ fn extract_knowledge_hits_from_value(v: &Value) -> Vec<Value> {
         .collect()
 }
 
+// Older servers can return provider-only fields in stored activity or tool receipts.
+fn remove_private_trace(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.retain(|key, _| !matches!(key.as_str(), "reasoning" | "reasoning_content"
+                | "thinking" | "thinking_log" | "reasoning_text" | "encrypted_content"));
+            for child in object.values_mut() { remove_private_trace(child); }
+        }
+        Value::Array(items) => {
+            items.retain(|item| !matches!(item.get("type").and_then(Value::as_str),
+                Some("reasoning" | "reasoning_text" | "thinking" | "redacted_thinking")));
+            for item in items { remove_private_trace(item); }
+        }
+        _ => {}
+    }
+}
+
+fn event_error_message(event: &Value) -> Option<&str> {
+    [&event["response"]["error"]["message"], &event["response"]["error"],
+     &event["error"]["message"], &event["error"], &event["message"]]
+        .into_iter().filter_map(Value::as_str).map(str::trim).find(|message| !message.is_empty())
+}
+
 pub(crate) fn parse_agent_sse_stream(raw_text: &str) -> ParsedSseTrace {
     let mut trace = ParsedSseTrace {
-        status: "completed".into(),
+        status: "unconfirmed".into(),
         ..Default::default()
     };
 
@@ -361,9 +409,10 @@ pub(crate) fn parse_agent_sse_stream(raw_text: &str) -> ParsedSseTrace {
         if payload_str.is_empty() || payload_str == "[DONE]" {
             continue;
         }
-        let Ok(ev) = serde_json::from_str::<Value>(payload_str) else {
+        let Ok(mut ev) = serde_json::from_str::<Value>(payload_str) else {
             continue;
         };
+        remove_private_trace(&mut ev);
         if trace.run_id.is_empty() {
             if let Some(rid) = ev["run_id"]
                 .as_str()
@@ -378,34 +427,6 @@ pub(crate) fn parse_agent_sse_stream(raw_text: &str) -> ParsedSseTrace {
                 if let Some(delta) = ev["delta"].as_str() {
                     trace.answer.push_str(delta);
                 }
-            }
-            "response.reasoning.delta" | "response.thinking.delta" => {
-                if let Some(delta) = ev["delta"].as_str().or_else(|| ev["text"].as_str()) {
-                    if !delta.trim().is_empty() {
-                        trace.reasoning.push(delta.trim().to_owned());
-                    }
-                }
-            }
-            "response.audit.phase" => {
-                let lbl = ev["label"].as_str().or_else(|| ev["phase"].as_str()).unwrap_or("").trim();
-                let msg = ev["message"].as_str().unwrap_or("").trim();
-                let combined = match (lbl.is_empty(), msg.is_empty()) {
-                    (false, false) => format!("{lbl}: {msg}"),
-                    (false, true) => lbl.to_owned(),
-                    (true, false) => msg.to_owned(),
-                    (true, true) => String::new(),
-                };
-                if !combined.is_empty() {
-                    trace.reasoning.push(combined);
-                }
-            }
-            "response.supervisor.reviewed" => {
-                let reason = ev["reason"].as_str().unwrap_or("监督风险核查完成");
-                trace.reasoning.push(format!(
-                    "监督复核 [{}]: {}",
-                    ev["decision"].as_str().unwrap_or("allow"),
-                    reason
-                ));
             }
             "response.tool.started" | "response.tool.completed" | "response.tool.failed" | "response.tool.rejected" => {
                 let call_id = ev["call_id"].as_str().or_else(|| ev["tool_call_id"].as_str()).unwrap_or("");
@@ -485,6 +506,10 @@ pub(crate) fn parse_agent_sse_stream(raw_text: &str) -> ParsedSseTrace {
             "response.browser.required" => {
                 trace.browser_actions.push(ev.clone());
             }
+            "response.input.required" => {
+                trace.status = "waiting_input".into();
+                trace.pending_input = Some(ev.clone());
+            }
             "response.approval.required" => {
                 trace.approvals.push(ev.clone());
                 trace.status = "waiting_approval".into();
@@ -497,37 +522,23 @@ pub(crate) fn parse_agent_sse_stream(raw_text: &str) -> ParsedSseTrace {
             "response.completed" | "response.failed" | "response.incomplete" | "response.cancelled" => {
                 trace.status = kind.trim_start_matches("response.").to_owned();
                 if trace.answer.is_empty() {
-                    if let Some(msg) = ev["response"]["output_text"]
-                        .as_str()
-                        .or_else(|| ev["output_text"].as_str())
-                        .or_else(|| ev["response"]["error"]["message"].as_str())
-                        .or_else(|| ev["error"]["message"].as_str())
-                        .or_else(|| ev["error"].as_str())
-                        .or_else(|| ev["message"].as_str())
-                    {
-                        trace.answer = msg.to_owned();
+                    if let Some(output) = ev["response"]["output_text"].as_str().or_else(|| ev["output_text"].as_str()) {
+                        trace.answer = output.to_owned();
+                    }
+                }
+                if matches!(kind, "response.failed" | "response.incomplete") {
+                    if let Some(message) = event_error_message(&ev) {
+                        trace.error = Some(message.to_owned());
                     }
                 }
             }
             "error" | "auth_expired" => {
                 trace.status = "failed".into();
-                if trace.answer.is_empty() {
-                    if let Some(msg) = ev["error"]["message"]
-                        .as_str()
-                        .or_else(|| ev["message"].as_str())
-                        .or_else(|| ev["error"].as_str())
-                    {
-                        trace.answer = msg.to_owned();
-                    }
+                if let Some(message) = event_error_message(&ev) {
+                    trace.error = Some(message.to_owned());
                 }
             }
-            _ => {
-                if let Some(reason) = ev["reasoning"].as_str() {
-                    if !reason.trim().is_empty() {
-                        trace.reasoning.push(reason.trim().to_owned());
-                    }
-                }
-            }
+            _ => {}
         }
     }
     trace
@@ -678,6 +689,21 @@ fn progress_for_frame(frame: &SseFrame) -> Option<(&'static str, String)> {
     }
 }
 
+fn emit_frame_progress(channel: &Option<Channel<Value>>, frame: &SseFrame) {
+    if frame.event == "response.created" {
+        if let Some(id) = serde_json::from_str::<Value>(&frame.data).ok()
+            .and_then(|event| event["response"]["id"].as_str().map(str::to_owned))
+            .filter(|id| valid_key(id, 80))
+        {
+            if let Some(channel) = channel {
+                let _ = channel.send(json!({"phase":"created", "run_id":id}));
+            }
+        }
+    } else if let Some((phase, text)) = progress_for_frame(frame) {
+        emit_progress(channel, phase, &text);
+    }
+}
+
 fn frame_is_visible(frame: &SseFrame) -> bool {
     matches!(
         frame.event.as_str(),
@@ -708,16 +734,12 @@ async fn read_stream_with_progress(
         raw.extend_from_slice(&chunk);
         for frame in parser.push(&chunk) {
             visible = frame_is_visible(&frame) || visible;
-            if let Some((phase, text)) = progress_for_frame(&frame) {
-                emit_progress(on_event, phase, &text);
-            }
+            emit_frame_progress(on_event, &frame);
         }
     }
     for frame in parser.finish() {
         visible = frame_is_visible(&frame) || visible;
-        if let Some((phase, text)) = progress_for_frame(&frame) {
-            emit_progress(on_event, phase, &text);
-        }
+        emit_frame_progress(on_event, &frame);
     }
     Ok(String::from_utf8_lossy(&raw).into_owned())
 }
@@ -731,6 +753,37 @@ fn response_surface(requested: &str, is_admin: bool) -> Result<&'static str, Str
         return Err("仅管理员可进入管理小菱。".into());
     }
     Ok("user")
+}
+
+fn stream_start_body(requested_surface: &str, is_admin: bool, session_id: &str, text: &str,
+                     mesh_id: Option<&str>, static_review_plan: bool, source: Option<&StaticReviewSource>)
+                     -> Result<(&'static str, Value), String> {
+    let surface = response_surface(requested_surface, is_admin)?;
+    if static_review_plan && (requested_surface != "user" || surface != "user" || mesh_id.is_some()) {
+        return Err("手工静态审查仅支持用户直接发起。".into());
+    }
+    let mut body = json!({"action":"start","surface":surface,"session_id":session_id,"use_server_history":true});
+    if let Some(id) = mesh_id {
+        body["mesh_message_id"] = json!(id);
+        body["messages"] = json!([]);
+    } else {
+        body["messages"] = json!([{"role":"user","content":text}]);
+    }
+    if static_review_plan {
+        body["static_review_plan"] = json!(true);
+    }
+    if let Some(source) = source {
+        if !static_review_plan {
+            return Err("只有手工静态审查可以指定源码。".into());
+        }
+        // Native lists keep 64-bit keys as strings until Rust serializes the API request.
+        let id = |raw: &str| valid_id(raw).ok().and_then(|s| s.parse::<i64>().ok())
+            .ok_or_else(|| "请选择有效的项目和源码文件。".to_string());
+        body["static_review_source"] = json!({
+            "project_id": id(&source.project_id)?, "file_id": id(&source.file_id)?,
+        });
+    }
+    Ok((surface, body))
 }
 
 impl AgentRuntimeRequest {
@@ -785,11 +838,10 @@ impl AgentRuntimeRequest {
                     return Err("会话编号无效。".into());
                 }
                 let s = response_surface(&surface, is_admin)?;
-                let path = format!("/api/agent-responses/session?surface={s}&session_id={session_id}");
-                let data = optional_get(account, scope, &path)
-                    .await?
-                    .unwrap_or_else(|| json!({ "surface": s, "session_id": session_id, "run": null, "messages": [] }));
-                Ok(data)
+                let path = format!("/api/agent-responses/session?surface={s}&session_id={session_id}&include_run_ids=true");
+                let mut session = account.authorized::<Value>(scope, Method::GET, &path, None, LIMIT).await?;
+                remove_private_trace(&mut session);
+                Ok(session)
             }
             Self::Heartbeat { surface, session_id, title } => {
                 if !valid_key(&session_id, 128) {
@@ -903,6 +955,9 @@ impl AgentRuntimeRequest {
                     .await
             }
             Self::StreamRun {
+                static_review_plan,
+                static_review_source,
+                run_id,
                 surface,
                 session_id,
                 text,
@@ -912,15 +967,14 @@ impl AgentRuntimeRequest {
                 group_id,
                 page_path,
                 page_section,
-                steering_team_id,
             } => {
-                let s = response_surface(&surface, is_admin)?;
-                let has_mesh = mesh_message_id.as_deref().is_some_and(|m| !m.trim().is_empty());
+                let mesh_id = mesh_message_id.as_deref().filter(|m| !m.trim().is_empty());
+                let has_mesh = mesh_id.is_some();
                 let raw_text = text.as_deref().map(str::trim).unwrap_or("");
                 if !valid_key(&session_id, 128) || (!has_mesh && (raw_text.is_empty() || raw_text.len() > 8000)) {
                     return Err("智能体会话或输入内容无效。".into());
                 }
-                if let Some(mid) = mesh_message_id.as_deref().filter(|m| !m.trim().is_empty()) {
+                if let Some(mid) = mesh_id {
                     if !valid_key(mid, 80) {
                         return Err("协作消息编号无效。".into());
                     }
@@ -929,7 +983,8 @@ impl AgentRuntimeRequest {
                 let mut grounded_hits: Vec<Value> = Vec::new();
                 let mut applied_scopes: Vec<String> = Vec::new();
                 let mut browsed_kbs: Vec<Value> = Vec::new();
-                let mut final_prompt = raw_text.to_owned();
+                let (s, mut body) = stream_start_body(&surface, is_admin, &session_id, raw_text, mesh_id,
+                    static_review_plan, static_review_source.as_ref())?;
                 if !has_mesh && !knowledge_scopes.is_empty() {
                     if let Ok(search) = retrieve_for_tiers(
                         account,
@@ -948,19 +1003,10 @@ impl AgentRuntimeRequest {
                             .unwrap_or_default();
                         browsed_kbs = search["browsed_kbs"].as_array().cloned().unwrap_or_default();
                         if !grounded_hits.is_empty() {
-                            final_prompt = build_grounded_prompt(raw_text, &grounded_hits);
+                            body["messages"][0]["content"] = json!(build_grounded_prompt(raw_text, &grounded_hits));
                         }
                     }
                 }
-                if !has_mesh {
-                    if let Some(st_tid) = steering_team_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        let safe_tid = valid_id(st_tid).unwrap_or("active");
-                        final_prompt = format!(
-                            "【用户实时插话 · 方向调整（当前团队 #{safe_tid} 正在执行中，请立即按以下新要求调整子 Agent 方向或在核验汇总时严格遵循）】\n{final_prompt}"
-                        );
-                    }
-                }
-
                 let page_ctx = page_path
                     .as_deref()
                     .filter(|p| p.starts_with('/') && !p.contains(".."))
@@ -970,24 +1016,13 @@ impl AgentRuntimeRequest {
                             "section": page_section.as_deref().unwrap_or("")
                         })
                     });
-                let mut body = if let Some(mid) = mesh_message_id.as_deref().filter(|m| !m.trim().is_empty()) {
-                    json!({
-                        "action": "start",
-                        "surface": s,
-                        "session_id": session_id,
-                        "mesh_message_id": mid,
-                        "messages": [],
-                        "use_server_history": true
-                    })
-                } else {
-                    json!({
-                        "action": "start",
-                        "surface": s,
-                        "session_id": session_id,
-                        "messages": [{ "role": "user", "content": final_prompt }],
-                        "use_server_history": true
-                    })
-                };
+                if let Some(id) = run_id {
+                    if has_mesh || !id.starts_with("run_") || id.len() != 36
+                        || !id[4..].bytes().all(|c| c.is_ascii_hexdigit()) {
+                        return Err("新运行编号无效。".into());
+                    }
+                    body["run_id"] = json!(id);
+                }
                 if let Some(ctx) = page_ctx {
                     body["page_context"] = ctx;
                 }
@@ -1023,6 +1058,9 @@ impl AgentRuntimeRequest {
                     return Err(format!("{kind}|智能体服务返回状态 {}。", http_status.as_u16()));
                 }
                 let mut trace = parse_agent_sse_stream(&raw);
+                if trace.status == "unconfirmed" {
+                    return Err("network|连接已关闭，尚未取得运行结果。".into());
+                }
 
                 // Merge any hits returned from tool calls (e.g. recall_knowledge) with grounded retrieval hits
                 for th in &trace.tool_knowledge_hits {
@@ -1092,15 +1130,14 @@ impl AgentRuntimeRequest {
                 } else {
                     None
                 };
-                if let Some(items) = teams.as_ref().and_then(|v| v["items"].as_array().or_else(|| v.as_array())) {
-                    // Prefer non-terminal team first, otherwise newest item
-                    for item in items.iter().filter(|t| {
-                        !matches!(t["status"].as_str(), Some("completed" | "failed" | "blocked" | "cancelled" | "expired"))
-                    }).chain(items.iter()) {
-                        if let Some(tid) = parse_pos_i64(&item["team_id"]).or_else(|| parse_pos_i64(&item["id"])) {
-                            push_team_id(&mut trace.team_ids, tid);
-                            break;
-                        }
+                let owned_teams: Vec<&Value> = teams.as_ref()
+                    .and_then(|value| value["items"].as_array().or_else(|| value.as_array()))
+                    .into_iter().flatten()
+                    .filter(|team| !trace.run_id.is_empty() && team["parent_run_id"].as_str() == Some(trace.run_id.as_str()))
+                    .collect();
+                for team in &owned_teams {
+                    if let Some(id) = parse_pos_i64(&team["team_id"]) {
+                        push_team_id(&mut trace.team_ids, id);
                     }
                 }
                 let primary_team = if let Some(&ptid) = trace.team_ids.first() {
@@ -1118,108 +1155,79 @@ impl AgentRuntimeRequest {
                     "deferred": trace.deferred,
                     "retry_after_seconds": trace.retry_after_seconds,
                     "answer": trace.answer,
-                    "reasoning": trace.reasoning,
+                    "error": trace.error,
                     "tool_calls": trace.tool_calls,
                     "browser_actions": trace.browser_actions,
                     "team_ids": trace.team_ids,
-                    "teams": teams,
+                    "teams": {"items":owned_teams},
                     "primary_team": primary_team,
                     "approvals": trace.approvals,
+                    "pending_input": trace.pending_input,
                     "knowledge_hits": if grounded_hits.is_empty() { Value::Null } else { json!(grounded_hits) },
                     "browsed_kbs": if browsed_kbs.is_empty() { Value::Null } else { json!(browsed_kbs) },
                     "applied_scopes": if applied_scopes.is_empty() { Value::Null } else { json!(applied_scopes) },
                 }))
             }
-            Self::CancelRun {
-                surface,
-                session_id,
-                run_id,
-            } => {
-                if !valid_key(&session_id, 128) || !valid_key(&run_id, 80) {
-                    return Err("取消运行的会话或任务编号无效。".into());
-                }
-                let s = response_surface(&surface, is_admin)?;
-                let body = json!({
-                    "action": "cancel",
-                    "surface": s,
-                    "session_id": session_id,
-                    "run_id": run_id,
-                    "cancel_reason": "",
-                    "messages": []
-                });
-                let token = account.proof(scope).await?;
-                let origin = account.api_origin();
-                let resp = account
-                    .client()?
-                    .post(format!("{origin}/api/agent-responses/stream"))
-                    .header(header::AUTHORIZATION, token)
-                    .header("x-prism-device", device_token)
-                    .timeout(Duration::from_secs(30))
-                    .json(&body)
-                    .send()
-                    .await
-                    .map_err(|_| "取消请求失败。".to_owned())?;
-                let raw = read_stream_with_progress(resp, &on_event).await.unwrap_or_default();
-                let trace = parse_agent_sse_stream(&raw);
-                Ok(json!({
-                    "run_id": run_id,
-                    "status": trace.status,
-                    "answer": trace.answer,
-                }))
-            }
-            Self::ApproveAction {
-                surface,
-                session_id,
-                run_id,
-                call_id,
-                decision,
-                confirmation,
-            } => {
-                let s = response_surface(&surface, is_admin)?;
-                if !valid_key(&session_id, 128)
-                    || !valid_key(&run_id, 80)
-                    || !valid_key(&call_id, 160)
-                    || !matches!(decision.as_str(), "approve" | "reject")
+            Self::SteerTeam { team_id, surface, session_id, text, request_id } => {
+                let team_id = valid_id(&team_id)?;
+                let surface = response_surface(&surface, is_admin)?;
+                if !valid_key(&session_id, 128) || !valid_key(&request_id, 80)
+                    || text.trim().is_empty() || text.len() > 4096
                 {
-                    return Err("审批参数无效。".into());
+                    return Err("团队补充说明参数无效。".into());
                 }
-                let body = json!({
-                    "action": decision,
-                    "surface": s,
-                    "session_id": session_id,
-                    "run_id": run_id,
-                    "call_id": call_id,
-                    "confirmation": confirmation.unwrap_or_else(|| "确认".into())
-                });
-                let token = account.proof(scope).await?;
-                let origin = account.api_origin();
-                let resp = account
-                    .client()?
-                    .post(format!("{origin}/api/agent-responses/stream"))
-                    .header(header::AUTHORIZATION, token)
+                account.authorized::<Value>(scope, Method::POST, &format!("/api/agent-teams/{team_id}/steering"),
+                    Some(json!({"surface":surface, "session_id":session_id, "text":text, "request_id":request_id})), LIMIT).await
+            }
+            Self::CancelRun { ref surface, ref session_id, ref run_id }
+            | Self::ApproveAction { ref surface, ref session_id, ref run_id, .. }
+            | Self::AnswerRun { ref surface, ref session_id, ref run_id, .. } => {
+                let s = response_surface(surface, is_admin)?;
+                if !valid_key(session_id, 128) || !valid_key(run_id, 80) {
+                    return Err("会话或运行编号无效。".into());
+                }
+                let mut body = json!({"surface":s, "session_id":session_id, "run_id":run_id});
+                let mut timeout = STREAM_TIMEOUT;
+                match &self {
+                    Self::CancelRun { .. } => {
+                        body["action"] = json!("cancel");
+                        timeout = Duration::from_secs(30);
+                    }
+                    Self::AnswerRun { call_id, answer, .. } if valid_key(call_id, 160)
+                        && !answer.trim().is_empty() && answer.len() <= 20_000 => {
+                        body["action"] = json!("answer");
+                        body["call_id"] = json!(call_id);
+                        body["answer"] = json!(answer);
+                    }
+                    Self::ApproveAction { call_id, decision, confirmation, .. } if valid_key(call_id, 160)
+                        && matches!(decision.as_str(), "approve" | "reject") => {
+                        body["action"] = json!(decision);
+                        body["call_id"] = json!(call_id);
+                        body["confirmation"] = json!(confirmation.as_deref().unwrap_or("确认"));
+                    }
+                    _ => return Err("运行操作参数无效。".into()),
+                }
+                let resp = account.client()?.post(format!("{}/api/agent-responses/stream", account.api_origin()))
+                    .header(header::AUTHORIZATION, account.proof(scope).await?)
                     .header("x-prism-device", device_token)
-                    .timeout(STREAM_TIMEOUT)
-                    .json(&body)
-                    .send()
-                    .await
-                    .map_err(|_| "提交审批失败。".to_owned())?;
+                    .timeout(timeout).json(&body).send().await
+                    .map_err(|_| "操作未确认，请重新读取会话。".to_owned())?;
                 let status = resp.status();
                 let raw = read_stream_with_progress(resp, &on_event).await?;
                 if !status.is_success() {
-                    if let Ok(reply) = serde_json::from_str::<Value>(&raw) {
-                        if let Some(message) = reply["message"].as_str().or_else(|| reply["detail"].as_str()) {
-                            return Err(format!("审批未通过 ({}): {message}", status.as_u16()));
-                        }
-                    }
-                    return Err(format!("审批服务返回状态 {}。", status.as_u16()));
+                    let reply: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                    let message = reply["message"].as_str().or_else(|| reply["detail"].as_str())
+                        .unwrap_or("请重新读取会话。");
+                    return Err(format!("操作未通过 ({}): {message}", status.as_u16()));
                 }
                 let trace = parse_agent_sse_stream(&raw);
+                if trace.run_id != *run_id || trace.status == "unconfirmed" {
+                    return Err("未收到本次运行的有效回执，请重新读取会话。".into());
+                }
                 Ok(json!({
-                    "run_id": trace.run_id,
-                    "status": trace.status,
-                    "answer": trace.answer,
-                    "reasoning": trace.reasoning,
+                    "run_id": trace.run_id, "status": trace.status, "answer": trace.answer, "error": trace.error,
                     "tool_calls": trace.tool_calls,
+                    "pending_input": trace.pending_input, "approvals": trace.approvals
                 }))
             }
             Self::ScanPromotions {} => {
@@ -1644,7 +1652,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_reasoning_tools_browser_and_team_ids_from_sse() {
+    fn paused_input_and_early_stream_end_never_become_completed() {
+        let event = json!({
+            "type":"response.input.required", "run_id":"r123", "call_id":"choice1",
+            "question":"哪个模块？", "options":[{"label":"文件","value":"file"}],
+            "allow_free_text":false
+        });
+        let trace = parse_agent_sse_stream(&format!("data: {event}\n"));
+        assert_eq!(trace.run_id, "r123");
+        assert_eq!(trace.status, "waiting_input");
+        assert_eq!(trace.pending_input, Some(event));
+        let early = parse_agent_sse_stream(r#"data: {"type":"response.created","response":{"id":"r123"}}"#);
+        assert_eq!(early.status, "unconfirmed");
+        assert_eq!(parse_agent_sse_stream("").status, "unconfirmed");
+    }
+
+    #[test]
+    fn history_keeps_public_messages_without_private_provider_fields() {
+        let mut session = json!({"messages":[
+            {"role":"assistant","content":"公开结论","reasoning":"private-sentinel"},
+            {"type":"reasoning","content":"private-sentinel"}],
+            "runs":[{"activity":[{"thinking_log":["private-sentinel"],"status":"completed"}]}]});
+        remove_private_trace(&mut session);
+        assert_eq!(session["messages"], json!([{"role":"assistant","content":"公开结论"}]));
+        assert_eq!(session["runs"][0]["activity"][0], json!({"status":"completed"}));
+        assert!(!session.to_string().contains("private-sentinel"));
+    }
+
+    #[test]
+    fn skips_private_deltas_and_keeps_visible_tool_receipts() {
         let sse = concat!(
             "data: {\"type\":\"response.reasoning.delta\",\"delta\":\"1. 先检索企业与个人知识库\"}\n",
             "data: {\"type\":\"response.tool.started\",\"call_id\":\"c1\",\"name\":\"create_agent_team\"}\n",
@@ -1657,7 +1693,6 @@ mod tests {
         assert_eq!(parsed.run_id, "run_123");
         assert_eq!(parsed.status, "completed");
         assert_eq!(parsed.answer, "已完成多团队协作排查。");
-        assert_eq!(parsed.reasoning, vec!["1. 先检索企业与个人知识库"]);
         assert_eq!(parsed.tool_calls.len(), 1);
         assert_eq!(parsed.tool_calls[0]["status"], "completed");
         assert_eq!(parsed.team_ids, vec![88]);
@@ -1676,12 +1711,71 @@ mod tests {
         assert_eq!(parsed.status, "completed");
         assert_eq!(parsed.answer, "最终汇总完成。");
         assert_eq!(parsed.team_ids, vec![99]);
-        assert_eq!(parsed.reasoning.len(), 1);
 
         let err_sse = "data: {\"type\":\"error\",\"error\":{\"message\":\"服务暂时繁忙\"}}\n";
         let err_parsed = parse_agent_sse_stream(err_sse);
         assert_eq!(err_parsed.status, "failed");
-        assert_eq!(err_parsed.answer, "服务暂时繁忙");
+        assert_eq!(err_parsed.error.as_deref(), Some("服务暂时繁忙"));
+        assert!(err_parsed.answer.is_empty());
+    }
+
+    #[test]
+    fn manual_static_review_uses_only_a_boolean_at_start() {
+        let mut request = json!({"action":"stream_run","surface":"user","session_id":"test-session","text":"检查命名",
+            "static_review_plan":true});
+        assert!(serde_json::from_value::<AgentRuntimeRequest>(request.clone()).is_ok());
+        let mut with_token_limit = request.clone();
+        with_token_limit["max_output_tokens"] = json!(8192);
+        assert!(serde_json::from_value::<AgentRuntimeRequest>(with_token_limit).is_err());
+        let (_, manual) = stream_start_body("user", false, "test-session", "检查命名", None, true, None).unwrap();
+        assert_eq!(manual, json!({"action":"start","surface":"user","session_id":"test-session","use_server_history":true,
+            "messages":[{"role":"user","content":"检查命名"}],"static_review_plan":true}));
+        let (_, ordinary) = stream_start_body("user", false, "test-session", "你好", None, false, None).unwrap();
+        assert!(ordinary.get("static_review_plan").is_none());
+        let (_, mesh) = stream_start_body("admin", true, "test-session", "", Some("inbox"), false, None).unwrap();
+        assert!(mesh.get("static_review_plan").is_none());
+        assert_eq!(mesh["messages"], json!([]));
+        assert_eq!(mesh["mesh_message_id"], "inbox");
+        assert!(stream_start_body("user", true, "test-session", "检查命名", None, true, None).is_err());
+        assert!(stream_start_body("other", false, "test-session", "检查命名", None, true, None).is_err());
+        assert!(stream_start_body("user", false, "test-session", "", Some("inbox"), true, None).is_err());
+        request["static_review_plan"] = json!(1024);
+        assert!(serde_json::from_value::<AgentRuntimeRequest>(request).is_err());
+        for action in ["answer_run", "cancel_run", "approve_action"] {
+            let mut continuation = json!({"action":action,"surface":"user","session_id":"test-session","run_id":"r1"});
+            if action == "answer_run" { continuation["call_id"] = json!("c1"); continuation["answer"] = json!("继续"); }
+            if action == "approve_action" { continuation["call_id"] = json!("c1"); continuation["decision"] = json!("approve"); }
+            assert!(serde_json::from_value::<AgentRuntimeRequest>(continuation.clone()).is_ok());
+            continuation["static_review_plan"] = json!(true);
+            assert!(serde_json::from_value::<AgentRuntimeRequest>(continuation).is_err());
+        }
+    }
+
+    #[test]
+    fn manual_review_source_binds_two_exact_native_ids() {
+        let mut source = StaticReviewSource { project_id: "17".into(), file_id: "9007199254740993".into() };
+        let build = |plan, src: &StaticReviewSource| {
+            stream_start_body("user", false, "test-session", "检查可读性", None, plan, Some(src))
+        };
+        let (_, body) = build(true, &source).unwrap();
+        assert_eq!(body["static_review_source"], json!({"project_id":17,"file_id":9_007_199_254_740_993_i64}));
+        assert!(build(false, &source).is_err());
+        source.file_id = "9223372036854775808".into();
+        assert!(build(true, &source).is_err());
+    }
+
+    #[test]
+    fn terminal_error_remains_separate_from_empty_or_partial_output() {
+        for error in [json!("平台模型调用未进入可信计费作用域，未计量兼容调用默认关闭"),
+                      json!({"message":"平台模型调用未进入可信计费作用域，未计量兼容调用默认关闭","debug":"private"})] {
+            for partial in ["", "此前的输出"] {
+                let event = json!({"type":"response.failed","response":{"id":"r1","output_text":"","error":error}});
+                let delta = json!({"type":"response.output_text.delta","delta":partial});
+                let trace = parse_agent_sse_stream(&format!("data: {delta}\ndata: {event}\n"));
+                assert_eq!(trace.error.as_deref(), Some("平台模型调用未进入可信计费作用域，未计量兼容调用默认关闭"));
+                assert_eq!(trace.answer, partial);
+            }
+        }
     }
 
     #[test]

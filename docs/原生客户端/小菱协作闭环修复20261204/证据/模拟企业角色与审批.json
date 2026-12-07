@@ -1,0 +1,77 @@
+[
+  {
+    "no_entitlement_invitation": {
+      "http": 409,
+      "message": "企业订阅已过期，续费后才能邀请成员"
+    }
+  },
+  {
+    "joined": "member",
+    "user_id": 102
+  },
+  {
+    "joined": "approver",
+    "user_id": 103
+  },
+  {
+    "roles": {
+      "101": "owner",
+      "102": "member",
+      "103": "admin"
+    },
+    "group": 1
+  },
+  {
+    "publication": 1,
+    "draft": 1,
+    "version": 1,
+    "author": 102,
+    "self_decision": {
+      "http": 403,
+      "message": "需要企业管理权限"
+    },
+    "approved_by": 101,
+    "state": "approved",
+    "catalog_sha256": "93bb100bf7744f144eac2bb06a462deaf89af22ef4b5e9fed03119ef5c40e6ac"
+  },
+  {
+    "publication": 2,
+    "draft": 2,
+    "version": 1,
+    "author": 103,
+    "self_decision": {
+      "http": 403,
+      "message": "发布申请人不能审批自己的申请"
+    },
+    "approved_by": 101,
+    "state": "approved",
+    "catalog_sha256": "2025db2921e2a266a794bd916067ff9cc9841ad51bd4029130871a01f67c7ecd"
+  },
+  {
+    "enterprise": [
+      {
+        "id": 201,
+        "name": "小菱企业协作专用验收",
+        "role": "owner",
+        "subscription_status": "active",
+        "active_member_count": 3
+      },
+      {
+        "id": 202,
+        "name": "无权益企业拒绝对照",
+        "role": "owner",
+        "subscription_status": "expired",
+        "active_member_count": 1
+      }
+    ]
+  },
+  {
+    "billing_order": 0,
+    "payment_event": 0,
+    "credits": 0,
+    "wallets": 0,
+    "reservations": 0,
+    "gift_model_attempts": 0,
+    "subscriptions": 0
+  }
+]

@@ -134,7 +134,7 @@ const products: Record<string, string> = { reviewer_month: '审查员会员', en
 const product = (value?: BillingRefund['product']) => products[value || ''] || '退款订单'
 
 onMounted(() => { void load() })
-watch([userId, () => user.token], () => { ++scope; ++listRequest; clear(); if (userId.value) void load() }, { flush: 'sync' })
+watch([userId, () => user.token], () => { ++scope; ++listRequest; clear(); if (userId.value && user.token) void load() }, { flush: 'sync' })
 onBeforeUnmount(() => { ++scope; ++listRequest })
 </script>
 

@@ -310,6 +310,8 @@ def test_paid_text_and_433_accept_only_whole_release_profiles(tmp_path, monkeypa
     old_paths = paths.copy()
 
     previous = _enterprise_436_digests()
+    dispatcher = "services/agent_mesh_dispatcher.py"
+    previous[dispatcher] = profile[dispatcher]
     wallet_service = "services/billing_wallet_subscription_service.py"
     previous[wallet_service] = profile[wallet_service]
     wallet_model = "models/billing_wallet_subscription.py"
@@ -371,6 +373,7 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
             "api/v1/enterprise_chat.py", "services/enterprise_assistant_runtime_service.py",
             "services/billing_wallet_subscription_service.py", "models/billing_wallet_subscription.py",
             "services/billing_reservation_reconciliation_service.py",
+            "services/agent_mesh_dispatcher.py",
         }:
             return reader_gate.REVIEWED_ENTERPRISE_PAID_TEXT_PROFILE[relative]
         return previous[relative] if relative in obsolete else current_digest(path)
@@ -396,13 +399,15 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
     reader_gate.REVIEWED_WALLET_RENEWAL_ATTEMPT_PROFILE,
     reader_gate.REVIEWED_WALLET_GRANTS_PROFILE,
     reader_gate.REVIEWED_WALLET_ORDER_HISTORY_PROFILE,
+    reader_gate.REVIEWED_RECONCILIATION_PROPOSAL_PROFILE,
+    reader_gate.REVIEWED_STATIC_VERIFIER_PROFILE,
 ], ids=["renewal", "enterprise-history", "personal-receipt", "refund-receipt", "history-refresh", "fee-cancellation",
-        "mention-receipt", "renewal-attempt", "wallet-grants", "wallet-order-history"])
+        "mention-receipt", "renewal-attempt", "wallet-grants", "wallet-order-history", "reconciliation-proposal", "static-verifier"])
 def test_current_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, prior_profile):
     _copy_reviewed_reader(tmp_path)
     assert probe(tmp_path)
     original = reader_gate.module_digest
-    current = reader_gate.REVIEWED_RECONCILIATION_PROPOSAL_PROFILE
+    current = reader_gate.REVIEWED_GENERIC_VERIFIER_PROFILE
     changed = {path for path in current if current[path] != prior_profile[path]}
     assert changed
     checkout = tmp_path / "services/billing_checkout_service.py"
@@ -452,9 +457,30 @@ def test_reconciliation_proposal_contract_requires_matching_api_and_service(tmp_
         assert reader_gate.wallet_reader(tmp_path) == "incompatible"
         assert not probe(tmp_path)
 
-    prior_paths.update((api, service))
+    prior_paths.update((api, service, "services/agent_mesh_dispatcher.py"))
     assert reader_gate.wallet_reader(tmp_path) == "supported_refunds"
     assert probe(tmp_path)
+
+
+def test_static_verifier_dispatcher_is_pinned_to_the_reviewed_billing_generation(tmp_path):
+    _copy_reviewed_reader(tmp_path)
+    path = 'services/agent_mesh_dispatcher.py'
+    target = tmp_path / path
+    current = reader_gate.module_digest(target)
+    assert current != reader_gate.REVIEWED_RECONCILIATION_PROPOSAL_PROFILE[path]
+    # No other wallet module may be removed to reclassify the dispatcher as a legacy reader.
+    assert reader_gate.wallet_reader(tmp_path / 'old-image', {path: current}) == 'incompatible'
+    for prior in reader_gate.REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS:
+        if prior['api/v1/billing.py'] != reader_gate.REVIEWED_RECONCILIATION_PROPOSAL_PROFILE['api/v1/billing.py']:
+            assert reader_gate.wallet_reader(tmp_path, {**prior, path: current}) == 'incompatible'
+
+    # Even an otherwise approved image cannot change settlement failure handling.
+    source = target.read_text(encoding='utf-8')
+    marker = 'frozenset({"billing_error", "usage_accounting_error"})'
+    assert source.count(marker) == 1
+    target.write_text(source.replace(marker, 'frozenset()'), encoding='utf-8')
+    assert reader_gate.wallet_reader(tmp_path) == 'incompatible'
+    assert not probe(tmp_path)
 
 
 def test_wallet_order_history_rejects_unknown_and_missing_billing_api(tmp_path):
@@ -473,6 +499,8 @@ def _legacy_4153_entry_and_handlers(root):
     main = ast.parse((root / 'main.py').read_text(encoding='utf-8'))
     main.body = [node for node in main.body if not (
         isinstance(node, ast.ImportFrom) and node.module == 'app.core.uvicorn_log_filter'
+        or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name in {'_native_version_tuple', 'native_client_version_gate'}
         or isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
         and isinstance(node.value.func, ast.Name) and node.value.func.id == 'install_uvicorn_asgi_error_filter'
     )]

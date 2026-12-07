@@ -803,10 +803,10 @@
       opsHead.append(
         el('h3', '', `正在执行的运维与定时任务 (${totalExecuting})`),
         (() => {
-          const chatQuick = el('button', 'prism-mini-chip is-primary', '在管理对话中下发/修改任务');
+          const chatQuick = el('button', 'prism-mini-chip is-primary', '在管理对话中查看定时任务');
           chatQuick.type = 'button';
           chatQuick.addEventListener('click', () => {
-            window.prismAssistantRich?.openOpsPrompt?.('发布定时任务 每15分钟执行安全监控与异常自愈巡检');
+            window.prismAssistantRich?.openOpsPrompt?.('查看已有定时任务');
           });
           return chatQuick;
         })(),
@@ -818,9 +818,9 @@
       const quickInput = document.createElement('input');
       quickInput.type = 'text';
       quickInput.maxLength = 300;
-      quickInput.placeholder = '向管理 Agent 发布运维指令，例如：发布定时任务 每10分钟巡检告警 / 暂停 ops_health_check…';
-      quickInput.setAttribute('aria-label', '对话式发布或修改运维任务');
-      const quickSubmit = el('button', 'primary', '发给管理 Agent 执行');
+      quickInput.placeholder = '查看已有定时任务，或输入“暂停任务 42”';
+      quickInput.setAttribute('aria-label', '查看或修改已有运维任务');
+      const quickSubmit = el('button', 'primary', '发送至管理对话');
       quickSubmit.type = 'submit';
       quickForm.append(quickInput, quickSubmit);
       quickForm.addEventListener('submit', (ev) => {
@@ -870,7 +870,7 @@
       if (opsJobs.length) {
         const tblWrap = el('div', 'prism-table-wrap');
         const tbl = el('table', 'sections-table');
-        tbl.innerHTML = '<thead><tr><th>任务编码</th><th>类型</th><th>负责 Agent</th><th>调度周期</th><th>状态</th><th>操作</th></tr></thead>';
+        tbl.innerHTML = '<thead><tr><th>任务编码</th><th>类型</th><th>负责 Agent</th><th>调度周期（服务端时区）</th><th>状态</th><th>操作</th></tr></thead>';
         const tbody = document.createElement('tbody');
         for (const job of opsJobs) {
           const tr = document.createElement('tr');

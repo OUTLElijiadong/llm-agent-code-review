@@ -226,6 +226,10 @@ def test_http_publication_routes_enforce_global_approval_and_catalog_scope(asset
         assert request.status_code == 200
         publication_id = request.json()["data"]["id"]
         assert request.json()["data"]["execution_available"] is False
+        global_detail = f"/enterprises/10/asset-publications/{publication_id}"
+        assert client.get(global_detail, headers={"x-test-user": "2"}).json()["data"]["status"] == "pending"
+        assert client.get(global_detail, headers={"x-test-user": "1"}).status_code == 404
+        assert client.get(global_detail, headers={"x-test-user": "3"}).status_code == 404
         assert client.get("/enterprise-asset-catalog", headers={"x-test-user": "3"}).json()["data"] == []
         assert client.get("/admin/enterprise-asset-publications", headers={"x-test-user": "2"}).status_code == 403
         pending = client.get("/admin/enterprise-asset-publications", headers={"x-test-user": "1"})
@@ -263,11 +267,19 @@ def test_http_publication_routes_enforce_global_approval_and_catalog_scope(asset
         )
         assert enterprise_request.status_code == 200
         enterprise_publication_id = enterprise_request.json()["data"]["id"]
+        enterprise_detail = f"/enterprises/10/asset-publications/{enterprise_publication_id}"
+        assert client.get(enterprise_detail, headers={"x-test-user": "1"}).json()["data"]["status"] == "pending"
+        assert client.get(enterprise_detail, headers={"x-test-user": "3"}).status_code == 404
+        assert client.get(enterprise_detail, headers={"x-test-user": "4"}).status_code == 403
         enterprise_approved = client.post(
             f"/enterprises/10/asset-publications/{enterprise_publication_id}/decision",
             headers={"x-test-user": "1"}, json={"decision": "approve", "reason": "企业内批准"},
         )
         assert enterprise_approved.status_code == 200
+        for uid in ("1", "2"):
+            resolved = client.get(enterprise_detail, headers={"x-test-user": uid})
+            assert resolved.json()["data"]["status"] == "approved"
+            assert resolved.json()["data"]["decided_by"] == 1
         enterprise_catalog = client.get("/enterprises/10/asset-catalog", headers={"x-test-user": "3"})
         enterprise_catalog_item = enterprise_catalog.json()["data"][0]
         assert enterprise_catalog_item["can_revoke"] is False
@@ -630,3 +642,25 @@ def test_085_migration_matches_idempotent_asset_invocation_model():
         with pytest.raises(RuntimeError, match="不可静默删除"):
             module.downgrade()
     engine.dispose()
+
+
+def test_publication_detail_is_bound_to_active_membership_author_and_enterprise_approval(assetdb):
+    draft = assets.create_draft(assetdb, 10, 2, kind='skill', title='文本格式', definition={'prompt': '摘要'},
+                                request_key='detail-draft')
+    item = assets.request_publication(assetdb, 10, 2, draft.id, scope='enterprise', expected_version=1,
+                                      request_key='detail-submit')
+    assert assets.get_visible_publication(assetdb, 10, item.id, 2).id == item.id
+    assert assets.get_visible_publication(assetdb, 10, item.id, 1).id == item.id
+    with pytest.raises(NotFoundError):
+        assets.get_visible_publication(assetdb, 10, item.id, 3)
+    with pytest.raises(ForbiddenError):
+        assets.get_visible_publication(assetdb, 20, item.id, 2)
+    assets.withdraw_publication(assetdb, 10, item.id, 2)
+    assert assets.get_visible_publication(assetdb, 10, item.id, 2).status == 'withdrawn'
+    with pytest.raises(NotFoundError):
+        assets.get_visible_publication(assetdb, 10, item.id, 1)
+    member = assetdb.query(EnterpriseMember).filter_by(enterprise_id=10, user_id=2).one()
+    member.status = 'removed'
+    assetdb.commit()
+    with pytest.raises(ForbiddenError):
+        assets.get_visible_publication(assetdb, 10, item.id, 2)

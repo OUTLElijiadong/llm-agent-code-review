@@ -161,7 +161,7 @@ watch([userId, () => user.token], () => {
   futureRates.value = []
   clearSelection()
   error.value = ''; message.value = ''; loading.value = false; busy.value = false; denied.value = false
-  if (userId.value) void load()
+  if (userId.value && user.token) void load()
 }, { flush: 'sync' })
 onBeforeUnmount(() => { ++accountScope })
 </script>

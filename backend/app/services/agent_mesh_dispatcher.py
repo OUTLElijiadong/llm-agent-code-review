@@ -1597,18 +1597,28 @@ def _handle(
                 reason,
                 errors=[{"code": "no_execution_contract"}],
             )
-        if payload.get("operation") in {"execute_capability", "verify_results"}:
+        context = message.get("context") or {}
+        if payload.get("operation") == "verify_results" and agent_team_service.is_static_review_verification(
+            db, user.id, int(context.get("team_id") or 0), int(context.get("agent_team_task_id") or 0),
+        ):
+            return name, temporary_agent_runtime.run_temporary_agent(
+                db, user, message, definition=definition, display_name=name,
+            )
+        if payload.get("operation") == "execute_capability" or (
+            payload.get("operation") == "verify_results"
+            and agent_team_service.is_site_verification_task(
+                db, user.id, int(context.get("team_id") or 0), int(context.get("agent_team_task_id") or 0),
+            )
+        ):
             import asyncio
 
-            from app.services.site_agent_service import execute_site_task, resolve_site_input
-            # 只有包含站点执行/核验合同的临时任务才走 site_agent_service；
-            # 普通临时成员（如问候/总结的 verifier）的 verify_results 是模型核验，
-            # 不能因为没有浏览器业务回执被误判为 site_execution_blocked。
-            is_site_task = payload.get("operation") == "operate_current_page" or resolve_site_input(payload) is not None
-            if is_site_task:
-                context = message.get("context") or {}
-                return name, asyncio.run(execute_site_task(db, user, team_id=int(context.get("team_id") or 0),
-                    task_id=int(context.get("agent_team_task_id") or 0), lease_token=str(context.get("lease_token") or "")))
+            from app.services.site_agent_service import execute_site_task
+
+            return name, asyncio.run(execute_site_task(
+                db, user, team_id=int(context.get("team_id") or 0),
+                task_id=int(context.get("agent_team_task_id") or 0),
+                lease_token=str(context.get("lease_token") or ""),
+            ))
         return name, temporary_agent_runtime.run_temporary_agent(
             db, user, message, definition=definition, display_name=name,
         )

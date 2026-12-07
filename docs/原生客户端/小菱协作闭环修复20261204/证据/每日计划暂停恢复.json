@@ -1,0 +1,81 @@
+{
+  "shared_4_10_27_runtime_readonly": {
+    "tz_env": null,
+    "localzone": "Etc/UTC",
+    "scheduler_timezone": "Etc/UTC"
+  },
+  "isolated_http_database_production_tz": {
+    "api": "/api/admin/jobs",
+    "advertised_methods": [
+      "get"
+    ],
+    "scheduler_started": false,
+    "create_http": 405,
+    "api_exposes_timezone": false,
+    "api_exposes_next_run_at": false,
+    "row_source": "isolated_db_fixture",
+    "set_daily": {
+      "http": 200,
+      "read_in_new_request": {
+        "status": "enabled",
+        "schedule": "daily@09:00"
+      }
+    },
+    "pause": {
+      "http": 200,
+      "read_in_new_request": {
+        "status": "disabled",
+        "schedule": "daily@09:00"
+      }
+    },
+    "resume": {
+      "http": 200,
+      "read_in_new_request": {
+        "status": "enabled",
+        "schedule": "daily@09:00"
+      }
+    },
+    "trigger_timezone": "Etc/UTC",
+    "reference_clock": "2026-12-03T17:40:00+00:00",
+    "next_trigger": "2026-12-04T09:00:00+00:00",
+    "next_at_taipei": "2026-12-04T17:00:00+08:00",
+    "database_job_runs": 0
+  },
+  "isolated_http_database_local_tz": {
+    "api": "/api/admin/jobs",
+    "advertised_methods": [
+      "get"
+    ],
+    "scheduler_started": false,
+    "create_http": 405,
+    "api_exposes_timezone": false,
+    "api_exposes_next_run_at": false,
+    "row_source": "isolated_db_fixture",
+    "set_daily": {
+      "http": 200,
+      "read_in_new_request": {
+        "status": "enabled",
+        "schedule": "daily@09:00"
+      }
+    },
+    "pause": {
+      "http": 200,
+      "read_in_new_request": {
+        "status": "disabled",
+        "schedule": "daily@09:00"
+      }
+    },
+    "resume": {
+      "http": 200,
+      "read_in_new_request": {
+        "status": "enabled",
+        "schedule": "daily@09:00"
+      }
+    },
+    "trigger_timezone": "Asia/Taipei",
+    "reference_clock": "2026-12-04T01:40:00+08:00",
+    "next_trigger": "2026-12-04T09:00:00+08:00",
+    "next_at_taipei": "2026-12-04T09:00:00+08:00",
+    "database_job_runs": 0
+  }
+}

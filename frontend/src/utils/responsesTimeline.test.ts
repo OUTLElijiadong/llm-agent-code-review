@@ -7,6 +7,7 @@ import {
   finishResponseToolCalls,
   formatResponseValue,
   isResponseToolEvent,
+  recoveredToolCallKeys,
   responseAllowsFreeText,
   responseInputOptions,
   responseInputQuestion,
@@ -231,5 +232,16 @@ describe('responsesTimeline', () => {
     expect(formatResponseValue(['x', { private_key: 'hidden' }])).toContain('[已隐藏]')
     expect(formatResponseValue('not-json')).toBe('not-json')
     expect(formatResponseValue('')).toBe('')
+  })
+
+  it('marks earlier failed tool calls as recovered only when the same tool later succeeds', () => {
+    const recovered = recoveredToolCallKeys([
+      { key: 'read-1', name: 'read_file', argumentsText: '', status: 'failed' },
+      { key: 'other-1', name: 'search_code', argumentsText: '', status: 'failed' },
+      { key: 'read-2', name: 'read_file', argumentsText: '', status: 'completed' },
+      { key: 'list-1', name: 'list_files', argumentsText: '', status: 'failed' },
+      { key: 'other-2', name: 'other_tool', argumentsText: '', status: 'completed' },
+    ])
+    expect(Array.from(recovered)).toEqual(['read-1'])
   })
 })

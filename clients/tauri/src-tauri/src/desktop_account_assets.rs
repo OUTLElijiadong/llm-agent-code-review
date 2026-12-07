@@ -184,13 +184,14 @@ impl Request {
                 let path = format!("{publications}/{n}");
                 let original = project(&get(path.clone()).await?,org,actor,false)?;
                 if original["id"]!=id || original["scope"]!="enterprise" || original["requested_by"]==who.id
-                    || original["content_sha256"]!=content_sha256 || (approve && original["prompt"].is_null())
+                    || original["content_sha256"]!=content_sha256
                     || reason.chars().count()>500 {return Err(MISMATCH.into());}
                 let decision = if approve {"approve"} else {"reject"};
                 let state = if approve {"approved"} else {"rejected"};
                 post(format!("{path}/decision"),json!({"decision":decision,"reason":reason})).await?;
                 let row = project(&get(path).await?,org,actor,false)?;
-                if row["id"]!=id || row["status"]!=state || row["decided_by"]!=who.id || row["content_sha256"]!=content_sha256 {
+                if row["id"]!=id || row["status"]!=state || row["decided_by"]!=who.id || row["content_sha256"]!=content_sha256
+                    || ["scope","draft_id","version_id","version","requested_by"].iter().any(|key| row[*key]!=original[*key]) {
                     return Err(MISMATCH.into());
                 }
                 Ok(row)

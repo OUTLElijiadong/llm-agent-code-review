@@ -765,6 +765,7 @@ def get_file_meta(db: Session, user: User, file_id: int) -> dict:
 
     return {
         "id": code_file.id,
+        "project_id": code_file.project_id,
         "file_name": code_file.file_name,
         "file_path": code_file.file_path,
         "language": code_file.language,

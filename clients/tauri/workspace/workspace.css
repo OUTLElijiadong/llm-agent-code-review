@@ -303,8 +303,11 @@ button:active:not([aria-disabled="true"]):not(:disabled) {
   min-height: 100%;
 }
 
-.source:has(#workspace-resume-context:not([hidden])) {
+.source:has(#workspace-resume-context:not([hidden]), #finding-context:not([hidden])) {
   grid-template-rows: auto auto minmax(0, 1fr);
+}
+.source:has(#workspace-resume-context:not([hidden])):has(#finding-context:not([hidden])) {
+  grid-template-rows: auto auto auto minmax(0, 1fr);
 }
 #workspace-resume-context {
   display: grid;
@@ -879,3 +882,8 @@ dialog::backdrop { background: var(--backdrop); }
   border-color: var(--accent);
   background: var(--selection);
 }
+
+.report-source-link { margin-inline-end: .5rem; padding: .2rem .4rem; font-size: inherit; }
+#finding-context { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; padding: .5rem .9rem; border-block: 1px solid var(--line); }
+#finding-location { flex: 1 1 15rem; overflow-wrap: anywhere; }
+#directory-more { margin: .4rem .6rem; }

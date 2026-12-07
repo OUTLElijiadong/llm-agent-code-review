@@ -469,6 +469,10 @@ const meshBridge = createAgentMeshBridge({
   onSessionGone: (goneSessionId) => { void switcherRef.value?.removeGoneSession(goneSessionId) },
 })
 
+function isLoggingOut(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.__prismLogoutInProgress)
+}
+
 function welcomeEntry(): ChatEntry {
   return { ...assistantEntry({ type: 'text', content: WELCOME_TEXT, status: 'completed' }), time: '' }
 }
@@ -523,7 +527,7 @@ async function handleSessionSelect(nextSessionId: string): Promise<void> {
   // 切换器重挂载等场景会重复发出当前会话的 select:避免中断正在运行的流;
   // 但若当前没有活动流且未在恢复中,重新拉一次快照兜底,防止恢复被跳过后界面停在空态。
   if (nextSessionId === sessionId.value) {
-    if (!loading.value && !sessionRestoring.value && !activeResponse) {
+    if (!loading.value && !sessionRestoring.value && !activeResponse && !isLoggingOut()) {
       restoreGeneration += 1
       void restoreSession(restoreGeneration)
     }
@@ -568,14 +572,14 @@ async function handleSessionSelect(nextSessionId: string): Promise<void> {
   messages.value = [welcomeEntry()]
   await forceScrollToBottom()
   if (!scopeCurrent()) return
-  void restoreSession()
+  if (!isLoggingOut()) void restoreSession()
 }
 
 /** 切换器初始化后补同步一次忙碌状态,避免初始化竞态导致标记丢失。 */
 function handleSwitcherReady(metas: AgentChatSessionMeta[]): void {
   meshSessions.value = metas
   syncBusy()
-  void meshBridge.syncNow()
+  if (!isLoggingOut()) void meshBridge.syncNow()
 }
 
 function syncBusy(): void {
@@ -938,6 +942,7 @@ async function pollSessionSnapshot(generation: number): Promise<void> {
 }
 
 async function restoreSession(generation = restoreGeneration + 1): Promise<void> {
+  if (isLoggingOut()) return
   const scopeCurrent = chatScope.capture()
   restoreGeneration = generation
   try {
@@ -2229,7 +2234,7 @@ watch([() => userStore.profile?.id, () => userStore.token], () => {
   runningSinceMs.value = null
   sandboxProgress.value = ''
   sessionPollStopped = false
-  if (userStore.profile) meshBridge.start()
+  if (userStore.profile && !isLoggingOut()) meshBridge.start()
 }, { flush: 'sync' })
 
 onBeforeUnmount(() => {
@@ -2270,7 +2275,7 @@ async function handleExternalOpen(event: Event): Promise<void> {
 let elapsedTimer: number | undefined
 onMounted(() => {
   syncAdminHeaderTriggerSlotPresence()
-  meshBridge.start()
+  if (!isLoggingOut()) meshBridge.start()
   elapsedTimer = window.setInterval(() => { nowTickMs.value = Date.now() }, 1000)
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('online', handleOnline)
@@ -2452,6 +2457,13 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
             <PrismMascot :size="22" :status="'idle'" />
           </div>
           <div class="message-stack" :class="{ 'has-response-control': entry.toolCalls?.length || entry.approval || entry.inputRequest }">
+            <ResponseToolTimeline
+              v-if="entry.toolCalls?.length || entry.auditPhases?.length"
+              :calls="entry.toolCalls ?? []"
+              :audit-phases="entry.auditPhases"
+              :active="Boolean(entry.runId && entry.runId === sessionRun?.run_id && isAgentResponseSessionActive(sessionRun?.status))"
+              :subject="MASCOT_NAME"
+            />
             <div
               v-if="entry.payload.type === 'text' && entry.role === 'assistant' && (entry.payload.content || entry.images?.length)"
               class="message-bubble markdown-body"
@@ -2506,14 +2518,6 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
                 prominent
               />
             </div>
-
-            <ResponseToolTimeline
-              v-if="entry.toolCalls?.length || entry.auditPhases?.length"
-              :calls="entry.toolCalls ?? []"
-              :audit-phases="entry.auditPhases"
-              :active="Boolean(entry.runId && entry.runId === sessionRun?.run_id && isAgentResponseSessionActive(sessionRun?.status))"
-              :subject="MASCOT_NAME"
-            />
 
             <section v-if="entry.sensitiveResult" class="sensitive-result" aria-live="assertive">
               <header>

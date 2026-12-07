@@ -148,6 +148,7 @@ impl WorkspaceState {
 
 #[derive(serde::Serialize)]
 pub(crate) struct ChosenWorkspace {
+    pub(crate) identity: Option<String>,
     pub(crate) label: String,
     pub(crate) resume: Option<RestoredWorkspaceView>,
 }
@@ -173,12 +174,13 @@ pub(crate) fn bind_local_workspace(
         return Err("请先完成正在确认的修改。".into());
     }
     let label = directory.label().to_owned();
+    let identity = directory.snapshot_identity().ok();
     session.epoch = session.epoch.wrapping_add(1);
     session.directory = Some(Arc::new(directory));
     session.remote_review = None;
     session.selected_shared = None;
     session.pending_shared = None;
-    Ok(ChosenWorkspace { label, resume })
+    Ok(ChosenWorkspace { identity, label, resume })
 }
 
 fn local_navigation(url: &Url) -> bool {
@@ -248,12 +250,13 @@ async fn workspace_choose(
         return Ok(None);
     };
     let label = directory.label().to_owned();
+    let identity = directory.snapshot_identity().ok();
     session.epoch = session.epoch.wrapping_add(1);
     session.directory = Some(Arc::new(directory));
     session.remote_review = None;
     session.selected_shared = None;
     session.pending_shared = None;
-    Ok(Some(ChosenWorkspace { label, resume }))
+    Ok(Some(ChosenWorkspace { identity, label, resume }))
 }
 
 type ReviewIdentity = (Option<i64>, Option<Uuid>);
@@ -430,8 +433,9 @@ async fn workspace_list(
     window: Webview,
     state: State<'_, WorkspaceState>,
     relative: String,
+    offset: Option<usize>,
 ) -> Result<DirectoryView, String> {
-    read_workspace(&window, state.inner(), move |directory| directory.list(&relative)).await
+    read_workspace(&window, state.inner(), move |directory| directory.list_page(&relative, offset.unwrap_or(0))).await
 }
 
 #[tauri::command]
@@ -691,6 +695,25 @@ async fn workspace_analytics(
     result
 }
 
+fn stream_registration_failure(problem: &str) -> String {
+    // Only local, public device/account notices may cross the stream error boundary.
+    let detail = match problem {
+        super::desktop_account::EXPIRED
+        | "暂时无法连接主站，请稍后重试。"
+        | "当前账户没有此操作的权限。"
+        | "当前主站不支持这项操作。"
+        | "请求过于频繁，请稍后重试。"
+        | "账户已停用，请联系管理员。"
+        | "主站返回的数据无法核对。"
+        | "无法确认当前账户。"
+        | "主站没有返回设备令牌。"
+        | "无法创建设备记忆目录。"
+        | "设备令牌保存失败。" => problem,
+        _ => "请稍后重新登记设备并重试。",
+    };
+    format!("not_submitted|设备登记未完成，本次审查尚未提交。{detail}")
+}
+
 #[tauri::command]
 async fn workspace_agent_runtime(
     window: Webview, account: State<'_, DesktopAccount>, scope: String,
@@ -699,7 +722,14 @@ async fn workspace_agent_runtime(
 ) -> Result<serde_json::Value, String> {
     require_workspace(&window)?;
     let device_token =
-        super::desktop_trusted_device::ensure_registered(window.app_handle(), &account, &scope).await?;
+        super::desktop_trusted_device::ensure_registered(window.app_handle(), &account, &scope)
+            .await
+            .map_err(|problem| match &request {
+                super::desktop_agent_runtime::AgentRuntimeRequest::StreamRun { .. } => {
+                    stream_registration_failure(&problem)
+                }
+                _ => problem,
+            })?;
     let on_event = on_event.map(|id| id.channel_on(window.clone()));
     let result = request.execute(&account, &scope, &device_token, on_event).await;
     require_workspace(&window)?;
@@ -1671,7 +1701,7 @@ async fn workspace_model_review(
         let session = state.session()?;
         session.ensure_current(epoch)?;
         open_review_store(&app, identity.0)?
-            .save_model(directory.label().to_owned(), relative, &source, findings)
+            .save_model(directory.label().to_owned(), directory.snapshot_identity().ok(), relative, &source, findings)
             .map_err(|_| "无法保存本地模型报告。".to_owned())
     }).await.map_err(|_| "无法保存本地模型报告。".to_owned())??;
     verify_review_session(identity, account.local_identity()?)?;
@@ -2303,6 +2333,18 @@ mod tests {
     use sha2::Digest;
     use uuid::Uuid;
     use tauri::Url;
+
+    #[test]
+    fn stream_registration_failure_is_safe_and_explicitly_not_submitted() {
+        for (problem, expected) in [
+            ("暂时无法连接主站，请稍后重试。", "暂时无法连接主站，请稍后重试。"),
+            ("当前账户没有此操作的权限。", "当前账户没有此操作的权限。"),
+            ("POST failed Bearer private", "请稍后重新登记设备并重试。"),
+        ] {
+            assert_eq!(super::stream_registration_failure(problem),
+                format!("not_submitted|设备登记未完成，本次审查尚未提交。{expected}"));
+        }
+    }
 
     #[test]
     fn changing_workspace_identity_revokes_the_directory_and_outstanding_picker() {

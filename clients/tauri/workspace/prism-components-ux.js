@@ -156,9 +156,9 @@
 
   // 4. Xiaoling Copilot Quick Starter Prompt Chips
   function enhanceXiaolingCompose() {
-    const compose = document.getElementById('assistant-chat-compose');
+    const tools = document.getElementById('assistant-tools-content');
     const input = document.getElementById('assistant-chat-input');
-    if (!compose || !input || compose.querySelector('.prism-quick-chips')) return;
+    if (!tools || !input || tools.querySelector('.prism-quick-chips')) return;
 
     const bar = document.createElement('div');
     bar.className = 'prism-quick-chips';
@@ -189,7 +189,30 @@
       for (const b of buttons) b.disabled = input.disabled;
     };
     new MutationObserver(syncDisabled).observe(input, { attributes: true, attributeFilter: ['disabled'] });
-    compose.insertBefore(bar, input);
+    tools.append(bar);
+  }
+
+  const assistantTools = document.getElementById('assistant-tools');
+  if (assistantTools) {
+    const closeTools = (focusSummary = false) => {
+      assistantTools.open = false;
+      if (focusSummary) assistantTools.querySelector('summary').focus();
+    };
+    document.addEventListener('pointerdown', event => {
+      if (assistantTools.open && !assistantTools.contains(event.target)) closeTools();
+    });
+    document.addEventListener('keydown', event => {
+      if (assistantTools.open && event.key === 'Escape' && !document.querySelector('dialog[open]')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeTools(true);
+      }
+    }, true);
+    document.getElementById('close-assistant-chat')?.addEventListener('click', () => closeTools());
+    assistantTools.addEventListener('click', event => {
+      if (event.target.closest('.prism-quick-chip, #assistant-new-session-btn')) closeTools();
+    });
+    window.addEventListener('prism:account-changed', () => closeTools());
   }
 
   enhancePasswordFields();

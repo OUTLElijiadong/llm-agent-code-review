@@ -1705,7 +1705,7 @@ watch([currentUserId, () => user.token], ([current, token], [previous, previousT
       enterpriseHeadingRef.value?.focus({ preventScroll: true })
     })
   }
-  if (current) void loadCompanies()
+  if (current && !(typeof window !== 'undefined' && window.__prismLogoutInProgress)) void loadCompanies()
 }, { flush: 'sync' })
 watch(() => route.query.enterprise_id, () => { void loadCompanies(true) }, { flush: 'sync' })
 watch(() => route.query.section, (section, previous) => {

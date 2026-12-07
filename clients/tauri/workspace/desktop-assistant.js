@@ -74,7 +74,6 @@
   let localAuthority = 0;
   let localDrafts = new WeakMap();
   let timer;
-  let teamTimer;
 
   function runtimeSurface() {
     return window.prismAssistantRich?.getSurface?.() || 'user';
@@ -88,25 +87,33 @@
     return invoke('workspace_agent_runtime', args);
   }
 
-  function progressChannel(chat, sessionId) {
+  function progressChannel(chat, sessionId, attempt) {
     const Channel = window.__TAURI__?.core?.Channel;
     if (!Channel) return null;
     const channel = new Channel();
     channel.onmessage = (payload) => {
+      if (payload?.phase === 'created' && payload.run_id && attempt) {
+        attempt.runId = payload.run_id;
+        if (visible(current) && current.chat === chat && current.sessionId === sessionId) {
+          const turn = current.turns.find(item => item.id === attempt.turnId);
+          if (turn) turn.run_id = attempt.runId;
+        }
+        const intent = chat.stopRequests.get(sessionId);
+        if (intent?.turn.id === attempt.turnId) {
+          intent.turn.run_id = attempt.runId;
+          void confirmStop(chat, intent);
+        }
+        return;
+      }
+      if (chat.stopRequests.has(sessionId) || attempt?.stopped) return;
       if (!payload || !visible(current) || current.chat !== chat || current.sessionId !== sessionId) return;
       const phase = String(payload.phase || '');
-      const text = String(payload.text || '');
-      if (phase === 'reasoning') {
-        setRuntimeState({ phase: 'thinking', activeLabel: '推理中', stepText: text.slice(-160) });
-      } else if (phase === 'answering') {
-        setRuntimeState({ phase: 'thinking', activeLabel: '正在输出', stepText: text.slice(-160) });
+      if (['reasoning', 'thinking', 'answering'].includes(phase)) {
+        setRuntimeState({phase:'thinking', activeLabel:'正在处理回答', stepText:''});
       } else if (phase === 'tool') {
-        setRuntimeState({ phase: 'tooling', activeLabel: '调用工具', stepText: text.slice(-160) });
-      } else if (phase === 'thinking') {
-        setRuntimeState({ phase: 'thinking', activeLabel: '推理与拆解中' });
+        setRuntimeState({phase:'tooling', activeLabel:'正在处理工具请求', stepText:''});
       } else if (phase === 'progress') {
-        // 服务端阶段事件只给固定标签；不改 phase/装饰，保持现有思考框。
-        setRuntimeState({ activeLabel: text || '处理中' });
+        setRuntimeState({activeLabel:'请求处理中', stepText:''});
       }
     };
     return channel;
@@ -123,8 +130,6 @@
   }
 
   function stopTeamPolling(chat = retainedChat, sessionId = null) {
-    window.clearTimeout(teamTimer);
-    teamTimer = 0;
     const trackers = chat?.teamTrackers;
     if (!trackers) return;
     if (sessionId) {
@@ -156,30 +161,21 @@
     return Boolean(last?.team_pending_synthesis);
   }
 
-  function mergeUniqueStrings(a, b) {
-    const out = [];
-    const seen = new Set();
-    for (const item of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
-      const s = String(item || '').trim();
-      if (!s || seen.has(s)) continue;
-      seen.add(s);
-      out.push(s);
-    }
-    return out;
-  }
-
   function mergeToolCalls(a, b) {
     const out = [];
     const byKey = new Map();
     for (const item of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
       if (!item || typeof item !== 'object') continue;
-      const key = item.call_id ? `id:${item.call_id}` : `nm:${item.name || ''}:${item.summary || ''}`;
+      const name = typeof item.name === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(item.name) ? item.name : 'tool';
+      const callId = typeof item.call_id === 'string' ? item.call_id : '';
+      const projection = {call_id:callId, name, status:typeof item.status === 'string' ? item.status : ''};
+      const key = callId ? `id:${callId}` : `nm:${name}`;
       if (byKey.has(key)) {
         const idx = byKey.get(key);
-        out[idx] = { ...out[idx], ...item };
+        out[idx] = projection;
       } else {
         byKey.set(key, out.length);
-        out.push({ ...item });
+        out.push(projection);
       }
     }
     return out;
@@ -344,9 +340,12 @@
         drafts: new Map(),
         attempts: new Map(),
         stopping: new Set(),
+        stopRequests: new Map(),
+        cancelledRuns: new Set(),
         localSessions: new Map(),
         teamTrackers: new Map(),
         runtimeSnapshots: new Map(),
+        teamDetails: new Map(),
       };
     }
     return retainedChat;
@@ -435,15 +434,32 @@
     const connected = Boolean(panel.chat) && !panel.initializing;
     selector.disabled = !connected;
     composeForm?.classList?.toggle('is-steering-mode', coordinating);
+    const intent = panel.chat?.stopRequests.get(panel.sessionId);
+    const waiting = panel.turns.find(turn => turn.status === 'waiting_input');
+    const approval = panel.turns.find(turn => turn.status === 'waiting_approval');
+    stop.disabled = Boolean(intent || panel.answering);
+    stop.textContent = intent ? '正在停止…' : coordinating ? '停止团队' : '停止回答';
+    if (waiting || approval) {
+      stop.hidden = false;
+      discard.hidden = true;
+      const free = Boolean(waiting && waiting.pending_input?.allow_free_text !== false);
+      input.disabled = !free || !connected || Boolean(intent || panel.answering);
+      input.placeholder = waiting ? (free ? '回答当前问题…' : '请在问题下选择一项') : '请先处理本轮审批';
+      send.disabled = input.disabled || !eligible(input.value);
+      send.textContent = waiting ? '提交回答' : '发送';
+      setStatus(intent ? '正在核对停止结果…' : waiting ? '等待你补充信息' : '等待你审批');
+      return;
+    }
     if (coordinating) {
       input.disabled = !connected || panel.resumePending;
       input.placeholder = '团队协同中，可随时插话调整工作方向（Enter 发送）…';
       discard.hidden = true;
-      stop.hidden = true;
-      send.disabled = !connected || panel.resumePending || !eligible(input.value);
+      stop.hidden = false;
+      input.disabled ||= Boolean(intent || panel.steering);
+      send.disabled = input.disabled || panel.resumePending || !eligible(input.value);
       send.textContent = '插话调整';
       const tracker = activeTrackerFor(panel);
-      setStatus(tracker?.synthesizing ? '小菱正在核验并汇总结论…' : '团队协同中 · 汇总完成前保持连接，随时可插话调整方向');
+      setStatus(tracker?.haltRequested ? '已请求停止，正在核对结果' : '团队协同中，可补充未开始任务的审查要求');
       return;
     }
     input.disabled = !connected || Boolean(active || running || panel.resumePending);
@@ -454,7 +470,7 @@
     send.disabled = !connected || Boolean(running || active?.sending || panel.resumePending)
       || (!active && !eligible(input.value));
     send.textContent = active && !active.sending && !running ? '重试发送' : '发送';
-    setStatus(panel.initializing ? '正在读取会话…' : active?.sending && !running ? '正在发送…' : '');
+    setStatus(intent ? '正在核对停止结果…' : panel.initializing ? '正在读取会话…' : active?.sending && !running ? '正在发送…' : '');
     if (!modalOpen() && ((focused === stop && stop.hidden) || (focused === discard && discard.hidden))) {
       focusWorkspaceControl(input.disabled ? selector : input);
     }
@@ -620,10 +636,25 @@
         reply.textContent = {
           completed: turn.answer || '没有文字结果',
           failed: turn.error || '本轮回答未完成',
+          not_submitted: turn.error || '本次审查尚未提交。',
           cancelled: '已停止',
           running: '小菱正在回答…',
+          unconfirmed: '运行状态待核对。',
+          waiting_input: turn.pending_input?.question || '请补充信息后继续',
+          waiting_approval: turn.answer || '该操作需要你的确认后才能继续。',
         }[turn.status] || '';
         item.append(reply);
+        if (turn.status === 'waiting_input') {
+          for (const option of turn.pending_input?.options || []) {
+            const value = typeof option === 'string' ? option : option?.value;
+            if (!value) continue;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = option?.label || value;
+            button.addEventListener('click', () => void answerPending(panel, turn, value));
+            item.append(button);
+          }
+        }
         if (panel.mode === 'local' && typeof turn.source?.relative === 'string') {
           const cited = document.createElement('p');
           cited.className = 'path';
@@ -697,11 +728,46 @@
     void readSession(panel);
   }
 
+  function steeringNote(receipt) {
+    const count = receipt?.affected_tasks;
+    if (!receipt?.request_id || !receipt?.text || !Number.isInteger(count) || count < 0) return null;
+    return {
+      id: receipt.request_id, text: receipt.text, status: 'applied',
+      ack: count ? `已记录，已附到 ${count} 项未开始的审查任务` : '已记录，当前没有未开始的任务',
+    };
+  }
+
+  function recordedSteering(events, local = []) {
+    const notes = new Map(local.map(note => [note.id, note]));
+    for (const event of events || []) {
+      if (event.event_type !== 'team.steering') continue;
+      const note = steeringNote(event.detail);
+      if (note) notes.set(note.id, note);
+    }
+    return [...notes.values()];
+  }
+
+  function runtimeFailure(error) {
+    const notice = window.PrismStreamErrors.runtimeFailure(error);
+    const raw = typeof error === 'string' ? error : String(error?.code || '') + ' ' + String(error?.message || '');
+    if (/provider_unavailable|upstream_timeout|upstream (?:service unavailable|timed out)|模型供应商(?:不可用|超时)/i.test(raw)) {
+      return '模型供应商暂时不可用，本次回答未完成。';
+    }
+    return notice;
+  }
+  const failedRuntimeStatus = status => ['failed','incomplete','max_rounds_exceeded'].includes(status);
+  function displayRunStatus(status) {
+    if (['created','queued','running','in_progress','processing','answering','approving'].includes(status)) return 'running';
+    if (['completed','cancelled','waiting_approval','waiting_input'].includes(status)) return status;
+    return failedRuntimeStatus(status) ? 'failed' : 'unconfirmed';
+  }
+
   function mapRuntimeSessionToTurns(data, teams) {
     const msgs = Array.isArray(data?.messages) ? data.messages : [];
     const strip = (s) => window.prismAssistantRich?.stripGroundedPrefix?.(s) ?? String(s || '');
     const turns = [];
     for (const msg of msgs) {
+      if (msg?.channel === 'analysis' || ['reasoning','thinking','draft'].includes(msg?.type)) continue;
       if (msg?.role === 'user') {
         const rawUser = String(msg.content || '');
         const steerM = rawUser.match(/^【用户实时插话[^\n]*】\n([\s\S]+)$/);
@@ -717,39 +783,38 @@
           continue;
         }
         turns.push({
-          id: `rt-turn-${turns.length + 1}`,
+          id: msg.run_id || `rt-turn-${turns.length + 1}`,
+          run_id: msg.run_id || '',
           user_text: strip(rawUser),
           answer: null,
           status: 'completed',
           error: null,
-          reasoning: Array.isArray(msg.reasoning) ? msg.reasoning : undefined,
-          tool_calls: Array.isArray(msg.tool_calls) ? msg.tool_calls : undefined,
+          tool_calls: mergeToolCalls([], msg.tool_calls),
           knowledge_hits: Array.isArray(msg.knowledge_hits) ? msg.knowledge_hits : (Array.isArray(msg.citations) ? msg.citations : undefined),
         });
       } else if (msg?.role === 'assistant') {
         const txt = String(msg.content || msg.output_text || msg.answer || '');
-        if (!turns.length) {
+        const ownerId = msg.owner_run_id || msg.run_id;
+        const owner = ownerId && turns.find(turn => turn.run_id === ownerId);
+        if (!turns.length || (ownerId && !owner)) {
           turns.push({
-            id: `rt-turn-0`,
-            user_text: '历史会话',
+            id: ownerId || 'rt-turn-0',
+            run_id: ownerId || '',
+            user_text: '历史回复',
             answer: txt,
             status: 'completed',
             error: null,
-            reasoning: Array.isArray(msg.reasoning) ? msg.reasoning : undefined,
-            tool_calls: Array.isArray(msg.tool_calls) ? msg.tool_calls : undefined,
+              tool_calls: mergeToolCalls([], msg.tool_calls),
             knowledge_hits: Array.isArray(msg.knowledge_hits) ? msg.knowledge_hits : (Array.isArray(msg.citations) ? msg.citations : undefined),
           });
         } else {
-          const last = turns[turns.length - 1];
+          const last = owner || turns[turns.length - 1];
           if (last.answer && TEAM_PROGRESS_RE.test(last.answer) && txt && !TEAM_PROGRESS_RE.test(txt)) {
             last.progress_notice = last.answer;
             last.answer = txt;
             last.team_pending_synthesis = false;
           } else {
             last.answer = last.answer ? `${last.answer}\n\n${txt}` : txt;
-          }
-          if (Array.isArray(msg.reasoning) && msg.reasoning.length) {
-            last.reasoning = mergeUniqueStrings(last.reasoning, msg.reasoning);
           }
           if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
             last.tool_calls = mergeToolCalls(last.tool_calls, msg.tool_calls);
@@ -762,134 +827,78 @@
         }
       }
     }
-    const lastTurn = turns[turns.length - 1];
+    let lastTurn = turns.find(turn => turn.run_id && turn.run_id === data?.run?.run_id)
+      || (turns.at(-1)?.run_id ? null : turns.at(-1));
+    if (!lastTurn && data?.run?.run_id && failedRuntimeStatus(data.run.status)) {
+      lastTurn = {id:data.run.run_id, run_id:data.run.run_id, user_text:'本次运行', answer:null};
+      turns.push(lastTurn);
+    }
     if (lastTurn && data?.run) {
       const r = data.run;
       lastTurn.run_id = r.run_id || '';
-      if (r.status === 'running' || r.status === 'queued') {
+      if (displayRunStatus(r.status) === 'running') {
         lastTurn.status = 'running';
       } else if (r.status === 'waiting_approval' && data.pending) {
-        lastTurn.status = 'completed';
+        lastTurn.status = 'waiting_approval';
         lastTurn.approvals = [data.pending];
         if (!lastTurn.answer) lastTurn.answer = '该操作需要你的确认后方可继续执行。';
-      } else if (r.status === 'failed') {
-        if (!lastTurn.answer) {
-          lastTurn.status = 'failed';
-          lastTurn.error = r.error || '运行未完成';
-        }
-      } else if (r.status === 'cancelled' && !lastTurn.answer) {
+      } else if (r.status === 'waiting_input' && data.pending) {
+        lastTurn.status = 'waiting_input';
+        lastTurn.pending_input = data.pending;
+      } else if (failedRuntimeStatus(r.status)) {
+        lastTurn.status = 'failed';
+        lastTurn.error = runtimeFailure(r.error);
+      } else if (r.status === 'cancelled') {
         lastTurn.status = 'cancelled';
+      } else if (displayRunStatus(r.status) === 'unconfirmed') {
+        lastTurn.status = 'unconfirmed';
       } else if (!lastTurn.answer && r.output_text) {
         lastTurn.answer = r.output_text;
       }
     }
+    if (lastTurn && data?.run && lastTurn.status !== 'completed') lastTurn.answer = null;
     if (lastTurn && Array.isArray(data?.events) && data.events.length) {
-      lastTurn.tool_calls = mergeToolCalls(lastTurn.tool_calls, data.events.map((ev, i) => ({
+      lastTurn.tool_calls = mergeToolCalls(lastTurn.tool_calls, data.events.filter(ev => ev?.tool_name || ev?.name && ev.event_type?.startsWith('tool.')).map((ev, i) => ({
         call_id: ev.call_id || ev.tool_call_id || `ev-${i}`,
         name: ev.tool_name || ev.name || 'tool',
-        status: ev.status || 'completed',
-        summary: ev.output_summary || ev.summary || '',
+        status: ev.status || (ev.event_type === 'tool.started' ? 'running' : ''),
       })));
     }
     const teamArr = Array.isArray(teams?.items) ? teams.items : (Array.isArray(teams) ? teams : []);
-    const activeTeam = teamArr.find((t) => t?.team_id && !TEAM_TERMINAL.has(t.status)) || teamArr[0] || null;
-    if (lastTurn && activeTeam) {
-      lastTurn.team = activeTeam;
-      if (!TEAM_TERMINAL.has(activeTeam.status) || (lastTurn.answer && TEAM_PROGRESS_RE.test(lastTurn.answer))) {
-        lastTurn.team_pending_synthesis = true;
-      }
-    } else if (lastTurn && lastTurn.answer && TEAM_PROGRESS_RE.test(lastTurn.answer)) {
-      lastTurn.team_pending_synthesis = true;
+    for (const team of teamArr) {
+      const owner = team.parent_run_id && turns.find(turn => turn.run_id === team.parent_run_id);
+      if (!owner || owner.team) continue;
+      Object.assign(owner, applyTeamReceipt(owner, team));
     }
     return turns;
   }
 
-  async function completeCoordinatingSynthesis({
-    chat,
-    sessionId,
-    surface,
-    synth,
-    detail,
-    events,
-  }) {
-    const tracker = chat.teamTrackers?.get(sessionId);
-    const snap = chat.runtimeSnapshots?.get(sessionId);
-    const viewPanel = current && current.chat === chat && current.sessionId === sessionId ? current : null;
-    const baseTurn = (viewPanel?.turns || []).find((t) => t.team_pending_synthesis || t.team)
-      || viewPanel?.turns?.[viewPanel.turns.length - 1]
-      || snap;
-    const mergedHits = mergeKnowledgeHits(baseTurn?.knowledge_hits, synth?.knowledge_hits);
-    const mergedKbs = mergeBrowsedKbs(baseTurn?.browsed_kbs, synth?.browsed_kbs, mergedHits);
-    const finalTurn = {
-      ...(baseTurn || { id: synth?.run_id || `mesh-${Date.now()}`, user_text: '多智能体团队协同汇总' }),
-      answer: synth?.answer || synth?.output_text || baseTurn?.answer || '多智能体团队已完成核验并汇总结果。',
-      status: synth?.status === 'failed' ? 'failed' : 'completed',
-      error: synth?.status === 'failed' ? (synth?.answer || '汇总未完成') : null,
-      run_id: synth?.run_id || baseTurn?.run_id || '',
-      reasoning: mergeUniqueStrings(baseTurn?.reasoning, synth?.reasoning),
-      tool_calls: mergeToolCalls(baseTurn?.tool_calls, synth?.tool_calls),
-      knowledge_hits: mergedHits.length ? mergedHits : null,
-      browsed_kbs: mergedKbs.length ? mergedKbs : null,
-      steering_notes: tracker?.steeringNotes?.length ? [...tracker.steeringNotes] : (baseTurn?.steering_notes || []),
-      thinking_log: mergeUniqueStrings(baseTurn?.thinking_log, ['小菱已完成全部子 Agent 结果核验并生成最终汇总']),
-      progress_notice: baseTurn?.progress_notice || (baseTurn?.answer && TEAM_PROGRESS_RE.test(baseTurn.answer) ? baseTurn.answer : null),
-      team: detail ? { ...detail, events: events || detail.events || [] } : baseTurn?.team,
-      team_pending_synthesis: false,
-      synthesis_failed: false,
-      unconfirmed: false,
-      completed_at: Date.now(),
-    };
-    rememberRuntimeTurnSnapshot(chat, sessionId, finalTurn);
-    window.prismCache?.invalidate(`runtime:session:${surface}:${sessionId}`);
-    stopTeamPolling(chat, sessionId);
-    if (visible(current) && current.chat === chat && current.sessionId === sessionId) {
-      const next = [...current.turns];
-      const idx = next.findIndex((t) => t.id === finalTurn.id);
-      if (idx >= 0) next[idx] = finalTurn;
-      else next.push(finalTurn);
-      reconcile(current, next.slice(-24));
-      setRuntimeState({
-        phase: finalTurn.status === 'failed' ? 'failed' : 'completed',
-        activeLabel: finalTurn.status === 'failed' ? '汇总异常' : '核验汇总完成',
-        activeAgents: 0,
-        toolCount: (finalTurn.tool_calls || []).length,
-        stepText: '已完成多 Agent 核验与汇总',
-        browsedKbs: finalTurn.browsed_kbs || undefined,
-      });
+  function applyTeamReceipt(turn, team) {
+    const final = team.summary?.final_result;
+    const verifiedText = typeof final === 'string' ? final : final?.summary || final?.output_text || final?.answer;
+    const settled = TEAM_TERMINAL.has(team.status);
+    const result = {...turn, team, team_pending_synthesis:!settled,
+      steering_notes:recordedSteering(team.events, turn.steering_notes)};
+    if (!settled) {
+      if (!['waiting_input','waiting_approval'].includes(turn.status)) result.status = 'running';
+      return result;
     }
-  }
-
-  async function runFallbackSynthesis(tracker, detail) {
-    const { chat, sessionId, surface, steeringNotes, lastEvents } = tracker;
-    const kbFields = window.prismAssistantRich?.prepareSend?.(current) || {};
-    const membersSummary = (detail?.members || [])
-      .map((m) => `- ${m.display_name || m.member_key}: ${m.finding || m.status || '已完成'}`)
-      .join('\n');
-    const steerSummary = steeringNotes?.length
-      ? `\n用户协调期间插话要求：\n${steeringNotes.map((s) => `- ${s.text}`).join('\n')}`
-      : '';
-    const promptText = `团队 #${tracker.teamId || ''}（${detail?.title || '多智能体协同任务'}）子成员已全部到达终态，但尚未收到自动汇总回执。请立即核验以下成员结果并直接给出最终完整汇总结论（如参考知识库请标注 [1]、[2]）：\n${membersSummary}${steerSummary}`;
-    const synth = await invokeRuntime(chat, 'stream_run', {
-      surface,
-      session_id: sessionId,
-      text: promptText,
-      knowledge_scopes: kbFields.knowledge_scopes || [],
-      enterprise_id: kbFields.enterprise_id || null,
-      group_id: kbFields.group_id || null,
-    });
-    if (synth?.deferred) return { deferred: true, retryAfterMs: Math.max(1500, (synth.retry_after_seconds || 3) * 1000) };
-    if (synth?.answer && !TEAM_PROGRESS_RE.test(synth.answer) && synth.status !== 'failed') {
-      await completeCoordinatingSynthesis({
-        chat,
-        sessionId,
-        surface,
-        synth,
-        detail,
-        events: lastEvents,
-      });
-      return { done: true };
+    if (team.status === 'cancelled') {
+      result.status = 'cancelled';
+      result.error = null;
     }
-    return { failed: true, synth };
+    else if (team.status !== 'completed') {
+      result.status = 'failed';
+      result.error = turn.error || runtimeFailure(team.error?.message || team.error?.detail || team.error?.reason || team.error);
+      if (typeof verifiedText === 'string' && verifiedText.trim()) result.answer = verifiedText;
+    } else if (typeof verifiedText === 'string' && verifiedText.trim()) {
+      result.status = 'completed';
+      result.answer = verifiedText;
+    } else if (turn.team_pending_synthesis || !turn.answer || TEAM_PROGRESS_RE.test(turn.answer)) {
+      result.status = 'completed';
+      result.answer = '团队任务已结束。尚未收到汇总正文，可在团队卡查看各项结果。';
+    }
+    return result;
   }
 
   function mutateCoordinatingTurn(chat, sessionId, updater) {
@@ -897,14 +906,11 @@
     const panelActive = current && current.chat === chat && current.sessionId === sessionId;
     const list = panelActive ? current.turns : (snap ? [snap] : []);
     if (!list.length) return;
-    let idx = -1;
-    for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i].team_pending_synthesis || list[i].team) {
-        idx = i;
-        break;
-      }
-    }
-    if (idx < 0) idx = list.length - 1;
+    const tracker = chat.teamTrackers.get(sessionId);
+    if (!tracker || tracker.stopped) return;
+    const idx = list.findIndex(turn => (tracker.runId && turn.run_id === tracker.runId)
+      || (tracker.teamId && String(turn.team?.team_id) === tracker.teamId));
+    if (idx < 0 || list[idx].status === 'cancelled') return;
     const prevTurn = list[idx];
     const nextTurn = updater(prevTurn);
     if (!nextTurn) return;
@@ -918,243 +924,63 @@
     }
   }
 
-  function scheduleTeamTracking(panel, chat, sessionId, teamId, surface) {
-    if (!chat || !sessionId) return;
+  function scheduleTeamTracking(panel, chat, sessionId, teamId, surface, ownerRunId = null) {
+    const runId = ownerRunId || panel.turns.find(turn => teamId && String(turn.team?.team_id) === String(teamId))?.run_id;
+    if (!chat || !sessionId || !runId || chat.cancelledRuns.has(runId) || chat.stopRequests.has(sessionId)) return;
     if (!chat.teamTrackers) chat.teamTrackers = new Map();
     const existing = chat.teamTrackers.get(sessionId);
+    if (existing && !existing.stopped && existing.runId !== runId) {
+      stopTeamPolling(chat, sessionId);
+    }
     if (existing && !existing.stopped) {
       if (teamId && !existing.teamId) existing.teamId = String(teamId);
       return;
     }
 
     const tracker = {
-      chat,
-      sessionId,
-      surface: surface || runtimeSurface(),
-      teamId: teamId ? String(teamId) : null,
-      timer: 0,
-      attempts: 0,
-      afterEventId: 0,
-      terminalTicks: 0,
-      synthesizing: false,
-      stopped: false,
-      startedAt: Date.now(),
-      steeringInFlight: false,
-      pendingInterjections: [],
-      steeringNotes: [],
-      seenEventKeys: new Set(),
-      lastDetail: null,
-      lastEvents: [],
+      runId, teamId: teamId ? String(teamId) : null, surface:surface || runtimeSurface(),
+      timer:0, stopped:false, steeringNotes:[],
     };
     chat.teamTrackers.set(sessionId, tracker);
-
-    const scheduleNext = (delayMs = POLL_MS) => {
-      if (tracker.stopped || retainedChat !== chat) return;
-      window.clearTimeout(tracker.timer);
-      tracker.timer = window.setTimeout(() => void poll(), delayMs);
-    };
-
+    const currentTracker = () => !tracker.stopped && !tracker.haltRequested &&
+      retainedChat === chat && chat.teamTrackers.get(sessionId) === tracker;
     const poll = async () => {
-      if (tracker.stopped || retainedChat !== chat || tracker.attempts > 360) {
-        return;
-      }
-      tracker.attempts += 1;
-      let nextDelay = POLL_MS;
+      if (!currentTracker()) return;
       try {
         if (!tracker.teamId) {
-          const teamListRes = await invokeRuntime(chat, 'list_teams', {
-            surface: tracker.surface,
-            session_id: sessionId,
-          }).catch(() => null);
-          const list = Array.isArray(teamListRes?.items) ? teamListRes.items : (Array.isArray(teamListRes) ? teamListRes : []);
-          const found = list.find((t) => t?.team_id && !TEAM_TERMINAL.has(t.status)) || list[0];
-          if (found?.team_id) tracker.teamId = String(found.team_id);
+          const list = await invokeRuntime(chat, 'list_teams', {surface:tracker.surface, session_id:sessionId});
+          const owned = list?.items?.find(team => team.parent_run_id === runId && team.team_id);
+          if (owned) tracker.teamId = String(owned.team_id);
         }
-
-        const [detail, evRes, inbox] = await Promise.all([
-          tracker.teamId ? invokeRuntime(chat, 'get_team', { team_id: tracker.teamId }).catch(() => null) : Promise.resolve(null),
-          tracker.teamId ? invokeRuntime(chat, 'team_events', { team_id: tracker.teamId, after_id: tracker.afterEventId }).catch(() => null) : Promise.resolve(null),
-          invokeRuntime(chat, 'pull_inbox', { surface: tracker.surface, session_id: sessionId }).catch(() => []),
-        ]);
-        if (tracker.stopped || retainedChat !== chat) return;
-
-        if (Array.isArray(evRes?.items) && evRes.items.length) {
-          for (const ev of evRes.items) {
-            const ek = String(ev.id || `${ev.event_type || ''}:${ev.created_at || ''}:${ev.summary || ''}`);
-            if (!tracker.seenEventKeys.has(ek)) {
-              tracker.seenEventKeys.add(ek);
-              tracker.lastEvents.push(ev);
-            }
-          }
-          if (evRes.next_after_id != null) {
-            tracker.afterEventId = Number(evRes.next_after_id) || tracker.afterEventId;
-          } else {
-            const lastEv = evRes.items[evRes.items.length - 1];
-            if (typeof lastEv?.id === 'number') tracker.afterEventId = lastEv.id;
-          }
-        }
-        if (detail) tracker.lastDetail = detail;
-
-        if (detail || tracker.lastEvents.length) {
-          const activeDetail = detail || tracker.lastDetail;
-          const eventNotes = tracker.lastEvents
-            .slice(-6)
-            .map((ev) => `${ev.actor || '协作'}: ${ev.summary || ev.message || (ev.to_status ? `状态 -> ${ev.to_status}` : ev.event_type || '推进中')}`);
-          mutateCoordinatingTurn(chat, sessionId, (turn) => ({
-            ...turn,
-            team: activeDetail ? { ...activeDetail, events: [...tracker.lastEvents] } : turn.team,
-            thinking_log: mergeUniqueStrings(turn.thinking_log, eventNotes),
-          }));
-          if (activeDetail && visible(current) && current.chat === chat && current.sessionId === sessionId) {
-            const cnt = activeDetail.counts || {};
-            const runningCount = Number(cnt.running || 0) + Number(cnt.queued || 0);
-            const isTerm = TEAM_TERMINAL.has(activeDetail.status);
-            setRuntimeState({
-              phase: isTerm ? 'verifying' : 'team',
-              activeLabel: isTerm
-                ? '子任务完成 · 等待汇总'
-                : `团队协同 (${cnt.completed || 0}/${cnt.total || (activeDetail.members?.length || 0)}) · 待汇总`,
-              activeAgents: runningCount || (isTerm ? 0 : (activeDetail.members?.length || 0)),
-              stepText: activeDetail.title || '多智能体并行分析中，完成后自动核验汇总',
-            });
-          }
-        }
-
-        const inboxList = Array.isArray(inbox)
-          ? inbox
-          : (Array.isArray(inbox?.items) ? inbox.items : (Array.isArray(inbox?.messages) ? inbox.messages : []));
-        const unread = inboxList.filter((m) => m && (m.message_id || m.id));
-        if (unread.length && !tracker.synthesizing) {
-          const msg = unread[0];
-          const meshId = String(msg.message_id || msg.id);
-          tracker.synthesizing = true;
+        const team = tracker.teamId && await invokeRuntime(chat, 'get_team', {team_id:tracker.teamId});
+        if (!currentTracker()) return;
+        if (team && String(team.team_id) === tracker.teamId && team.parent_run_id === tracker.runId) {
+          tracker.lastDetail = team;
+          tracker.steeringNotes = recordedSteering(team.events, tracker.steeringNotes);
+          mutateCoordinatingTurn(chat, sessionId, turn => applyTeamReceipt(turn, team));
+          const settled = TEAM_TERMINAL.has(team.status);
+          if (settled) stopTeamPolling(chat, sessionId);
           if (visible(current) && current.chat === chat && current.sessionId === sessionId) {
-            setRuntimeState({ phase: 'verifying', activeLabel: '核验汇总团队结论', stepText: '小菱正在整合各子 Agent 发现…' });
-            present(current);
-          }
-          try {
-            const synth = await invokeRuntime(chat, 'stream_run', {
-              surface: tracker.surface,
-              session_id: sessionId,
-              mesh_message_id: meshId,
+            const counts = team.counts || {};
+            setRuntimeState({
+              phase: settled ? (['completed','cancelled'].includes(team.status) ? 'idle' : 'failed') : 'team',
+              activeLabel: ({completed:'团队任务已结束', cancelled:'团队已停止', failed:'团队未完成',
+                blocked:'团队受阻', expired:'团队已过期', queued:'团队已排队', verifying:'团队核验中'})[team.status] || '团队协作中',
+              activeAgents: Number(counts.running || 0),
+              stepText: settled ? '' : `已完成 ${counts.completed || 0}/${counts.total || team.tasks?.length || 0} 项`,
             });
-            if (tracker.stopped || retainedChat !== chat) return;
-            if (synth?.deferred) {
-              tracker.synthesizing = false;
-              nextDelay = Math.max(1500, Number(synth.retry_after_seconds || 3) * 1000);
-              if (visible(current) && current.chat === chat && current.sessionId === sessionId) present(current);
-              scheduleNext(nextDelay);
-              return;
-            }
-            if (synth && (synth.answer || synth.output_text) && !TEAM_PROGRESS_RE.test(synth.answer || synth.output_text || '')) {
-              await invokeRuntime(chat, 'ack_message', {
-                surface: tracker.surface,
-                session_id: sessionId,
-                message_id: meshId,
-                status: 'completed',
-                summary: '桌面客户端已接收团队结果并汇总',
-              }).catch(() => {});
-              const finalDetail = tracker.teamId
-                ? await invokeRuntime(chat, 'get_team', { team_id: tracker.teamId }).catch(() => tracker.lastDetail)
-                : tracker.lastDetail;
-              const finalEvs = tracker.teamId
-                ? await invokeRuntime(chat, 'team_events', { team_id: tracker.teamId, after_id: 0 }).catch(() => null)
-                : null;
-              await completeCoordinatingSynthesis({
-                chat,
-                sessionId,
-                surface: tracker.surface,
-                synth,
-                detail: finalDetail,
-                events: Array.isArray(finalEvs?.items) ? finalEvs.items : tracker.lastEvents,
-              });
-              return;
-            }
-            tracker.synthesizing = false;
-          } catch {
-            tracker.synthesizing = false;
-          }
-        }
-
-        const activeDetail = detail || tracker.lastDetail;
-        if (activeDetail && TEAM_TERMINAL.has(activeDetail.status) && !tracker.synthesizing) {
-          tracker.terminalTicks += 1;
-          if (tracker.terminalTicks === 3) {
-            const sessData = await invokeRuntime(chat, 'get_session', { surface: tracker.surface, session_id: sessionId }).catch(() => null);
-            const srvTurns = sessData ? mapRuntimeSessionToTurns(sessData, null) : [];
-            const srvLast = srvTurns[srvTurns.length - 1];
-            if (srvLast?.answer && !TEAM_PROGRESS_RE.test(srvLast.answer)) {
-              await completeCoordinatingSynthesis({
-                chat,
-                sessionId,
-                surface: tracker.surface,
-                synth: srvLast,
-                detail: activeDetail,
-                events: tracker.lastEvents,
-              });
-              return;
-            }
-          }
-          if (tracker.terminalTicks >= 5) {
-            tracker.synthesizing = true;
-            if (visible(current) && current.chat === chat && current.sessionId === sessionId) {
-              setRuntimeState({ phase: 'verifying', activeLabel: '自动触发核验汇总…', stepText: '子 Agent 已结束，小菱正在汇总全部发现' });
-              present(current);
-            }
-            try {
-              const fb = await runFallbackSynthesis(tracker, activeDetail);
-              if (tracker.stopped || retainedChat !== chat) return;
-              if (fb.done) return;
-              if (fb.deferred) {
-                tracker.synthesizing = false;
-                scheduleNext(fb.retryAfterMs);
-                return;
-              }
-            } catch {
-              /* fall through to synthesis_failed UI */
-            }
-            tracker.synthesizing = false;
-            mutateCoordinatingTurn(chat, sessionId, (turn) => ({
-              ...turn,
-              team_pending_synthesis: true,
-              synthesis_failed: true,
-            }));
-            if (visible(current) && current.chat === chat && current.sessionId === sessionId) {
-              setRuntimeState({ phase: 'failed', activeLabel: '待重试汇总', activeAgents: 0, stepText: '自动汇总受阻，可点击「重新触发汇总」' });
-              present(current);
-            }
-            return;
+            present(current);
           }
         }
       } catch {
-        /* preserve tracker across transient polling errors */
+        if (currentTracker() && visible(current) && current.sessionId === sessionId && current.chat === chat) {
+          setStatus('暂时无法读取团队进度，正在重新核对。');
+        }
       }
-      scheduleNext(nextDelay);
+      if (currentTracker()) tracker.timer = window.setTimeout(poll, POLL_MS);
     };
-    tracker.runFallback = () => {
-      tracker.synthesizing = false;
-      tracker.terminalTicks = Math.max(tracker.terminalTicks, 4);
-      if (tracker.stopped) {
-        tracker.stopped = false;
-        chat.teamTrackers.set(sessionId, tracker);
-      }
-      scheduleNext(50);
-    };
-    scheduleNext(900);
+    tracker.timer = window.setTimeout(poll, 900);
   }
-
-  window.prismAssistantRich?.setRetrySynthesisHandler?.(() => {
-    const panel = current;
-    if (!panel?.chat || !panel.sessionId) return;
-    const existing = panel.chat.teamTrackers?.get(panel.sessionId);
-    if (existing?.runFallback) {
-      existing.runFallback();
-    } else {
-      const last = panel.turns?.[panel.turns.length - 1];
-      scheduleTeamTracking(panel, panel.chat, panel.sessionId, last?.team?.team_id || null, panel.surface || runtimeSurface());
-      panel.chat.teamTrackers?.get(panel.sessionId)?.runFallback?.();
-    }
-  });
 
   async function readSession(panel, background = false) {
     if (!visible(panel) || !panel.chat || !panel.sessionId || panel.reading?.sessionId === panel.sessionId) return;
@@ -1176,44 +1002,55 @@
             panel.readFailed = false;
             clearError();
           }
-          const turns = mapRuntimeSessionToTurns(data, teams);
+          const listed = Array.isArray(teams?.items) ? teams.items : [];
+          const owners = new Set((data?.messages || []).map(message => message.run_id).filter(Boolean));
+          const details = await Promise.all(listed.filter(team => owners.has(team.parent_run_id)).map(async team => {
+            const key = String(team.team_id);
+            const previous = chat.teamDetails.get(key);
+            const version = team.updated_at || team.update_time;
+            if (version && previous?.version === version) return previous.detail;
+            const detail = await invokeRuntime(chat, 'get_team', {team_id:key}).catch(() => null);
+            if (detail?.parent_run_id !== team.parent_run_id || String(detail?.team_id) !== key) return team;
+            chat.teamDetails.set(key, {version, detail});
+            return detail;
+          }));
+          if (!visible(panel) || chat !== retainedChat || sessionId !== panel.sessionId) return;
+          if (fromBg ? Boolean(attemptFor(panel)) : epoch !== panel.epoch) return;
+          const turns = mapRuntimeSessionToTurns(data, details);
+          const attempt = chat.attempts.get(sessionId);
+          if (attempt?.sending) {
+            const activeTurn = turns.find(turn => turn.run_id && [attempt.runId, attempt.expectedRunId].includes(turn.run_id));
+            if (activeTurn) {
+              attempt.runId = activeTurn.run_id;
+              activeTurn.id = attempt.turnId;
+            } else {
+              turns.push({id:attempt.turnId, run_id:attempt.runId, user_text:attempt.text, status:'running'});
+            }
+          }
           const snap = chat.runtimeSnapshots?.get(sessionId);
           if (snap && turns.length) {
             const last = turns[turns.length - 1];
-            if (last.id === snap.id || last.user_text === snap.user_text) {
+            if (last.run_id && last.run_id === snap.run_id) {
               const mergedHits = mergeKnowledgeHits(last.knowledge_hits, snap.knowledge_hits);
               turns[turns.length - 1] = {
                 ...last,
-                ...(!last.team_pending_synthesis && snap.answer && !snap.team_pending_synthesis ? {} : snap),
-                answer: !last.team_pending_synthesis && last.answer && !TEAM_PROGRESS_RE.test(last.answer)
-                  ? last.answer
-                  : (snap.answer || last.answer),
-                team_pending_synthesis: snap.team_pending_synthesis === false
-                  ? false
-                  : Boolean(last.team_pending_synthesis || snap.team_pending_synthesis),
+                answer: last.answer || (last.status === 'completed' ? snap.answer : null),
                 knowledge_hits: mergedHits.length ? mergedHits : null,
                 browsed_kbs: mergeBrowsedKbs(last.browsed_kbs, snap.browsed_kbs, mergedHits),
-                steering_notes: snap.steering_notes?.length ? snap.steering_notes : last.steering_notes,
-                thinking_log: mergeUniqueStrings(last.thinking_log, snap.thinking_log),
-                team: snap.team || last.team,
+                steering_notes: recordedSteering(last.team?.events, snap.steering_notes || last.steering_notes),
+                team: last.team || snap.team,
                 started_at: snap.started_at || last.started_at,
                 completed_at: snap.completed_at || last.completed_at,
               };
             }
           }
-          const activeTeam = (Array.isArray(teams?.items) ? teams.items : []).find(
-            (t) => t?.team_id && !TEAM_TERMINAL.has(t.status),
-          );
-          const last = turns[turns.length - 1];
-          const existingTr = chat.teamTrackers?.get(sessionId);
-          if (activeTeam?.team_id || last?.team_pending_synthesis || (existingTr && !existingTr.stopped)) {
-            const tid = activeTeam?.team_id || last?.team?.team_id || existingTr?.teamId || null;
-            if (activeTeam?.team_id && last) {
-              const detail = await invokeRuntime(chat, 'get_team', { team_id: String(activeTeam.team_id) }).catch(() => activeTeam);
-              if (detail) last.team = detail;
+          const owner = turns.find(turn => turn.team_pending_synthesis && turn.team?.team_id && !chat.cancelledRuns.has(turn.run_id));
+          if (owner) scheduleTeamTracking(panel, chat, sessionId, owner.team.team_id, surf, owner.run_id);
+          for (const turn of turns) {
+            if (chat.cancelledRuns.has(turn.run_id)) {
+              turn.status = 'cancelled';
+              turn.team_pending_synthesis = false;
             }
-            if (last && last.team_pending_synthesis !== false) last.team_pending_synthesis = true;
-            scheduleTeamTracking(panel, chat, sessionId, tid, surf);
           }
           noteVerifiedSession(panel, chat, sessionId, fromBg ? panel.epoch : epoch);
           reconcile(panel, turns);
@@ -1297,9 +1134,9 @@
     const activeTr = activeTrackerFor(panel);
     if (activeTr) {
       setRuntimeState({
-        phase: activeTr.synthesizing ? 'verifying' : 'team',
-        activeLabel: activeTr.synthesizing ? '核验汇总团队结论' : '团队协同中 · 待汇总',
-        activeAgents: activeTr.lastDetail?.members?.length || 2,
+        phase: 'team',
+        activeLabel: '团队协同中',
+        activeAgents: Number(activeTr.lastDetail?.counts?.running || 0),
         stepText: activeTr.lastDetail?.title || '多智能体协同推进中',
       });
     } else {
@@ -1349,6 +1186,27 @@
       panel.chat = chat;
       panel.draftProject = scope;
       window.prismAssistantRich?.onInitialize?.(panel, {
+        reloadSession: () => visible(panel) && readSession(panel),
+        editFailedQuestion: turn => {
+          if (!visible(panel) || !panel.turns.includes(turn) || !['failed','not_submitted'].includes(turn.status) || !turn.user_text) return;
+          if (!input.value.trim()) input.value = turn.user_text;
+          input.dispatchEvent(new Event('input', {bubbles:true}));
+          input.focus();
+        },
+        submitTeamPlan: async ({text, source}) => {
+          if (!visible(panel) || panel.engine !== 'agent_runtime' || panel.surface !== 'user' || !eligible(text) || input.disabled || panel.answering
+            || isCoordinating(panel) || panel.turns.some(t => t.status === 'waiting_input')) {
+            return {accepted:false, message:'当前会话暂时不能发起审查。'};
+          }
+          const draft = input.value;
+          input.value = text;
+          const receipt = await sendMessage({preventDefault() {}}, {source});
+          if (visible(panel) && !input.value) {
+            input.value = draft;
+            present(panel);
+          }
+          return receipt || {accepted:false, message:'尚未取得有效的派发回执，请核对会话。'};
+        },
         reloadForSurface: () => {
           if (visible(panel) && panel.mode === 'main') {
             stopTeamPolling();
@@ -1474,113 +1332,86 @@
       }
     } finally {
       panel.initializing = false;
+      if (visible(panel) && panel.reportQuestion) {
+        appendReportQuestion(panel, panel.reportQuestion);
+        panel.reportQuestion = '';
+      }
       present(panel);
     }
   }
 
   function applyTurn(panel, result) {
     panel.epoch += 1;
-    const position = panel.turns.findIndex(turn => turn.id === result.id);
+    const position = panel.turns.findIndex(turn => turn.id === result.id || (result.run_id && result.run_id === turn.run_id));
     const previous = panel.turns[position];
     const blocked = window.PrismTurnState?.shouldBlockRunningUpdate?.(previous)
       ?? (previous?.status === 'cancelled' || (TERMINAL.has(previous?.status) && !previous.unconfirmed));
-    if (blocked && result.status === 'running') return;
+    if ((blocked && result.status === 'running') || previous?.status === 'cancelled'
+        || (result.status !== 'cancelled' && panel.chat?.cancelledRuns.has(result.run_id))) return;
     const next = [...panel.turns];
     if (position < 0) next.push(result);
     else next[position] = result;
     reconcile(panel, next.slice(-24));
   }
 
-  async function sendSteeringInterjection(panel, chat, sessionId, draftText) {
-    if (!chat || !sessionId || !draftText) return;
-    const surf = panel.surface || runtimeSurface();
-    let tracker = chat.teamTrackers?.get(sessionId);
-    if (!tracker || tracker.stopped) {
-      const last = panel.turns?.[panel.turns.length - 1];
-      scheduleTeamTracking(panel, chat, sessionId, last?.team?.team_id || null, surf);
-      tracker = chat.teamTrackers?.get(sessionId);
+  async function sendSteeringInterjection(panel, chat, sessionId, text) {
+    const tracker = activeTrackerFor(panel);
+    if (!tracker?.teamId || tracker.haltRequested || panel.steering || chat.stopRequests.has(sessionId)) return;
+    const requestId = tracker.unsent?.text === text ? tracker.unsent.id : crypto.randomUUID();
+    tracker.unsent = {id:requestId, text};
+    panel.steering = true;
+    present(panel);
+    try {
+      const receipt = await invokeRuntime(chat, 'steer_team', {
+        team_id:tracker.teamId, surface:tracker.surface, session_id:sessionId, text, request_id:requestId,
+      });
+      if (String(receipt?.team_id) !== tracker.teamId || receipt?.request_id !== requestId || receipt?.status !== 'recorded') {
+        throw '尚未取得该团队的插话回执。';
+      }
+      if (tracker.stopped || tracker.haltRequested) return;
+      const note = steeringNote(receipt);
+      if (!note) throw '插话回执内容不完整，请核对团队记录。';
+      tracker.unsent = null;
+      tracker.steeringNotes = recordedSteering([], [...(tracker.steeringNotes || []), note]);
+      mutateCoordinatingTurn(chat, sessionId, turn => ({...turn, steering_notes:[...tracker.steeringNotes]}));
+      sessionDrafts(chat).delete(sessionId);
+      if (visible(panel) && panel.sessionId === sessionId && input.value.trim() === text) input.value = '';
+    } catch (problem) {
+      if (visible(panel) && panel.sessionId === sessionId) error(problem);
+    } finally {
+      panel.steering = false;
+      if (visible(panel) && panel.sessionId === sessionId) present(panel);
     }
-    const noteId = `steer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const noteTime = new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const noteObj = {
-      id: noteId,
-      text: draftText,
-      time: noteTime,
-      status: (tracker.steeringInFlight || tracker.synthesizing) ? 'queued' : 'sending',
-      ack: '',
-    };
-    tracker.steeringNotes.push(noteObj);
-    mutateCoordinatingTurn(chat, sessionId, (turn) => ({
-      ...turn,
-      steering_notes: [...tracker.steeringNotes],
-      thinking_log: mergeUniqueStrings(turn.thinking_log, [`↳ 用户实时插话 (${noteTime}): ${draftText}`]),
-    }));
-
-    const flushSteering = async (item) => {
-      if (tracker.stopped || retainedChat !== chat) return;
-      if (tracker.steeringInFlight || tracker.synthesizing) {
-        tracker.pendingInterjections.push(item);
-        return;
-      }
-      tracker.steeringInFlight = true;
-      item.status = 'sending';
-      mutateCoordinatingTurn(chat, sessionId, (turn) => ({ ...turn, steering_notes: [...tracker.steeringNotes] }));
-      const kbFields = window.prismAssistantRich?.prepareSend?.(panel) || {};
-      const sendOnce = async () => {
-        const res = await invokeRuntime(chat, 'stream_run', {
-          surface: tracker.surface,
-          session_id: sessionId,
-          text: item.text,
-          steering_team_id: tracker.teamId ? String(tracker.teamId) : null,
-          knowledge_scopes: kbFields.knowledge_scopes || [],
-          enterprise_id: kbFields.enterprise_id || null,
-          group_id: kbFields.group_id || null,
-        });
-        if (tracker.stopped || retainedChat !== chat) return;
-        if (res?.deferred) {
-          window.setTimeout(() => void sendOnce().catch(() => { item.status = 'failed'; }), Math.max(1500, (res.retry_after_seconds || 2) * 1000));
-          return;
-        }
-        item.status = 'applied';
-        item.ack = (res?.answer || res?.output_text || '已接收插话并同步调整团队方向').slice(0, 140);
-        const newTid = res?.team_ids?.[0] || res?.primary_team?.team_id || null;
-        if (newTid && String(newTid) !== String(tracker.teamId || '')) {
-          tracker.teamId = String(newTid);
-        }
-        mutateCoordinatingTurn(chat, sessionId, (turn) => {
-          const mergedHits = mergeKnowledgeHits(turn.knowledge_hits, res?.knowledge_hits);
-          const mergedKbs = mergeBrowsedKbs(turn.browsed_kbs, res?.browsed_kbs, mergedHits);
-          return {
-            ...turn,
-            steering_notes: [...tracker.steeringNotes],
-            knowledge_hits: mergedHits.length ? mergedHits : turn.knowledge_hits,
-            browsed_kbs: mergedKbs.length ? mergedKbs : turn.browsed_kbs,
-            reasoning: mergeUniqueStrings(turn.reasoning, res?.reasoning),
-            tool_calls: mergeToolCalls(turn.tool_calls, res?.tool_calls),
-            thinking_log: mergeUniqueStrings(turn.thinking_log, [`✓ 插话方向已同步给团队：${item.ack}`]),
-          };
-        });
-      };
-      try {
-        await sendOnce();
-      } catch (err) {
-        item.status = 'failed';
-        item.ack = String(err?.message || err || '插话发送失败');
-        mutateCoordinatingTurn(chat, sessionId, (turn) => ({ ...turn, steering_notes: [...tracker.steeringNotes] }));
-      } finally {
-        tracker.steeringInFlight = false;
-        const nextItem = tracker.pendingInterjections.shift();
-        if (nextItem && !tracker.stopped && retainedChat === chat) {
-          void flushSteering(nextItem);
-        } else if (visible(current) && current.chat === chat && current.sessionId === sessionId) {
-          present(current);
-        }
-      }
-    };
-    await flushSteering(noteObj);
   }
 
-  async function sendMessage(event) {
+  async function answerPending(panel, turn, answer) {
+    if (!visible(panel) || !panel.turns.includes(turn) || turn.status !== 'waiting_input' || panel.answering || panel.chat.stopRequests.has(panel.sessionId)
+        || !turn.pending_input?.call_id || !turn.run_id || !answer.trim()) return;
+    const chat = panel.chat;
+    const sessionId = panel.sessionId;
+    panel.answering = true;
+    present(panel);
+    try {
+      const receipt = await invokeRuntime(chat, 'answer_run', {
+        surface:panel.surface, session_id:sessionId, run_id:turn.run_id, call_id:turn.pending_input.call_id, answer,
+      });
+      if (receipt?.run_id !== turn.run_id || !receipt.status) throw '补答尚未确认。';
+      if (failedRuntimeStatus(receipt.status)) throw runtimeFailure(receipt.error);
+      if (visible(panel) && panel.sessionId === sessionId) {
+        input.value = '';
+        sessionDrafts(chat).delete(sessionId);
+        applyTurn(panel, {...turn, status:receipt.status, answer:receipt.answer, approvals:receipt.approvals, pending_input:receipt.pending_input});
+        await readSession(panel);
+      }
+    } catch (problem) {
+      if (visible(panel) && panel.sessionId === sessionId) error(problem, true);
+    } finally {
+      panel.answering = false;
+      if (visible(panel) && panel.sessionId === sessionId) present(panel);
+    }
+  }
+
+  async function sendMessage(event, teamPlan = false) {
     event.preventDefault();
     const panel = current;
     if (visible(panel) && panel.mode === 'local') {
@@ -1589,13 +1420,13 @@
     }
     const chat = panel?.chat;
     if (!chat || !visible(panel) || panel.initializing || panel.resumePending) return;
+    const waiting = panel.turns.find(turn => turn.status === 'waiting_input');
+    if (panel.engine === 'agent_runtime' && waiting) {
+      if (waiting.pending_input?.allow_free_text !== false && eligible(input.value)) await answerPending(panel, waiting, input.value.trim());
+      return;
+    }
     if (panel.engine === 'agent_runtime' && isCoordinating(panel)) {
-      if (!eligible(input.value)) return;
-      const steerText = input.value.trim();
-      input.value = '';
-      sessionDrafts(chat).delete(panel.sessionId);
-      present(panel);
-      await sendSteeringInterjection(panel, chat, panel.sessionId, steerText);
+      if (eligible(input.value)) await sendSteeringInterjection(panel, chat, panel.sessionId, input.value.trim());
       return;
     }
     if (pendingTurn(panel)) return;
@@ -1604,10 +1435,12 @@
     if (!attempt) {
       if (!eligible(input.value)) return;
       const draftText = input.value.trim();
-      if (window.prismAssistantRich?.interceptSend) {
+      if (!teamPlan && window.prismAssistantRich?.interceptSend) {
         input.value = '';
         present(panel);
+        const originalSession = panel.sessionId;
         const handled = await window.prismAssistantRich.interceptSend(panel, draftText);
+        if (!visible(panel) || panel.sessionId !== originalSession) return;
         if (handled) {
           present(current);
           return;
@@ -1616,7 +1449,8 @@
       }
       const isRt = panel.engine === 'agent_runtime';
       const sessionId = panel.sessionId || (isRt ? newRuntimeSessionId() : crypto.randomUUID());
-      attempt = { sessionId, turnId: crypto.randomUUID(), text: draftText };
+      const turnId = crypto.randomUUID();
+      attempt = { sessionId, turnId, expectedRunId:`run_${turnId.replace(/-/g, '')}`, text:draftText };
       if (!panel.sessionId) chat.localSessions.set(sessionId, Array.from(attempt.text).slice(0, 40).join(''));
       sessionDrafts(chat).delete(panel.sessionId);
       chat.attempts.set(sessionId, attempt);
@@ -1644,7 +1478,7 @@
       applyTurn(panel, runningTurn);
       setRuntimeState({
         phase: activeTiers.length ? 'knowledge' : 'thinking',
-        activeLabel: activeTiers.length ? '检索知识库并推理思考' : '小菱正在推理思考…',
+        activeLabel: activeTiers.length ? '检索知识库并推理思考' : '请求处理中',
         activeTiers,
         toolCount: 0,
         activeAgents: 0,
@@ -1661,19 +1495,29 @@
       try {
         setRuntimeState({
           phase: 'thinking',
-          activeLabel: '推理与自动协同中',
+          activeLabel: '请求处理中',
           activeTiers,
           stepText: '等待智能体与多工具响应…',
         });
-        const onEvent = progressChannel(chat, attempt.sessionId);
+        const onEvent = progressChannel(chat, attempt.sessionId, attempt);
         const res = await invokeRuntime(chat, 'stream_run', {
           surface: surf,
           session_id: attempt.sessionId,
           text: attempt.text,
+          ...(teamPlan ? {static_review_plan:true} : {}),
+          ...(teamPlan?.source ? {static_review_source:teamPlan.source} : {}),
+          run_id: attempt.expectedRunId,
           knowledge_scopes: activeTiers,
           enterprise_id: kbFields.enterprise_id || null,
           group_id: kbFields.group_id || null,
         }, onEvent);
+        if (res?.run_id) attempt.runId = res.run_id;
+        const intent = chat.stopRequests.get(attempt.sessionId);
+        if (intent?.turn.id === attempt.turnId && attempt.runId) {
+          intent.turn.run_id = attempt.runId;
+          await confirmStop(chat, intent);
+        }
+        if (attempt.stopped || chat.cancelledRuns.has(attempt.runId)) return;
         window.prismCache?.invalidate(`runtime:session:${surf}:${attempt.sessionId}`);
         chat.attempts.delete(attempt.sessionId);
         const view = current;
@@ -1684,52 +1528,46 @@
           : Array.isArray(res?.teams)
             ? res.teams
             : [];
-        let primaryTeamId = res?.team_ids?.[0] || res?.primary_team?.team_id || teamList.find((t) => t?.team_id && !TEAM_TERMINAL.has(t.status))?.team_id || teamList[0]?.team_id || null;
-        let rawAnswer = res?.answer || res?.output_text || (res?.approvals?.length ? '该操作需要你的批准后才能继续。' : '小菱已完成处理。');
+        const belongs = team => Boolean(res?.run_id && team?.team_id && team.parent_run_id === res.run_id);
+        let initialTeamDetail = [res?.primary_team, ...teamList].find(belongs);
+        const rawAnswer = res?.answer || res?.output_text || (res?.approvals?.length ? '该操作需要你的批准后才能继续。' : '');
         const looksProgressOnly = TEAM_PROGRESS_RE.test(rawAnswer);
-        if (!primaryTeamId && looksProgressOnly) {
-          const lt = await invokeRuntime(chat, 'list_teams', { surface: surf, session_id: attempt.sessionId }).catch(() => null);
-          const ltArr = Array.isArray(lt?.items) ? lt.items : (Array.isArray(lt) ? lt : []);
-          const found = ltArr.find((t) => t?.team_id && !TEAM_TERMINAL.has(t.status)) || ltArr[0];
-          if (found?.team_id) primaryTeamId = found.team_id;
+        if (!initialTeamDetail && (looksProgressOnly || res?.team_ids?.length || teamPlan)) {
+          const listed = await invokeRuntime(chat, 'list_teams', {surface:surf, session_id:attempt.sessionId}).catch(() => null);
+          initialTeamDetail = (listed?.items || []).find(belongs);
         }
-        let initialTeamDetail = res?.primary_team || null;
-        if (!initialTeamDetail && primaryTeamId) {
-          initialTeamDetail = await invokeRuntime(chat, 'get_team', { team_id: String(primaryTeamId) })
-            .catch(() => teamList[0] || null);
+        const primaryTeamId = initialTeamDetail?.team_id;
+        if (primaryTeamId && !Array.isArray(initialTeamDetail.members)) {
+          const detail = await invokeRuntime(chat, 'get_team', {team_id:String(primaryTeamId)}).catch(() => null);
+          if (belongs(detail)) initialTeamDetail = detail;
         }
-
-        const isTeamDispatch = Boolean(
-          (primaryTeamId && (!initialTeamDetail || !TEAM_TERMINAL.has(initialTeamDetail.status)))
-          || looksProgressOnly,
-        );
+        if (!visible(view) || view.chat !== chat || view.sessionId !== attempt.sessionId || chat.cancelledRuns.has(res?.run_id)) return;
+        const isTeamDispatch = Boolean(primaryTeamId && !TEAM_TERMINAL.has(initialTeamDetail.status));
         const mergedHits = mergeKnowledgeHits(res?.knowledge_hits, []);
         const mergedKbs = mergeBrowsedKbs(res?.browsed_kbs, [], mergedHits);
 
         const nextTurn = {
           id: attempt.turnId,
           user_text: attempt.text,
-          status: res?.status === 'failed'
-            ? 'failed'
-            : res?.status === 'cancelled'
-              ? 'cancelled'
-              : 'completed',
-          answer: rawAnswer,
-          progress_notice: isTeamDispatch ? rawAnswer : null,
-          error: res?.status === 'failed' ? (res?.answer || '请求未完成') : null,
+          status: isTeamDispatch ? 'running' : displayRunStatus(res?.status),
+          pending_input: res?.pending_input,
+          answer: !isTeamDispatch && res?.status === 'completed' ? rawAnswer : null,
+          error: failedRuntimeStatus(res?.status) ? runtimeFailure(res.error) : null,
           run_id: res?.run_id || '',
-          reasoning: res?.reasoning || [],
-          tool_calls: res?.tool_calls || [],
+          tool_calls: mergeToolCalls([], res?.tool_calls),
           knowledge_hits: mergedHits.length ? mergedHits : null,
           browsed_kbs: mergedKbs.length ? mergedKbs : null,
           applied_scopes: res?.applied_scopes || null,
           approvals: res?.approvals || null,
-          team_ids: res?.team_ids || [],
+          team_ids: primaryTeamId ? [primaryTeamId] : [],
           team: initialTeamDetail || undefined,
           team_pending_synthesis: isTeamDispatch,
           started_at: startedAt,
           completed_at: isTeamDispatch ? null : Date.now(),
         };
+        if (initialTeamDetail && TEAM_TERMINAL.has(initialTeamDetail.status)) {
+          Object.assign(nextTurn, applyTeamReceipt(nextTurn, initialTeamDetail));
+        }
         rememberRuntimeTurnSnapshot(chat, attempt.sessionId, nextTurn);
         applyTurn(view, nextTurn);
 
@@ -1745,81 +1583,76 @@
             activeLabel: '团队协同执行中 · 待汇总',
             activeTiers,
             toolCount: nextTurn.tool_calls.length,
-            activeAgents: initialTeamDetail?.members?.length || 2,
+            activeAgents: Number(initialTeamDetail?.counts?.running || 0),
             browsedKbs: nextTurn.browsed_kbs || undefined,
             stepText: primaryTeamId ? `团队 #${primaryTeamId} 并行推进中，随时可插话调整方向` : '多智能体团队协同推进中，完成后自动核验汇总',
           });
-          scheduleTeamTracking(view, chat, attempt.sessionId, primaryTeamId, surf);
-        } else if (primaryTeamId) {
+          scheduleTeamTracking(view, chat, attempt.sessionId, primaryTeamId, surf, res.run_id);
+        } else if (nextTurn.status === 'cancelled' || initialTeamDetail?.status === 'cancelled') {
+          setRuntimeState({phase:'idle', activeLabel:'已停止', activeAgents:0, stepText:''});
+        } else if (primaryTeamId && initialTeamDetail?.status === 'completed') {
           const cnt = initialTeamDetail?.counts || {};
           setRuntimeState({
             phase: 'completed',
-            activeLabel: '协同完成',
+            activeLabel: initialTeamDetail.summary?.partial ? '团队部分完成' : '协作已完成',
             activeTiers,
             toolCount: nextTurn.tool_calls.length,
             activeAgents: 0,
             browsedKbs: nextTurn.browsed_kbs || undefined,
-            stepText: `已完成 ${cnt.completed || initialTeamDetail?.members?.length || 1} 项子任务`,
+            stepText: Number.isInteger(cnt.completed) ? `已完成 ${cnt.completed} 项子任务` : '团队已结束',
           });
-        } else if (nextTurn.status !== 'failed' && window.prismAssistantRich?.shouldAutoLaunchTeam?.(attempt.text)) {
-          setRuntimeState({
-            phase: 'team',
-            activeLabel: '自动拉起专项子 Agent 团队',
-            activeTiers,
-            toolCount: nextTurn.tool_calls.length + 1,
-            activeAgents: 3,
-            stepText: '自动调度常驻专家与临时子 Agent 协同…',
-          });
-          void window.prismAssistantRich.autoAssistWithTeam?.(view, nextTurn, attempt.text)
-            .then((enriched) => {
-              if (enriched && visible(current) && current.chat === chat && current.sessionId === attempt.sessionId) {
-                applyTurn(current, enriched);
-                if (enriched.team?.team_id && !TEAM_TERMINAL.has(enriched.team.status)) {
-                  setRuntimeState({
-                    phase: 'team',
-                    activeLabel: '团队协同执行中 · 待汇总',
-                    activeTiers,
-                    toolCount: (enriched.tool_calls || []).length,
-                    activeAgents: enriched.team?.members?.length || 2,
-                    stepText: `团队 #${enriched.team.team_id} 并行推进中`,
-                  });
-                  scheduleTeamTracking(current, chat, attempt.sessionId, enriched.team.team_id, surf);
-                } else {
-                  setRuntimeState({
-                    phase: 'completed',
-                    activeLabel: '协同完成',
-                    activeTiers,
-                    toolCount: (enriched.tool_calls || []).length,
-                    activeAgents: 0,
-                    browsedKbs: enriched.browsed_kbs || undefined,
-                    stepText: `自动团队已联合分析 (${enriched.team?.members?.length || 0} 位成员)`,
-                  });
-                }
-              }
-            })
-            .catch(() => {
-              setRuntimeState({ phase: 'completed', activeLabel: '空闲', activeAgents: 0 });
-            });
+        } else if (nextTurn.status === 'running' || nextTurn.status === 'unconfirmed') {
+          setRuntimeState({phase:nextTurn.status === 'running' ? 'thinking' : 'idle',
+            activeLabel:nextTurn.status === 'running' ? '运行进行中' : '运行状态待核对', stepText:''});
+        } else if (nextTurn.status === 'waiting_input' || nextTurn.status === 'waiting_approval') {
+          setRuntimeState({phase:'idle', activeLabel:nextTurn.status === 'waiting_input' ? '等待补充信息' : '等待审批', activeAgents:0, stepText:''});
         } else {
           setRuntimeState({
             phase: nextTurn.status === 'failed' ? 'failed' : 'completed',
-            activeLabel: nextTurn.status === 'failed' ? '执行异常' : '回答完成',
+            activeLabel: nextTurn.status === 'failed' ? '运行未完成' : '回答完成',
             activeTiers,
             toolCount: nextTurn.tool_calls.length,
             activeAgents: 0,
             browsedKbs: nextTurn.browsed_kbs || undefined,
-            stepText: '',
+            stepText: nextTurn.error || '',
           });
         }
+        if (teamPlan) return {
+          accepted:Boolean(primaryTeamId && nextTurn.status !== 'failed'),
+          message:nextTurn.error || (primaryTeamId ? '' : '尚未取得有效的派发回执，请核对会话。'),
+        };
+        return true;
       } catch (problem) {
+        if (attempt.stopped || chat.cancelledRuns.has(attempt.runId)) return;
+        const intent = chat.stopRequests.get(attempt.sessionId);
+        const raw = typeof problem === 'string' ? problem : (problem?.message || '小菱连接主站失败，请重试。');
+        const parsed = window.PrismStreamErrors.parseStreamError(raw);
+        if (parsed.kind === 'not_submitted') {
+          if (chat.attempts.get(attempt.sessionId) === attempt) chat.attempts.delete(attempt.sessionId);
+          if (intent?.turn.id === attempt.turnId) chat.stopRequests.delete(attempt.sessionId);
+          const message = window.PrismStreamErrors.registrationNotice(parsed.message);
+          if (!teamPlan && !sessionDrafts(chat).has(attempt.sessionId)) sessionDrafts(chat).set(attempt.sessionId, attempt.text);
+          if (visible(current) && current.chat === chat && current.sessionId === attempt.sessionId) {
+            applyTurn(current, {id:attempt.turnId, user_text:attempt.text, status:'not_submitted',
+              error:message, team_plan_draft:Boolean(teamPlan)});
+            if (!teamPlan && !input.value) input.value = attempt.text;
+            setRuntimeState({phase:'idle', activeLabel:'尚未提交', activeAgents:0, stepText:''});
+          }
+          if (teamPlan) return {accepted:false, message};
+          return;
+        }
+        if (intent?.turn.id === attempt.turnId) {
+          if (!intent.turn.run_id) void locateRunForStop(chat, intent, attempt);
+          return;
+        }
         chat.attempts.delete(attempt.sessionId);
         if (AUTHORITY_LOST.has(problem)) {
           clearBinding(chat, problem);
-        } else if (visible(current) && current.chat === chat) {
-          const raw = typeof problem === 'string' ? problem : (problem?.message || '小菱连接主站失败，请重试。');
-          const parsed = window.PrismStreamErrors?.parseStreamError?.(raw) || { kind: 'other', message: raw };
+        } else if (visible(current) && current.chat === chat && current.sessionId === attempt.sessionId) {
           const kind = parsed.kind;
-          const errMsg = kind === 'version' ? '客户端版本过低，请从下载页更新后重试。' : parsed.message;
+          const errMsg = kind === 'version' ? '客户端版本过低，请从下载页更新后重试。'
+            : kind === 'auth' ? '登录已失效，请重新登录后再试。'
+            : kind === 'other' ? runtimeFailure(parsed.message.replace(/^智能体服务拒绝 \(\d{3}\): /, '')) : parsed.message;
           if (kind === 'network' || kind === 'timeout') {
             // 只有结构化的网络/超时错误才进入恢复；普通业务失败不再被“连接”文案误判。
             applyTurn(current, {
@@ -1834,7 +1667,7 @@
             let attemptIndex = 0;
             const recoverOnce = () => {
               if (attemptIndex >= delays.length) {
-                if (visible(current) && current.chat === chat) {
+                if (visible(current) && current.chat === chat && current.sessionId === attempt.sessionId) {
                   applyTurn(current, {
                     id: attempt.turnId,
                     user_text: attempt.text,
@@ -1849,10 +1682,11 @@
               }
               const delay = delays[attemptIndex++];
               window.setTimeout(async () => {
-                if (!visible(current) || current.chat !== chat || current.sessionId !== attempt.sessionId) return;
+                if (attempt.stopped || chat.cancelledRuns.has(attempt.runId) || !visible(current) || current.chat !== chat || current.sessionId !== attempt.sessionId) return;
                 await readSession(current, true);
+                if (!visible(current) || current.chat !== chat || current.sessionId !== attempt.sessionId) return;
                 const turns = current.turns || [];
-                const recovered = [...turns].reverse().find((turn) => turn.id === attempt.turnId || turn.user_text === attempt.text);
+                const recovered = [...turns].reverse().find((turn) => turn.id === attempt.turnId || (attempt.runId ? turn.run_id === attempt.runId : turn.user_text === attempt.text));
                 const stillRecovering = !recovered || recovered.status === 'running' || /正在从服务端恢复/.test(recovered.answer || '');
                 if (stillRecovering) recoverOnce();
               }, delay);
@@ -1868,12 +1702,13 @@
             });
             setRuntimeState({ phase: 'failed', activeLabel: kind === 'auth' ? '登录失效' : '执行失败', activeAgents: 0, stepText: errMsg });
             error(errMsg);
+            if (teamPlan) return {accepted:false, message:errMsg};
           }
         }
       } finally {
         attempt.sending = false;
         const view = current;
-        if (visible(view) && view.chat === chat) {
+        if (visible(view) && view.chat === chat && view.sessionId === attempt.sessionId) {
           present(view);
           if (!input.disabled) input.focus({ preventScroll: true });
         }
@@ -1909,32 +1744,109 @@
     }
   }
 
+  async function locateRunForStop(chat, intent, attempt) {
+    if (chat !== retainedChat || chat.stopRequests.get(intent.sessionId) !== intent || intent.confirming) return;
+    try {
+      const data = await invokeRuntime(chat, 'get_session', {surface:intent.surface, session_id:intent.sessionId});
+      if (chat.stopRequests.get(intent.sessionId) !== intent || intent.confirming) return;
+      if (data?.run?.run_id === attempt.expectedRunId) {
+        intent.turn.run_id = attempt.runId = attempt.expectedRunId;
+        await confirmStop(chat, intent);
+        return;
+      }
+    } catch { /* The initial request may still be establishing its server run. */ }
+    if (chat.stopRequests.get(intent.sessionId) !== intent || intent.confirming) return;
+    intent.lookups = (intent.lookups || 0) + 1;
+    if (intent.lookups >= 5 && !attempt.sending) {
+      chat.stopRequests.delete(intent.sessionId);
+      chat.attempts.delete(intent.sessionId);
+      if (visible(current) && current.chat === chat && current.sessionId === intent.sessionId) {
+        error('服务端尚未确认本次运行，停止结果未知。请重新读取会话。', true);
+        present(current);
+      }
+      return;
+    }
+    window.setTimeout(() => void locateRunForStop(chat, intent, attempt), Math.min(5000, intent.lookups * 750));
+  }
+
+  async function confirmStop(chat, intent) {
+    if (intent.confirming) return intent.confirming;
+    if (!intent.turn.run_id && !intent.teamId) return;
+    const {sessionId, turn, surface:surf, teamId} = intent;
+    const show = () => visible(current) && current.chat === chat && current.sessionId === sessionId;
+    intent.confirming = (async () => {
+      try {
+        // Both resources may be running independently. An unavailable parent must not prevent a team stop.
+        const [parent, child] = await Promise.allSettled([
+          turn.run_id ? invokeRuntime(chat, 'cancel_run', { surface:surf, session_id:sessionId, run_id:turn.run_id }) : null,
+          teamId ? invokeRuntime(chat, 'cancel_team', { team_id:teamId }) : null,
+        ]);
+        const run = parent.status === 'fulfilled' ? parent.value : null;
+        const team = child.status === 'fulfilled' ? child.value : null;
+        if (teamId && (String(team?.team_id) !== teamId || team.status !== 'cancelled')) {
+          throw '团队停止尚未确认，请重新读取会话后重试。';
+        }
+        if (team) turn.team = team;
+        if (turn.run_id && (run?.run_id !== turn.run_id || !['cancelled', 'completed'].includes(run.status))) {
+          throw team ? '团队已停止，主运行停止尚未确认，请重试。' : '停止尚未确认，请重试。';
+        }
+        if (run?.status === 'completed' && !team) throw '该运行已完成，请重新读取会话。';
+        const attempt = chat.attempts.get(sessionId);
+        if (attempt?.turnId === turn.id) attempt.stopped = true;
+        if (turn.run_id) chat.cancelledRuns.add(turn.run_id);
+        stopTeamPolling(chat, sessionId);
+        chat.attempts.delete(sessionId);
+        const stopped = {...turn, status:'cancelled', team_pending_synthesis:false, pending_input:null, approvals:[]};
+        rememberRuntimeTurnSnapshot(chat, sessionId, stopped);
+        window.prismCache?.invalidate(`runtime:session:${surf}:${sessionId}`);
+        if (show()) {
+          applyTurn(current, stopped);
+          setRuntimeState({phase:'idle',activeLabel:'已停止',activeAgents:0,stepText:''});
+        }
+      } catch (problem) {
+        if (show()) error(typeof problem === 'string' ? problem : '停止尚未确认，请重试。', true);
+      } finally {
+        chat.stopRequests.delete(sessionId);
+        if (show()) present(current);
+      }
+    })();
+    return intent.confirming;
+  }
+
   async function cancelMessage() {
     const panel = current;
     const chat = panel?.chat;
-    const turn = panel && pendingTurn(panel);
-    if (!chat || !turn || chat.stopping.has(turn.id)) return;
+    if (!chat) return;
     const sessionId = panel.sessionId;
+    if (panel.engine === 'agent_runtime') {
+      if (chat.stopRequests.has(sessionId)) return;
+      const tracker = activeTrackerFor(panel);
+      const turn = pendingTurn(panel) || panel.turns.find(item => ['waiting_input','waiting_approval'].includes(item.status))
+        || panel.turns.find(item => tracker?.runId === item.run_id && tracker);
+      if (!turn) return;
+      const attempt = chat.attempts.get(sessionId);
+      if (!turn.run_id && attempt?.runId) turn.run_id = attempt.runId;
+      const intent = {turn, sessionId, surface:panel.surface || runtimeSurface(), teamId:tracker?.teamId || null};
+      if (tracker) {
+        tracker.haltRequested = true;
+        window.clearTimeout(tracker.timer);
+      }
+      chat.stopRequests.set(sessionId, intent);
+      clearError();
+      present(panel);
+      if (turn.run_id || intent.teamId) {
+        await confirmStop(chat, intent);
+      } else if (attempt?.expectedRunId) {
+        void locateRunForStop(chat, intent, attempt);
+      }
+      return;
+    }
+    const turn = pendingTurn(panel);
+    if (!turn || chat.stopping.has(turn.id)) return;
     chat.stopping.add(turn.id);
     clearError();
     present(panel);
     try {
-      if (panel.engine === 'agent_runtime') {
-        stopTeamPolling(chat, sessionId);
-        const surf = panel.surface || runtimeSurface();
-        if (turn.run_id) {
-          await invokeRuntime(chat, 'cancel_run', {
-            surface: surf,
-            session_id: sessionId,
-            run_id: turn.run_id,
-          }).catch(() => null);
-        }
-        chat.attempts.delete(sessionId);
-        window.prismCache?.invalidate(`runtime:session:${surf}:${sessionId}`);
-        applyTurn(current, { ...turn, status: 'cancelled' });
-        setRuntimeState({ phase: 'idle', activeLabel: '已停止', activeAgents: 0, stepText: '' });
-        return;
-      }
       const result = await request(chat, 'cancel', { session_id: sessionId, turn_id: turn.id });
       if (result.id !== turn.id) throw '会话回执不匹配。';
       if (chat.attempts.get(sessionId)?.turnId === turn.id && TERMINAL.has(result.status)) chat.attempts.delete(sessionId);
@@ -2051,6 +1963,29 @@
     activateMode(cached ? 'local' : preferredMode, opener);
     focusAssistant();
   }
+
+  function appendReportQuestion(panel, text) {
+    if (!visible(panel) || panel.mode !== 'main' || !panel.chat) return;
+    const draft = [input.value.trimEnd(), text].filter(Boolean).join('\n\n');
+    if (!eligible(draft)) {
+      error('输入草稿过长，无法追加该条发现。');
+      return;
+    }
+    input.value = draft;
+    sessionDrafts(panel.chat).set(panel.sessionId, draft);
+    present(panel);
+    if (!input.disabled) input.focus();
+  }
+
+  window.addEventListener('prism:open-report-question', event => {
+    const text = String(event.detail?.text || '').trim();
+    if (!window.prismAccount.scope() || !text) return;
+    openAssistant(launcher);
+    if (!visible(current)) return;
+    if (current.mode !== 'main') activateMode('main', launcher);
+    if (current.initializing) current.reportQuestion = text;
+    else appendReportQuestion(current, text);
+  });
 
   function canClearLocal(panel) {
     return panel?.binding?.project && ownsLocal(panel, panel.binding)

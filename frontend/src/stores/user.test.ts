@@ -1,5 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watch } from 'vue'
 
 const api = vi.hoisted(() => ({
   authLogin: vi.fn(),
@@ -48,6 +49,8 @@ const member = {
 
 /** 重置单例 Store 状态并提供默认成功的 RBAC API。 */
 function resetUserStore(): void {
+  delete window.__prismLogoutInProgress
+  delete window.__prismAuthExpiredHandled
   window.sessionStorage.clear()
   store.$patch({
     token: '',
@@ -320,5 +323,39 @@ describe('认证异步归属', () => {
     await pending
     expect(store.profile).toBeNull()
     expect(api.setToken).not.toHaveBeenCalled()
+  })
+
+  it('logout 设置退出中标记并先清本地凭据与 profile 再清空 token，下次 login 复位退出标记', async () => {
+    store.$patch({ token: 'active-token', profile: member, roles: ['user'] })
+    window.__prismAuthExpiredHandled = true
+    let snapshotDuringTokenSyncWatch: { profile: typeof store.profile; clearCalls: number; loggingOut?: boolean } | null = null
+    const stop = watch(() => store.token, (next) => {
+      if (next === '') {
+        snapshotDuringTokenSyncWatch = {
+          profile: store.profile,
+          clearCalls: api.clearToken.mock.calls.length,
+          loggingOut: window.__prismLogoutInProgress,
+        }
+      }
+    }, { flush: 'sync' })
+
+    store.logout()
+    stop()
+
+    expect(snapshotDuringTokenSyncWatch).toEqual({
+      profile: null,
+      clearCalls: 1,
+      loggingOut: true,
+    })
+
+    api.authLogin.mockResolvedValueOnce({
+      access_token: 'new-token-9',
+      token_type: 'bearer',
+      expires_in: 3600,
+      user: member,
+    })
+    await store.login({ username: 'alice', password: 'secret' })
+    expect(window.__prismLogoutInProgress).toBe(false)
+    expect(window.__prismAuthExpiredHandled).toBe(false)
   })
 })

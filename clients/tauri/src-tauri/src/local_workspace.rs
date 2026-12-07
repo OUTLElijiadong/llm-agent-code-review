@@ -42,6 +42,8 @@ const MAX_COPY_NAMES: usize = 100;
 pub struct DirectoryView {
     pub entries: Vec<WorkspaceEntry>,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -130,14 +132,18 @@ impl Workspace {
     }
 
     pub fn list(&self, relative: &str) -> Result<DirectoryView, String> {
+        self.list_page(relative, 0)
+    }
+
+    pub fn list_page(&self, relative: &str, offset: usize) -> Result<DirectoryView, String> {
         let path = checked_relative_path(relative)?;
         let folder = directory(&self.root, &path)?;
         let mut entries = Vec::new();
-        let mut truncated = false;
+        let mut next_offset = None;
 
-        for (index, result) in folder.entries().map_err(inaccessible)?.enumerate() {
-            if index == MAX_DIRECTORY_SCAN {
-                truncated = true;
+        for (index, result) in folder.entries().map_err(inaccessible)?.enumerate().skip(offset) {
+            if index - offset == MAX_DIRECTORY_SCAN {
+                next_offset = Some(index);
                 break;
             }
             let entry = result.map_err(inaccessible)?;
@@ -157,7 +163,7 @@ impl Workspace {
                 continue;
             }
             if entries.len() == MAX_DIRECTORY_ENTRIES {
-                truncated = true;
+                next_offset = Some(index);
                 break;
             }
             entries.push(WorkspaceEntry {
@@ -172,7 +178,7 @@ impl Workspace {
                 .cmp(&left.directory)
                 .then_with(|| left.name.cmp(&right.name))
         });
-        Ok(DirectoryView { entries, truncated })
+        Ok(DirectoryView { entries, truncated: next_offset.is_some(), next_offset })
     }
 
     pub fn read(&self, relative: &str) -> Result<String, String> {
@@ -1026,6 +1032,22 @@ mod tests {
         assert!(workspace.read("invalid.txt").is_err());
         assert!(workspace.read("binary.txt").is_err());
         assert!(workspace.read("folder").is_err());
+    }
+
+    #[test]
+    fn additional_directory_pages_reach_all_visible_files_without_duplicates() {
+        let fixture = Fixture::new();
+        for index in 0..=MAX_DIRECTORY_ENTRIES {
+            fixture.write(&format!("file-{index:03}.txt"), "");
+        }
+        let workspace = fixture.open();
+        let first = workspace.list("").unwrap();
+        let second = workspace.list_page("", first.next_offset.unwrap()).unwrap();
+        let all: std::collections::BTreeSet<_> = first.entries.iter().chain(&second.entries)
+            .map(|entry| entry.name.as_str()).collect();
+        assert_eq!(all.len(), MAX_DIRECTORY_ENTRIES + 1);
+        assert_eq!(second.entries.len(), 1);
+        assert!(second.next_offset.is_none());
     }
 
     #[test]

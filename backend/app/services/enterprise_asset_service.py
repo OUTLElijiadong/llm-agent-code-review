@@ -347,6 +347,19 @@ def list_my_publications(db: Session, enterprise_id: int, user_id: int, *, offse
     ).order_by(EnterpriseAssetPublication.id.desc()).offset(offset).limit(limit).all())
 
 
+def get_visible_publication(db: Session, enterprise_id: int, publication_id: int, user_id: int):
+    """作者可回读自己的申请；企业审批人可查看待审批申请及自己的决定。"""
+    member = require_enterprise_member(db, enterprise_id, user_id)
+    row = _publication(db, enterprise_id, publication_id)
+    if row is not None:
+        if row.requested_by == user_id:
+            return row
+        if (row.scope == "enterprise" and member.role in {"owner", "admin"}
+                and (row.status == "pending" or row.decided_by == user_id)):
+            return row
+    raise NotFoundError("发布申请不存在")
+
+
 def withdraw_publication(db: Session, enterprise_id: int, publication_id: int, user_id: int):
     _lock_member(db, enterprise_id, user_id)
     row = _publication(db, enterprise_id, publication_id, lock=True)

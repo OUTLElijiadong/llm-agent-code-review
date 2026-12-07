@@ -81,6 +81,10 @@ function clearQueuedPreferredRefresh(): void {
   queuedPreferredRefresh = null
 }
 
+function isLoggingOut(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.__prismLogoutInProgress)
+}
+
 function captureScope(): () => boolean {
   const generation = scopeGeneration
   const namespace = storageNamespace.value
@@ -205,7 +209,7 @@ function restoreSessionAfterArchiveFailure(): void {
 async function ensureFreshOnOpen(): Promise<void> {
   // 打开/重开只同步服务端状态,不改变用户最后显式选择的当前会话。
   // 本次登录首次新建由挂载阶段的一次性标记控制。
-  if (props.discoverRemote && !discoveryLoadedOnce.value) {
+  if (props.discoverRemote && !discoveryLoadedOnce.value && !isLoggingOut()) {
     await refreshFromAgentMesh()
   }
 }
@@ -297,7 +301,7 @@ watch(storageNamespace, () => {
 
 onMounted(() => {
   initializeSessions()
-  if (props.discoverRemote) {
+  if (props.discoverRemote && !isLoggingOut()) {
     void refreshFromAgentMesh()
     discoveryTimer = window.setInterval(() => void refreshFromAgentMesh(), 10_000)
   }
@@ -337,6 +341,7 @@ function reload(): void {
  * 未被服务端发现的本地条目不会继续出现在切换器中，避免账户或 user/admin 数据串线。
  */
 async function refreshFromAgentMesh(preferredSessionId = ''): Promise<void> {
+  if (!props.discoverRemote || isLoggingOut()) return
   if (discoveryLoading.value) {
     if (!preferredSessionId) return
     return new Promise<void>((resolve) => {
@@ -440,6 +445,7 @@ async function refreshFromAgentMesh(preferredSessionId = ''): Promise<void> {
 
 /** 已归档目录始终直接来自当前登录账号的服务端，不写入本地索引。 */
 async function refreshArchivedSessions(): Promise<void> {
+  if (!props.discoverRemote || isLoggingOut()) return
   const isCurrent = captureScope()
   const requestSerial = ++archivedRequestSerial
   archivedLoading.value = true

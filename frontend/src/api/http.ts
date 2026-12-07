@@ -18,6 +18,7 @@ export interface Resp<T = unknown> {
 declare global {
   interface Window {
     __prismAuthExpiredHandled?: boolean
+    __prismLogoutInProgress?: boolean
     __PRISM_DEVICE_TOKEN__?: string
   }
 }
@@ -140,6 +141,7 @@ http.interceptors.response.use(
     if (!(data instanceof Blob) && data?.code === 0) {
       // 请求成功说明会话有效,重置 401 防抖标记(下次失效可再次提示)
       window.__prismAuthExpiredHandled = false
+      if (getToken()) window.__prismLogoutInProgress = false
       return resp
     }
     if (!resp.config.silentErrorToast && !(data instanceof Blob) && !isLoginRequest(resp.config) && !isSilent(resp.config, data)) {
@@ -168,6 +170,7 @@ http.interceptors.response.use(
     if (status === 401 && !loginRequest) {
       // 仅忽略携带旧凭据的响应；真正匿名的401和当前会话401仍正常处理。
       if (hasStaleAuthentication(err.config)) return Promise.reject(data || err)
+      if (window.__prismLogoutInProgress && !getToken()) return Promise.reject(data || err)
       // 并发请求可能同时 401,只处理一次:清 token、跳登录、弹一次错,
       // 避免"缺少token"等错误消息反复弹出刷屏。
       if (!window.__prismAuthExpiredHandled) {

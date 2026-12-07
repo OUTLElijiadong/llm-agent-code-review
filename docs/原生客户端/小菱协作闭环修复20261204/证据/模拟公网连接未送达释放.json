@@ -1,0 +1,117 @@
+{
+  "before": {
+    "environment": "isolated-static-qa",
+    "reservation_id": 6,
+    "team_id": 1,
+    "task_id": 1,
+    "wallet_id": 5,
+    "hold_milli": 8702,
+    "created_utc": "2026-12-04T01:54:04",
+    "error_utc": "2026-12-04T01:55:04",
+    "per_task_http_attempts": 1,
+    "failed_usage_log_ids": [
+      6
+    ],
+    "provider_request_id": null,
+    "provider_input_tokens": null,
+    "provider_output_tokens": null,
+    "local_counter_semantics": "The worker increments http_attempts before awaiting the actual HTTPX socket connection. No automatic redirects or transport retries.",
+    "pre_timeout_observation": {
+      "tcp_state": "SYN-SENT",
+      "source": "172.30.247.5:57552",
+      "peer": "116.196.150.245:443",
+      "established_external_connections": 0,
+      "firewall_allowed_vendor_destinations": [
+        "119.188.175.46:443",
+        "221.204.163.76:443"
+      ],
+      "default_dropped_packets": 10,
+      "default_dropped_bytes": 600
+    },
+    "post_timeout_observation": {
+      "captured_utc": "2026-12-04T01:56:08",
+      "same_peer_accepted_packets_after_it_was_added": 0,
+      "default_dropped_packets": 10,
+      "default_dropped_bytes": 600,
+      "raw_firewall_readback_sha256": "3087ed9d83c4ce600997ff36e8c8e862d2192b29ffadc03eeb794b4ad27f4de2"
+    },
+    "financial_state_before_review": "unknown, null actual_milli, no provider usage, preserved pending formal reconciliation",
+    "limitation": "No provider receipt exists. Proof of non-delivery is the same pinned socket in SYN-SENT and zero accepted egress to its fixed peer across the closed attempt."
+  },
+  "resolution": {
+    "scope": "isolated-static-qa",
+    "steps": [
+      {
+        "actor_id": 1,
+        "method": "POST",
+        "path": "/api/auth/login",
+        "http": 200
+      },
+      {
+        "actor_id": 8202,
+        "method": "POST",
+        "path": "/api/auth/login",
+        "http": 200
+      },
+      {
+        "actor_id": 1,
+        "method": "PUT",
+        "path": "/api/billing/admin/reconciliation/reviewers/8202",
+        "http": 200
+      },
+      {
+        "actor_id": 1,
+        "method": "POST",
+        "path": "/api/billing/admin/reservations/6/reconciliation/proposals",
+        "http": 200
+      },
+      {
+        "actor_id": 8202,
+        "method": "POST",
+        "path": "/api/billing/admin/reservations/6/reconciliation/decision",
+        "http": 200
+      },
+      {
+        "actor_id": 1,
+        "method": "PUT",
+        "path": "/api/billing/admin/reconciliation/reviewers/8202",
+        "http": 200
+      }
+    ],
+    "reservation": {
+      "id": 6,
+      "user_id": 116,
+      "usage_state": "not_sent",
+      "status": "released",
+      "actual_milli": null,
+      "input_tokens": null,
+      "output_tokens": null
+    },
+    "events": [
+      {
+        "id": 3,
+        "actor_id": 1,
+        "decision": "proposed",
+        "resolution": "release_not_sent",
+        "evidence_sha256": "ae913285cd8370e770495c18ba43f49032a3941f284245686fbcd22875106040"
+      },
+      {
+        "id": 4,
+        "actor_id": 8202,
+        "decision": "approved",
+        "resolution": "release_not_sent",
+        "evidence_sha256": "ae913285cd8370e770495c18ba43f49032a3941f284245686fbcd22875106040"
+      }
+    ],
+    "wallet_before": {
+      "issued_milli": 100000,
+      "remaining_milli": 77029,
+      "reserved_milli": 8702
+    },
+    "wallet_after": {
+      "issued_milli": 100000,
+      "remaining_milli": 77029,
+      "reserved_milli": 0
+    }
+  }
+}

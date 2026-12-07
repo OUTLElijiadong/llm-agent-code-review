@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="desktop-library.css">
   <link rel="stylesheet" href="desktop-personal.css">
   <script src="prism-source-diff.js" defer></script>
+  <script src="report-navigation.js" defer></script>
   <script src="workspace.js" defer></script>
   <script src="desktop-model.js" defer></script>
   <script src="enterprise-community.js" defer></script>
@@ -147,6 +148,7 @@
           <span id="directory-facts" class="workspace-facts"></span>
         </nav>
         <ul id="entries" class="entries" aria-label="文件"></ul>
+        <button id="directory-more" type="button" hidden>显示更多文件</button>
       </div>
       <nav class="workbench-tools" aria-label="记录">
         <button id="workspace-account" type="button" aria-haspopup="dialog" title="Prism 账户">账户</button>
@@ -198,6 +200,11 @@
               <button id="startup-open-project" class="primary" type="button" hidden>打开项目</button>
             </div>
           </div>
+          <section id="finding-context" class="actions" aria-label="审查发现" hidden>
+            <span id="finding-location" role="status"></span>
+            <button id="finding-ask" type="button" hidden>问小菱</button>
+            <button id="finding-recheck" type="button">复查当前文件</button>
+          </section>
           <section id="workspace-resume-context" aria-labelledby="workspace-resume-heading" hidden>
             <h3 id="workspace-resume-heading">上次工作</h3>
             <div class="resume-facts">
@@ -244,6 +251,24 @@
         <div class="assistant-chat-controls">
           <select id="assistant-chat-sessions" aria-label="会话" disabled></select>
           <button id="assistant-mode" type="button" aria-label="对话模式" aria-haspopup="dialog">主站</button>
+          <details id="assistant-tools" class="assistant-tools">
+            <summary>协作设置</summary>
+            <div id="assistant-tools-content" class="assistant-tools-content">
+              <section class="assistant-work-actions">
+                <button id="assistant-work-toggle" type="button" aria-expanded="false" aria-controls="assistant-work-content">工作区</button>
+                <div id="assistant-work-content" hidden>
+                  <p id="assistant-file" class="path"></p>
+                  <div class="assistant-grid">
+                    <button id="assistant-review" type="button">开始本地审查</button>
+                    <button id="assistant-edit-file" type="button" aria-haspopup="dialog">编辑当前文件</button>
+                    <button id="assistant-model" type="button" aria-haspopup="dialog">使用模型辅助</button>
+                    <button id="assistant-history" type="button" aria-haspopup="dialog">查看审查记录</button>
+                    <button id="assistant-activity" type="button" aria-haspopup="dialog">任务动态</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </details>
           <button id="assistant-chat-refresh" type="button" hidden>重新读取</button>
         </div>
         <p id="assistant-chat-status" class="status" role="status"></p>
@@ -253,19 +278,7 @@
           <p id="assistant-work-status" role="status"></p>
           <button id="assistant-work-report" type="button" hidden>查看报告</button>
         </div>
-        <section class="assistant-work-actions">
-          <button id="assistant-work-toggle" type="button" aria-expanded="false" aria-controls="assistant-work-content">工作区</button>
-          <div id="assistant-work-content" hidden>
-            <p id="assistant-file" class="path"></p>
-            <div class="assistant-grid">
-              <button id="assistant-review" type="button">开始本地审查</button>
-              <button id="assistant-edit-file" type="button" aria-haspopup="dialog">编辑当前文件</button>
-              <button id="assistant-model" type="button" aria-haspopup="dialog">使用模型辅助</button>
-              <button id="assistant-history" type="button" aria-haspopup="dialog">查看审查记录</button>
-              <button id="assistant-activity" type="button" aria-haspopup="dialog">任务动态</button>
-            </div>
-          </div>
-        </section>
+
         <form id="assistant-chat-compose" class="assistant-chat-compose">
           <textarea id="assistant-chat-input" aria-label="给小菱发消息" placeholder="给小菱发消息" maxlength="4096" rows="2" disabled></textarea>
           <p id="assistant-source-receipt" class="status assistant-source-receipt" hidden></p>

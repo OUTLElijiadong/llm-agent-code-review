@@ -2525,6 +2525,7 @@ dialog.prism-action-modal select {
 }
 
 .assistant-temp-agent-row,
+.assistant-source-picker,
 .assistant-team-launch-row,
 .prism-ops-proposal-form {
   display: flex;
@@ -2534,6 +2535,7 @@ dialog.prism-action-modal select {
 
 .assistant-temp-agent-row input,
 .assistant-temp-agent-row select,
+.assistant-source-picker select,
 .assistant-team-launch-row input,
 .prism-ops-proposal-form input {
   flex: 1 1 130px;
@@ -3665,8 +3667,9 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
     top: auto;
     bottom: max(8px, env(safe-area-inset-bottom));
     width: auto;
-    height: min(55dvh, 480px);
-    max-height: calc(100dvh - 70px);
+    height: min(620px, calc(100dvh - 16px));
+    max-height: calc(100dvh - 16px);
+    min-height: 0;
   }
 }
 
@@ -3724,6 +3727,10 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
 
 .prism-thinking-box summary {
   color: var(--prism-text);
+}
+
+.prism-thinking-box.has-problem > summary {
+  color: var(--danger, #c33d4d);
 }
 
 .workbench-grid:has(> #assistant-chat-panel.is-custom-bounds:not([hidden])) {
@@ -4279,3 +4286,75 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
     grid-template-columns: 1fr;
   }
 }
+
+
+/* Keep conversation controls reachable while the transcript and settings scroll independently. */
+#assistant-tools { flex: none; }
+#assistant-tools > summary {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  min-height: 32px;
+  border: 1px solid var(--prism-border);
+  border-radius: 8px;
+  background: var(--prism-bg-elevated);
+  cursor: pointer;
+  font-weight: 550;
+}
+#assistant-tools > summary::-webkit-details-marker { display: none; }
+#assistant-tools[open] > summary { background: var(--prism-surface-muted); }
+#assistant-tools-content {
+  position: absolute;
+  z-index: 3;
+  inset: 94px 12px auto;
+  max-height: calc(100% - 108px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  border: 1px solid var(--prism-border-strong);
+  border-radius: 12px;
+  background: var(--prism-bg-elevated);
+  box-shadow: var(--prism-shadow-lg);
+}
+#assistant-tools-content > * + * { margin-top: 8px; }
+#assistant-chat-panel #assistant-tools-content .assistant-kb-bar,
+#assistant-chat-panel #assistant-tools-content .assistant-team-composer {
+  max-height: none;
+  overflow: visible;
+}
+#assistant-chat-panel .assistant-chat-controls { align-items: center; }
+#assistant-chat-panel .assistant-chat-controls select { flex: 1 1 0; min-width: 0; }
+#assistant-chat-panel .assistant-chat-status,
+#assistant-chat-panel #assistant-chat-error { max-height: 4em; overflow-y: auto; }
+#assistant-chat-panel #assistant-runtime-viz { max-height: 23%; overflow: auto; }
+#assistant-chat-panel .assistant-chat-turns { min-height: 0; }
+@media (max-height: 540px) {
+  #assistant-chat-panel .assistant-chat-compose textarea { min-height: 32px; max-height: 48px; }
+  #assistant-chat-panel .assistant-chat-compose { gap: 3px; }
+  #assistant-chat-panel .assistant-chat-controls button { min-height: 28px; }
+}
+
+
+#assistant-chat-turns .prism-turn-conclusion {
+  margin-top: 0.6rem;
+  padding: 0.65rem 0.85rem;
+  border-left: 3px solid var(--prism-brand);
+  background: var(--prism-surface-muted);
+  color: var(--prism-text);
+}
+#assistant-chat-turns .prism-turn-conclusion .prism-md-body {
+  font-size: 0.94rem;
+  line-height: 1.6;
+}
+#assistant-chat-turns .assistant-turn-notice {
+  margin: 0.4rem 0;
+  color: var(--prism-text);
+}
+#assistant-chat-turns [data-review-recovery] {
+  display: block;
+  margin-top: 0.4rem;
+}
+#assistant-chat-turns details.prism-team-card { display: block; }
+#assistant-chat-turns details.prism-team-card > summary { cursor: pointer; }
+#assistant-chat-turns details.prism-team-card[open] > :not(summary) { margin-top: 0.5rem; }
+#assistant-chat-turns details.prism-team-card:not([open]) > :not(summary) { display: none; }

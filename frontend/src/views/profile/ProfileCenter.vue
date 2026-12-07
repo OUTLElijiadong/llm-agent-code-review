@@ -270,7 +270,7 @@ async function handleLogout(): Promise<void> {
   try {
     await ElMessageBox.confirm('确认退出登录?', '提示', { type: 'warning' })
     await userStore.logout()
-    router.push('/login')
+    router.replace('/login')
   } catch {
     /* user cancelled */
   }

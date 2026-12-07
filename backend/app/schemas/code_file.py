@@ -79,6 +79,7 @@ class CodeFileMetaOut(BaseModel):
     所有 v3 字段均为 Optional,后端实时计算或推断,不入库存储。
     """
     id: int
+    project_id: int
     file_name: str
     file_path: Optional[str] = None
     language: str

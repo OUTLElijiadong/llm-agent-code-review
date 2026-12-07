@@ -227,3 +227,21 @@ def test_stale_rename_and_delete_preserve_latest_content_version_and_history(tmp
             writer_session.close()
     finally:
         engine.dispose()
+
+
+def test_native_upload_receipt_identifies_authorized_project_and_version(tmp_path):
+    from app.schemas.code_file import CodeFileMetaOut
+
+    engine, sessions = _isolated_sessions(tmp_path)
+    try:
+        owner_id, file_id = _seed(sessions)
+        with sessions() as db:
+            owner = db.get(User, owner_id)
+            source = db.get(CodeFile, file_id)
+            receipt = CodeFileMetaOut.model_validate(code_file_service.get_file_meta(db, owner, file_id)).model_dump()
+            assert (receipt["project_id"], receipt["id"], receipt["version_no"]) == (
+                source.project_id, source.id, source.version_no,
+            )
+            assert receipt["sha256_hash"] == hashlib.sha256(source.content.encode()).hexdigest()
+    finally:
+        engine.dispose()

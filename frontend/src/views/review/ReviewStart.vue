@@ -745,7 +745,9 @@ watch(() => [userStore.token, userStore.profile?.id], () => {
   loadingProjects.value = false
   projectsError.value = ''
   onReset()
-  void loadProjects()
+  if (userStore.profile && !(typeof window !== 'undefined' && window.__prismLogoutInProgress)) {
+    void loadProjects()
+  }
 }, { flush: 'sync' })
 
 onBeforeUnmount(() => {

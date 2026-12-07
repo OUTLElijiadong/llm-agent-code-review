@@ -633,7 +633,9 @@ watch([() => userStore.token, () => userStore.profile?.id, hasPermission], () =>
   resetScope()
   const generation = scopeGeneration
   void nextTick(() => {
-    if (generation === scopeGeneration) void loadData()
+    if (generation === scopeGeneration && userStore.profile && !(typeof window !== 'undefined' && window.__prismLogoutInProgress)) {
+      void loadData()
+    }
   })
 }, { flush: 'sync' })
 

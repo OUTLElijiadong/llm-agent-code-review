@@ -84,6 +84,7 @@ from app.services.admin_capability_registry import (
     READ as CAPABILITY_READ,
 )
 from app.services.ai_usage_context import current_attribution, run_attribution, usage_context, usage_tokens
+from app.services import static_review_plan as static_plan
 from app.services.deepseek_provider_compat import prepare_deepseek_responses_payload
 from app.services.deepseek_responses_runtime import (
     CANCELLED,
@@ -1365,7 +1366,7 @@ class PrismToolExecutor:
 
     async def tool_schemas(self) -> list[Dict[str, Any]]:
         self._assert_session_active()
-        if self._tool_scope == "xiaoling_coordinator":
+        if self._tool_scope in {"xiaoling_coordinator", "static_review_plan"}:
             tools = [
                 {
                     "type": "function",
@@ -1373,11 +1374,20 @@ class PrismToolExecutor:
                     "description": get_fixed_tool_description(name),
                     "parameters": get_fixed_tool_schema(name),
                 }
-                for name in (
+                for name in (static_plan.TOOLS if self._tool_scope == "static_review_plan" else (
                     "list_agents", "create_agent_team", "get_agent_team", "cancel_agent_team",
                     "cancel_agent_team_task", "retry_agent_team",
-                )
+                ))
             ]
+            if self._tool_scope == "static_review_plan":
+                descriptions = {
+                    "list_agents": "读取当前用户可用的静态临时团队合同。",
+                    "create_agent_team": "按本轮目标组建仅含无工具临时分析员及核验员的团队。",
+                    "get_agent_team": "读取本轮静态审查团队的进度、证据和结果。",
+                }
+                for tool in tools:
+                    tool["description"] = descriptions[tool["name"]]
+                return tools
             tools.append(user_discovery_tool_schema())
             if self._surface == "admin" and self._is_admin:
                 tools.append(discovery_tool_schema())
@@ -1623,7 +1633,21 @@ class PrismToolExecutor:
             "phase": "tool_wait",
             "label": "正在执行工具",
         })
-        if self._tool_scope == "xiaoling_coordinator":
+        if self._tool_scope == "static_review_plan":
+            if call.name not in static_plan.TOOLS:
+                return await self._failed_attempt(call, "静态组队仅允许了解成员、组建无工具团队和读取原团队")
+            if call.name == "create_agent_team" and not static_plan.permits_graph(
+                call.arguments.get("members"), call.arguments.get("tasks"),
+            ):
+                return await self._failed_attempt(call, "仅接受无工具的临时静态审查成员和依赖原任务的核验员")
+            if call.name == "get_agent_team":
+                from app.models.agent_team import AgentTeam
+                team_id = call.arguments.get("team_id")
+                team = self._db.get(AgentTeam, team_id) if type(team_id) is int else None
+                parent = static_plan.parent_for_team(self._db, team) if team and team.user_id == self._user.id else None
+                if parent is None or parent.run_id != self._run_id or parent.session_key != self._session_key:
+                    return await self._failed_attempt(call, "只能读取本轮静态审查团队")
+        if self._tool_scope in {"xiaoling_coordinator", "static_review_plan"}:
             allowed = call.name in _XIAOLING_COORDINATOR_TOOL_NAMES
             if call.name == "admin_describe_capabilities":
                 allowed = allowed and self._surface == "admin" and self._is_admin
@@ -2181,6 +2205,13 @@ class PrismToolExecutor:
             agent_context.extra["supervisor_user_confirmed"] = bool(approved)
         async def invoke_team_tool():
             result = self._agent_result(call, self._orch.invoke_tool(call.name, call.arguments, agent_context))
+            if self._tool_scope == "static_review_plan" and call.name == "list_agents" and result.status == "success":
+                # Discovery succeeded under this actor. The mode delegates solely to on-demand, tool-free roles.
+                return ToolExecutionResult.success({"items": [], "temporary": {
+                    "address": "temporary:<member_key>", "roles": ["worker", "verifier", "summarizer"],
+                    "worker_input": {"operation": "answer_question", "text": "本次静态审查的具体问题"},
+                    "verification_input": {"operation": "verify_results"}, "tools": [],
+                }})
             if call.name == "create_agent_team" and result.status == "success":
                 state = await self._wait_for_browser_team(call, result.output)
                 if state is not None:
@@ -4011,10 +4042,21 @@ class AgentResponsesService:
         event_sink: Optional[EventSink] = None,
         server_history_transcript: Optional[Sequence[Mapping[str, Any]]] = None,
         trusted_terminal_team_snapshot: Optional[Mapping[str, Any]] = None,
+        static_review_plan: bool = False,
+        static_review_source: Optional[dict[str, int]] = None,
         on_created: Optional[Callable[[], Awaitable[None]]] = None,
     ) -> RuntimeResult:
         if self._db.query(AgentResponseRun).filter(AgentResponseRun.run_id == run_id).first() is not None:
             raise InvalidRunStateError("运行标识已存在，请恢复原任务或使用新的运行标识")
+        if static_review_source is not None and not static_review_plan:
+            raise InvalidRunStateError("文件来源仅适用于本轮手工静态审查")
+        if static_review_plan:
+            if (self._surface != "user" or len(messages) != 1 or messages[0].get("role") != "user"
+                    or messages[0].get("images") or trusted_terminal_team_snapshot):
+                raise InvalidRunStateError("静态审查组队仅接受当前用户的单条文本请求")
+            if static_review_source is not None:
+                static_plan.check_source(self._db, self._user, static_review_source)
+            server_history_transcript = None
         # 小菱是协调器，不可直接感知图片并代替团队执行图像分析。
         # 图片留在账号级附件账本；本轮只把“有图片、需要视觉执行合同”的提示交给协调器。
         coordinator_has_images = False
@@ -4070,11 +4112,12 @@ class AgentResponsesService:
             prepared_messages = [*history_items, *prepared_messages]
         executor, runtime = await self._runtime(
             run_id, event_sink,
-            tool_scope="xiaoling_coordinator",
+            tool_scope="static_review_plan" if static_review_plan else "xiaoling_coordinator",
         )
         tools = await executor.tool_schemas()
-        instructions = _instructions(self._surface, self._user, self._is_super_admin)
-        if self._page_context:
+        instructions = (static_plan.INSTRUCTIONS if static_review_plan
+                        else _instructions(self._surface, self._user, self._is_super_admin))
+        if self._page_context and not static_review_plan:
             instructions += f"\n\n{self._page_context}\n"
         if getattr(executor, "_tool_scope", "") == "release_health":
             instructions += (
@@ -4089,16 +4132,21 @@ class AgentResponsesService:
                 "因此必须组建 temporary blocker 成员并以 block_no_contract 结束为 blocked。"
                 "不得将普通 answer_question 临时成员的文字结果冒充图像分析。"
             )
-        try:
-            instructions += strategy_learning_service.build_strategy_context(
-                self._db,
-                owner_user_id=int(self._user.id),
-                surface=self._surface,
-                messages=messages,
-            )
-        except Exception:  # noqa: BLE001 - 记忆检索降级不能阻断小菱主链路
-            self._db.rollback()
-        context_metadata: dict[str, Any] = {}
+        if not static_review_plan:
+            try:
+                instructions += strategy_learning_service.build_strategy_context(
+                    self._db,
+                    owner_user_id=int(self._user.id),
+                    surface=self._surface,
+                    messages=messages,
+                )
+            except Exception:  # noqa: BLE001 - 记忆检索降级不能阻断小菱主链路
+                self._db.rollback()
+        context_metadata: dict[str, Any] = {"static_review_plan": True} if static_review_plan else {}
+        if static_review_source:
+            context_metadata["static_review_source"] = dict(static_review_source)
+            instructions += ("本轮 worker 读取服务端绑定的文本文件。项目与文件编号为 "
+                             f"{static_review_source['project_id']} / {static_review_source['file_id']}。")
         if server_history_transcript:
             previous_summary = self._store.previous_semantic_summary()
             if previous_summary is not None:
@@ -4274,7 +4322,9 @@ class AgentResponsesService:
         existing = self._db.query(AgentResponseRun).filter(AgentResponseRun.run_id == run_id).first()
         if existing is not None:
             self._store._assert_owner(existing)
-        if tool_scope != "xiaoling_coordinator":
+        if existing is not None:
+            tool_scope = "static_review_plan" if static_plan.is_static_run(existing) else "xiaoling_coordinator"
+        elif tool_scope != "static_review_plan" or self._surface != "user":
             tool_scope = "xiaoling_coordinator"
         # Xiaoling is coordinator-only: restoring a legacy checkpoint must never
         # rehydrate image bytes into the coordinator's model request.
@@ -4397,7 +4447,9 @@ class AgentResponsesService:
             max_rounds=4 if tool_scope == "release_health" else settings.agent_responses_max_rounds,
             stream=True,
             context_window_tokens=settings.deepseek_context_window_tokens,
-            max_output_tokens=settings.deepseek_max_output_tokens,
+            max_output_tokens=(static_plan.output_limit()
+                               if tool_scope == "static_review_plan" else settings.deepseek_max_output_tokens),
+            output_ceiling=static_plan.output_limit() if tool_scope == "static_review_plan" else None,
             compaction_threshold_tokens=settings.deepseek_compaction_threshold_tokens,
             keep_recent_tokens=settings.deepseek_compaction_keep_recent_tokens,
             completion_guard=(
@@ -5219,6 +5271,8 @@ def _instructions(surface: str, user: Optional[User] = None, is_super_admin: boo
         "不得用 monitor、security_sentinel 或 dashboard 代替服务器运维。只读巡检直接执行；"
         "重启、配置等白名单写动作同样作为 agent:operations 团队任务提交，监督子 Agent 会要求"
         "唯一超级管理员确认该任务后才执行，未确认时任务停在阻塞并说明原因。"
+        "只读运维巡检结果的证据核验由临时核验成员（temporary:*）或 agent:reporter 汇总完成，"
+        "不要把未在能力注册表登记的自拟动作名交给 agent:supervisor（agent:supervisor 仅用于已知动作的风险分类）。"
         "只读项目验收中，项目分析成员必须使用 operation=inspect_project，历史测试核验成员必须使用"
         " operation=inspect_existing_results；文件清单核对成员必须使用 agent:code_file_manager 且"
         " input 为 {operation:'list', project_id}，不得把 inspect_project 交给文件清单成员。"

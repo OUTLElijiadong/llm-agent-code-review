@@ -78,7 +78,7 @@ function dateTime(value: string | null | undefined): string {
 }
 function productName(value: string): string { return value === 'enterprise' ? '企业套餐' : '审查员会员' }
 
-watch([accountId, () => userStore.token], () => { ++generation; clear(); void loadGrants() }, { flush: 'sync' })
+watch([accountId, () => userStore.token], () => { ++generation; clear(); if (accountId.value && userStore.token) void loadGrants() }, { flush: 'sync' })
 onMounted(() => { void loadGrants() })
 onBeforeUnmount(() => { ++generation })
 </script>

@@ -173,7 +173,7 @@ async function logout(): Promise<void> {
       type: 'warning',
     })
     await userStore.logout()
-    router.push('/login')
+    router.replace('/login')
   } catch {
     /* 用户取消 */
   }

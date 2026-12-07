@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Optional
 
 import pytest
@@ -461,3 +462,146 @@ def test_owner_retry_retains_an_audit_entry_without_task_text(team_api):
     assert retried["status"] in {"queued", "running", "verifying"}
     log = db.query(AuditLog).filter_by(action="agent_team_retry", target_id=str(team_id)).one()
     assert log.actor_id == owner.id and log.detail == "重试多 Agent 团队"
+
+
+def test_owner_steering_updates_only_unstarted_static_review_work(team_api):
+    owner = team_api["owner"]
+    payload = _team_payload()
+    created = _create_team_from_xiaoling(team_api, owner, payload)
+    team_id = created["team_id"]
+    route = f"/api/agent-teams/{team_id}/steering"
+    note = {"surface": "user", "session_id": payload["session_id"],
+            "request_id": "review-note-100", "text": "请优先说明命名一致性"}
+    request = team_api["request"]
+    assert request(team_api["other"], "POST", route, json=note).status_code in (403, 404)
+    receipt = _data(request(owner, "POST", route, json=note))
+    assert receipt["status"] == "recorded"
+    assert receipt["affected_tasks"] > 0
+    assert _data(request(owner, "POST", route, json=note)) == receipt
+    assert request(owner, "POST", route, json={**note, "text": "另一条指令"}).status_code == 409
+    assert request(owner, "POST", route, json={**note, "session_id": "other-session"}).status_code in (403, 404)
+    team = agent_team_service.get_team(team_api["db"], owner, team_id)
+    assert len([event for event in team["events"] if event["event_type"] == "team.steering"]) == 1
+    from app.models.agent_team import AgentTeamTask
+    tasks = team_api["db"].query(AgentTeamTask).filter_by(team_id=team_id).all()
+    reviewer = next(task for task in tasks if task.task_key == "verify")
+    assert reviewer.instructions.count(note["text"]) == 1
+    assert note["text"] in json.loads(reviewer.input_json)["rules"]
+
+
+def test_steering_claimed_inputs_and_closed_team_are_immutable(team_api):
+    from app.models.agent_team import AgentTeam, AgentTeamTask
+
+    owner = team_api["owner"]
+    payload = _team_payload()
+    team_id = _create_team_from_xiaoling(team_api, owner, payload)["team_id"]
+    route = f"/api/agent-teams/{team_id}/steering"
+    note = {"surface": "user", "session_id": payload["session_id"],
+            "request_id": "review-note-200", "text": "检查变量命名"}
+    db = team_api["db"]
+    task = db.query(AgentTeamTask).filter_by(team_id=team_id, task_key="verify").one()
+    original = task.input_json
+    task.status = "running"
+    task.attempt_count = 1
+    db.commit()
+    receipt = _data(team_api["request"](owner, "POST", route, json=note))
+    assert receipt["affected_tasks"] == 0
+    db.refresh(task)
+    assert task.input_json == original and note["text"] not in task.instructions
+    db.get(AgentTeam, team_id).status = "cancelled"
+    db.commit()
+    assert _data(team_api["request"](owner, "POST", route, json=note)) == receipt
+    assert team_api["request"](owner, "POST", route, json={**note, "request_id": "another-note"}).status_code == 409
+
+
+def test_steering_rejects_out_of_scope_task_without_mutation(team_api):
+    from app.models.agent_team import AgentTeamEvent, AgentTeamTask
+
+    owner = team_api["owner"]
+    payload = _team_payload()
+    team_id = _create_team_from_xiaoling(team_api, owner, payload)["team_id"]
+    db = team_api["db"]
+    task = db.query(AgentTeamTask).filter_by(team_id=team_id, task_key="verify").one()
+    task.input_json = json.dumps({"operation": "external_work"})
+    db.commit()
+    response = team_api["request"](owner, "POST", f"/api/agent-teams/{team_id}/steering", json={
+        "surface": "user", "session_id": payload["session_id"], "request_id": "invalid-work", "text": "检查命名",
+    })
+    assert response.status_code == 400
+    assert not db.query(AgentTeamEvent).filter_by(team_id=team_id, event_type="team.steering").count()
+
+
+def test_model_verifier_reads_only_its_persisted_static_team(team_api, monkeypatch):
+    from app.models.agent_team import AgentTeamMember, AgentTeamTask
+    from app.services import agent_mesh_dispatcher, temporary_agent_runtime
+
+    owner, db = team_api["owner"], team_api["db"]
+    team_id = _create_team_from_xiaoling(team_api, owner, _team_payload())["team_id"]
+    verifier = db.query(AgentTeamTask).filter_by(team_id=team_id, task_key="verify").one()
+    member = db.get(AgentTeamMember, verifier.member_id)
+    member.address = "temporary:verifier"
+    member.kind = "temporary"
+    verifier.input_json = json.dumps({"operation": "verify_results"})
+    db.commit()
+    message = {"user_id": owner.id, "context": {"team_id": team_id, "agent_team_task_id": verifier.id},
+               "payload": {"operation": "verify_results", "instructions": "核对命名", "dependency_context": {}}}
+    monkeypatch.setattr(agent_team_service, "resolve_temporary_member", lambda *a: ("复核员", {}))
+    monkeypatch.setattr(temporary_agent_runtime, "run_temporary_agent", lambda *a, **kw: {"status": "completed"})
+    assert agent_mesh_dispatcher._handle(db, owner, member.address, message, trusted_team_execution=True)[1] == {
+        "status": "completed",
+    }
+    worker = db.query(AgentTeamTask).filter_by(team_id=team_id, task_key="analyze").one()
+    worker.input_json = json.dumps({"operation": "external_work"})
+    db.commit()
+    assert not agent_team_service.is_static_review_verification(db, owner.id, team_id, verifier.id)
+
+
+def test_ordinary_answer_verifier_routes_to_temporary_runtime_and_site_verifier_to_site_executor(team_api, monkeypatch):
+    from app.models.agent_team import AgentTeamMember, AgentTeamTask
+    from app.services import agent_mesh_dispatcher, site_agent_service, temporary_agent_runtime
+
+    owner, db = team_api["owner"], team_api["db"]
+    team_id = _create_team_from_xiaoling(team_api, owner, _team_payload())["team_id"]
+    worker = db.query(AgentTeamTask).filter_by(team_id=team_id, task_key="analyze").one()
+    verifier = db.query(AgentTeamTask).filter_by(team_id=team_id, task_key="verify").one()
+    member = db.get(AgentTeamMember, verifier.member_id)
+    member.address = "temporary:verifier"
+    member.kind = "temporary"
+    worker.input_json = json.dumps({"operation": "answer_question", "text": "你好"})
+    verifier.input_json = json.dumps({"operation": "verify_results"})
+    verifier.dependency_keys_json = json.dumps(["analyze"])
+    db.commit()
+
+    assert not agent_team_service.is_static_review_verification(db, owner.id, team_id, verifier.id)
+    assert not agent_team_service.is_site_verification_task(db, owner.id, team_id, verifier.id)
+
+    message = {
+        "user_id": owner.id,
+        "context": {"team_id": team_id, "agent_team_task_id": verifier.id},
+        "payload": {"operation": "verify_results", "instructions": "核对问候内容", "dependency_context": {}},
+    }
+    monkeypatch.setattr(agent_team_service, "resolve_temporary_member", lambda *a: ("核验员", {}))
+    monkeypatch.setattr(
+        temporary_agent_runtime,
+        "run_temporary_agent",
+        lambda *a, **kw: {"status": "completed", "summary": "ok"},
+    )
+
+    async def fail_site(*a, **kw):
+        raise AssertionError("ordinary verifier must not enter execute_site_task")
+
+    monkeypatch.setattr(site_agent_service, "execute_site_task", fail_site)
+    assert agent_mesh_dispatcher._handle(db, owner, member.address, message, trusted_team_execution=True)[1] == {
+        "status": "completed",
+        "summary": "ok",
+    }
+
+    worker.input_json = json.dumps({"operation": "execute_capability", "scope": "user", "capability": "projects.list", "params": {}})
+    db.commit()
+    assert agent_team_service.is_site_verification_task(db, owner.id, team_id, verifier.id)
+
+    worker.input_json = json.dumps({"operation": "answer_question", "text": "普通"})
+    worker_member = db.get(AgentTeamMember, worker.member_id)
+    worker_member.address = "agent:site_operator"
+    db.commit()
+    assert agent_team_service.is_site_verification_task(db, owner.id, team_id, verifier.id)

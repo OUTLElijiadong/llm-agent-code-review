@@ -468,6 +468,7 @@ class DeepSeekResponsesRuntime:
         coordinator_only: bool = False,
         reject_tool_calls: bool = False,
         layered_folding: bool = False,
+        output_ceiling: Optional[int] = None,
     ) -> None:
         if max_rounds < 1:
             raise ValueError("max_rounds 必须大于 0")
@@ -486,6 +487,8 @@ class DeepSeekResponsesRuntime:
         self._stream = stream
         self._context_window_tokens = context_window_tokens
         self._max_output_tokens = max_output_tokens
+        self._output_ceiling = output_ceiling
+        self._retry_output_ceiling = min(output_ceiling or MAX_RETRY_OUTPUT_TOKENS, MAX_RETRY_OUTPUT_TOKENS)
         self._compaction_threshold_tokens = compaction_threshold_tokens
         self._keep_recent_tokens = keep_recent_tokens
         self._completion_guard = completion_guard
@@ -786,7 +789,7 @@ class DeepSeekResponsesRuntime:
                         checkpoint.context_metadata.get("output_budget_tokens")
                         or self._max_output_tokens
                     )
-                    next_budget = min(current_budget * 2, MAX_RETRY_OUTPUT_TOKENS)
+                    next_budget = min(current_budget * 2, self._retry_output_ceiling)
                     overhead_tokens = estimate_tokens({
                         "instructions": checkpoint.instructions, "tools": checkpoint.tools,
                     })
@@ -1232,6 +1235,8 @@ class DeepSeekResponsesRuntime:
         source_roles: Optional[Mapping[str, str]] = None,
     ) -> str:
         validation_retry = False
+        if self._output_ceiling is not None:
+            max_output_tokens = min(max_output_tokens, self._output_ceiling)
         for attempt in range(OUTPUT_BUDGET_RETRY_LIMIT + 1):
             if await self._refresh_cancelled_checkpoint(checkpoint) is not None:
                 raise ContextBudgetError("语义压缩期间运行已取消")
@@ -1381,7 +1386,7 @@ class DeepSeekResponsesRuntime:
                         continue
                     raise ContextBudgetError("语义摘要来源标记或逐字引文校验失败") from exc
             reason = str((response.get("incomplete_details") or {}).get("reason") or "")
-            next_budget = min(max_output_tokens * 2, MAX_RETRY_OUTPUT_TOKENS)
+            next_budget = min(max_output_tokens * 2, self._retry_output_ceiling)
             if (
                 str(response.get("status") or "") != INCOMPLETE
                 or reason not in {"max_output_tokens", "length"}
@@ -1430,6 +1435,8 @@ class DeepSeekResponsesRuntime:
             guard_retries = int(checkpoint.context_metadata.get("completion_guard_retries") or 0)
             output_budget_retries = int(checkpoint.context_metadata.get("output_budget_retries") or 0)
             output_budget = int(checkpoint.context_metadata.get("output_budget_tokens") or self._max_output_tokens)
+            if self._output_ceiling is not None:
+                output_budget = min(output_budget, self._output_ceiling)
             force_tool_rounds = int(checkpoint.context_metadata.get("force_tool_rounds") or 0)
             tool_choice = _tool_choice_for_round(checkpoint.model, force_tool_rounds)
             layered_folding = self._layered_folding and not checkpoint.context_metadata.get(
@@ -1760,7 +1767,7 @@ class DeepSeekResponsesRuntime:
                     checkpoint.error = "上游模型请求返回 cancelled 终态；未执行其中的工具调用，请显式重试"
                 elif upstream_status == INCOMPLETE:
                     reason = str((response.get("incomplete_details") or {}).get("reason") or "")
-                    next_budget = min(output_budget * 2, MAX_RETRY_OUTPUT_TOKENS)
+                    next_budget = min(output_budget * 2, self._retry_output_ceiling)
                     if (
                         reason in {"max_output_tokens", "length"}
                         and output_budget_retries < OUTPUT_BUDGET_RETRY_LIMIT

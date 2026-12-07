@@ -1,0 +1,11 @@
+{
+  "release": "ec13e7f74af59f21bc81b31c2cf7ec1d9cc8c712",
+  "version": "4.10.27",
+  "backend": "sha256:aadeb3b9611ca72b1a4310c3676581b4b698733748196fed7939a4a9d8790cfe",
+  "frontend": "sha256:b4cc814c8893b3d4e9c78fcaaaa905f22537d019eeff0941938a762d41d4eb46",
+  "alembic": "127_account_device",
+  "recovered_tables": 187,
+  "https_health": 200,
+  "https_ready": 200,
+  "previous_version": "4.10.26"
+}

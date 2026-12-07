@@ -93,6 +93,7 @@ import {
   attachInputToToolCall,
   finishResponseToolCalls,
   isResponseToolEvent,
+  recoveredToolCallKeys,
   responseToolCallsFromEvents,
   setResponseToolCallStatus,
   type ResponseToolCall,
@@ -304,35 +305,42 @@ function hasMessageActivity(message: ChatMessage): boolean {
   )
 }
 
+function isLoggingOut(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.__prismLogoutInProgress)
+}
+
 function messageActivitySummary(message: ChatMessage): string {
   const parts: string[] = []
   const calls = message.toolCalls ?? []
+  const recovered = recoveredToolCallKeys(calls)
   const completedCalls = calls.filter((call) => call.status === 'completed').length
   const activeCalls = calls.filter((call) => (
     ['streaming', 'queued', 'delivered', 'acknowledged', 'processing', 'running'].includes(call.status)
   )).length
-  const failedCalls = calls.filter((call) => call.status === 'failed')
+  const failedCalls = calls.filter((call) => call.status === 'failed' && !recovered.has(call.key))
   const waitingCalls = calls.filter((call) => ['waiting_input', 'waiting_approval'].includes(call.status)).length
-
-  if (calls.length) {
-    parts.push(`${completedCalls}/${calls.length} 个步骤完成`)
-    if (activeCalls) parts.push(`${activeCalls} 个进行中`)
-    if (waitingCalls) parts.push(`${waitingCalls} 个待确认`)
-    if (failedCalls.length) {
-      const failedNames = failedCalls.slice(0, 2).map((call) => call.subject || toolDisplayInfo(call.name).label)
-      parts.push(`失败：${failedNames.join('、')}${failedCalls.length > 2 ? ` 等 ${failedCalls.length} 项` : ''}`)
-    }
-  }
 
   const teams = (message.teamIds ?? []).map((teamId) => teamById(teamId)).filter(
     (team): team is AgentTeamDetail | AgentTeamSummary => Boolean(team),
   )
+  const teamProblems = teams.reduce((sum, team) => sum + (team.counts?.failed ?? 0) + (team.counts?.blocked ?? 0), 0)
+
+  if (failedCalls.length) {
+    const failedNames = failedCalls.slice(0, 2).map((call) => call.subject || toolDisplayInfo(call.name).label)
+    parts.push(`${failedCalls.length} 项失败：${failedNames.join('、')}${failedCalls.length > 2 ? ` 等 ${failedCalls.length} 项` : ''}`)
+  }
+  if (waitingCalls) parts.push(`${waitingCalls} 项待你确认`)
+  if (teams.length && teamProblems) parts.push(`团队失败/阻塞 ${teamProblems}`)
+
+  if (calls.length) {
+    parts.push(`${completedCalls}/${calls.length - recovered.size} 步完成`)
+    if (activeCalls) parts.push(`${activeCalls} 个进行中`)
+  }
+
   if (teams.length) {
     const completed = teams.reduce((sum, team) => sum + (team.counts?.completed ?? 0), 0)
     const total = teams.reduce((sum, team) => sum + (team.counts?.total ?? 0), 0)
-    const problems = teams.reduce((sum, team) => sum + (team.counts?.failed ?? 0) + (team.counts?.blocked ?? 0), 0)
     parts.push(total ? `Agent 团队 ${completed}/${total} 项` : `Agent 团队 ${teams.length} 个`)
-    if (problems) parts.push(`失败/阻塞 ${problems}`)
   } else if (message.teamIds?.length) {
     parts.push('Agent 团队正在准备')
   }
@@ -350,8 +358,12 @@ function messageActivitySummary(message: ChatMessage): string {
 
 function messageActivityState(message: ChatMessage): 'running' | 'completed' | 'attention' {
   const calls = message.toolCalls ?? []
+  const recovered = recoveredToolCallKeys(calls)
   const teams = (message.teamIds ?? []).map((teamId) => teamById(teamId)).filter(Boolean)
-  const hasProblem = calls.some((call) => ['failed', 'waiting_input', 'waiting_approval', 'rejected'].includes(call.status))
+  const hasProblem = calls.some((call) => (
+    (call.status === 'failed' && !recovered.has(call.key))
+    || ['waiting_input', 'waiting_approval'].includes(call.status)
+  ))
     || teams.some((team) => Boolean(team?.counts && team.counts.failed + team.counts.blocked > 0))
   if (hasProblem) return 'attention'
   const activeCalls = calls.some((call) => (
@@ -574,7 +586,7 @@ async function handleSessionSelect(nextSessionId: string): Promise<void> {
   await nextTick()
   if (!scopeCurrent()) return
   forceScrollToBottom()
-  void restoreSession()
+  if (!isLoggingOut()) void restoreSession()
 }
 
 function syncBusy(): void {
@@ -587,7 +599,7 @@ function syncBusy(): void {
 function handleSwitcherReady(metas: AgentChatSessionMeta[]): void {
   meshSessions.value = metas
   syncBusy()
-  void meshBridge.syncNow()
+  if (!isLoggingOut()) void meshBridge.syncNow()
 }
 
 function isMeshSessionBusy(targetSessionId: string): boolean {
@@ -814,6 +826,7 @@ function restoredSessionMessages(
 }
 
 async function restoreSession(): Promise<void> {
+  if (isLoggingOut()) return
   const scopeCurrent = chatScope.capture()
   if (sessionRestoreStarted) return
   sessionRestoreStarted = true
@@ -2669,7 +2682,7 @@ watch([() => userStore.profile?.id, () => userStore.token], () => {
   clarifyAnswers.value = {}
   clarifyCustomProjectInputs.value = {}
   sessionPollStopped = false
-  if (userStore.profile) meshBridge.start()
+  if (userStore.profile && !isLoggingOut()) meshBridge.start()
 }, { flush: 'sync' })
 
 onBeforeUnmount(() => {
@@ -2694,7 +2707,7 @@ onBeforeUnmount(() => {
 })
 
 onMounted(() => {
-  meshBridge.start()
+  if (!isLoggingOut()) meshBridge.start()
   // 登录后恢复“上次保持打开”时 visible 在首次挂载前已为 true，普通 watch 不会触发。
   if (props.visible) void nextTick(restoreOrAnchor)
   window.addEventListener('keydown', handleGlobalKeydown)

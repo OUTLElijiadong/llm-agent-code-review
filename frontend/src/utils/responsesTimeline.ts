@@ -377,3 +377,18 @@ export function responseAllowsFreeText(event: ResponseInputRequiredEvent): boole
   const argumentValue = event.arguments?.allow_free_text
   return typeof argumentValue === 'boolean' ? argumentValue : true
 }
+
+/**
+ * 同一工具先失败、之后又成功的调用：模型常把参数写错一次再自己改对，这类失败已被修正，
+ * 折叠摘要和工作步骤中不再作为未解决失败告警。
+ */
+export function recoveredToolCallKeys(calls: readonly ResponseToolCall[]): Set<string> {
+  const recovered = new Set<string>()
+  const laterSuccess = new Set<string>()
+  for (let i = calls.length - 1; i >= 0; i -= 1) {
+    const call = calls[i]
+    if (call.status === 'completed' || call.status === 'submitted') laterSuccess.add(call.name)
+    else if (call.status === 'failed' && laterSuccess.has(call.name)) recovered.add(call.key)
+  }
+  return recovered
+}

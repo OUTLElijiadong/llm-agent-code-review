@@ -61,6 +61,9 @@
     }
     function decision(turn,item,type,offset) {
       const note=make('textarea');note.maxLength=500; note.rows=2;
+      body.append(make('p','申请人 '+item.requested_by+' · 版本编号 '+item.version_id),
+        make('p','内容摘要（SHA-256）'),bodyText(item.content_sha256));
+      if (item.prompt==null) body.append(make('p','批准后将收入企业目录。此版本的配置不支持小菱运行。'));
       body.append(inputLabel('审批意见',note));
       let busy=false;
       async function decide(approve) {
@@ -70,10 +73,9 @@
           await invoke({action:'decide',id:item.id,content_sha256:item.content_sha256,approve,reason:note.value.trim()});
           if(active(turn)) await detail(item.id,type,offset);
         } catch(error) {if(active(turn)) status.textContent=message(error);}
-        finally {if(active(turn)){busy=false;accept.disabled=item.prompt==null;reject.disabled=false;}}
+        finally {if(active(turn)){busy=false;accept.disabled=reject.disabled=false;}}
       }
       const accept=action('批准企业内发布',()=>decide(true)),reject=action('驳回申请',()=>decide(false));
-      accept.disabled=item.prompt==null;
       body.append(accept,reject);
     }
     function withdraw(item,offset) {

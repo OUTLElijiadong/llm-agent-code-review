@@ -177,6 +177,10 @@ export const useUserStore = defineStore('user', () => {
     const generation = ++authGeneration
     const res = await authLogin(data)
     if (generation !== authGeneration) return
+    if (typeof window !== 'undefined') {
+      window.__prismLogoutInProgress = false
+      window.__prismAuthExpiredHandled = false
+    }
     clearRbacState()
     token.value = res.access_token
     setToken(res.access_token)
@@ -227,10 +231,10 @@ export const useUserStore = defineStore('user', () => {
   /** 清空会话本地状态(登录失效/单设备被顶下线时调用) */
   function clearSession(): void {
     authGeneration += 1
-    token.value = ''
-    profile.value = null
-    clearRbacState()
     clearToken()
+    profile.value = null
+    token.value = ''
+    clearRbacState()
   }
 
   /**
@@ -238,6 +242,7 @@ export const useUserStore = defineStore('user', () => {
    * @returns void
    */
   function logout(): void {
+    if (typeof window !== 'undefined') window.__prismLogoutInProgress = true
     clearSession()
   }
 
@@ -247,8 +252,8 @@ export const useUserStore = defineStore('user', () => {
    */
   function syncAuthExpiredState(): void {
     authGeneration += 1
-    token.value = ''
     profile.value = null
+    token.value = ''
     clearRbacState()
   }
 

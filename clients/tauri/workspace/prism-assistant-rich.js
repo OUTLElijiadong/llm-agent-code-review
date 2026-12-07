@@ -3,12 +3,11 @@
 
   const C = () => window.prismCharts;
   const TIER_ORDER = ['system', 'personal', 'group', 'enterprise'];
-  const DEFAULT_CATALOG = [
-    { code: 'code_reviewer', name: '代码审查 Agent', role: '代码质量与逻辑缺陷深审', category: 'review' },
-    { code: 'security_sentinel', name: '安全哨兵 Agent', role: '漏洞、越权与注入审计', category: 'security' },
-    { code: 'project_analyzer', name: '架构解析 Agent', role: '依赖拓扑与性能瓶颈剖析', category: 'architecture' },
-    { code: 'operations', name: '运维管理 Agent (JARVIS)', role: '24小时监控调度与异常巡检', category: 'operations' },
+  const REVIEW_SPECIALISTS = [
+    ['code_reviewer', '代码质量审查'],
+    ['project_analyzer', '项目结构分析'],
   ];
+  const REVIEW_TOPICS = ['项目命名规范', '代码可读性', '重复代码', '异常处理', '边界条件', '模块依赖', '测试覆盖', '代码可维护性'];
 
   const NAV_ALIASES = [
     ['系统全景大屏', '系统全景大屏'],
@@ -42,7 +41,6 @@
   const teamUiTabByKey = new Map();
   const thinkingOpenByTurn = new Map();
   const activeCitationByTurn = new Map();
-  let retrySynthesisHandler = null;
   let elapsedTicker = 0;
   let currentLiveData = null;
   let panelCallbacks = {};
@@ -58,14 +56,27 @@
     unreadAlerts: 0,
   };
 
-  function setRetrySynthesisHandler(fn) {
-    retrySynthesisHandler = typeof fn === 'function' ? fn : null;
-  }
+
 
   const richTurnsMeta = new Map();
   const syntheticTurnsBySession = new Map();
-  const customTeamTempAgents = [];
-  let loadedCatalog = null;
+  const teamDrafts = new Map();
+  const pendingDecisions = new Set();
+  const TEAM_STATUS_LABELS = {
+    created: '已创建', queued: '排队中', waiting_dependency: '等待依赖', running: '执行中',
+    verifying: '核验中', completed: '已完成', failed: '失败', blocked: '已阻塞',
+    expired: '已超时', cancelled: '已取消', reclaimed: '已回收', dead_letter: '投递失败',
+    archived: '已归档',
+  };
+  function teamStatusLabel(status) {
+    return TEAM_STATUS_LABELS[status] || '状态待核对';
+  }
+  function teamStatusTone(status) {
+    if (['failed', 'blocked', 'expired', 'dead_letter'].includes(status)) return 'danger';
+    if (['running', 'verifying'].includes(status)) return 'running';
+    return status === 'completed' ? 'completed' : 'neutral';
+  }
+
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -115,27 +126,24 @@
     ['安全审计', '请重点审查当前代码的注入、鉴权越权与敏感信息泄露风险，并给出修复代码建议。'],
     ['Token 用量', '帮我查看我的 Token 用量'],
     ['任务进度', '带我去看任务进度中心'],
-    ['多 Agent 团队', '拉起多智能体团队深度审计当前项目'],
+    ['团队复核', '请小菱组织团队，只读检查当前项目的代码可维护性'],
   ];
 
   const ADMIN_QUICK_CHIPS = [
-    ['定时巡检', '发布定时任务 每15分钟巡检安全告警'],
+    ['定时任务', '查看已有定时任务'],
     ['在跑任务', '查看正在执行的任务'],
     ['全景大屏', '带我去看系统全景大屏'],
-    ['团队深审', '拉起多智能体团队深度审计当前项目'],
+    ['待审批事项', '查看待审批事项'],
   ];
 
   function ensureQuickPrompts() {
-    const compose = document.getElementById('assistant-chat-compose');
-    if (!compose) return null;
-    let quick = document.getElementById('assistant-quick-prompts')
-      || compose.querySelector('.prism-quick-chips');
+    const tools = document.getElementById('assistant-tools-content');
+    if (!tools) return null;
+    let quick = tools.querySelector('.prism-quick-chips');
     if (!quick && kbContext?.scopes) {
-      quick = document.createElement('div');
-      quick.className = 'prism-quick-chips';
+      quick = el('div', 'prism-quick-chips');
       quick.setAttribute('aria-label', '小菱快捷指令');
-      const inp = document.getElementById('assistant-chat-input');
-      compose.insertBefore(quick, inp || compose.firstChild);
+      tools.append(quick);
     }
     if (quick) quick.id = 'assistant-quick-prompts';
     return quick;
@@ -178,9 +186,7 @@
       pill.setAttribute('aria-live', 'polite');
       const dot = el('span', 'prism-runtime-dot');
       const txt = el('span', 'prism-runtime-text', '空闲');
-      const alertTag = el('span', 'prism-runtime-alert', '');
-      alertTag.hidden = true;
-      pill.append(dot, txt, alertTag);
+      pill.append(dot, txt);
       header.insertBefore(pill, closeBtn);
     }
     return pill;
@@ -209,60 +215,54 @@
     enterprise: '企业知识库',
   };
 
+  const TOOL_LABELS = {
+    list_agents: '查看可用成员', create_agent_team: '创建审查团队', get_agent_team: '读取团队状态',
+    cancel_agent_team: '停止团队', cancel_agent_team_task: '停止任务', retry_agent_team: '重新提交团队任务',
+    retrieve_four_tier_knowledge: '检索已授权知识库',
+  };
+
+  function toolState(status) {
+    return ['success', 'completed', 'succeeded'].includes(status) ? 'done'
+      : ['failed', 'error', 'blocked', 'rejected'].includes(status) ? 'error'
+      : ['running', 'started', 'in_progress', 'executing'].includes(status) ? 'running' : 'pending';
+  }
+
+  function toolActivities(tools, live) {
+    const list = Array.isArray(tools) ? tools : [];
+    const later = new Set();
+    const recovered = new Set();
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const st = toolState(list[i]?.status);
+      if (st === 'done') later.add(list[i].name);
+      else if (st === 'error' && later.has(list[i].name)) recovered.add(i);
+    }
+    return list.map((tool, i) => {
+      const title = (typeof tool?.label === 'string' && tool.label) || TOOL_LABELS[tool?.name] || '工具调用';
+      let state = toolState(tool?.status);
+      if (recovered.has(i)) state = 'recovered';
+      else if (!live && (state === 'running' || state === 'pending')) state = 'idle';
+      const detail = {
+        done: '已完成', error: '未完成', recovered: '已自动修正',
+        running: '进行中', pending: '等待确认', idle: '未返回结果',
+      }[state];
+      return { kind: 'tool', state, title, detail };
+    });
+  }
+
+  function partialTeam(team) {
+    return Boolean(team && team.status !== 'cancelled'
+      && (team.summary?.partial === true || (['completed','failed','blocked','expired'].includes(team.status)
+        && Number(team.counts?.completed) > 0 && (Number(team.counts?.failed) > 0 || Number(team.counts?.blocked) > 0))));
+  }
+
   function buildCodexLiveEntries(panel) {
-    const turns = panel?.turns || [];
-    const activeTurn = [...turns].reverse().find((t) => t.status === 'running' || t.team_pending_synthesis || t.team || t.browsed_kbs || t.reasoning?.length || t.tool_calls?.length);
-    const items = [];
-    const browsed = Array.isArray(activeTurn?.browsed_kbs) && activeTurn.browsed_kbs.length
-      ? activeTurn.browsed_kbs
-      : Array.isArray(runtimeState.browsedKbs) && runtimeState.browsedKbs.length
-        ? runtimeState.browsedKbs
-        : (runtimeState.activeTiers || []).map((t) => ({ tier: t, tier_label: TIER_LABELS[t] || t, searched: true, hit_count: (activeTurn?.knowledge_hits || []).filter((h) => h.tier === t).length }));
-    if (browsed.length) {
-      const desc = browsed.map((b) => `${b.tier_label || TIER_LABELS[b.tier] || b.tier}(${b.hit_count || 0}条)`).join(' · ');
-      items.push({ kind: 'kb', state: 'done', title: '查阅知识库', detail: desc });
+    const turn = panel?.turns?.at(-1);
+    const items = toolActivities(turn?.tool_calls, true).slice(-4);
+    if (turn?.team) {
+      items.push({kind:'team', state:'pending', title:'团队进度',
+        detail:partialTeam(turn.team) ? '部分完成' : teamStatusLabel(turn.team.status)});
     }
-    if (runtimeState.phase === 'knowledge' || runtimeState.phase === 'thinking') {
-      items.push({ kind: 'think', state: 'running', title: '推理与拆解任务', detail: runtimeState.stepText || '正在分析问题结构与授权范围…' });
-    }
-    for (const r of (activeTurn?.reasoning || []).slice(-3)) {
-      items.push({ kind: 'think', state: 'done', title: '思路推演', detail: r });
-    }
-    for (const t of (activeTurn?.tool_calls || []).slice(-4)) {
-      const symState = t.status === 'running' ? 'running' : t.status === 'failed' ? 'error' : 'done';
-      const sum = t.summary ? (typeof t.summary === 'string' ? t.summary : JSON.stringify(t.summary)) : '';
-      items.push({ kind: 'tool', state: symState, title: t.label || t.name || 'tool', detail: sum || (symState === 'running' ? '执行中…' : '完成') });
-    }
-    if (activeTurn?.team) {
-      const mList = activeTurn.team.members || [];
-      const doneCnt = mList.filter((m) => m.status === 'completed').length;
-      const pendingState = activeTurn.team_pending_synthesis ? 'running' : 'done';
-      items.push({
-        kind: 'team',
-        state: pendingState,
-        title: `协同子 Agent (${doneCnt}/${mList.length || runtimeState.activeAgents || 0})`,
-        detail: mList.map((m) => `${m.display_name || m.member_key}:${m.status === 'completed' ? '已完成' : '执行中'}`).join(' · '),
-      });
-    }
-    for (const st of (activeTurn?.steering_notes || []).slice(-3)) {
-      items.push({
-        kind: 'steer',
-        state: st.status === 'applied' ? 'done' : st.status === 'failed' ? 'error' : 'running',
-        title: '实时插话方向调整',
-        detail: st.ack ? `${st.text} → ${st.ack}` : st.text,
-      });
-    }
-    if (activeTurn?.team_pending_synthesis) {
-      items.push({
-        kind: 'synth',
-        state: runtimeState.phase === 'verifying' ? 'running' : 'pending',
-        title: runtimeState.phase === 'verifying' ? '核验汇总全部子 Agent 结论' : '等待全部子 Agent 交付后汇总',
-        detail: '汇总完成前对话保持连接，可随时插话调整方向',
-      });
-    }
-    if (!items.length) {
-      items.push({ kind: 'idle', state: 'done', title: runtimeState.activeLabel || '就绪', detail: runtimeState.stepText || '等待下一条提问或调度指令' });
-    }
+    if (!items.length) items.push({kind:'task', state:'pending', title:'等待运行回执', detail:''});
     return items;
   }
 
@@ -283,13 +283,7 @@
             : 'is-idle';
       pill.className = `prism-runtime-pill ${tone}`;
       const txt = pill.querySelector('.prism-runtime-text');
-      const alertTag = pill.querySelector('.prism-runtime-alert');
       if (txt) txt.textContent = runtimeState.activeLabel || '空闲';
-      if (alertTag) {
-        const n = Number(runtimeState.unreadAlerts || 0);
-        alertTag.hidden = n <= 0;
-        alertTag.textContent = n > 0 ? `${n} 未读异常` : '';
-      }
     }
 
     const activeRunning = ['knowledge', 'thinking', 'tooling', 'team', 'verifying'].includes(runtimeState.phase);
@@ -309,7 +303,7 @@
 
     if (!viz) return;
     const shouldMountViz = hasEngine && panel?.mode === 'main' && (
-      panel?.engine === 'agent_runtime' || activeRunning || runtimeState.toolCount > 0 || runtimeState.activeAgents > 0
+      activeRunning
     );
     if (!shouldMountViz) {
       viz.hidden = true;
@@ -318,9 +312,7 @@
     }
 
     viz.hidden = false;
-    const expanded = runtimeVizExpanded === true || (
-      runtimeVizExpanded !== false && (activeRunning || runtimeState.activeAgents > 0)
-    );
+    const expanded = runtimeVizExpanded === true;
     const wrap = el('div', `prism-codex-flow${activeRunning ? ' is-running' : ''}`);
     const head = el('div', 'prism-runtime-viz-head');
     const titleWrap = el('div', 'prism-codex-head-left');
@@ -329,13 +321,12 @@
       ? ` ${Math.max(1, Math.floor((Date.now() - runtimeState.startedAt) / 1000))}s`
       : '';
     const metricsParts = [];
-    if ((runtimeState.activeTiers || []).length) metricsParts.push(`${runtimeState.activeTiers.length} 个知识库`);
     if (runtimeState.toolCount) metricsParts.push(`${runtimeState.toolCount} 工具`);
     if (runtimeState.activeAgents) metricsParts.push(`${runtimeState.activeAgents} 子Agent`);
-    const summaryText = `Thinking${elapsedSec} · ${runtimeState.activeLabel || '就绪'}${metricsParts.length ? ` · ${metricsParts.join(' / ')}` : ''}`;
+    const summaryText = `${runtimeState.activeLabel || '处理进度'}${elapsedSec}${metricsParts.length ? ` · ${metricsParts.join(' / ')}` : ''}`;
     titleWrap.append(el('span', 'prism-runtime-viz-summary', summaryText));
 
-    const toggleBtn = el('button', 'prism-mini-link', expanded ? '收起思维链' : '展开思维链');
+    const toggleBtn = el('button', 'prism-mini-link', expanded ? '收起进度' : '查看进度');
     toggleBtn.type = 'button';
     toggleBtn.setAttribute('aria-expanded', String(expanded));
     toggleBtn.addEventListener('click', () => {
@@ -350,7 +341,7 @@
       const tl = el('ul', 'prism-codex-timeline');
       for (const entry of buildCodexLiveEntries(panel)) {
         const li = el('li', `prism-codex-step is-${entry.state} is-kind-${entry.kind}`);
-        const glyph = entry.state === 'done' ? '✓' : entry.state === 'error' ? '✕' : '◌';
+        const glyph = entry.state === 'done' ? '✓' : entry.state === 'error' ? '✕' : (entry.state === 'recovered' || entry.state === 'idle') ? '·' : '◌';
         li.append(
           el('span', 'prism-codex-glyph', glyph),
           el('strong', 'prism-codex-step-title', entry.title),
@@ -384,17 +375,15 @@
   // 4-Tier Knowledge Base Bar + Admin Mode Switch + Team Launcher (#assistant-kb-bar)
   // =========================================================================
   function ensureKbBar() {
-    const memberWrap = document.getElementById('assistant-member-chat')
-      || document.querySelector('#assistant-chat-panel .assistant-chat-layout');
-    const anchor = document.getElementById('assistant-runtime-viz') || document.getElementById('assistant-chat-turns');
-    if (!memberWrap || !anchor) return null;
+    const tools = document.getElementById('assistant-tools-content');
+    if (!tools) return null;
     let bar = document.getElementById('assistant-kb-bar');
     if (!bar) {
       bar = el('section', 'assistant-kb-bar');
       bar.id = 'assistant-kb-bar';
       bar.hidden = true;
-      bar.setAttribute('aria-label', '小菱知识库与智能体控制条');
-      memberWrap.insertBefore(bar, anchor);
+      bar.setAttribute('aria-label', '知识库与协作团队');
+      tools.prepend(bar);
     }
     return bar;
   }
@@ -469,26 +458,15 @@
 
     const teamBtn = el('button', 'prism-mini-chip', '自定义阵容');
     teamBtn.id = 'assistant-team-launch-toggle';
-    teamBtn.title = '复杂任务已支持自动协同组队，点击可手动增补专家与临时子 Agent';
+    teamBtn.title = '选择静态审查成员并填写本次目标';
     teamBtn.type = 'button';
     teamBtn.setAttribute('aria-expanded', String(teamComposerOpen));
     teamBtn.addEventListener('click', () => {
       teamComposerOpen = !teamComposerOpen;
-      if (teamComposerOpen && !loadedCatalog) {
-        const fetchCatalog = () => invokeRuntime('list_catalog');
-        const p = window.prismCache?.swr
-          ? window.prismCache.swr('runtime:catalog', fetchCatalog, { ttlMs: 60000 })
-          : fetchCatalog();
-        void p.then((res) => {
-          if (res) {
-            loadedCatalog = res;
-            renderKbBar();
-          }
-        }).catch(() => {});
-      }
       renderKbBar();
     });
-    utilBtns.append(liveBtn, teamBtn);
+    utilBtns.append(liveBtn);
+    if (!isAdmin) utilBtns.append(teamBtn);
     topRow.append(utilBtns);
     frag.append(topRow);
 
@@ -609,123 +587,227 @@
     }
 
     // Inline Auto / Manual Agent Team Composer
-    if (teamComposerOpen) {
+    if (!isAdmin && teamComposerOpen) {
       frag.append(buildTeamComposer());
     }
 
     bar.replaceChildren(frag);
   }
 
+  function buildTeamSourcePicker(draft) {
+    const row = el('div', 'assistant-source-picker');
+    row.id = 'assistant-team-source';
+    const scope = window.prismAccount?.scope?.();
+    function redraw() {
+      const current = document.getElementById('assistant-team-source');
+      if (!current) return;
+      const wasFocused = current.contains(document.activeElement);
+      const next = buildTeamSourcePicker(draft);
+      current.replaceWith(next);
+      if (wasFocused) (next.querySelector('select') || next.querySelector('button'))?.focus();
+    }
+    const button = (label, handler) => {
+      const node = el('button', 'ghost', label);
+      node.type = 'button';
+      node.disabled = draft.sending;
+      node.addEventListener('click', handler);
+      row.append(node);
+      return node;
+    };
+    async function load(project, page) {
+      const owner = activePanelRef;
+      const session = owner?.sessionId;
+      const picker = { project, page, busy: true };
+      draft.sourcePicker = picker;
+      redraw();
+      try {
+        const request = project
+          ? { action: 'source', query: { kind: 'files', project: project.id, page } }
+          : { action: 'list', section: 'projects', page };
+        const result = await window.__TAURI__.core.invoke('workspace_library', { scope, request });
+        if (!Array.isArray(result?.items)) throw new Error('未收到当前账号的源码列表。');
+        picker.items = result.items.filter(item => !project || item.binary === false);
+        picker.pages = result.pages;
+      } catch (error) {
+        picker.error = String(error?.message || error || '无法读取云端源码列表。');
+      } finally {
+        picker.busy = false;
+        if (draft.sourcePicker === picker && activePanelRef === owner && owner?.sessionId === session
+            && window.prismAccount?.scope?.() === scope) {
+          redraw();
+        }
+      }
+    }
+    const picker = draft.sourcePicker;
+    if (draft.source) row.append(el('span', '', draft.source.projectName + ' / ' + draft.source.fileName));
+    if (!picker) {
+      button(draft.source ? '更换源码' : '选择云端源码', () => load(null, 1)).id = 'assistant-team-source-open';
+      if (draft.source) button('移除源码', () => { draft.source = null; redraw(); });
+      return row;
+    }
+    if (picker.busy || picker.error) {
+      const status = el('span', 'prism-muted-note', picker.error || '正在读取…');
+      status.setAttribute('role', 'status');
+      row.append(status);
+      if (picker.error) button('重试', () => load(picker.project, picker.page));
+    } else {
+      const select = el('select');
+      select.id = 'assistant-team-source-choice';
+      const title = picker.project ? '选择文本文件' : '选择云端项目';
+      select.setAttribute('aria-label', title);
+      select.add(new Option(picker.items.length ? title : (picker.project ? '本页没有文本文件' : '本页没有可选项目'), ''));
+      for (const item of picker.items) select.add(new Option(picker.project ? item.label : item.title, item.id));
+      select.addEventListener('change', () => {
+        const item = picker.items.find(candidate => String(candidate.id) === select.value);
+        if (!item) return;
+        if (!picker.project) { void load({id: String(item.id), name: item.title}, 1); return; }
+        draft.source = {project_id: picker.project.id, file_id: String(item.id),
+          projectName: picker.project.name, fileName: item.label};
+        draft.sourcePicker = null;
+        redraw();
+        document.querySelector('#assistant-team-objective')?.focus();
+      });
+      row.append(select);
+      if (picker.page > 1) button('上一页', () => load(picker.project, picker.page - 1));
+      if (picker.page < picker.pages) button('下一页', () => load(picker.project, picker.page + 1));
+      if (picker.project) button('返回项目', () => load(null, 1));
+    }
+    button('取消选择', () => { draft.sourcePicker = null; redraw(); });
+    return row;
+  }
+
   function buildTeamComposer() {
+    const session = activePanelRef?.sessionId || '';
+    const key = JSON.stringify([surfaceMode, session]);
+    if (!teamDrafts.has(key)) teamDrafts.set(key, {
+      objective: '', members: new Set(['code_reviewer']), extraReviewers: new Set(),
+      autoAugment: true, sending: false, message: '',
+    });
+    const draft = teamDrafts.get(key);
     const box = el('section', 'assistant-team-composer');
     box.id = 'assistant-team-composer';
-    box.append(el('h4', '', '多智能体团队编排（自动调度 / 手动勾选 + 临时子 Agent）'));
+    box.append(el('h4', '', '静态代码质量审查阵容'), buildTeamSourcePicker(draft));
 
-    const modeRow = el('div', 'assistant-team-mode-row');
-    const autoCheck = document.createElement('input');
-    autoCheck.type = 'checkbox';
-    autoCheck.id = 'assistant-team-auto-plan';
-    autoCheck.checked = true;
-    const autoLbl = el('label', 'assistant-inline-check');
-    autoLbl.append(autoCheck, document.createTextNode('允许小菱按目标自动增补专项临时子 Agent'));
-    modeRow.append(autoLbl);
-    box.append(modeRow);
-
-    const specialists = [
-      ...DEFAULT_CATALOG,
-      ...((loadedCatalog?.promotions?.promoted_agents || []).map((p) => ({
-        code: p.code,
-        name: p.name,
-        role: p.description || `${p.region_label}固化常驻`,
-        category: p.region,
-        promoted: true,
-      }))),
-    ];
-
-    const pickGrid = el('div', 'assistant-agent-picks');
-    const picked = new Set(['code_reviewer', 'security_sentinel']);
-    for (const sp of specialists) {
-      const lbl = el('label', 'assistant-agent-pick');
+    const choices = el('div', 'assistant-agent-picks');
+    const addChoice = (parent, label, value, selected) => {
+      const wrap = el('label', 'assistant-agent-pick');
       const cb = document.createElement('input');
       cb.type = 'checkbox';
-      cb.value = sp.code;
-      cb.checked = picked.has(sp.code);
+      cb.value = value;
+      cb.checked = selected.has(value);
+      cb.disabled = draft.sending;
       cb.addEventListener('change', () => {
-        if (cb.checked) picked.add(sp.code);
-        else picked.delete(sp.code);
+        if (cb.checked) selected.add(value);
+        else selected.delete(value);
       });
-      lbl.append(cb, el('span', '', sp.name));
-      if (sp.promoted) lbl.append(el('span', 'prism-pill', '常驻固化'));
-      pickGrid.append(lbl);
-    }
-    box.append(pickGrid);
-
-    // Temporary sub-agent inline adder
-    const tempRow = el('div', 'assistant-temp-agent-row');
-    const tName = document.createElement('input');
-    tName.type = 'text';
-    tName.placeholder = '临时子 Agent 名称（如：SQL注入专审）';
-    const tRegion = document.createElement('select');
-    for (const [k, v] of [['security', '安全防御域'], ['review', '代码审查域'], ['architecture', '架构性能域'], ['frontend', '前端交互域'], ['operations', '运维巡检域']]) {
-      tRegion.append(new Option(v, k));
-    }
-    const tPurpose = document.createElement('input');
-    tPurpose.type = 'text';
-    tPurpose.placeholder = '专项职责说明';
-    const addTempBtn = el('button', 'prism-mini-chip', '+ 添加临时子 Agent');
-    addTempBtn.type = 'button';
-    const tempPreview = el('div', 'assistant-temp-tags');
-    const syncTags = () => {
-      tempPreview.replaceChildren(...customTeamTempAgents.map((t, idx) => {
-        const tag = el('span', 'prism-pill', `临时 · ${t.display_name} [${t.region}]`);
-        const rm = el('button', 'prism-tag-rm', '×');
-        rm.type = 'button';
-        rm.addEventListener('click', () => { customTeamTempAgents.splice(idx, 1); syncTags(); });
-        tag.append(rm);
-        return tag;
-      }));
+      wrap.append(cb, document.createTextNode(label));
+      parent.append(wrap);
     };
-    addTempBtn.addEventListener('click', () => {
-      const name = tName.value.trim();
-      const purpose = tPurpose.value.trim() || `${name || '专项'}深度核查`;
-      if (!name) return;
-      customTeamTempAgents.push({
-        member_key: `temp_${customTeamTempAgents.length + 1}`,
-        display_name: name,
-        region: tRegion.value,
-        purpose,
-      });
-      tName.value = '';
-      tPurpose.value = '';
-      syncTags();
-    });
-    syncTags();
-    tempRow.append(tName, tRegion, tPurpose, addTempBtn);
-    box.append(tempRow, tempPreview);
+    for (const [code, label] of REVIEW_SPECIALISTS) addChoice(choices, label, code, draft.members);
+    box.append(choices);
+    const temp = el('details', 'assistant-team-mode-row');
+    temp.append(el('summary', '', '增补临时复核员'));
+    const extraChoices = el('div', 'assistant-agent-picks');
+    for (const topic of REVIEW_TOPICS) {
+      addChoice(extraChoices, topic, topic, draft.extraReviewers);
+    }
+    temp.append(extraChoices);
+    box.append(temp);
+    const autoLabel = el('label', 'assistant-inline-check');
+    const auto = el('input');
+    auto.type = 'checkbox';
+    auto.checked = draft.autoAugment;
+    auto.disabled = draft.sending;
+    auto.addEventListener('change', () => { draft.autoAugment = auto.checked; });
+    autoLabel.append(auto, document.createTextNode('允许小菱增补静态复核成员'));
+    box.append(autoLabel);
 
     const goalRow = el('div', 'assistant-team-launch-row');
-    const goalInp = document.createElement('input');
-    goalInp.type = 'text';
-    goalInp.id = 'assistant-team-objective';
-    goalInp.placeholder = '输入本次协同目标（如：全面排查登录鉴权、SQL 拼接和并发锁隐患）';
-    const launchBtn = el('button', 'primary', '拉起团队并协同执行');
-    launchBtn.id = 'assistant-team-dispatch-btn';
-    launchBtn.type = 'button';
-    launchBtn.addEventListener('click', () => {
-      const objective = goalInp.value.trim() || '全面执行多维度代码质量与安全联合审查';
-      goalInp.value = '';
-      teamComposerOpen = false;
+    const goal = el('input');
+    goal.id = 'assistant-team-objective';
+    goal.setAttribute('aria-label', '静态审查目标');
+    goal.setAttribute('list', 'assistant-static-review-topics');
+    const goalHelp = el('p', 'prism-muted-note', '选好源码后，填写要检查的内容。每次模型回复最多 1024 token。');
+    goalHelp.id = 'assistant-team-goal-help';
+    goal.setAttribute('aria-describedby', goalHelp.id);
+    goal.maxLength = 240;
+    goal.placeholder = '例如，检查 UserService.ts 处理空列表的返回值';
+    goal.value = draft.objective;
+    goal.disabled = draft.sending;
+    goal.addEventListener('input', () => { draft.objective = goal.value; });
+    const topics = el('datalist');
+    topics.id = 'assistant-static-review-topics';
+    for (const topic of REVIEW_TOPICS) topics.append(new Option(topic, topic));
+    const launch = el('button', 'primary', draft.sending ? '正在提交…' : '提交给小菱');
+    launch.id = 'assistant-team-dispatch-btn';
+    launch.type = 'button';
+    launch.disabled = draft.sending;
+    const feedback = el('p', 'prism-muted-note', draft.message);
+    feedback.setAttribute('role', 'status');
+    launch.addEventListener('click', async () => {
+      if (draft.sending) return;
+      if (draft.sourcePicker) {
+        feedback.textContent = '请先选择一个文本文件，或取消选择。';
+        return;
+      }
+      draft.objective = goal.value.trim();
+      const topic = draft.objective;
+      const sourceConcern = /代码|源码|命名|函数|方法|类名|变量|参数|返回值|空值|边界|异常|重复|测试覆盖|依赖|模块|分支|复杂度|可读|维护|并发|类型|资源释放|注释|接口契约|一致性|readability|naming|error handling|nullability|return type|test coverage|code quality/i;
+      const externalAction = /:\/\/|www\.|运行|执行|部署|联网|发请求|探测|扫描站|渗透|攻击|漏洞利用|绕过|入侵|payload|exploit|pentest|execute|deploy|shell|命令|脚本命令/i;
+      if (!topic || topic.length > goal.maxLength || !sourceConcern.test(topic) || externalAction.test(topic)) {
+        feedback.textContent = draft.message = '请填写文件和要检查的内容，例如 UserService.ts 的异常处理。审查范围已限定为静态阅读源码。';
+        goal.focus();
+        return;
+      }
+      if (!draft.members.size && !draft.extraReviewers.size && !draft.autoAugment) {
+        feedback.textContent = draft.message = '请选择成员，或允许小菱增补成员。';
+        return;
+      }
+      if (activePanelRef?.engine !== 'agent_runtime' || surfaceMode !== 'user' || !panelCallbacks.submitTeamPlan) {
+        feedback.textContent = draft.message = '当前会话无法启动静态代码审查团队。';
+        return;
+      }
+      const owner = activePanelRef;
+      const surface = surfaceMode;
+      const roster = [...draft.members, ...Array.from(draft.extraReviewers, value => value + '临时复核员')];
+      const text = [
+        '请小菱组织团队，仅阅读当前已授权项目的源代码进行静态代码质量检查。只使用源码读取与分析成员，若无法按此范围组队请说明原因。',
+        ...(draft.source ? ['本轮选择的文件：' + JSON.stringify(draft.source.fileName)] : []),
+        '源码审查目标：' + JSON.stringify(topic),
+        '指定成员：' + (roster.join('、') || '由小菱选择') + '。',
+        draft.autoAugment ? '允许按上述目标增补静态复核成员。' : '请按指定阵容复核。',
+        '请根据实际完成的工作提供文件位置和结论。',
+      ].join('\n');
+      draft.sending = true;
+      draft.message = '';
       renderKbBar();
-      void launchAgentTeamTurn({
-        objective,
-        selectedCodes: [...picked],
-        autoAugment: autoCheck.checked,
-        customTemps: [...customTeamTempAgents],
-        specialists,
-      });
+      try {
+        const source = draft.source && {project_id: draft.source.project_id, file_id: draft.source.file_id};
+        const receipt = panelCallbacks.submitTeamPlan({ text, source });
+        const dispatchSession = owner.sessionId || '';
+        let receiptKey = key;
+        if (!session && dispatchSession && teamDrafts.get(key) === draft) {
+          receiptKey = JSON.stringify([surface, dispatchSession]);
+          teamDrafts.delete(key);
+          teamDrafts.set(receiptKey, draft);
+        }
+        const result = await receipt;
+        if (teamDrafts.get(receiptKey) !== draft) return;
+        if (result?.accepted) {
+          teamDrafts.delete(receiptKey);
+          if (activePanelRef === owner && surfaceMode === surface && (owner.sessionId || '') === dispatchSession) teamComposerOpen = false;
+        } else {
+          draft.message = result?.message || '未收到主站回执，可核对会话后重试。';
+        }
+      } catch (err) {
+        draft.message = String(err?.message || err || '团队请求提交失败。');
+      } finally {
+        draft.sending = false;
+        renderKbBar();
+      }
     });
-    goalRow.append(goalInp, launchBtn);
-    box.append(goalRow);
+    goalRow.append(goal, topics, launch);
+    box.append(goalHelp, goalRow, feedback);
     return box;
   }
 
@@ -746,11 +828,6 @@
         answer: hits.length
           ? `已在授权层级（${scopes.join('、') || '默认'}）检索到 ${hits.length} 条高相关参考资料：`
           : '在当前所选授权层级中未检索到匹配片段。',
-        reasoning: [
-          `1. 校验账号角色（${kbContext?.role || 'user'}）与所属企业/工作小组边界`,
-          `2. 并行检索启用层级：${scopes.join(' / ')}`,
-          `3. 过滤跨租户及未授权条目后返回 ${hits.length} 条命中片段`,
-        ],
         tool_calls: [{ name: 'retrieve_four_tier_knowledge', label: '检索四层知识库', status: 'completed', summary: `命中 ${hits.length} 条` }],
         knowledge_hits: hits,
         applied_scopes: res?.data?.applied_scopes || scopes,
@@ -900,7 +977,10 @@
     if (!target || !src.trim()) return;
     const looksStructured = citations.length > 0
       || /(^|\n)\s*(#{1,4}\s+|[-*]\s+|\d+\.\s+|```)|\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(\/[a-z]|(?:\[|【)\s*(?:来源|参考|知识库)?\s*\d{1,2}/.test(src);
-    if (!looksStructured) return;
+    if (!looksStructured) {
+      target.textContent = src;
+      return;
+    }
 
     const wrap = el('div', 'prism-md-body');
     const lines = src.replace(/\r\n/g, '\n').split('\n');
@@ -1003,22 +1083,14 @@
     const tasks = Array.isArray(team?.tasks) ? team.tasks : [];
     const events = Array.isArray(team?.events) ? team.events : [];
     const counts = team?.counts || {
-      total: tasks.length || members.length,
-      completed: tasks.length
-        ? tasks.filter((t) => t.status === 'completed').length
-        : members.filter((m) => m.status === 'completed').length,
-      running: tasks.length
-        ? tasks.filter((t) => t.status === 'running' || t.status === 'queued').length
-        : members.filter((m) => m.status === 'running' || m.status === 'queued').length,
-      failed: tasks.length
-        ? tasks.filter((t) => t.status === 'failed').length
-        : members.filter((m) => m.status === 'failed').length,
+      total: tasks.length,
+      completed: tasks.filter((t) => t.status === 'completed').length,
     };
     return {
       team_id: team.team_id || team.id || null,
       title: team.title || team.objective || '多智能体协作团队',
       objective: team.objective || '',
-      status: team.status || 'completed',
+      status: team.status,
       counts,
       members,
       tasks,
@@ -1027,31 +1099,64 @@
     };
   }
 
-  function renderInteractiveTeamCard(rawTeam) {
+  function renderTaskDelivery(task, finalText) {
+    const result = task.result;
+    if (task.status !== 'completed' || !result || (result.status && result.status !== 'completed')) return null;
+    const summary = typeof result.summary === 'string' && result.summary.trim() !== finalText?.trim()
+      ? result.summary.trim() : '';
+    const isAnalysis = result.execution_mode === 'analysis_only';
+    const findings = isAnalysis && Array.isArray(result.findings)
+      ? result.findings.filter(f => typeof f?.title === 'string' && typeof f?.description === 'string') : [];
+    const limitations = isAnalysis && Array.isArray(result.limitations)
+      ? result.limitations.filter(v => typeof v === 'string' && v.trim()) : [];
+    if (!summary && !findings.length && !limitations.length && result.complete !== false) return null;
+    const details = el('details', 'prism-team-delivery');
+    details.append(el('summary', '', task.title ? `查看「${task.title}」结果` : '查看任务结果'));
+    if (summary) details.append(el('p', 'prism-team-finding', summary));
+    const sources = (Array.isArray(result.evidence) ? result.evidence : [])
+      .filter(item => item?.source === 'temporary_agent_analysis' && Array.isArray(item.data?.sources))
+      .flatMap(item => item.data.sources);
+    for (const finding of findings) {
+      const item = el('div', 'prism-team-finding');
+      item.append(el('strong', '', finding.title), el('p', '', finding.description));
+      if (Number.isSafeInteger(finding.file_id) && finding.file_id > 0) {
+        const source = sources.find(src => src?.type === 'source_file' && src.file_id === finding.file_id
+          && (!finding.project_id || src.project_id === finding.project_id)
+          && Array.isArray(finding.evidence_refs) && finding.evidence_refs.includes(src.id));
+        const location = typeof source?.file_name === 'string' && source.file_name
+          ? source.file_name : `文件 #${finding.file_id}`;
+        const line = Number.isSafeInteger(finding.line_number) && finding.line_number > 0 ? ` · 第 ${finding.line_number} 行` : '';
+        item.append(el('small', 'prism-muted-note', location + line));
+      }
+      details.append(item);
+    }
+    if (limitations.length) {
+      const list = el('ul', 'prism-md-list');
+      for (const text of limitations) list.append(el('li', '', text));
+      details.append(el('strong', 'prism-team-finding', '检查范围与限制'), list);
+    }
+    if (result.complete === false) details.append(el('p', 'prism-muted-note', '主站此次仅返回结果摘要。'));
+    return details;
+  }
+
+  function renderInteractiveTeamCard(rawTeam, finalText) {
     const team = normalizeTeamModel(rawTeam);
-    const tCard = el('section', 'prism-team-card');
-    const tHead = el('div', 'prism-team-card-head');
-    const stCls = team.status === 'completed'
-      ? 'completed'
-      : team.status === 'failed' || team.status === 'blocked'
-        ? 'danger'
-        : 'running';
-    const stTxt = team.status === 'completed'
-      ? '协同完成'
-      : team.status === 'verifying'
-        ? '核验汇总中'
-        : team.status === 'failed'
-          ? '存在异常'
-          : '并行协作中';
+    const tCard = el('details', 'prism-team-card');
+    const tHead = el('summary', 'prism-team-card-head');
+    const openKey = `team:${team.team_id}`;
+    tCard.open = thinkingOpenByTurn.get(openKey) === true;
+    tCard.addEventListener('toggle', () => thinkingOpenByTurn.set(openKey, tCard.open));
+    const stCls = teamStatusTone(team.status);
+    const stTxt = partialTeam(rawTeam) ? '部分完成' : teamStatusLabel(team.status);
     tHead.append(
       el('strong', '', `协作团队：${team.title}`),
       el('span', `prism-live-badge is-${stCls}`, stTxt),
     );
     tCard.append(tHead);
 
-    const totalTasks = Math.max(1, Number(team.counts?.total || team.members.length || 1));
+    const totalTasks = Number(team.counts.total || 0);
     const doneTasks = Math.min(totalTasks, Number(team.counts?.completed || 0));
-    const pct = Math.round((doneTasks / totalTasks) * 100);
+    const pct = totalTasks ? Math.round((doneTasks / totalTasks) * 100) : 0;
     const progRow = el('div', 'prism-team-progress-strip');
     const prog = document.createElement('progress');
     prog.className = 'prism-progress-bar';
@@ -1062,7 +1167,7 @@
       prog,
       el('span', 'prism-team-progress-lbl', `${doneTasks}/${totalTasks} 项 · ${pct}%`),
     );
-    tCard.append(progRow);
+    if (totalTasks) tCard.append(progRow);
     if (team.objective) tCard.append(el('p', 'prism-muted-note', team.objective));
 
     // SVG Multi-Agent Star-Map Visualization
@@ -1090,14 +1195,15 @@
     const renderMembersPane = () => {
       const mList = el('ul', 'prism-team-members');
       memberRows.clear();
+      if (!team.members.length) mList.append(el('li', 'prism-muted-note', '暂无成员明细。'));
       for (const m of team.members) {
         const row = el('li', `prism-team-member-row${team.selectedMemberKey === m.member_key ? ' is-highlighted' : ''}`);
         const top = el('div', 'prism-team-member-top');
-        const mStCls = m.status === 'completed' ? 'completed' : m.status === 'failed' ? 'danger' : 'running';
-        const mStLabel = m.status === 'completed' ? '已完成' : m.status === 'queued' ? '排队中' : m.status === 'failed' ? '失败' : '分析中';
+        const mStCls = teamStatusTone(m.status);
+        const mStLabel = teamStatusLabel(m.status);
         top.append(
           el('strong', '', m.display_name || m.member_key),
-          el('span', `prism-kind-tag is-${m.kind || 'agent'}`, m.kind === 'temporary' ? `临时子 Agent · ${m.region_label || m.region || '专项'}` : m.promoted ? '常驻固化 Agent' : '常驻专家 Agent'),
+          el('span', `prism-kind-tag is-${m.kind || 'agent'}`, { temporary: '临时成员', custom: '自定义成员', runtime: '内置成员' }[m.kind] || '团队成员'),
           el('span', `prism-live-badge is-${mStCls}`, mStLabel),
         );
         if (m.status === 'running' || m.status === 'queued') {
@@ -1106,11 +1212,16 @@
             const idleSeconds = Math.max(0, Math.round((Date.now() - seen) / 1000));
             // 租约续期只在每次模型请求前发生，单次长请求期间没有信号；
             // 阈值必须大于服务端首个可见输出限时（180 秒），给长请求留出余量。
-            if (idleSeconds >= 240) top.append(el('span', 'prism-live-badge is-danger', `${idleSeconds} 秒无响应`));
+            if (idleSeconds >= 240) top.append(el('span', 'prism-muted-note', `${idleSeconds} 秒前更新`));
           }
         }
         row.append(top);
-        if (m.finding) row.append(el('p', 'prism-team-finding', m.finding));
+        for (const task of team.tasks) {
+          if (!m.member_key || task.member_key !== m.member_key
+              || (m.member_id != null && task.member_id != null && String(task.member_id) !== String(m.member_id))) continue;
+          const delivery = renderTaskDelivery(task, finalText);
+          if (delivery) row.append(delivery);
+        }
         if (m.member_key) memberRows.set(m.member_key, row);
         mList.append(row);
       }
@@ -1119,22 +1230,22 @@
 
     const renderTasksPane = () => {
       const tList = el('ul', 'prism-team-members');
-      const items = team.tasks.length
-        ? team.tasks
-        : team.members.map((m, idx) => ({
-            task_key: `sub-${idx + 1}`,
-            title: `${m.display_name || m.member_key} 协同执行`,
-            status: m.status || 'completed',
-            depends_on: [],
-          }));
-      for (const t of items) {
+      const memberNames = new Map(team.members.map(m => [m.member_key, m.display_name || m.member_key]));
+      if (!team.tasks.length) tList.append(el('li', 'prism-muted-note', '暂无任务明细。'));
+      for (const t of team.tasks) {
         const row = el('li', 'prism-team-member-row');
         const top = el('div', 'prism-team-member-top');
         top.append(
           el('strong', '', t.title || t.task_key),
-          el('span', `prism-live-badge is-${t.status === 'completed' ? 'completed' : t.status === 'failed' ? 'danger' : 'running'}`, t.status || 'queued'),
+          el('span', `prism-live-badge is-${teamStatusTone(t.status)}`, teamStatusLabel(t.status)),
         );
         row.append(top);
+        if (t.member_key) row.append(el('p', 'prism-muted-note', '负责成员：' + (memberNames.get(t.member_key) || t.member_key)));
+        const delivery = renderTaskDelivery(t, finalText);
+        if (delivery) row.append(delivery);
+        else if (['failed','blocked','expired','dead_letter'].includes(t.status) && typeof t.result?.summary === 'string') {
+          row.append(el('p', 'prism-muted-note', t.result.summary));
+        }
         if (Array.isArray(t.depends_on) && t.depends_on.length) {
           row.append(el('p', 'prism-team-finding', `前置依赖：${t.depends_on.join(', ')}`));
         }
@@ -1146,14 +1257,14 @@
     const renderEventsPane = () => {
       const eList = el('ul', 'prism-team-members');
       if (!team.events.length) {
-        eList.append(el('li', 'prism-muted-note', '等待后台回写详细调度事件流…'));
+        eList.append(el('li', 'prism-muted-note', '暂无调度记录。'));
       } else {
         for (const ev of team.events.slice(-8).reverse()) {
           const row = el('li', 'prism-team-member-row');
           row.append(
             el('div', 'prism-team-member-top', `${ev.event_type || ev.actor || 'event'} · ${ev.actor_address || ev.actor || 'coordinator'}`),
           );
-          const evMsg = ev.summary || ev.message || (ev.to_status ? `状态跃迁 -> ${ev.to_status}` : '');
+          const evMsg = ev.to_status ? `状态更新为${teamStatusLabel(ev.to_status)}` : '';
           if (evMsg) row.append(el('p', 'prism-team-finding', evMsg));
           eList.append(row);
         }
@@ -1163,7 +1274,7 @@
 
     const defs = [
       ['members', `成员 (${team.members.length})`, renderMembersPane],
-      ['tasks', `任务 (${team.tasks.length || team.members.length})`, renderTasksPane],
+      ['tasks', `任务 (${team.tasks.length})`, renderTasksPane],
       ['events', `动态 (${team.events.length})`, renderEventsPane],
     ];
     const btns = [];
@@ -1317,133 +1428,30 @@
       openCitationFn = renderCitationFooter(li, turn, citations);
     }
 
-    // 2. Unified Codex-Style Thinking Box (browsed KBs + reasoning + tools + steering + milestone log)
-    const reasoning = Array.isArray(turn.reasoning)
-      ? turn.reasoning
-      : Array.isArray(meta.reasoning)
-        ? meta.reasoning
-        : [];
-    const tools = Array.isArray(turn.tool_calls)
-      ? turn.tool_calls
-      : Array.isArray(meta.tool_calls)
-        ? meta.tool_calls
-        : [];
-    const browsedKbs = Array.isArray(turn.browsed_kbs) && turn.browsed_kbs.length
-      ? turn.browsed_kbs
-      : citations.length
-        ? [...new Set(citations.map((c) => c.tier))].map((t) => ({
-            tier: t,
-            tier_label: TIER_LABELS[t] || t,
-            searched: true,
-            hit_count: citations.filter((c) => c.tier === t).length,
-          }))
-        : [];
+    const tools = Array.isArray(turn.tool_calls) ? turn.tool_calls : (meta.tool_calls || []);
+    const browsed = Array.isArray(turn.browsed_kbs) ? turn.browsed_kbs : (meta.browsed_kbs || []);
     const steeringNotes = Array.isArray(turn.steering_notes) ? turn.steering_notes : [];
-    const thinkingLog = Array.isArray(turn.thinking_log) ? turn.thinking_log : [];
-    const hasCodexTrace = browsedKbs.length || reasoning.length || tools.length || steeringNotes.length || thinkingLog.length || turn.progress_notice;
-
-    if (hasCodexTrace) {
-      const isLive = turn.status === 'running' || Boolean(turn.team_pending_synthesis);
-      const det = document.createElement('details');
-      det.className = `prism-thinking-box prism-codex-thinking${isLive ? ' is-live' : ''}`;
-      if (thinkingOpenByTurn.has(turn.id)) {
-        det.open = thinkingOpenByTurn.get(turn.id);
-      } else {
-        det.open = isLive;
-      }
-      det.addEventListener('toggle', () => thinkingOpenByTurn.set(turn.id, det.open));
-
-      const kbSummary = browsedKbs.length
-        ? ` · 查阅 ${browsedKbs.map((b) => `${b.tier_label}(${b.hit_count || 0})`).join('/')}`
-        : '';
-      const toolSummary = tools.length ? ` · ${tools.length} 工具` : '';
-      const steerSummary = steeringNotes.length ? ` · ${steeringNotes.length} 次插话` : '';
-      const durMs = turn.started_at ? ((turn.completed_at || Date.now()) - turn.started_at) : 0;
-      const durText = durMs >= 1000 ? ` (${Math.round(durMs / 1000)}s)` : '';
-      const sum = document.createElement('summary');
-      sum.textContent = isLive
-        ? `Thinking · 思考与团队协同中${durText}${kbSummary}${toolSummary}${steerSummary}`
-        : `Thought${durText}${kbSummary}${toolSummary}${steerSummary} · 点击展开思维链`;
-
-      const timeline = el('ul', 'prism-codex-timeline');
-      if (browsedKbs.length) {
-        const kbRow = el('li', 'prism-codex-step is-done is-kind-kb');
-        kbRow.append(
-          el('span', 'prism-codex-glyph', '✓'),
-          el('strong', 'prism-codex-step-title', '浏览知识库'),
-        );
-        const pillsWrap = el('span', 'prism-codex-kb-pills');
-        for (const b of browsedKbs) {
-          pillsWrap.append(el('span', `prism-tier-tag is-${b.tier || 'system'}`, `${b.tier_label || TIER_LABELS[b.tier] || b.tier} · ${b.hit_count || 0}条`));
-        }
-        kbRow.append(pillsWrap);
-        timeline.append(kbRow);
-      }
-      for (const line of reasoning) {
-        const rRow = el('li', 'prism-codex-step is-done is-kind-think');
-        rRow.append(
-          el('span', 'prism-codex-glyph', '•'),
-          el('span', 'prism-codex-step-detail', line),
-        );
-        timeline.append(rRow);
-      }
-      for (const t of tools) {
-        const st = t.status === 'running' ? 'running' : t.status === 'failed' ? 'error' : 'done';
-        const tRow = el('li', `prism-codex-step is-${st} is-kind-tool`);
-        tRow.append(
-          el('span', 'prism-codex-glyph', st === 'done' ? '✓' : st === 'error' ? '✕' : '◌'),
-          el('strong', 'prism-codex-step-title', t.label || t.name || 'tool'),
-        );
-        if (t.summary) {
-          tRow.append(el('span', 'prism-codex-step-detail', typeof t.summary === 'string' ? t.summary : JSON.stringify(t.summary)));
-        }
-        timeline.append(tRow);
-      }
-      for (const mLine of thinkingLog) {
-        const lRow = el('li', 'prism-codex-step is-done is-kind-team');
-        lRow.append(
-          el('span', 'prism-codex-glyph', '·'),
-          el('span', 'prism-codex-step-detail', mLine),
-        );
-        timeline.append(lRow);
-      }
-      for (const st of steeringNotes) {
-        const sRow = el('li', `prism-codex-step is-${st.status === 'applied' ? 'done' : st.status === 'failed' ? 'error' : 'running'} is-kind-steer`);
-        sRow.append(
-          el('span', 'prism-codex-glyph', '↳'),
-          el('strong', 'prism-codex-step-title', `插话调整${st.time ? ` (${st.time})` : ''}`),
-          el('span', 'prism-codex-step-detail', `${st.text}${st.ack ? ` → ${st.ack}` : ''}`),
-        );
-        timeline.append(sRow);
-      }
-      if (turn.progress_notice && !turn.team_pending_synthesis) {
-        const pRow = el('li', 'prism-codex-step is-done is-kind-team');
-        pRow.append(
-          el('span', 'prism-codex-glyph', '✓'),
-          el('span', 'prism-codex-step-detail', `阶段回执：${turn.progress_notice}`),
-        );
-        timeline.append(pRow);
-      }
-      det.append(sum, timeline);
-      if (answerNode) li.insertBefore(det, answerNode);
-      else li.append(det);
+    const entries = [];
+    if (browsed.some(k => k.searched === true || k.hit_count > 0)) {
+      entries.push({title:'检索已授权知识库', detail:'已收到回执'});
     }
-
-    // Compact visible tool trace strip (preserved for quick scannability & E2E parity)
-    if (tools.length) {
-      const trace = el('div', 'prism-tool-trace');
-      trace.append(el('span', 'prism-trace-heading', '调用工具'));
-      for (const t of tools) {
-        const chip = el('div', 'prism-tool-chip');
-        chip.append(
-          el('span', `prism-live-badge is-${t.status || 'completed'}`, t.status === 'running' ? '执行中' : t.status === 'failed' ? '失败' : '已完成'),
-          el('strong', '', t.label || t.name || 'tool'),
-        );
-        if (t.summary) chip.append(el('small', '', typeof t.summary === 'string' ? t.summary : JSON.stringify(t.summary)));
-        trace.append(chip);
-      }
-      if (answerNode) li.insertBefore(trace, answerNode);
-      else li.append(trace);
+    const live = turn.status === 'running' || Boolean(turn.team_pending_synthesis)
+      || ['waiting_input', 'waiting_approval'].includes(turn.status);
+    entries.push(...toolActivities(tools, live));
+    if (entries.length) {
+      const details = document.createElement('details');
+      details.className = 'prism-thinking-box';
+      const problems = entries.filter(e => e.state === 'error');
+      if (problems.length) details.classList.add('has-problem');
+      details.open = thinkingOpenByTurn.get(turn.id) === true;
+      details.addEventListener('toggle', () => thinkingOpenByTurn.set(turn.id, details.open));
+      const summarySuffix = problems.length
+        ? ` · ${problems.length} 项未完成：${problems.slice(0, 2).map(e => e.title).join('、')}` : '';
+      details.append(el('summary', '', `处理记录（${entries.length}）${summarySuffix}`));
+      const list = el('ul', 'prism-thinking-steps');
+      for (const entry of entries) list.append(el('li', '', `${entry.title} · ${entry.detail}`));
+      details.append(list);
+      li.append(details);
     }
 
     // Keep compact live steering strip visible during coordination
@@ -1451,7 +1459,7 @@
       const strip = el('div', 'prism-steering-strip');
       for (const st of steeringNotes) {
         const row = el('div', 'prism-steering-row');
-        const badgeText = st.status === 'applied' ? '已同步给团队' : st.status === 'queued' ? '排队中' : st.status === 'failed' ? '未送达' : '下发中…';
+        const badgeText = st.status === 'applied' ? '已记录' : st.status === 'queued' ? '排队中' : st.status === 'failed' ? '未送达' : '下发中…';
         row.append(
           el('span', `prism-live-badge is-${st.status === 'applied' ? 'completed' : st.status === 'failed' ? 'danger' : 'running'}`, badgeText),
           el('strong', '', `↳ 插话：${st.text}`),
@@ -1463,37 +1471,56 @@
       else li.append(strip);
     }
 
-    // 3. Answer rendering OR Live Coordination Banner (never present progress stub as final done!)
     if (answerNode) {
-      if (turn.team_pending_synthesis) {
-        const banner = el('div', 'prism-coordinating-banner');
-        banner.setAttribute('role', 'status');
-        banner.append(
-          el('strong', '', turn.synthesis_failed ? '子团队已结束，自动汇总暂未完成' : '团队成员正在并行协同执行中，汇总完成前对话保持连接'),
-          el('p', 'prism-muted-note', turn.synthesis_failed
-            ? '你可以点击右侧按钮重新触发汇总，或直接在下方输入新的调整指令。'
-            : '你可以随时在下方输入框插话调整工作方向（Enter 立即同步）；全部子 Agent 完成后将自动核验并输出最终汇总结论。'),
-        );
-        if (turn.synthesis_failed) {
-          const retryBtn = el('button', 'prism-mini-chip is-primary', '重新触发汇总');
-          retryBtn.type = 'button';
-          retryBtn.addEventListener('click', () => retrySynthesisHandler?.(turn));
-          banner.append(retryBtn);
+      const partial = partialTeam(teamData);
+      const held = turn.status === 'cancelled' || teamData?.status === 'cancelled';
+      if (held) {
+        answerNode.className = 'assistant-turn-notice';
+        answerNode.textContent = '已停止。';
+      } else if (turn.status === 'not_submitted') {
+        answerNode.className = 'assistant-turn-notice';
+        answerNode.textContent = turn.error || '本次审查尚未提交。';
+        const edit = el('button', 'prism-mini-chip', turn.team_plan_draft ? '查看阵容并重试' : '编辑问题');
+        edit.type = 'button';
+        edit.addEventListener('click', () => {
+          if (turn.team_plan_draft) {
+            teamComposerOpen = true;
+            renderKbBar();
+            document.getElementById('assistant-team-dispatch-btn')?.focus();
+          } else panelCallbacks.editFailedQuestion?.(turn);
+        });
+        answerNode.append(edit);
+      } else if (turn.team_pending_synthesis) {
+        answerNode.className = 'assistant-turn-notice';
+        answerNode.textContent = '团队审查进行中，可查看团队进度。';
+      } else if (turn.status === 'running') {
+        answerNode.className = 'assistant-turn-notice';
+        answerNode.textContent = '运行进行中。';
+      } else if ((turn.status === 'completed' && turn.answer) || partial || turn.status === 'failed' || turn.status === 'unconfirmed') {
+        answerNode.className = ((turn.status === 'failed' && !partial) || turn.status === 'unconfirmed')
+          ? 'assistant-turn-notice' : 'assistant-chat-answer prism-turn-conclusion';
+        if (partial || (turn.status === 'completed' && turn.answer)) {
+          const finalText = partial && turn.status !== 'completed'
+            ? (teamData?.summary?.final_result?.summary || '') : turn.answer;
+          if (finalText) renderMarkdownInto(answerNode, finalText, citations, openCitationFn);
+          else answerNode.replaceChildren();
+          if (partial) answerNode.prepend(el('strong', 'prism-turn-result-status', finalText
+            ? '部分完成，以下为已核验的结果。' : '部分完成，可在团队详情查看已交付的任务。'));
+        } else {
+          answerNode.textContent = turn.status === 'failed' ? turn.error || '本轮未完成。' : '运行状态待核对。';
+          if (turn.status === 'failed') answerNode.prepend(el('strong', 'prism-turn-result-status', '未完成'));
         }
-        answerNode.className = 'prism-coordinating-host';
-        answerNode.replaceChildren(banner);
-      } else if (turn.status === 'completed' && turn.answer) {
-        renderMarkdownInto(answerNode, turn.answer, citations, openCitationFn);
-        if (turn.unconfirmed) {
-          const refreshBtn = el('button', 'prism-mini-chip is-primary', '刷新会话');
-          refreshBtn.type = 'button';
-          refreshBtn.addEventListener('click', () => window.dispatchEvent(new CustomEvent('prism:reload-session')));
-          answerNode.append(refreshBtn);
-        }
-        const selCite = activeCitationByTurn.get(turn.id);
-        if (selCite) {
-          for (const rb of answerNode.querySelectorAll('.prism-cite-ref')) {
-            rb.classList.toggle('is-active', Number(rb.dataset.citeIndex) === selCite);
+        if (partial || turn.status === 'failed' || turn.status === 'unconfirmed' || turn.unconfirmed) {
+          const refresh = el('button', 'prism-mini-chip', '重新读取服务端状态');
+          refresh.type = 'button';
+          refresh.dataset.reviewRecovery = 'refresh';
+          refresh.addEventListener('click', () => panelCallbacks.reloadSession?.());
+          answerNode.append(refresh);
+          if (!partial && turn.status === 'failed' && turn.user_text && panelCallbacks.editFailedQuestion) {
+            const edit = el('button', 'prism-mini-chip', '编辑问题');
+            edit.type = 'button';
+            edit.addEventListener('click', () => panelCallbacks.editFailedQuestion(turn));
+            answerNode.append(edit);
           }
         }
       }
@@ -1519,39 +1546,60 @@
 
     // 4. Participating Sub-Agents / Interactive Agent Team Star-Map Card inside Chat
     if (teamData) {
-      li.append(renderInteractiveTeamCard(teamData));
+      li.append(renderInteractiveTeamCard(teamData, turn.answer));
     }
 
     // 5. Pending Tool / Action Approvals from Live Agent Runtime
     const approvals = Array.isArray(turn.approvals) ? turn.approvals : [];
     for (const ap of approvals) {
       const card = el('section', 'prism-ops-confirm-card prism-approval-card');
-      card.append(
-        el('h4', '', `操作待确认 · ${ap.name || ap.tool || '高风险操作'}`),
-        el('p', 'prism-muted-note', ap.reason || ap.summary || '管理/执行引擎请求你确认是否继续执行此步骤。'),
-      );
+      const operation = ap.operation || ap.tool_name || ap.name || ap.tool || '需要确认的操作';
+      card.append(el('h4', '', operation));
+      if (ap.danger) card.append(el('strong', '', '高风险操作'));
+      const impact = ap.impact || ap.reason || ap.summary;
+      if (impact) card.append(el('p', 'prism-muted-note', impact));
+      const preview = ap.preview ?? ap.arguments;
+      if (preview && (typeof preview !== 'object' || Object.keys(preview).length)) {
+        const details = el('details', 'prism-approval-preview');
+        details.append(el('summary', '', '查看操作明细'),
+          el('pre', '', typeof preview === 'string' ? preview : JSON.stringify(preview, null, 2)));
+        card.append(details);
+      }
       const foot = el('div', 'prism-ops-confirm-foot');
       const allowBtn = el('button', 'primary', '批准执行');
       const rejectBtn = el('button', 'prism-mini-chip', '拒绝');
       allowBtn.type = rejectBtn.type = 'button';
       const st = el('span', 'prism-muted-note', '');
+      const owner = activePanelRef;
+      const sessionId = owner?.sessionId;
+      const runId = ap.run_id || turn.run_id;
+      const callId = ap.call_id || ap.tool_call_id;
+      const decisionKey = JSON.stringify([sessionId, runId, callId]);
+      allowBtn.disabled = rejectBtn.disabled = !sessionId || !runId || !callId || pendingDecisions.has(decisionKey);
       const act = async (decision) => {
+        if (owner !== activePanelRef || sessionId !== owner?.sessionId || pendingDecisions.has(decisionKey)) return;
+        pendingDecisions.add(decisionKey);
         allowBtn.disabled = rejectBtn.disabled = true;
-        st.textContent = decision === 'approve' ? '已提交批准，继续执行…' : '已拒绝此步骤。';
+        st.textContent = '正在提交决定…';
         try {
           const out = await invokeRuntime('approve_action', {
-            surface: surfaceMode === 'admin' ? 'admin' : 'user',
-            session_id: String(activePanelRef?.sessionId || 'desktop_approval'),
-            run_id: String(ap.run_id || turn.run_id || ''),
-            call_id: String(ap.call_id || ''),
+            surface: owner.surface || surfaceMode,
+            session_id: sessionId,
+            run_id: runId,
+            call_id: callId,
             decision,
             confirmation: decision === 'approve' ? '确认' : '拒绝',
           });
-          if (out?.answer) st.textContent = out.answer;
+          if (!out) throw new Error('未收到主站回执，请刷新会话核对。');
+          st.textContent = out.answer || '已收到主站回执。';
         } catch (err) {
           allowBtn.disabled = rejectBtn.disabled = false;
-          st.textContent = String(err || '审批提交失败');
+          st.textContent = String(err?.message || err || '审批提交失败');
+          return;
+        } finally {
+          pendingDecisions.delete(decisionKey);
         }
+        if (owner === activePanelRef && owner.sessionId === sessionId) await panelCallbacks.reloadSession?.();
       };
       allowBtn.addEventListener('click', () => void act('approve'));
       rejectBtn.addEventListener('click', () => void act('reject'));
@@ -1569,73 +1617,91 @@
 
   }
 
+  async function readScheduledJobs() {
+    const data = await invokeRuntime('list_jobs');
+    if (!Array.isArray(data?.jobs)) throw new Error('未收到主站的调度任务清单。');
+    return data.jobs;
+  }
+
+  function scheduledJobSummary(job) {
+    const status = { enabled: '已启用', disabled: '已暂停' }[job.status] || '状态待核对';
+    return `${job.job_code || job.id}（#${job.id}） · ${status} · 周期（服务端时区） ${job.schedule || '待核对'}`;
+  }
+
   function buildOpsProposalCard(proposal) {
     const card = el('section', 'prism-ops-confirm-card');
-    card.append(el('h4', '', `管理 Agent 运维指令核对 · ${proposal.opTitle}`));
-
+    if (!['update_job', 'run_job'].includes(proposal.op)) {
+      card.append(el('p', '', '当前主站暂不支持新建调度任务。请查看已有定时任务。'));
+      return card;
+    }
+    const updating = proposal.op === 'update_job';
+    const owner = activePanelRef;
+    const sessionId = owner?.sessionId;
+    card.append(el('h4', '', proposal.opTitle));
     const form = el('form', 'prism-ops-proposal-form');
-    const inputs = {};
-    const addField = (label, key, val, disabled = false) => {
-      const lbl = el('label', '', label);
-      const inp = document.createElement('input');
-      inp.type = 'text';
-      inp.value = val || '';
-      inp.disabled = disabled || Boolean(proposal.applied);
-      lbl.append(inp);
-      form.append(lbl);
-      inputs[key] = inp;
-    };
-
-    if (proposal.op === 'create_job') {
-      addField('任务编码', 'job_code', proposal.job_code);
-      addField('任务类型', 'job_type', proposal.job_type);
-      addField('调度周期', 'schedule', proposal.schedule);
-      addField('负责 Agent', 'agent_code', proposal.agent_code);
-    } else if (proposal.op === 'update_job') {
-      addField('目标任务 ID', 'job_id', proposal.job_id);
-      addField('目标调度周期', 'schedule', proposal.schedule);
-      addField('状态 (enabled/disabled)', 'status', proposal.status);
-    } else if (proposal.op === 'run_job') {
-      addField('目标任务 ID', 'job_id', proposal.job_id);
+    form.append(el('p', '', `目标任务编号 · ${proposal.job_id}`));
+    let scheduleInput;
+    if (updating && proposal.status) {
+      form.append(el('p', '', proposal.status === 'enabled' ? '恢复原有周期' : '暂停原有周期'));
+    } else if (updating) {
+      const label = el('label', '', '调度周期（服务端时区）');
+      scheduleInput = document.createElement('input');
+      scheduleInput.type = 'text';
+      scheduleInput.value = proposal.schedule || '';
+      scheduleInput.disabled = Boolean(proposal.submitted || proposal.applied);
+      label.append(scheduleInput);
+      form.append(label);
     }
 
     const foot = el('div', 'prism-ops-confirm-foot');
-    const st = el('span', 'prism-muted-note', proposal.applied ? '已确认发布并下发后台调度器' : '请确认参数后由管理 Agent 执行');
-    const btn = el('button', 'primary', proposal.applied ? '已生效' : '确认发布并执行');
+    const st = el('span', 'prism-muted-note', proposal.statusText || '');
+    st.setAttribute('role', 'status');
+    const buttonText = () => proposal.applied ? (updating ? '已读取' : '已提交')
+      : proposal.submitted ? '重新读取' : (updating ? '确认修改' : '确认执行');
+    const btn = el('button', 'primary', buttonText());
     btn.type = 'submit';
-    btn.disabled = Boolean(proposal.applied);
+    btn.disabled = Boolean(proposal.applied || proposal.submitting);
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      if (proposal.applied) return;
+      if (proposal.applied || proposal.submitting) return;
+      proposal.submitting = true;
       btn.disabled = true;
-      st.textContent = '正在下发给管理 Agent…';
+      st.textContent = proposal.submitted ? '正在读取任务…' : '正在提交…';
       try {
-        if (proposal.op === 'create_job') {
-          await invokeRuntime('create_job', {
-            job_code: inputs.job_code.value.trim(),
-            job_type: inputs.job_type.value.trim(),
-            agent_code: inputs.agent_code.value.trim(),
-            schedule: inputs.schedule.value.trim(),
-            status: 'enabled',
-            description: proposal.description || '',
-          });
-        } else if (proposal.op === 'update_job') {
-          await invokeRuntime('update_job', {
-            job_id: inputs.job_id.value.trim(),
-            schedule: inputs.schedule.value.trim() || null,
-            status: inputs.status.value.trim() || null,
-          });
-        } else if (proposal.op === 'run_job') {
-          await invokeRuntime('run_job', { job_id: inputs.job_id.value.trim() });
+        if (updating) {
+          if (!proposal.submitted) {
+            const change = proposal.status ? { status: proposal.status } : { schedule: scheduleInput.value.trim() };
+            if (!change.status && !change.schedule) throw new Error('请填写调度周期。');
+            const receipt = await invokeRuntime('update_job', { job_id: proposal.job_id, ...change });
+            if (!receipt) throw new Error('未收到修改回执，请查看已有任务核对状态。');
+            proposal.submitted = true;
+            proposal.requested = change;
+            if (scheduleInput) scheduleInput.disabled = true;
+          }
+          const jobs = await readScheduledJobs();
+          const job = jobs.find((row) => String(row.id) === String(proposal.job_id));
+          if (!job?.status || !job.schedule) throw new Error('任务回读信息不完整。');
+          const differs = Object.entries(proposal.requested || {}).some(([field, value]) => job[field] !== value);
+          proposal.statusText = (differs ? '当前设置与提交值不同。' : '') + scheduledJobSummary(job);
+        } else {
+          const receipt = await invokeRuntime('run_job', { job_id: proposal.job_id });
+          if (!receipt) throw new Error('未收到主站回执，请查看任务状态。');
+          proposal.statusText = '主站已收到任务请求。';
         }
         proposal.applied = true;
-        btn.textContent = '已生效';
-        st.textContent = '已下发成功并同步至「正在执行的任务」队列。';
-        await refreshLiveRunningTasks();
-        window.prismUX?.toast?.('运维任务已由管理 Agent 发布并生效');
+        void refreshLiveRunningTasks();
+        window.prismUX?.toast?.(proposal.statusText);
       } catch (err) {
-        btn.disabled = false;
-        st.textContent = String(err?.message || err || '下发失败，请核对参数。');
+        const detail = String(err?.message || err || '请稍后重试。');
+        proposal.statusText = proposal.submitted ? `已收到修改回执，当前状态待核对。${detail}` : detail;
+      } finally {
+        proposal.submitting = false;
+        st.textContent = proposal.statusText;
+        btn.textContent = buttonText();
+        btn.disabled = Boolean(proposal.applied);
+        if (owner === activePanelRef && owner?.sessionId === sessionId && !form.isConnected) {
+          forceRepaintFn?.(owner);
+        }
       }
     });
     foot.append(btn, st);
@@ -1692,108 +1758,6 @@
   // =========================================================================
   // Team Orchestration & Natural Language Intercepts
   // =========================================================================
-  async function launchAgentTeamTurn({ objective, selectedCodes, autoAugment, customTemps, specialists }) {
-    const sessionKey = (activePanelRef?.sessionId) || 'agent-team-local';
-    const members = [];
-    for (const code of selectedCodes) {
-      const spec = specialists.find((s) => s.code === code) || { code, name: code, role: '专项分析', category: 'general' };
-      members.push({
-        member_key: code,
-        display_name: spec.name,
-        address: `agent:${code}`,
-        kind: 'agent',
-        promoted: Boolean(spec.promoted),
-        region: spec.category || 'general',
-        status: 'completed',
-        finding: `${spec.name} 已完成围绕「${objective.slice(0, 24)}」的静态逻辑与边界检查。`,
-      });
-    }
-    for (const tmp of customTemps) {
-      members.push({
-        member_key: tmp.member_key,
-        display_name: tmp.display_name,
-        address: `temporary:${tmp.member_key}`,
-        kind: 'temporary',
-        region: tmp.region,
-        purpose: tmp.purpose,
-        status: 'completed',
-        finding: `已针对「${tmp.purpose}」执行专项扫描并输出结构化建议。`,
-      });
-    }
-    if (autoAugment) {
-      const region = /安全|漏洞|注入|越权|xss|sql/i.test(objective)
-        ? 'security'
-        : /性能|并发|内存|架构/i.test(objective)
-          ? 'architecture'
-          : 'review';
-      const augName = region === 'security' ? '越权与注入深审子 Agent' : region === 'architecture' ? '并发与性能剖析子 Agent' : '边界用例验证子 Agent';
-      members.push({
-        member_key: `auto_${region}`,
-        display_name: augName,
-        address: `temporary:auto_${region}`,
-        kind: 'temporary',
-        region,
-        purpose: `${objective.slice(0, 40)} 专项临时补位`,
-        status: 'completed',
-        finding: `自动补位子 Agent 已归档至 ${region} 域记录（多次触发将由 24h 运维巡检自动固化为区域常驻 Agent）。`,
-      });
-    }
-
-    // Also attempt real backend agent_team creation cleanly if signed in and backend endpoint is wired
-    let teamId = null;
-    try {
-      const payload = {
-        surface: surfaceMode === 'admin' ? 'admin' : 'user',
-        session_id: String(sessionKey).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'desktop_team',
-        title: `协同：${objective.slice(0, 28)}`,
-        objective,
-        members: members.map((m, idx) => ({
-          member_key: m.member_key.replace(/[^A-Za-z0-9_-]/g, '_') || `m_${idx}`,
-          display_name: m.display_name,
-          address: m.kind === 'temporary' ? `temporary:${m.member_key.replace(/[^A-Za-z0-9_-]/g, '_') || `m_${idx}`}` : m.address,
-          role: idx === members.length - 1 ? 'summarizer' : 'worker',
-          capabilities: { region: m.region || 'general' },
-          ...(m.kind === 'temporary' ? {
-            definition: {
-              purpose: m.purpose || m.display_name,
-              instructions: `针对目标「${objective}」在 ${m.region || 'general'} 域执行只读深度检查。`,
-            },
-          } : {}),
-        })),
-        tasks: members.map((m, idx) => ({
-          task_key: `task_${idx + 1}`,
-          member_key: m.member_key.replace(/[^A-Za-z0-9_-]/g, '_') || `m_${idx}`,
-          title: `${m.display_name} 子任务`,
-          instructions: `执行 ${m.display_name} 专项分析：${objective}`,
-          depends_on: [],
-        })),
-      };
-      const created = await invokeRuntime('create_team', { payload });
-      if (created?.team_id) teamId = created.team_id;
-    } catch {
-      /* Offline/mocked environments still visualize participating team members gracefully */
-    }
-
-    appendSyntheticRichTurn(`拉起 Agent 团队：${objective}`, {
-      answer: `已成功组织 ${members.length} 个智能体协同执行（含常驻专家与临时子 Agent）${teamId ? ` · 团队编号 #${teamId}` : ''}：每位成员已完成分片任务并汇总结果。`,
-      reasoning: [
-        `1. 拆解任务目标：「${objective}」`,
-        `2. 结合账号已授权知识库与 Agent 能力目录，匹配 ${selectedCodes.length} 个常驻专家`,
-        autoAugment ? '3. 自动补充临时专项子 Agent 并记录区域高频签名（达阈值将自动固化）' : '3. 按手动选择阵容分配并行工作流',
-      ],
-      tool_calls: [
-        { name: 'list_catalog', label: '读取可用 Agent 目录', status: 'completed', summary: `${specialists.length} 个可用能力` },
-        { name: 'create_agent_team', label: '创建多 Agent 协同团队', status: 'completed', summary: `${members.length} 位成员就绪` },
-      ],
-      team: {
-        title: objective.slice(0, 32),
-        objective,
-        status: 'completed',
-        members,
-      },
-    });
-  }
-
   function parseSchedule(text) {
     const minMatch = text.match(/每\s*(\d+)\s*分(?:钟)?/);
     if (minMatch) return `interval@${Math.max(1, Math.min(1440, Number(minMatch[1])))}m`;
@@ -1803,40 +1767,31 @@
     if (dailyMatch) return `daily@${dailyMatch[1].padStart(5, '0')}`;
     const rawMatch = text.match(/(interval@\S+|daily@\S+|hourly@\S+)/i);
     if (rawMatch) return rawMatch[1];
-    return 'interval@15m';
+    return null;
   }
 
   function parseOpsIntent(text) {
     if (/查看正在执行|执行中的任务|运行中的任务|运维队列/.test(text)) {
       return { kind: 'inspect_running' };
     }
-    if (/(?:发布|创建|新建|添加|设置).*(?:定时任务|监控任务|巡检任务)/.test(text)) {
-      const isMonitor = /监控|告警|巡检|安全/.test(text);
-      const isPromo = /固化|临时\s*agent/i.test(text);
-      const job_type = isPromo ? 'temp_agent_promotion' : isMonitor ? 'custom_monitor' : 'ops_health_check';
-      return {
-        kind: 'proposal',
-        op: 'create_job',
-        opTitle: isMonitor ? '发布运维监控任务' : '发布定时调度任务',
-        job_code: `${isMonitor ? 'monitor' : 'sched'}_${Date.now().toString(36).slice(-4)}`,
-        job_type,
-        agent_code: isMonitor ? 'monitor' : 'operations',
-        schedule: parseSchedule(text),
-        description: text,
-      };
+    if (/(?:发布|创建|新建|新增|添加|设置).*(?:定时任务|调度任务|监控任务|巡检任务)/.test(text)) {
+      return { kind: 'list_schedules', requestedCreation: true };
+    }
+    if (/(?:查看|列出|显示|查询).*(?:定时任务|调度任务|任务计划)/.test(text)) {
+      return { kind: 'list_schedules' };
     }
     const modMatch = text.match(/(?:修改|调整|暂停|禁用|启用|恢复)\s*(?:任务\s*)?([A-Za-z0-9_-]{3,80}|\d+)/);
     if (modMatch) {
       const idOrCode = modMatch[1];
       const jobs = currentLiveData?.ops_jobs || [];
       const found = jobs.find((j) => String(j.id) === idOrCode || j.job_code === idOrCode);
-      const status = /暂停|禁用|关闭/.test(text) ? 'disabled' : /启用|恢复|开启/.test(text) ? 'enabled' : (found?.status || 'enabled');
+      const status = /暂停|禁用|关闭/.test(text) ? 'disabled' : /启用|恢复|开启/.test(text) ? 'enabled' : null;
       return {
         kind: 'proposal',
         op: 'update_job',
         opTitle: `修改任务「${found?.job_code || idOrCode}」`,
         job_id: String(found?.id || idOrCode),
-        schedule: parseSchedule(text),
+        schedule: status ? null : parseSchedule(text),
         status,
         description: text,
       };
@@ -1877,11 +1832,6 @@
         if (!bound?.qr_image_data) throw new Error('主站未返回二维码');
         appendSyntheticRichTurn(text, {
           answer: '已生成一次性微信绑定二维码。请用手机扫码，在打开的页面粘贴企业微信 Webhook 或推送 Token；二维码 10 分钟内有效，绑定成功后立即失效。',
-          reasoning: [
-            '1. 校验最高管理员身份与 AutoLoop 配置权限',
-            '2. 向主站申请一次性扫码绑定会话',
-            '3. 在本机把绑定链接渲染为二维码，避免令牌经外部图片服务',
-          ],
           tool_calls: [{ name: 'auto_loop_wechat_bind_qr', label: '生成微信扫码绑定二维码', status: 'completed', summary: String(bound.qr_content || '') }],
           images: [bound.qr_image_data],
         });
@@ -1889,7 +1839,7 @@
         appendSyntheticRichTurn(text, {
           answer: `微信二维码生成失败：${String(err?.message || err || '请确认 SECOPS_PUBLIC_BASE_URL 已配置后重试。')}`,
           status: 'failed',
-          reasoning: ['1. 校验最高管理员身份', '2. 申请一次性扫码绑定会话失败'],
+
           tool_calls: [{ name: 'auto_loop_wechat_bind_qr', label: '生成微信扫码绑定二维码', status: 'failed' }],
         });
       }
@@ -1904,11 +1854,6 @@
         answer: res.ok
           ? `已使用虚拟鼠标点击「${res.label}」，并完成页面/功能切换。`
           : res.reason,
-        reasoning: [
-          `1. 解析用户 UI 交互意图，目标控件关键词：「${navTarget}」`,
-          '2. 扫描当前界面可见且未加锁的合规交互节点，避开密码输入与未确认破坏性操作',
-          res.ok ? `3. 规划平滑光标轨迹点击「${res.label}」并校验视图到达状态` : `3. 定位提示：${res.reason}`,
-        ],
         tool_calls: [
           {
             name: 'virtual_cursor_click',
@@ -1921,21 +1866,24 @@
       return true;
     }
 
-    // 2. Auto / Manual Agent Team Assembly intent (legacy mode only; agent_runtime uses real backend orchestration)
-    if (panel?.engine !== 'agent_runtime' && /(?:拉起|组建|启动).*(?:agent\s*团队|智能体团队|多\s*agent)|(?:多智能体|多agent)协同/i.test(text)) {
-      await launchAgentTeamTurn({
-        objective: text,
-        selectedCodes: ['code_reviewer', 'security_sentinel'],
-        autoAugment: true,
-        customTemps: [],
-        specialists: DEFAULT_CATALOG,
-      });
-      return true;
-    }
-
     // 3. Conversational Ops Management Agent in 管理会话
     if (kbContext?.can_admin_mode && surfaceMode === 'admin') {
       const opsIntent = parseOpsIntent(text);
+      if (opsIntent?.kind === 'list_schedules') {
+        const ownerSession = panel.sessionId;
+        const prefix = opsIntent.requestedCreation ? '当前主站暂不支持新建调度任务。\n' : '';
+        let answer;
+        let status = 'completed';
+        try {
+          const jobs = await readScheduledJobs();
+          answer = prefix + (jobs.length ? jobs.map(scheduledJobSummary).join('\n') : '主站当前没有可见的调度任务。');
+        } catch (err) {
+          status = 'failed';
+          answer = prefix + '读取已有任务失败。' + String(err?.message || err);
+        }
+        if (activePanelRef === panel && panel.sessionId === ownerSession) appendSyntheticRichTurn(text, { answer, status });
+        return true;
+      }
       if (opsIntent?.kind === 'inspect_running') {
         await refreshLiveRunningTasks();
         liveTasksOpen = true;
@@ -1943,11 +1891,6 @@
         const cnt = liveCountFromData(currentLiveData);
         appendSyntheticRichTurn(text, {
           answer: `管理 Agent 已完成实时运维扫描：当前共有 ${cnt} 项正在执行中的任务，已在上方「执行中任务」面板展开进度详情。`,
-          reasoning: [
-            '1. 鉴权管理员运维视图权限',
-            '2. 读取后台调度队列 (/api/admin/jobs/runs)、Agent 运行态 (/api/dashboard/running) 与审查队列',
-            '3. 聚合当前正在执行与近期任务进度',
-          ],
           tool_calls: [{ name: 'list_running_ops_tasks', label: '查询正在执行的运维与审查任务', status: 'completed', summary: `活跃 ${cnt} 项` }],
         });
         return true;
@@ -1955,13 +1898,8 @@
       if (opsIntent?.kind === 'proposal') {
         await refreshLiveRunningTasks();
         appendSyntheticRichTurn(text, {
-          answer: `管理 Agent 已解析您的调度指令并生成下方任务确认卡，核对参数后点击「确认发布并执行」即可立即下发调度器。`,
-          reasoning: [
-            `1. 识别管理会话指令类型：${opsIntent.opTitle}`,
-            `2. 解析目标参数与安全护栏（类型 ${opsIntent.job_type || 'update'} · 周期 ${opsIntent.schedule || '保持原值'}）`,
-            '3. 生成可编辑确认卡等待管理员最终批准执行',
-          ],
-          tool_calls: [{ name: 'draft_ops_scheduler_task', label: '生成管理 Agent 任务草稿', status: 'completed', summary: opsIntent.opTitle }],
+          answer: opsIntent.op === 'update_job' ? '请核对目标任务和要修改的设置。'
+            : '请核对需要执行的已有任务。',
           opsProposal: opsIntent,
         });
         return true;
@@ -1969,120 +1907,6 @@
     }
 
     return false;
-  }
-
-  function shouldAutoLaunchTeam(text) {
-    const clean = String(text || '').trim();
-    if (!clean) return false;
-    return /(?:全面|深度|系统|多维度|深入).*(?:审查|审计|排查|分析|检测)|(?:安全|漏洞|越权).*(?:性能|架构|并发)|(?:拉起|组建).*(?:团队|协同)/.test(clean);
-  }
-
-  async function autoAssistWithTeam(panel, baseTurn, objective) {
-    const specialists = DEFAULT_CATALOG;
-    const region = /安全|漏洞|注入|越权|xss|sql/i.test(objective)
-      ? 'security'
-      : /性能|并发|内存|架构/i.test(objective)
-        ? 'architecture'
-        : 'review';
-    const tempName = region === 'security'
-      ? '越权与注入深审子 Agent'
-      : region === 'architecture'
-        ? '并发与性能剖析子 Agent'
-        : '边界用例验证子 Agent';
-    const members = [
-      {
-        member_key: 'code_reviewer',
-        display_name: '代码审查 Agent',
-        address: 'agent:code_reviewer',
-        kind: 'agent',
-        role: 'worker',
-        region: 'review',
-        status: 'completed',
-        finding: `已完成围绕「${objective.slice(0, 26)}」的逻辑缺陷与边界条件静态检查。`,
-      },
-      {
-        member_key: 'security_sentinel',
-        display_name: '安全哨兵 Agent',
-        address: 'agent:security_sentinel',
-        kind: 'agent',
-        role: 'worker',
-        region: 'security',
-        status: 'completed',
-        finding: `已完成鉴权作用域、输入规范与敏感路径审计。`,
-      },
-      {
-        member_key: `auto_${region}`,
-        display_name: tempName,
-        address: `temporary:auto_${region}`,
-        kind: 'temporary',
-        role: 'worker',
-        region,
-        purpose: `${objective.slice(0, 40)} 专项临时补位`,
-        status: 'completed',
-        finding: `临时专项子 Agent 已完成补充核查并上报区域统计（达阈值将自动固化）。`,
-      },
-    ];
-
-    try {
-      const created = await invokeRuntime('create_team', {
-        payload: {
-          surface: surfaceMode === 'admin' ? 'admin' : 'user',
-          session_id: String(panel?.sessionId || 'desktop_team').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64),
-          title: `自动协同：${objective.slice(0, 24)}`,
-          objective,
-          members: members.map((m, idx) => ({
-            member_key: m.member_key,
-            display_name: m.display_name,
-            address: m.address,
-            role: idx === members.length - 1 ? 'summarizer' : 'worker',
-            capabilities: { region: m.region },
-            ...(m.kind === 'temporary' ? { definition: { purpose: m.purpose, instructions: objective } } : {}),
-          })),
-          tasks: members.map((m, idx) => ({
-            task_key: `task_${idx + 1}`,
-            member_key: m.member_key,
-            title: `${m.display_name} 子任务`,
-            instructions: objective,
-            depends_on: [],
-          })),
-        },
-      });
-      if (created?.team_id && created.members) {
-        return {
-          ...baseTurn,
-          team: { ...created, events: created.events || [] },
-          reasoning: [
-            ...(baseTurn.reasoning || []),
-            `自动识别多维度复杂目标，已组建 ${created.members.length} 个常驻/临时子 Agent 并行核验`,
-          ],
-          tool_calls: [
-            ...(baseTurn.tool_calls || []),
-            { name: 'auto_create_agent_team', label: '自动组建多 Agent 协同团队', status: 'completed', summary: `团队 #${created.team_id}` },
-          ],
-        };
-      }
-    } catch {
-      /* fallback cleanly to normalized rich visual team */
-    }
-
-    return {
-      ...baseTurn,
-      team: {
-        title: objective.slice(0, 32),
-        objective,
-        status: 'completed',
-        counts: { total: members.length, completed: members.length, running: 0, failed: 0 },
-        members,
-      },
-      reasoning: [
-        ...(baseTurn.reasoning || []),
-        `自动匹配 ${specialists.length} 个专家能力并增补临时子 Agent「${tempName}」协同汇总`,
-      ],
-      tool_calls: [
-        ...(baseTurn.tool_calls || []),
-        { name: 'auto_create_agent_team', label: '自动组建多 Agent 协同团队', status: 'completed', summary: `${members.length} 位成员完成` },
-      ],
-    };
   }
 
   // Called inside desktop-assistant.js when panel enters 'main' mode or paints
@@ -2165,8 +1989,8 @@
   window.addEventListener('prism:account-changed', () => {
     kbContext = null;
     currentLiveData = null;
-    loadedCatalog = null;
-    customTeamTempAgents.length = 0;
+    teamDrafts.clear();
+    pendingDecisions.clear();
     richTurnsMeta.clear();
     syntheticTurnsBySession.clear();
     surfaceMode = 'user';
@@ -2444,10 +2268,7 @@
     refreshLiveRunningTasks,
     getSurface: () => surfaceMode,
     setRuntimeState,
-    setRetrySynthesisHandler,
     setUnreadAlerts,
-    shouldAutoLaunchTeam,
-    autoAssistWithTeam,
     resetWindowBounds: () => resetXlBounds(document.getElementById('assistant-chat-panel')),
   });
 })();
