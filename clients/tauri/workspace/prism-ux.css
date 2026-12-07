@@ -3311,6 +3311,25 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
   gap: 6px;
 }
 
+.prism-team-retry-btn {
+  flex: none;
+  min-height: 24px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid #f0b8c0;
+  background: #fff5f6;
+  color: #b42b3b;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.prism-team-retry-btn:hover {
+  background: #ffe8eb;
+  border-color: #df8b96;
+}
+
 .prism-team-member-row.is-highlighted {
   border-color: var(--prism-brand);
   background: var(--prism-brand-soft);

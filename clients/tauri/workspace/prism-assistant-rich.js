@@ -68,6 +68,30 @@
     expired: '已超时', cancelled: '已取消', reclaimed: '已回收', dead_letter: '投递失败',
     archived: '已归档',
   };
+  const TEAM_EVENT_LABELS = {
+    'team.created': '组建协作团队',
+    'team.status_changed': '团队状态更新',
+    'team.cancelled': '团队已取消',
+    'team.retry_requested': '发起失败任务重试',
+    'team.archived': '团队记录已归档',
+    'task.created': '任务已创建',
+    'task.queued': '任务进入队列',
+    'task.claimed': '开始执行任务',
+    'task.completed': '任务已完成',
+    'task.failed': '任务执行失败',
+    'task.blocked': '任务被前置依赖阻塞',
+    'task.dead_letter': '任务多次失败终止',
+    'task.expired': '任务等待超时',
+    'task.cancelled': '任务已取消',
+    'task.retry_queued': '任务已重新排队',
+  };
+  function friendlyEventActor(ev, memberNames) {
+    const raw = ev.actor_address || ev.actor || '';
+    if (!raw || raw === 'coordinator' || raw === 'agent:coordinator') return '小菱总控';
+    if (memberNames?.get(raw)) return memberNames.get(raw);
+    const shortKey = raw.replace(/^agent:/, '');
+    return memberNames?.get(shortKey) || shortKey;
+  }
   function teamStatusLabel(status) {
     return TEAM_STATUS_LABELS[status] || '状态待核对';
   }
@@ -1178,6 +1202,24 @@
       prog,
       el('span', 'prism-team-progress-lbl', `${doneTasks}/${totalTasks} 项 · ${pct}%`),
     );
+    const failedCount = Number(team.counts?.failed || 0) + Number(team.counts?.blocked || 0);
+    if (failedCount > 0 && team.status !== 'cancelled') {
+      const retryBtn = el('button', 'prism-team-retry-btn', doneTasks > 0 ? `仅重试失败项（${failedCount}）` : `重试失败项（${failedCount}）`);
+      retryBtn.type = 'button';
+      retryBtn.title = '预填指令到输入框：保留已完成结果，只重试失败或阻塞任务';
+      retryBtn.addEventListener('click', () => {
+        const inp = document.getElementById('assistant-chat-input');
+        if (inp && !inp.disabled) {
+          const teamNo = team.team_id ? ` #${team.team_id}` : '';
+          inp.value = doneTasks > 0
+            ? `请保留团队${teamNo} 已完成的任务结果，仅针对失败或阻塞的任务调整策略后重试。`
+            : `请重新检查团队${teamNo} 失败的任务原因并调整方案后重试。`;
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          inp.focus();
+        }
+      });
+      progRow.append(retryBtn);
+    }
     if (totalTasks) tCard.append(progRow);
     if (team.objective) tCard.append(el('p', 'prism-muted-note', team.objective));
 
@@ -1239,9 +1281,11 @@
       paneHost.replaceChildren(mList);
     };
 
+    const memberNames = new Map(team.members.map(m => [m.member_key, m.display_name || m.member_key]));
+    const taskTitles = new Map(team.tasks.map(t => [t.task_key, t.title || t.task_key]));
+
     const renderTasksPane = () => {
       const tList = el('ul', 'prism-team-members');
-      const memberNames = new Map(team.members.map(m => [m.member_key, m.display_name || m.member_key]));
       if (!team.tasks.length) tList.append(el('li', 'prism-muted-note', '暂无任务明细。'));
       for (const t of team.tasks) {
         const row = el('li', 'prism-team-member-row');
@@ -1258,7 +1302,8 @@
           row.append(el('p', 'prism-muted-note', t.result.summary));
         }
         if (Array.isArray(t.depends_on) && t.depends_on.length) {
-          row.append(el('p', 'prism-team-finding', `前置依赖：${t.depends_on.join(', ')}`));
+          const depNames = t.depends_on.map((key) => taskTitles.get(key) || key);
+          row.append(el('p', 'prism-team-finding', `前置依赖：${depNames.join('、')}`));
         }
         tList.append(row);
       }
@@ -1268,12 +1313,14 @@
     const renderEventsPane = () => {
       const eList = el('ul', 'prism-team-members');
       if (!team.events.length) {
-        eList.append(el('li', 'prism-muted-note', '暂无调度记录。'));
+        eList.append(el('li', 'prism-muted-note', '暂无执行动态。'));
       } else {
         for (const ev of team.events.slice(-8).reverse()) {
           const row = el('li', 'prism-team-member-row');
+          const actionLabel = TEAM_EVENT_LABELS[ev.event_type] || ev.event_type || '阶段动态';
+          const actorLabel = friendlyEventActor(ev, memberNames);
           row.append(
-            el('div', 'prism-team-member-top', `${ev.event_type || ev.actor || 'event'} · ${ev.actor_address || ev.actor || 'coordinator'}`),
+            el('div', 'prism-team-member-top', `${actorLabel} · ${actionLabel}`),
           );
           const evMsg = ev.to_status ? `状态更新为${teamStatusLabel(ev.to_status)}` : '';
           if (evMsg) row.append(el('p', 'prism-team-finding', evMsg));

@@ -1822,7 +1822,7 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
     await handle.done
     if (!isCurrentSubmission() || deferred) return false
     if (protocolError) {
-      ElMessage.error(protocolError)
+      ElMessage.error(humanizeUserError(protocolError).message)
       appendErrorCard(protocolError)
       return false
     }
@@ -1832,7 +1832,7 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
     if (!isCurrentSubmission() || deferred) return false
     if (!(error instanceof Error && error.name === 'AbortError')) {
       const info = actionableError(error, 'Agent 请求失败')
-      ElMessage.error(info.message)
+      ElMessage.error(humanizeUserError(info.message).message)
       appendErrorCard(info.message, {
         retryable: info.retryable,
         nextAction: info.nextAction,

@@ -154,6 +154,25 @@ function approvalStatus(effectiveAt: string) {
   return canApprove(effectiveAt) ? `审批截止 ${date(deadline)}` : '审批已截止'
 }
 function margin(value: number | null | undefined) { return value == null ? '未核验' : `${(value / 100).toFixed(2)}%` }
+function marginTone(value: number | null | undefined) {
+  if (value == null) return 'is-pending'
+  return value >= 3000 ? 'is-ok' : 'is-warn'
+}
+function formatMicroMoney(value: number | null | undefined, symbol: '$' | '¥') {
+  if (value == null || !Number.isFinite(value)) return '未核验'
+  const major = value / 1_000_000
+  const formatted = major >= 0.01 ? major.toFixed(2) : major.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')
+  return `${symbol}${formatted}（${value} ${symbol === '$' ? '微美元' : '微元'}）`
+}
+function effectiveCountdown(effectiveAt: string) {
+  const targetMs = Date.parse(effectiveAt)
+  if (!Number.isFinite(targetMs)) return ''
+  const diffMin = Math.max(0, Math.ceil((targetMs - Date.now()) / 60_000))
+  if (diffMin < 60) return ` · 约 ${diffMin} 分钟后`
+  const hours = Math.floor(diffMin / 60)
+  if (hours < 24) return ` · 约 ${hours} 小时后`
+  return ` · 约 ${Math.floor(hours / 24)} 天后`
+}
 onMounted(() => { void load() })
 watch([userId, () => user.token], () => {
   ++accountScope
@@ -184,7 +203,7 @@ onBeforeUnmount(() => { ++accountScope })
                 :data-future-rate="row.id" :aria-pressed="selectedFuture?.id === row.id" :disabled="loading || busy"
                 @click="openFutureRate(row)">
           <span>费率 #{{ row.id }}</span>
-          <small>计划生效 {{ date(row.effective_at) }}</small>
+          <small>计划生效 {{ date(row.effective_at) }}{{ effectiveCountdown(row.effective_at) }}</small>
         </button>
         <h3 v-if="cancellations.length">取消申请</h3>
         <button v-for="item in cancellations" :key="item.id" type="button" class="review-row"
@@ -211,12 +230,23 @@ onBeforeUnmount(() => { ++accountScope })
         <div v-for="item in selected.items" :key="item.model_name" class="model">
           <strong>{{ item.model_name }}</strong>
           <p>用户费率（毫积分 / Token）：输入 {{ item.input_rate_numerator }}/{{ item.input_rate_denominator }}；输出 {{ item.output_rate_numerator }}/{{ item.output_rate_denominator }}</p>
-          <p>供应商价格（微美元 / 百万 Token）：输入 {{ item.provider_input_usd_micros_per_million }}；输出 {{ item.provider_output_usd_micros_per_million }}</p>
-          <p>供应商价格（人民币微元 / 百万 Token）：输入 {{ item.provider_input_cny_micros_per_million ?? '未核验' }}；输出 {{ item.provider_output_cny_micros_per_million ?? '未核验' }}</p>
-          <p>直采毛利：输入 {{ margin(selected.margin_bps[item.model_name]?.input_bps) }}；输出 {{ margin(selected.margin_bps[item.model_name]?.output_bps) }}</p>
+          <p>供应商价格（每百万 Token）：输入 {{ formatMicroMoney(item.provider_input_usd_micros_per_million, '$') }}；输出 {{ formatMicroMoney(item.provider_output_usd_micros_per_million, '$') }}</p>
+          <p>供应商人民币价（每百万 Token）：输入 {{ formatMicroMoney(item.provider_input_cny_micros_per_million, '¥') }}；输出 {{ formatMicroMoney(item.provider_output_cny_micros_per_million, '¥') }}</p>
+          <p>
+            直采毛利：
+            <span :class="['margin-pill', marginTone(selected.margin_bps[item.model_name]?.input_bps)]">输入 {{ margin(selected.margin_bps[item.model_name]?.input_bps) }}</span>
+            <span :class="['margin-pill', marginTone(selected.margin_bps[item.model_name]?.output_bps)]">输出 {{ margin(selected.margin_bps[item.model_name]?.output_bps) }}</span>
+          </p>
         </div>
-        <h3>工具价格</h3><p>Search：成本 {{ selected.tool_search_cost_cny_micros_per_success }} 人民币微元 / 次；用户价 {{ selected.tool_search_price_milli_per_success }} 毫积分 / 次；毛利 {{ margin(selected.tool_margin_bps.search) }}</p>
-        <p>Fetch：成本 {{ selected.tool_fetch_cost_cny_micros_per_success }} 人民币微元 / 次；用户价 {{ selected.tool_fetch_price_milli_per_success }} 毫积分 / 次；毛利 {{ margin(selected.tool_margin_bps.fetch) }}</p>
+        <h3>工具价格</h3>
+        <p>
+          Search：成本 {{ formatMicroMoney(selected.tool_search_cost_cny_micros_per_success, '¥') }} / 次；用户价 {{ selected.tool_search_price_milli_per_success }} 毫积分 / 次；
+          <span :class="['margin-pill', marginTone(selected.tool_margin_bps.search)]">毛利 {{ margin(selected.tool_margin_bps.search) }}</span>
+        </p>
+        <p>
+          Fetch：成本 {{ formatMicroMoney(selected.tool_fetch_cost_cny_micros_per_success, '¥') }} / 次；用户价 {{ selected.tool_fetch_price_milli_per_success }} 毫积分 / 次；
+          <span :class="['margin-pill', marginTone(selected.tool_margin_bps.fetch)]">毛利 {{ margin(selected.tool_margin_bps.fetch) }}</span>
+        </p>
         <p>供应商模型成本上涨 {{ selected.supplier_price_diff.increases.length }} 项，下降 {{ selected.supplier_price_diff.decreases.length }} 项；工具成本上涨 {{ selected.tool_supplier_price_diff.increases.length }} 项，下降 {{ selected.tool_supplier_price_diff.decreases.length }} 项。</p>
         <p v-if="selectedDeadline === null" role="status">生效时间无效，无法批准。</p>
         <p v-else-if="!canApprove(selected.effective_at)" role="status">审批已截止。</p>
@@ -256,11 +286,11 @@ onBeforeUnmount(() => { ++accountScope })
         <h3>模型价格</h3><div v-for="item in selectedCancel.catalog.items" :key="item.model_name" class="model">
           <strong>{{ item.model_name }}</strong>
           <p>用户费率（毫积分 / Token）：输入 {{ item.input_rate_numerator }}/{{ item.input_rate_denominator }}；输出 {{ item.output_rate_numerator }}/{{ item.output_rate_denominator }}</p>
-          <p>供应商价格（微美元 / 百万 Token）：输入 {{ item.provider_input_usd_micros_per_million }}；输出 {{ item.provider_output_usd_micros_per_million }}</p>
-          <p>供应商价格（人民币微元 / 百万 Token）：输入 {{ item.provider_input_cny_micros_per_million ?? '未核验' }}；输出 {{ item.provider_output_cny_micros_per_million ?? '未核验' }}</p>
+          <p>供应商价格（每百万 Token）：输入 {{ formatMicroMoney(item.provider_input_usd_micros_per_million, '$') }}；输出 {{ formatMicroMoney(item.provider_output_usd_micros_per_million, '$') }}</p>
+          <p>供应商人民币价（每百万 Token）：输入 {{ formatMicroMoney(item.provider_input_cny_micros_per_million, '¥') }}；输出 {{ formatMicroMoney(item.provider_output_cny_micros_per_million, '¥') }}</p>
         </div>
-        <h3>工具价格</h3><p>Search：成本 {{ selectedCancel.catalog.tool_search_cost_cny_micros_per_success }} 人民币微元 / 次；用户价 {{ selectedCancel.catalog.tool_search_price_milli_per_success }} 毫积分 / 次</p>
-        <p>Fetch：成本 {{ selectedCancel.catalog.tool_fetch_cost_cny_micros_per_success }} 人民币微元 / 次；用户价 {{ selectedCancel.catalog.tool_fetch_price_milli_per_success }} 毫积分 / 次</p>
+        <h3>工具价格</h3><p>Search：成本 {{ formatMicroMoney(selectedCancel.catalog.tool_search_cost_cny_micros_per_success, '¥') }} / 次；用户价 {{ selectedCancel.catalog.tool_search_price_milli_per_success }} 毫积分 / 次</p>
+        <p>Fetch：成本 {{ formatMicroMoney(selectedCancel.catalog.tool_fetch_cost_cny_micros_per_success, '¥') }} / 次；用户价 {{ selectedCancel.catalog.tool_fetch_price_milli_per_success }} 毫积分 / 次</p>
         <p v-if="selectedCancel.proposed_by === userId" role="status">不能复核自己的取消申请。</p>
         <template v-else><label for="rate-cancel-note">复核说明</label><textarea id="rate-cancel-note" v-model="note" maxlength="500" rows="3" :disabled="busy" />
           <div class="actions"><button type="button" :disabled="busy || !note.trim()" @click="decideCancellation('reject')">拒绝取消</button><button type="button" data-action="approve-cancel" :disabled="busy || !note.trim()" @click="decideCancellation('approve')">批准取消</button></div>
@@ -271,5 +301,9 @@ onBeforeUnmount(() => { ++accountScope })
 </template>
 
 <style scoped>
-.model { border-bottom: 1px solid var(--el-border-color); }
+.model { border-bottom: 1px solid var(--el-border-color); padding: 8px 0; }
+.margin-pill { display: inline-flex; align-items: center; margin-right: 6px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.margin-pill.is-ok { background: #e9f7ef; color: #227347; }
+.margin-pill.is-warn { background: #fdecee; color: #a92d3a; }
+.margin-pill.is-pending { background: #f2f4f8; color: #6c748a; }
 </style>

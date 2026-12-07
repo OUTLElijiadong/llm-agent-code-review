@@ -110,6 +110,18 @@
         </template>
       </section>
 
+      <details v-if="modelRateReferenceRows.length" class="card rate-reference-card">
+        <summary>查看当前模型按量计费参考（{{ modelRateReferenceRows.length }} 个模型）</summary>
+        <div class="rate-reference-grid">
+          <div v-for="rate in modelRateReferenceRows" :key="rate.model" class="rate-reference-item">
+            <strong>{{ rate.model }}</strong>
+            <span>输入：{{ number(rate.inputCreditsPerMillion) }} 积分（约 ¥{{ rate.inputYuanPerMillion }}）/ 百万 Token</span>
+            <span>输出：{{ number(rate.outputCreditsPerMillion) }} 积分（约 ¥{{ rate.outputYuanPerMillion }}）/ 百万 Token</span>
+          </div>
+        </div>
+        <p class="muted">精确按实际 Token 与单次向上取整毫积分扣费（1 积分 = 1,000 毫积分），参考人民币按当前积分包单价折算。</p>
+      </details>
+
       <PrismOptionsDialog v-if="currentUserId && pricing" v-model="optionsDialogVisible" title="购买选项">
         <form class="options-form" @submit.prevent="submitOptionsForm">
           <fieldset class="options-fieldset">
@@ -992,6 +1004,28 @@ function canCancelOrder(order: DisplayOrder) {
 const number = (value: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 }).format(value)
 const money = (fen: number) => `¥${(fen / 100).toFixed(2)}`
 const points = (milli: number) => `${number(milli / 1000)} 积分`
+const modelRateReferenceRows = computed(() => {
+  const current = pricing.value
+  if (!current?.billable_models?.length) return []
+  const yuanPerCredit = current.credit_pack.credits > 0
+    ? (current.credit_pack.price_fen / 100) / current.credit_pack.credits
+    : 0.004
+  return current.billable_models
+    .map((model) => {
+      const rate = current.model_milli_per_token[model]
+      if (!rate) return null
+      const inputCreditsPerMillion = rate.input * 1000
+      const outputCreditsPerMillion = rate.output * 1000
+      return {
+        model,
+        inputCreditsPerMillion,
+        outputCreditsPerMillion,
+        inputYuanPerMillion: (inputCreditsPerMillion * yuanPerCredit).toFixed(2),
+        outputYuanPerMillion: (outputCreditsPerMillion * yuanPerCredit).toFixed(2),
+      }
+    })
+    .filter((row): row is NonNullable<typeof row> => Boolean(row))
+})
 function orderAmount(order: DisplayOrder, unit: 'symbol' | 'yuan' = 'symbol') {
   if (order.channel !== 'wallet') return formatBillingCash(order.amount_fen, unit) ?? '—'
   const amount = formatBillingCredits(order.amount_milli)
@@ -2218,6 +2252,12 @@ h2 { margin: 0; font-size: 17px; }
 .enterprise-subscription dd small { color: var(--el-text-color-secondary); }
 
 .purchase { max-width: 760px; }
+.rate-reference-card { max-width: 760px; margin-top: 14px; }
+.rate-reference-card > summary { cursor: pointer; font-weight: 600; font-size: 14px; color: var(--el-text-color-primary); }
+.rate-reference-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 12px 0 8px; }
+.rate-reference-item { display: grid; gap: 4px; padding: 10px 12px; border-radius: var(--r-md); background: var(--surface-3); font-size: 12.5px; }
+.rate-reference-item strong { font-size: 13px; color: var(--el-text-color-primary); }
+.rate-reference-item span { color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; }
 .purchase-head { padding-bottom: 14px; border-bottom: 1px solid var(--surface-border); flex-wrap: wrap; }
 .purchase-account { display: grid; gap: 4px; min-width: 0; }
 .purchase-label { color: var(--el-text-color-secondary); font-size: 12px; }

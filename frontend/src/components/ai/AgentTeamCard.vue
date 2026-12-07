@@ -222,8 +222,10 @@ function openPanel(): void {
         <span v-if="counts.running" class="stat stat-run">{{ counts.running }} 运行中</span>
         <span v-if="counts.queued" class="stat stat-queue">{{ counts.queued }} 排队中</span>
         <span v-if="counts.failed" class="stat stat-fail">{{ counts.failed }} 失败</span>
+        <span v-if="counts.blocked" class="stat stat-fail">{{ counts.blocked }} 阻塞</span>
       </span>
-      <span class="team-card-duration">{{ isRunning ? "已运行" : "耗时" }} {{ workingDuration }}</span>
+      <span v-if="(counts.failed || counts.blocked) && team.status !== 'cancelled'" class="team-card-action-hint">点击查看或处理失败项 ›</span>
+      <span v-else class="team-card-duration">{{ isRunning ? "已运行" : "耗时" }} {{ workingDuration }}</span>
     </div>
 
     <div v-if="loading" class="team-card-loading">
@@ -307,6 +309,7 @@ function openPanel(): void {
 .stat-run { color: var(--brand-600, #4a46d4); }
 .stat-queue { color: var(--gray-400, #9ba3b0); }
 .stat-fail { color: var(--color-danger, #dc4961); }
+.team-card-action-hint { color: var(--color-danger, #dc4961); font-weight: 550; white-space: nowrap; }
 .team-card-duration { color: var(--gray-400, #9ba3b0); white-space: nowrap; }
 
 .team-card-loading { display: flex; gap: 4px; justify-content: center; padding-top: 6px; }

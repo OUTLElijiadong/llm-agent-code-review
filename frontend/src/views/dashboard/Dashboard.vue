@@ -34,7 +34,7 @@
       </template>
     </PrismOptionsDialog>
 
-    <p class="load-feedback" role="status" aria-live="polite" data-testid="dashboard-progress">
+    <p v-if="loading || failedReads > 0" class="load-feedback" role="status" aria-live="polite" data-testid="dashboard-progress">
       {{ loading ? '正在读取仪表盘' : '仪表盘读取结束' }} · 已返回 {{ completedReads }} / 5 项
       <span v-if="failedReads"> · {{ failedReads }} 项读取失败，请在对应分区重试</span>
     </p>

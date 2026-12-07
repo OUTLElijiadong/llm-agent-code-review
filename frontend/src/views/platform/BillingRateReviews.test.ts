@@ -223,4 +223,34 @@ describe('费率待复核', () => {
     expect(api.decide).toHaveBeenCalledWith(2, 'approve', '', 'review-session')
     wrapper.unmount()
   })
+
+  it('待审费率详情将供应商微美元/微元同步换算为易读金额与毛利标签', async () => {
+    const pricedRow = {
+      ...row,
+      model_cny_source_url: 'https://api-docs.deepseek.com/zh-cn/quick_start/pricing/',
+      model_cny_source_checked_at: '2026-11-08T00:00:00Z',
+      margin_bps: { 'deepseek-flash': { input_bps: 4962, output_bps: 2500 } },
+      items: [{
+        model_name: 'deepseek-flash',
+        input_rate_numerator: 1, input_rate_denominator: 1,
+        output_rate_numerator: 4, output_rate_denominator: 1,
+        provider_input_usd_micros_per_million: 300000,
+        provider_output_usd_micros_per_million: 1200000,
+        provider_input_cny_micros_per_million: 2000000,
+        provider_output_cny_micros_per_million: 8000000,
+      }],
+    }
+    api.list.mockResolvedValueOnce({ items: [pricedRow], future_items: [future] })
+    api.get.mockResolvedValueOnce(pricedRow)
+    const wrapper = mount(BillingRateReviews)
+    await flushPromises()
+    await wrapper.get('[data-review="2"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('$0.30')
+    expect(wrapper.text()).toContain('¥2.00')
+    expect(wrapper.text()).toContain('输入 49.62%')
+    expect(wrapper.find('.margin-pill.is-ok').exists()).toBe(true)
+    expect(wrapper.find('.margin-pill.is-warn').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

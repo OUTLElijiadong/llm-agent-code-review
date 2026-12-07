@@ -113,6 +113,16 @@ describe('审查详情纵向滚动布局', () => {
     await renderDetail()
 
     expect(wrapper.element.querySelector('.execution-panel')).not.toBeNull()
+    const head = wrapper.element.querySelector('.task-head')!
+    const disclosure = wrapper.element.querySelector('details.execution-disclosure') as HTMLDetailsElement | null
+    expect(disclosure).not.toBeNull()
+    expect(Boolean(head.compareDocumentPosition(disclosure!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(disclosure!.open).toBe(true)
+
+    wrapper.unmount()
+    review.getReviewTaskDetail.mockResolvedValue(taskResult({ status: 'success', coverage: { stage: 'complete', current_file: null, completed_files: 8, total_files: 8 } }))
+    await renderDetail()
+    expect((wrapper.element.querySelector('details.execution-disclosure') as HTMLDetailsElement).open).toBe(false)
     const page = reviewDetailStyles.match(/\.review-detail-page\s*\{([^}]+)\}/)?.[1] ?? ''
     const workbench = reviewDetailStyles.match(/\.workbench\s*\{([^}]+)\}/)?.[1] ?? ''
 

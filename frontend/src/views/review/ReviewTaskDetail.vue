@@ -23,36 +23,6 @@
 
     <!-- ============ 正常内容 ============ -->
     <template v-else>
-    <section v-if="task" class="execution-panel" aria-label="执行阶段与覆盖">
-      <div class="execution-status" role="status" aria-live="polite" aria-atomic="true">
-        <div class="execution-heading">
-          <strong>{{ stageLabel }}</strong>
-          <span v-if="!isSandboxReport || task.model_name">{{ modelLabel }}</span>
-          <span v-if="detailError" class="stale-note">上次成功获取的数据；当前连接已中断</span>
-          <span v-else-if="refreshing">正在获取最新状态…</span>
-        </div>
-        <dl v-if="isSandboxReport" class="coverage-grid">
-          <div><dt>已处理范围 / 总范围</dt><dd>{{ coverageCount(task.processed_files) }} / {{ coverageCount(task.total_files) }}</dd></div>
-        </dl>
-        <dl v-else class="coverage-grid">
-          <div><dt>当前文件</dt><dd>{{ task.coverage?.current_file || '未知（接口未提供）' }}</dd></div>
-          <div><dt>已完成文件 / 总文件</dt><dd>{{ coverageCount(task.coverage?.completed_files) }} / {{ coverageCount(task.coverage?.total_files) }}</dd></div>
-          <div v-if="showCurrentFileChunks"><dt>当前文件分片</dt><dd>{{ currentFileChunkText(task.coverage) }}</dd></div>
-          <div v-if="chunkReceiptSummary" data-testid="chunk-receipts"><dt>片段处理回执</dt><dd>{{ chunkReceiptSummary.label }}</dd></div>
-        </dl>
-        <p v-if="chunkReceiptSummary?.note" class="coverage-note" data-testid="chunk-receipts-note">{{ chunkReceiptSummary.note }}。</p>
-        <p v-if="chunkReceiptSummary?.missingFiles.length" class="coverage-note coverage-note--warning" role="note">
-          缺少回执的文件：{{ chunkReceiptSummary.missingFiles.join('、') }}
-        </p>
-        <p v-if="isSandboxReport" class="coverage-note">沙箱测试按任务范围记录完成情况；逐文件、分片和模型信息以报告中已保存的证据为准。</p>
-        <p v-if="isSandboxReport && task?.coverage?.verification_status !== 'complete'" class="coverage-note coverage-note--warning" role="note">
-          {{ sandboxCoverageLabel(task?.coverage?.verification_status) }}<span v-if="task?.coverage?.reason && task?.status !== 'failed'">：{{ task.coverage.reason }}</span>。评分保留为本次记录值，不表示完整黑盒/白盒验证通过。
-        </p>
-        <p v-else class="coverage-note">仅展示服务端返回的执行记录；当前文件分片不是全任务合计，未知字段不推算为进度。</p>
-      </div>
-      <div v-if="taskFailure" class="execution-error" role="alert">{{ taskFailure }}</div>
-    </section>
-
     <div v-if="detailError" class="connection-error" role="alert">
       <strong>状态更新失败：{{ detailError }}</strong>
       <p>已暂停自动刷新。重新获取只读取原任务状态，不会重新发起审查。</p>
@@ -60,7 +30,7 @@
       <el-button :loading="refreshing" :disabled="refreshing" @click="loadAllData">{{ refreshing ? '正在重新连接' : '重新获取状态' }}</el-button>
     </div>
 
-    <!-- ============ 顶部摘要条 ============ -->
+    <!-- ============ 顶部结论摘要条（结论优先） ============ -->
     <header class="task-head">
       <el-button link class="back-btn" @click="goBack(router, '/reviews')">
         <el-icon><ArrowLeft /></el-icon>返回
@@ -167,6 +137,46 @@
       <p v-else>报告未保存可识别的问题清单，条目数与严重度未确定。</p>
       <p v-if="!task?.report_issue_summary?.structured_issues">该报告没有结构化问题明细，请在报告中查看发现、证据和修复建议。</p>
     </section>
+
+    <details v-if="task" class="execution-disclosure" :open="executionNeedsAttention || undefined">
+      <summary class="execution-disclosure-summary">
+        <span>执行记录 · {{ stageLabel }}</span>
+        <span class="execution-disclosure-meta">
+          <template v-if="isSandboxReport">{{ coverageCount(task.processed_files) }} / {{ coverageCount(task.total_files) }}</template>
+          <template v-else>{{ coverageCount(task.coverage?.completed_files) }} / {{ coverageCount(task.coverage?.total_files) }} 文件</template>
+          <template v-if="!isSandboxReport || task.model_name"> · {{ modelLabel }}</template>
+        </span>
+      </summary>
+      <section class="execution-panel" aria-label="执行阶段与覆盖">
+        <div class="execution-status" role="status" aria-live="polite" aria-atomic="true">
+          <div class="execution-heading">
+            <strong>{{ stageLabel }}</strong>
+            <span v-if="!isSandboxReport || task.model_name">{{ modelLabel }}</span>
+            <span v-if="detailError" class="stale-note">上次成功获取的数据；当前连接已中断</span>
+            <span v-else-if="refreshing">正在获取最新状态…</span>
+          </div>
+          <dl v-if="isSandboxReport" class="coverage-grid">
+            <div><dt>已处理范围 / 总范围</dt><dd>{{ coverageCount(task.processed_files) }} / {{ coverageCount(task.total_files) }}</dd></div>
+          </dl>
+          <dl v-else class="coverage-grid">
+            <div><dt>当前文件</dt><dd>{{ task.coverage?.current_file || '未记录' }}</dd></div>
+            <div><dt>已完成文件 / 总文件</dt><dd>{{ coverageCount(task.coverage?.completed_files) }} / {{ coverageCount(task.coverage?.total_files) }}</dd></div>
+            <div v-if="showCurrentFileChunks"><dt>当前文件分片</dt><dd>{{ currentFileChunkText(task.coverage) }}</dd></div>
+            <div v-if="chunkReceiptSummary" data-testid="chunk-receipts"><dt>片段处理回执</dt><dd>{{ chunkReceiptSummary.label }}</dd></div>
+          </dl>
+          <p v-if="chunkReceiptSummary?.note" class="coverage-note" data-testid="chunk-receipts-note">{{ chunkReceiptSummary.note }}。</p>
+          <p v-if="chunkReceiptSummary?.missingFiles.length" class="coverage-note coverage-note--warning" role="note">
+            缺少回执的文件：{{ chunkReceiptSummary.missingFiles.join('、') }}
+          </p>
+          <p v-if="isSandboxReport" class="coverage-note">沙箱测试按任务范围记录完成情况；逐文件、分片和模型信息以报告中已保存的证据为准。</p>
+          <p v-if="isSandboxReport && task?.coverage?.verification_status !== 'complete'" class="coverage-note coverage-note--warning" role="note">
+            {{ sandboxCoverageLabel(task?.coverage?.verification_status) }}<span v-if="task?.coverage?.reason && task?.status !== 'failed'">：{{ task.coverage.reason }}</span>。评分保留为本次记录值，不表示完整黑盒/白盒验证通过。
+          </p>
+          <p v-else class="coverage-note">按文件完成数与服务端回执记录汇总进度。</p>
+        </div>
+        <div v-if="taskFailure" class="execution-error" role="alert">{{ taskFailure }}</div>
+      </section>
+    </details>
 
     <section v-if="task?.aggregation_summary?.aggregated" class="trust-strip" aria-label="可信聚合状态">
       <span class="trust-title">可信聚合</span>
@@ -509,7 +519,7 @@ function sandboxCoverageLabel(status?: string | null) {
   if (status === 'failed') return '验证未通过；分数按已执行检查项通过率计算'
   return '历史记录未保存覆盖证据，无法确认验证范围'
 }
-const modelLabel = computed(() => task.value?.model_name?.trim() || '模型未知（接口未提供）')
+const modelLabel = computed(() => task.value?.model_name?.trim() || '模型未知')
 const stageLabel = computed(() => {
   if (isSandboxReport.value) return statusLabels[task.value?.status ?? ''] || '状态未记录'
   const stage = task.value?.coverage?.stage
@@ -517,7 +527,7 @@ const stageLabel = computed(() => {
     queued: '等待执行', analyzing: '分析中', complete: '执行完成',
     failed: '执行失败', cancelled: '已取消', deleted: '已删除',
   }
-  return stage ? labels[stage] || `未知阶段（${stage}）` : '阶段未知（接口未提供）'
+  return stage ? labels[stage] || `未知阶段（${stage}）` : '阶段未知'
 })
 const taskFailure = computed(() => {
   if (isSandboxReport.value && task.value?.status === 'failed') {
@@ -525,6 +535,13 @@ const taskFailure = computed(() => {
   }
   return task.value?.coverage?.error || task.value?.error_message || (task.value?.status === 'failed' ? '审查失败，接口未提供具体原因。' : '')
 })
+const executionNeedsAttention = computed(() => Boolean(
+  !task.value
+  || ['pending', 'running', 'failed'].includes(task.value.status)
+  || detailError.value
+  || taskFailure.value
+  || (isSandboxReport.value && task.value.coverage?.verification_status !== 'complete'),
+))
 
 function coverageCount(value: unknown): string {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? String(value) : '未知'
@@ -1147,6 +1164,40 @@ useAgentPageRefresh({ pages: ['/reviews', '/issues', '/security'], refresh: load
 .request-id { margin: 6px 0; color: var(--gray-600); overflow-wrap: anywhere; }
 .recovery-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .recovery-actions :deep(.el-button + .el-button) { margin-left: 0; }
+
+.execution-disclosure {
+  border: 1px solid var(--gray-200);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.execution-disclosure-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 16px;
+  cursor: pointer;
+  color: var(--gray-700);
+  font-size: 13px;
+  font-weight: 600;
+  list-style: none;
+}
+
+.execution-disclosure-summary::-webkit-details-marker { display: none; }
+
+.execution-disclosure-meta {
+  color: var(--gray-500);
+  font-size: 12px;
+  font-weight: 450;
+}
+
+.execution-disclosure .execution-panel {
+  border: 0;
+  border-top: 1px solid var(--gray-100);
+  border-radius: 0 0 12px 12px;
+}
 
 .execution-panel {
   padding: 16px 20px;

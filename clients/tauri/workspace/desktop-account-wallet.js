@@ -188,16 +188,26 @@
 
       const models = Array.isArray(p.billable_models) ? p.billable_models : [];
       if (models.length) {
+        const creditsPack = Number(p.credit_pack?.credits || 1000);
+        const priceFenPack = Number(p.credit_pack?.price_fen || 400);
+        const yuanPerCredit = creditsPack > 0 ? (priceFenPack / 100) / creditsPack : 0.004;
         const sec = el('section', null, 'prism-wallet-rates');
-        sec.append(el('h3', '托管模型按量自动扣款费率（每 Token 毫积分）'));
+        sec.append(el('h3', '托管模型按量计费参考（每百万 Token）'));
         const list = el('div', null, 'prism-wallet-rate-list');
         const rateMap = p.model_milli_per_token || {};
         for (const modelName of models) {
           const r = rateMap[modelName];
           const row = el('div', null, 'prism-wallet-rate-row');
-          const txt = typeof r === 'object' && r !== null
-            ? `输入 ${r.input ?? '—'} · 输出 ${r.output ?? '—'} 毫积分/Token`
-            : `${r ?? '—'} 毫积分/Token`;
+          let txt = '暂未定价';
+          if (typeof r === 'object' && r !== null) {
+            const inCreditsM = Number(r.input || 0) * 1000;
+            const outCreditsM = Number(r.output || 0) * 1000;
+            const inYuan = (inCreditsM * yuanPerCredit).toFixed(2);
+            const outYuan = (outCreditsM * yuanPerCredit).toFixed(2);
+            txt = `输入 ${inCreditsM.toLocaleString('zh-CN')} 积分（约 ¥${inYuan}） · 输出 ${outCreditsM.toLocaleString('zh-CN')} 积分（约 ¥${outYuan}）｜精确 ${r.input ?? '—'}/${r.output ?? '—'} 毫积分/Token`;
+          } else if (r != null) {
+            txt = `${r} 毫积分/Token`;
+          }
           row.append(el('strong', String(modelName)), el('span', txt));
           list.append(row);
         }
