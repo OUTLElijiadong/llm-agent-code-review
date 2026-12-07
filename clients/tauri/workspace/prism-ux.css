@@ -3337,6 +3337,24 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
   gap: 6px;
 }
 
+.prism-quick-chips.is-composer-bar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0 4px;
+  scrollbar-width: none;
+  flex: 0 0 auto;
+}
+
+.prism-quick-chips.is-composer-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.prism-quick-chips.is-composer-bar .prism-quick-chip {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 .prism-quick-chip {
   min-height: 26px;
   padding: 3px 10px;

@@ -47,10 +47,27 @@
     <section class="panel draft-panel" aria-labelledby="draft-title">
       <div class="section-head">
         <div><h2 id="draft-title">创建费率草稿</h2><p>草稿需覆盖当前全部可计费模型；来源摘要由服务器根据本次提交的价格事实生成。</p></div>
+        <div class="form-quick-bar" aria-label="快捷录入辅助">
+          <button
+            type="button"
+            class="quick-btn"
+            :disabled="busy || !reusableCnyCatalog"
+            :title="reusableCnyCatalog ? `复用版本 #${reusableCnyCatalog.id} 的核价参数（核验时间仍需按实际核验填写）` : '暂无已核验双币目录可复用'"
+            @click="copyLatestVerifiedCatalog"
+          >复用上次已核验参数</button>
+          <button type="button" class="quick-btn" :disabled="busy" @click="fillCheckedTimesNow">核验时间设为当前</button>
+        </div>
       </div>
-      <form class="catalog-form" @submit.prevent="createDraft">
+      <form class="catalog-form" @submit.prevent="createDraft(false)">
         <div class="form-grid">
-          <label class="field"><span>计划生效时间（本地时区）</span><input v-model="form.effectiveLocal" type="datetime-local" required :disabled="busy" /></label>
+          <label class="field">
+            <span>计划生效时间（本地时区）</span>
+            <input v-model="form.effectiveLocal" type="datetime-local" required :disabled="busy" />
+            <div class="preset-chips">
+              <button type="button" class="chip-btn" :disabled="busy" @click="setEffectiveOffsetMinutes(65)">+65 分钟（最快可批）</button>
+              <button type="button" class="chip-btn" :disabled="busy" @click="setEffectiveTomorrowMidnight">明天 00:00</button>
+            </div>
+          </label>
           <label class="field"><span>模型美元官方价格页面</span><input v-model.trim="form.sourceUrl" type="url" maxlength="512" required placeholder="https://api-docs.deepseek.com/quick_start/pricing/" :disabled="busy" /></label>
           <label class="field"><span>模型美元价格核验时间（本地时区）</span><input v-model="form.checkedLocal" type="datetime-local" required :disabled="busy" /></label>
           <label class="field"><span>模型人民币官方价格页面</span><input v-model.trim="form.modelCnySourceUrl" type="url" maxlength="512" required aria-label="模型人民币价格来源" placeholder="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/" :disabled="busy" /></label>
@@ -65,16 +82,38 @@
 
         <div class="table-wrap rate-items">
           <table>
-            <thead><tr><th>可计费模型</th><th>用户输入费率<br /><small>毫积分 / Token</small></th><th>用户输出费率<br /><small>毫积分 / Token</small></th><th>供应商输入价<br /><small>美元 / 百万 Token</small></th><th>供应商输出价<br /><small>美元 / 百万 Token</small></th><th>供应商输入价<br /><small>人民币微元 / 百万 Token</small></th><th>供应商输出价<br /><small>人民币微元 / 百万 Token</small></th></tr></thead>
+            <thead><tr><th>可计费模型</th><th>用户输入费率<br /><small>毫积分 / Token</small></th><th>用户输出费率<br /><small>毫积分 / Token</small></th><th>供应商输入价<br /><small>美元 / 百万 Token</small></th><th>供应商输出价<br /><small>美元 / 百万 Token</small></th><th>供应商输入价<br /><small>人民币微元 / 百万 Token</small></th><th>供应商输出价<br /><small>人民币微元 / 百万 Token</small></th><th>实时毛利预估<br /><small>需 ≥ 30%</small></th></tr></thead>
             <tbody>
               <tr v-for="item in form.items" :key="item.model_name">
                 <th scope="row">{{ item.model_name }}</th>
                 <td><div class="fraction"><input v-model.number="item.input_rate_numerator" type="number" min="1" step="1" :aria-label="`${item.model_name} 用户输入费率分子`" :disabled="busy" /><span>/</span><input v-model.number="item.input_rate_denominator" type="number" min="1" step="1" :aria-label="`${item.model_name} 用户输入费率分母`" :disabled="busy" /></div></td>
                 <td><div class="fraction"><input v-model.number="item.output_rate_numerator" type="number" min="1" step="1" :aria-label="`${item.model_name} 用户输出费率分子`" :disabled="busy" /><span>/</span><input v-model.number="item.output_rate_denominator" type="number" min="1" step="1" :aria-label="`${item.model_name} 用户输出费率分母`" :disabled="busy" /></div></td>
-                <td><label class="money-input"><span>$</span><input v-model.number="item.provider_input_usd_micros_per_million" type="number" min="0" step="1" :aria-label="`${item.model_name} 供应商输入价格，微美元每百万 Token`" :disabled="busy" /></label></td>
-                <td><label class="money-input"><span>$</span><input v-model.number="item.provider_output_usd_micros_per_million" type="number" min="0" step="1" :aria-label="`${item.model_name} 供应商输出价格，微美元每百万 Token`" :disabled="busy" /></label></td>
-                <td><label class="money-input"><span>¥</span><input v-model.number="item.provider_input_cny_micros_per_million" type="number" min="1" step="1" required :aria-label="`${item.model_name} 供应商输入价格，人民币微元每百万 Token`" :disabled="busy" /></label></td>
-                <td><label class="money-input"><span>¥</span><input v-model.number="item.provider_output_cny_micros_per_million" type="number" min="1" step="1" required :aria-label="`${item.model_name} 供应商输出价格，人民币微元每百万 Token`" :disabled="busy" /></label></td>
+                <td>
+                  <label class="money-input"><span>$</span><input v-model.number="item.provider_input_usd_micros_per_million" type="number" min="0" step="1" :aria-label="`${item.model_name} 供应商输入价格，微美元每百万 Token`" :disabled="busy" /></label>
+                  <small class="unit-preview">{{ formatMicroCurrency(item.provider_input_usd_micros_per_million, '$', '/ 百万') }}</small>
+                </td>
+                <td>
+                  <label class="money-input"><span>$</span><input v-model.number="item.provider_output_usd_micros_per_million" type="number" min="0" step="1" :aria-label="`${item.model_name} 供应商输出价格，微美元每百万 Token`" :disabled="busy" /></label>
+                  <small class="unit-preview">{{ formatMicroCurrency(item.provider_output_usd_micros_per_million, '$', '/ 百万') }}</small>
+                </td>
+                <td>
+                  <label class="money-input"><span>¥</span><input v-model.number="item.provider_input_cny_micros_per_million" type="number" min="1" step="1" required :aria-label="`${item.model_name} 供应商输入价格，人民币微元每百万 Token`" :disabled="busy" /></label>
+                  <small class="unit-preview">{{ formatMicroCurrency(item.provider_input_cny_micros_per_million, '¥', '/ 百万') }}</small>
+                </td>
+                <td>
+                  <label class="money-input"><span>¥</span><input v-model.number="item.provider_output_cny_micros_per_million" type="number" min="1" step="1" required :aria-label="`${item.model_name} 供应商输出价格，人民币微元每百万 Token`" :disabled="busy" /></label>
+                  <small class="unit-preview">{{ formatMicroCurrency(item.provider_output_cny_micros_per_million, '¥', '/ 百万') }}</small>
+                </td>
+                <td class="margin-preview-cell">
+                  <div class="margin-preview-badges">
+                    <span :class="['margin-badge', marginClass(estimateItemMarginPct(item, 'input'))]">
+                      入 {{ formatEstimatedMargin(estimateItemMarginPct(item, 'input')) }}
+                    </span>
+                    <span :class="['margin-badge', marginClass(estimateItemMarginPct(item, 'output'))]">
+                      出 {{ formatEstimatedMargin(estimateItemMarginPct(item, 'output')) }}
+                    </span>
+                  </div>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -90,63 +129,62 @@
           </div>
           <div class="tool-rate-grid">
             <fieldset v-for="tool in toolNames" :key="tool.key" class="tool-rate-card">
-              <legend>{{ tool.label }}</legend>
-              <label class="field"><span>供应商成本（折算后人民币微元 / 成功请求）</span><input v-model.number="form[tool.costField]" type="number" min="0" step="1" :aria-label="`${tool.label} 供应商成本，人民币微元每成功请求`" :disabled="busy" /><small>按已核验汇率折算外币报价并向上取整；低于当前官方双币报价的输入会被拒绝。</small></label>
+              <legend>{{ tool.label }} <span v-if="form[tool.costField] > 0 || form[tool.priceField] > 0" :class="['margin-badge', marginClass(estimateToolMarginPct(form[tool.costField], form[tool.priceField]))]">预估毛利 {{ formatEstimatedMargin(estimateToolMarginPct(form[tool.costField], form[tool.priceField])) }}</span></legend>
+              <label class="field"><span>供应商成本（折算后人民币微元 / 成功请求）</span><input v-model.number="form[tool.costField]" type="number" min="0" step="1" :aria-label="`${tool.label} 供应商成本，人民币微元每成功请求`" :disabled="busy" /><small>{{ formatMicroCurrency(form[tool.costField], '¥', '/ 次') || '0 表示暂不启用。' }} 按已核验汇率折算外币报价并向上取整；低于当前官方双币报价的输入会被拒绝。</small></label>
               <label class="field"><span>用户收费（毫积分 / 成功请求）</span><input v-model.number="form[tool.priceField]" type="number" min="0" step="1" :aria-label="`${tool.label} 用户费率，毫积分每成功请求`" :disabled="busy" /><small>按上方积分包收入基准核算至少 30% 直采毛利。</small></label>
             </fieldset>
           </div>
         </section>
-        <div class="form-actions"><button class="primary" type="submit" :disabled="busy || loading || form.items.length === 0">{{ busy ? '正在提交…' : '创建待审批草稿' }}</button></div>
+        <div class="form-actions">
+          <button v-if="isUniqueSuperAdmin" type="submit" :disabled="busy || loading || form.items.length === 0">{{ busy ? '正在提交…' : '仅存为草稿' }}</button>
+          <button v-if="isUniqueSuperAdmin" class="primary" type="button" :disabled="busy || loading || form.items.length === 0" @click="createDraft(true)">{{ busy ? '正在处理…' : '创建并直接审核通过' }}</button>
+          <button v-else class="primary" type="submit" :disabled="busy || loading || form.items.length === 0">{{ busy ? '正在提交…' : '创建待审批草稿' }}</button>
+        </div>
       </form>
     </section>
 
     <section class="catalog-section" aria-labelledby="history-title">
-      <div class="section-head"><div><h2 id="history-title">版本与审批记录</h2><p>目录及供应商核价快照按版本保留；拒绝和取消也会追加事件记录。</p></div><span class="count">{{ catalogs.length }} 个版本</span></div>
+      <div class="section-head"><div><h2 id="history-title">版本与审批记录</h2><p>当前生效、已批待生效与待审核版本置顶展示；已拒绝/已取消历史记录自动收纳。</p></div><span class="count">{{ catalogs.length }} 个版本</span></div>
       <p v-if="loading && catalogs.length === 0" class="panel empty" role="status">正在读取费率版本…</p>
       <p v-else-if="catalogs.length === 0" class="panel empty">尚无费率目录。</p>
-      <article v-for="catalog in catalogs" :key="catalog.id" class="panel catalog-card">
-        <header class="catalog-head">
-          <div><div class="catalog-title"><span :class="['status-pill', statusClass(catalog)]">{{ statusLabel(catalog) }}</span><code>{{ catalog.version_key }}</code></div><h3>{{ dateTime(catalog.effective_at) }}</h3><p>{{ catalog.change_note }}</p></div>
-          <span class="source-age">来源核验 {{ dateTime(catalog.source_checked_at) }}</span>
-        </header>
-        <dl class="catalog-facts">
-          <div><dt>模型美元价格来源</dt><dd><a :href="catalog.source_url" target="_blank" rel="noopener noreferrer">{{ catalog.source_url }}</a><small>核验 {{ dateTime(catalog.source_checked_at) }}</small></dd></div>
-          <div><dt>模型人民币价格来源</dt><dd><template v-if="catalog.model_cny_source_url && catalog.model_cny_source_checked_at"><a :href="catalog.model_cny_source_url" target="_blank" rel="noopener noreferrer">{{ catalog.model_cny_source_url }}</a><small>核验 {{ dateTime(catalog.model_cny_source_checked_at) }}</small></template><span v-else>未核验</span></dd></div>
-          <div><dt>工具人民币价格来源</dt><dd><template v-if="catalog.tool_cny_source_url && catalog.tool_cny_source_checked_at"><a :href="catalog.tool_cny_source_url" target="_blank" rel="noopener noreferrer">{{ catalog.tool_cny_source_url }}</a><small>核验 {{ dateTime(catalog.tool_cny_source_checked_at) }}</small></template><span v-else>未启用</span></dd></div>
-          <div><dt>工具美元价格来源</dt><dd><template v-if="catalog.tool_usd_source_url && catalog.tool_usd_source_checked_at"><a :href="catalog.tool_usd_source_url" target="_blank" rel="noopener noreferrer">{{ catalog.tool_usd_source_url }}</a><small>核验 {{ dateTime(catalog.tool_usd_source_checked_at) }}</small></template><span v-else>未启用</span></dd></div>
-          <div><dt>汇率来源</dt><dd><a :href="catalog.fx_source_url" target="_blank" rel="noopener noreferrer">{{ catalog.fx_source_url }}</a><small>核验 {{ dateTime(catalog.fx_source_checked_at) }}</small></dd></div>
-          <div><dt>价格事实摘要</dt><dd><code>{{ catalog.source_sha256 }}</code></dd></div>
-          <div><dt>汇率快照</dt><dd>¥{{ catalog.fx_cny_per_usd.toFixed(4) }} / USD</dd></div>
-          <div><dt>积分收入基准</dt><dd>{{ money(catalog.credit_pack_price_fen) }} / {{ catalog.credit_pack_credits.toLocaleString() }} 积分</dd></div>
-          <div><dt>创建 / 审批</dt><dd>#{{ catalog.created_by ?? '迁移基线' }} / {{ catalog.approved_by ?? '—' }}</dd></div>
-        </dl>
-        <div class="margin-grid" aria-label="Token 直采毛利估算">
-          <div v-for="item in catalog.items" :key="item.model_name" class="margin-item">
-            <strong>{{ item.model_name }}</strong>
-            <span v-if="catalog.model_cny_source_url && catalog.model_cny_source_checked_at && item.provider_input_cny_micros_per_million != null && item.provider_output_cny_micros_per_million != null">输入 {{ margin(catalog.margin_bps[item.model_name]?.input_bps) }} · 输出 {{ margin(catalog.margin_bps[item.model_name]?.output_bps) }}<br />人民币输入 ¥{{ (item.provider_input_cny_micros_per_million / 1_000_000).toFixed(2) }} · 输出 ¥{{ (item.provider_output_cny_micros_per_million / 1_000_000).toFixed(2) }} / 百万 Token</span>
-            <span v-else>人民币价格未核验，无法确认双币毛利</span>
-          </div>
+      <BillingRateCatalogCard
+        v-for="catalog in activeAndPendingCatalogs"
+        :key="catalog.id"
+        :catalog="catalog"
+        :status-label="statusLabel(catalog)"
+        :status-class="statusClass(catalog)"
+        :countdown-text="catalog.status === 'approved' && isFuture(catalog) ? effectiveCountdownText(catalog.effective_at) : ''"
+        :approval-deadline="billingRateApprovalDeadline(catalog.effective_at)"
+        :can-approve-effective="canApprove(catalog.effective_at)"
+        :can-decide="canDecideDraft(catalog)"
+        :future-effective="isFuture(catalog)"
+        :busy="busy"
+        :decision-note="decisionNotes[catalog.id] ?? ''"
+        :tool-names="toolNames"
+        @update:decision-note="decisionNotes[catalog.id] = $event"
+        @decide="decide(catalog, $event)"
+      />
+      <details v-if="archivedCatalogs.length" class="catalog-history-group">
+        <summary>已拒绝 / 已取消的历史记录（{{ archivedCatalogs.length }} 个版本）</summary>
+        <div class="catalog-history-list">
+          <BillingRateCatalogCard
+            v-for="catalog in archivedCatalogs"
+            :key="catalog.id"
+            :catalog="catalog"
+            :status-label="statusLabel(catalog)"
+            :status-class="statusClass(catalog)"
+            :approval-deadline="billingRateApprovalDeadline(catalog.effective_at)"
+            :can-approve-effective="canApprove(catalog.effective_at)"
+            :can-decide="canDecideDraft(catalog)"
+            :future-effective="isFuture(catalog)"
+            :busy="busy"
+            :decision-note="decisionNotes[catalog.id] ?? ''"
+            :tool-names="toolNames"
+            @update:decision-note="decisionNotes[catalog.id] = $event"
+            @decide="decide(catalog, $event)"
+          />
         </div>
-        <div class="tool-margin-grid" aria-label="Search 与 Fetch 直采毛利估算">
-          <div v-for="tool in toolNames" :key="tool.key" class="margin-item"><strong>{{ tool.label }}</strong><span v-if="catalog.tool_margin_bps[tool.key] !== null">成本 ¥{{ (catalog[tool.catalogCostField] / 1_000_000).toFixed(6) }} · 用户价 {{ catalog[tool.catalogPriceField] }} 毫积分 · 毛利 {{ margin(catalog.tool_margin_bps[tool.key]) }}</span><span v-else>未启用</span></div>
-        </div>
-        <p v-if="catalog.supplier_price_diff.increases.length" class="alert cost-alert" role="status">相对前一批准版本，检测到 {{ catalog.supplier_price_diff.increases.length }} 项供应商价格上涨；请核对调价是否同步保障 30% 毛利线。</p>
-        <p v-if="catalog.tool_supplier_price_diff.increases.length" class="alert cost-alert" role="status">相对前一批准版本，检测到 {{ catalog.tool_supplier_price_diff.increases.length }} 项 Search/Fetch 供应商成本上涨；请核对工具单价是否仍保障 30% 毛利线。</p>
-        <p v-else-if="catalog.supplier_price_diff.decreases.length" class="alert">相对前一批准版本，检测到 {{ catalog.supplier_price_diff.decreases.length }} 项供应商价格下降。</p>
-        <p v-else class="muted">该版本没有高于或低于前一批准版本的供应商成本。</p>
-        <div v-if="catalog.status === 'draft'" class="decision-box">
-          <p v-if="billingRateApprovalDeadline(catalog.effective_at) === null" class="hint" role="status">生效时间无效，无法批准。</p>
-          <p v-else-if="!canApprove(catalog.effective_at)" class="hint" role="status">审批已截止。请创建新的费率草稿。</p>
-          <p v-else-if="!canDecideDraft(catalog)" class="hint warning">你是草稿创建人，不能审批本人版本；请另一位获授权的费率复核人审批。</p>
-          <p v-else class="hint">审批截止 {{ dateTime(billingRateApprovalDeadline(catalog.effective_at)) }}（北京时间）</p>
-          <label v-if="canDecideDraft(catalog)" class="field decision-note"><span>拒绝原因（仅拒绝时使用）</span><input v-model.trim="decisionNotes[catalog.id]" maxlength="500" placeholder="说明价格事实或毛利校验问题" :disabled="busy" /></label>
-          <div class="actions"><button v-if="canDecideDraft(catalog)" type="button" class="danger" :disabled="busy || !decisionNotes[catalog.id]?.trim()" @click="decide(catalog, 'reject')">拒绝草稿</button><button v-if="canDecideDraft(catalog)" type="button" class="primary" :disabled="busy || !canApprove(catalog.effective_at)" @click="decide(catalog, 'approve')">批准计划费率</button></div>
-        </div>
-        <div v-else-if="catalog.status === 'approved' && isFuture(catalog)" class="decision-box">
-          <RouterLink to="/admin/billing-rate-reviews">前往费率复核</RouterLink>
-        </div>
-        <section class="events" :aria-label="`版本 ${catalog.id} 的审批事件`"><h4>审计事件</h4><ol><li v-for="(event, index) in catalog.events" :key="`${catalog.id}-${index}`"><strong>{{ eventLabel(event.action) }}</strong><time>{{ dateTime(event.created_at) }}</time><span>管理员 #{{ event.actor_id ?? '迁移' }} · {{ event.note }}</span></li></ol></section>
-      </article>
+      </details>
     </section>
   </main>
 </template>
@@ -155,6 +193,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useUserStore } from '@/stores/user'
 import BillingC4ReviewerManagement from './BillingC4ReviewerManagement.vue'
+import BillingRateCatalogCard from './BillingRateCatalogCard.vue'
 import { getToken } from '@/utils/token'
 import { formatServerTime, serverTimeMs } from '@/utils/serverTime'
 import { billingRateApprovalDeadline, useBillingRateApprovalWindow } from '@/composables/useBillingRateApprovalWindow'
@@ -215,6 +254,131 @@ const form = reactive({
   items: [] as BillingRateCatalogItem[],
 })
 const toolRatesEnabled = computed(() => toolNames.some(tool => form[tool.costField] > 0 || form[tool.priceField] > 0))
+const archivedStatuses = new Set(['rejected', 'canceled'])
+const activeAndPendingCatalogs = computed(() => catalogs.value.filter(catalog => !archivedStatuses.has(catalog.status)))
+const archivedCatalogs = computed(() => catalogs.value.filter(catalog => archivedStatuses.has(catalog.status)))
+
+function isVerifiedCnyCatalog(catalog: BillingRateCatalog): boolean {
+  return Boolean(
+    catalog.model_cny_source_url
+    && catalog.model_cny_source_checked_at
+    && catalog.items.length > 0
+    && catalog.items.every(
+      item => (item.provider_input_cny_micros_per_million ?? 0) > 0 && (item.provider_output_cny_micros_per_million ?? 0) > 0,
+    ),
+  )
+}
+const reusableCnyCatalog = computed(() => (
+  catalogs.value.find(item => item.status === 'approved' && isVerifiedCnyCatalog(item))
+  ?? catalogs.value.find(isVerifiedCnyCatalog)
+  ?? null
+))
+
+function fillCheckedTimesNow(): void {
+  const nowValue = localInput(new Date())
+  form.checkedLocal = nowValue
+  form.modelCnyCheckedLocal = nowValue
+  form.fxCheckedLocal = nowValue
+  if (toolRatesEnabled.value) {
+    form.toolCnyCheckedLocal = nowValue
+    form.toolUsdCheckedLocal = nowValue
+  }
+}
+
+function setEffectiveOffsetMinutes(minutes: number): void {
+  form.effectiveLocal = localInput(new Date(Date.now() + minutes * 60_000))
+}
+
+function setEffectiveTomorrowMidnight(): void {
+  const target = new Date()
+  target.setDate(target.getDate() + 1)
+  target.setHours(0, 0, 0, 0)
+  form.effectiveLocal = localInput(target)
+}
+
+function copyLatestVerifiedCatalog(): void {
+  const prior = reusableCnyCatalog.value
+  if (!prior) return
+  form.sourceUrl = prior.source_url
+  form.modelCnySourceUrl = prior.model_cny_source_url || form.modelCnySourceUrl
+  form.fxSourceUrl = prior.fx_source_url
+  form.fxCnyPerUsd = prior.fx_cny_per_usd
+  form.toolCnySourceUrl = prior.tool_cny_source_url ?? ''
+  form.toolUsdSourceUrl = prior.tool_usd_source_url ?? ''
+  form.toolSearchCost = prior.tool_search_cost_cny_micros_per_success
+  form.toolSearchPrice = prior.tool_search_price_milli_per_success
+  form.toolFetchCost = prior.tool_fetch_cost_cny_micros_per_success
+  form.toolFetchPrice = prior.tool_fetch_price_milli_per_success
+  const models = currentPricing.value?.billable_models ?? form.items.map(item => item.model_name)
+  form.items = models.map(model => {
+    const matched = prior.items.find(item => item.model_name === model)
+    return matched ? { ...matched } : {
+      model_name: model, input_rate_numerator: 1, input_rate_denominator: 1,
+      output_rate_numerator: 4, output_rate_denominator: 1,
+      provider_input_usd_micros_per_million: 300000,
+      provider_output_usd_micros_per_million: 1200000,
+      provider_input_cny_micros_per_million: null,
+      provider_output_cny_micros_per_million: null,
+    }
+  })
+  notice.value = `已复用版本 #${prior.id} 的价格与汇率参数，请在核对官方页面后填写当前核验时间。`
+}
+
+function microsPerMilliCredit(): number {
+  const priceFen = currentPricing.value?.credit_pack.price_fen ?? 400
+  const credits = currentPricing.value?.credit_pack.credits ?? 1000
+  return credits > 0 ? (priceFen * 10) / credits : 4
+}
+
+function formatMicroCurrency(micros: number | null | undefined, symbol: string, suffix: string): string {
+  if (micros === null || micros === undefined || !Number.isFinite(micros) || micros < 0) return ''
+  const value = micros / 1_000_000
+  const text = value >= 0.01 ? value.toFixed(2) : value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')
+  return `≈ ${symbol}${text} ${suffix}`
+}
+
+function estimateItemMarginPct(item: BillingRateCatalogItem, channel: 'input' | 'output'): number | null {
+  const num = channel === 'input' ? item.input_rate_numerator : item.output_rate_numerator
+  const den = channel === 'input' ? item.input_rate_denominator : item.output_rate_denominator
+  const cny = channel === 'input' ? item.provider_input_cny_micros_per_million : item.provider_output_cny_micros_per_million
+  const usd = channel === 'input' ? item.provider_input_usd_micros_per_million : item.provider_output_usd_micros_per_million
+  if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0 || den <= 0 || !cny || !Number.isFinite(cny) || cny <= 0) {
+    return null
+  }
+  const revenueMicros = (num / den) * 1_000_000 * microsPerMilliCredit()
+  if (revenueMicros <= 0) return null
+  const fx = Number.isFinite(form.fxCnyPerUsd) && form.fxCnyPerUsd > 0 ? form.fxCnyPerUsd : 0
+  const usdMicros = Number.isFinite(usd) && usd > 0 && fx > 0 ? usd * fx : 0
+  const costMicros = Math.max(cny, usdMicros)
+  return ((revenueMicros - costMicros) / revenueMicros) * 100
+}
+
+function estimateToolMarginPct(costMicros: number, priceMilli: number): number | null {
+  if (!Number.isFinite(costMicros) || !Number.isFinite(priceMilli) || costMicros <= 0 || priceMilli <= 0) return null
+  const revenueMicros = priceMilli * microsPerMilliCredit()
+  if (revenueMicros <= 0) return null
+  return ((revenueMicros - costMicros) / revenueMicros) * 100
+}
+
+function formatEstimatedMargin(pct: number | null): string {
+  if (pct === null || !Number.isFinite(pct)) return '待核验'
+  return `${pct.toFixed(2)}% ${pct >= 30 ? '达标' : '低于 30% 红线'}`
+}
+
+function marginClass(pct: number | null): string {
+  if (pct === null || !Number.isFinite(pct)) return 'is-pending'
+  return pct >= 30 ? 'is-ok' : 'is-warn'
+}
+
+function effectiveCountdownText(effectiveAt: string): string {
+  const targetMs = serverTimeMs(effectiveAt)
+  if (!Number.isFinite(targetMs)) return ''
+  const diffMin = Math.max(0, Math.ceil((targetMs - Date.now()) / 60_000))
+  if (diffMin < 60) return `距离自动生效约 ${diffMin} 分钟`
+  const hours = Math.floor(diffMin / 60)
+  const mins = diffMin % 60
+  return mins > 0 ? `距离自动生效约 ${hours} 小时 ${mins} 分钟` : `距离自动生效约 ${hours} 小时`
+}
 
 function sessionCurrent(request: number, token: string, userId: number) {
   return alive && request === generation && token === getToken() && userId === currentUserId.value
@@ -223,7 +387,6 @@ function dateTime(value: string | number | null) {
   return formatServerTime(value, 'datetime', { fallback: '—' })
 }
 function money(fen: number) { return `¥${(fen / 100).toFixed(2)}` }
-function margin(value?: number | null) { return typeof value === 'number' ? `${(value / 100).toFixed(2)}%` : '—' }
 function isFuture(catalog: BillingRateCatalog) { return serverTimeMs(catalog.effective_at) > Date.now() }
 function statusLabel(catalog: BillingRateCatalog) {
   if (catalog.status === 'approved' && !isFuture(catalog)) return '已生效'
@@ -235,9 +398,6 @@ function statusLabel(catalog: BillingRateCatalog) {
 }
 function statusClass(catalog: BillingRateCatalog) {
   return catalog.status === 'approved' && !isFuture(catalog) ? 'active' : catalog.status
-}
-function eventLabel(action: string) {
-  return ({ created: '草稿创建', approved: '版本批准', rejected: '草稿拒绝', canceled: '计划取消' } as Record<string, string>)[action] || action
 }
 function errorMessage(value: unknown) {
   if (value instanceof Error && value.message) return value.message
@@ -301,7 +461,7 @@ async function load() {
   }
 }
 
-async function createDraft() {
+async function createDraft(autoApprove = false) {
   const token = getToken(), userId = currentUserId.value
   if (!token || !userId) return
   busy.value = true; error.value = ''; notice.value = ''
@@ -349,6 +509,31 @@ async function createDraft() {
     if (token !== getToken() || userId !== currentUserId.value) return
     form.changeNote = ''
     catalogs.value = [created, ...catalogs.value.filter(item => item.id !== created.id)]
+    if (autoApprove && isUniqueSuperAdmin.value) {
+      if (!recheckApproval(created.effective_at)) {
+        await load()
+        if (token === getToken() && userId === currentUserId.value) {
+          error.value = `草稿 #${created.id} 已创建，但距离生效不足 60 分钟，未能自动批准；请在下方核对后处理。`
+        }
+        return
+      }
+      try {
+        const approved = await approveBillingRateCatalog(created.id, token)
+        if (token !== getToken() || userId !== currentUserId.value) return
+        catalogs.value = [approved, ...catalogs.value.filter(item => item.id !== approved.id)]
+        await load()
+        if (token === getToken() && userId === currentUserId.value) {
+          notice.value = `费率版本 #${approved.id} 已创建并直接审核通过，届时将按计划自动切换。`
+        }
+        return
+      } catch (approveErr) {
+        await load()
+        if (token === getToken() && userId === currentUserId.value) {
+          error.value = `草稿 #${created.id} 已创建，但自动审批未完成：${errorMessage(approveErr)}。可在下方列表继续审批。`
+        }
+        return
+      }
+    }
     await load()
     if (token === getToken() && userId === currentUserId.value) {
       notice.value = isUniqueSuperAdmin.value
@@ -448,44 +633,28 @@ tbody th { color: #303a58; font-size: 12px; }
 .fraction input { width: 70px; padding-inline: 7px; text-align: center; }
 .money-input { border: 1px solid #dce1ec; border-radius: 8px; padding-left: 8px; color: #777f93; }
 .money-input input { border: 0; padding-left: 2px; }
-.form-actions { display: flex; justify-content: flex-end; }
+.form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.form-quick-bar, .preset-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.quick-btn, .chip-btn { min-height: 30px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #f5f7fd; border-color: #dce2f2; color: #3d4f99; }
+.quick-btn:hover:not(:disabled), .chip-btn:hover:not(:disabled) { background: #e8edfc; border-color: #9eb0ea; }
+.unit-preview { display: block; margin-top: 3px; color: #5b6682; font-size: 11px; font-weight: 500; }
+.margin-preview-cell { min-width: 132px; }
+.margin-preview-badges { display: grid; gap: 4px; }
+.margin-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 650; white-space: nowrap; }
+.margin-badge.is-ok { background: #e9f7ef; color: #227347; }
+.margin-badge.is-warn { background: #fdecee; color: #a92d3a; }
+.margin-badge.is-pending { background: #f2f4f8; color: #6c748a; }
 .catalog-section { display: grid; gap: 2px; }
-.catalog-card { margin: 0 0 14px; }
-.catalog-title { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; }
-.catalog-title code, .catalog-facts code { color: #626d8d; font-size: 11px; overflow-wrap: anywhere; }
-.catalog-head h3 { margin: 0 0 5px; font-size: 16px; }
-.catalog-head p { max-width: 720px; font-size: 13px; }
-.source-age { color: #7b8296; font-size: 11px; white-space: nowrap; }
+.catalog-history-group { margin-top: 8px; padding: 12px 14px; border: 1px dashed #d8deec; border-radius: 12px; background: #fafbfe; }
+.catalog-history-group > summary { cursor: pointer; color: #4e5977; font-size: 13px; font-weight: 650; }
+.catalog-history-list { margin-top: 12px; }
 .status-pill { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 999px; background: #f2f3f7; color: #5f6678; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .status-pill.active { background: #e9f7ef; color: #23784a; }
-.status-pill.draft { background: #fff5dc; color: #8b6418; }
-.status-pill.approved { background: #eaf0ff; color: #3c56a8; }
-.status-pill.rejected, .status-pill.canceled { background: #fbecee; color: #a33b48; }
-.catalog-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; margin: 16px 0; }
-.catalog-facts > div { display: grid; gap: 4px; }
-.catalog-facts dd { margin: 0; color: #404a62; font-size: 12px; overflow-wrap: anywhere; }
-.catalog-facts a { color: #4057b2; }
-.margin-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
-.tool-margin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 9px; }
-.margin-item { display: grid; gap: 5px; padding: 10px; border-radius: 9px; background: #f7f8fc; }
-.margin-item strong { font-size: 11px; overflow-wrap: anywhere; }
-.margin-item span { color: #5f6c91; font-size: 12px; }
-.alert, .muted, .hint { margin: 13px 0; color: #727b91; font-size: 12px; line-height: 1.5; }
-.cost-alert { padding: 10px 12px; border-radius: 9px; background: #fff5df; color: #7a5a1e; }
-.decision-box { display: grid; gap: 10px; margin-top: 14px; padding: 13px; border: 1px solid #e8eaf1; border-radius: 10px; background: #fafbfe; }
-.decision-note { max-width: 680px; }
-.actions { display: flex; flex-wrap: wrap; gap: 9px; }
-.events { margin-top: 17px; padding-top: 13px; border-top: 1px solid #edf0f5; }
-.events h4 { margin: 0 0 9px; color: #59627a; font-size: 12px; }
-.events ol { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.events li { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; color: #727b91; font-size: 11px; line-height: 1.45; }
-.events li strong { color: #424d69; }
-.events time { white-space: nowrap; }
-.events span { overflow-wrap: anywhere; }
+.status-pill.canceled { background: #fbecee; color: #a33b48; }
 .message { margin: 12px 0; padding: 10px 13px; border-radius: 9px; font-size: 13px; }
 .message.error { color: #a52f3d; background: #fff0f1; }
 .message.notice { color: #286b46; background: #eaf7ef; }
 .empty { padding: 18px; color: #7c8498; text-align: center; font-size: 13px; }
-@media (max-width: 820px) { .rate-catalog-page { padding: 18px; }.form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.margin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.catalog-head { display: grid; }.source-age { white-space: normal; } }
-@media (max-width: 580px) { .rate-catalog-page { padding: 14px; }.page-head { display: grid; }.page-head h1 { font-size: 23px; }.form-grid, .catalog-facts, .current-grid, .tool-rate-grid, .tool-margin-grid { grid-template-columns: 1fr; }.current-model { grid-column: auto; grid-template-columns: 1fr !important; }.tool-rate-heading { align-items: flex-start; flex-direction: column; }.margin-grid { grid-template-columns: 1fr; }.panel { padding: 14px; }.events li { grid-template-columns: auto 1fr; }.events span { grid-column: 1 / -1; } }
+@media (max-width: 820px) { .rate-catalog-page { padding: 18px; }.form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 580px) { .rate-catalog-page { padding: 14px; }.page-head { display: grid; }.page-head h1 { font-size: 23px; }.form-grid, .current-grid, .tool-rate-grid { grid-template-columns: 1fr; }.current-model { grid-column: auto; grid-template-columns: 1fr !important; }.tool-rate-heading { align-items: flex-start; flex-direction: column; }.panel { padding: 14px; } }
 </style>

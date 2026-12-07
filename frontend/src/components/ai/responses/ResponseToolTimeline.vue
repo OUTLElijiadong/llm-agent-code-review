@@ -160,16 +160,16 @@ function summaryText(): string {
     return [phaseSummary, activePhase].filter(Boolean).join(' · ')
   }
   const parts: string[] = []
-  if (doneCount.value) parts.push(`${doneCount.value} 步完成`)
-  const active = steps.value.filter((step) => step.running).length
-  if (active > 0) parts.push(`${active} 步进行中`)
+  if (failedCount.value) parts.push(`${failedCount.value} 步出错`)
   const waiting = steps.value.filter((step) => step.waiting).length
   if (waiting) parts.push(`${waiting} 步待确认`)
+  const active = steps.value.filter((step) => step.running).length
+  if (active > 0) parts.push(`${active} 步进行中`)
   const submitted = steps.value.filter((step) => step.status === 'submitted').length
   if (submitted) parts.push(`${submitted} 步交由团队执行`)
+  if (doneCount.value) parts.push(`${doneCount.value} 步完成`)
   const cancelled = steps.value.filter((step) => step.status === 'rejected').length
   if (cancelled) parts.push(`${cancelled} 步已取消`)
-  if (failedCount.value) parts.push(`${failedCount.value} 步出错`)
   if (activePhase) parts.push(activePhase)
   return parts.join(' · ')
 }

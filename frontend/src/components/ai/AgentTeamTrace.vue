@@ -23,11 +23,18 @@ const props = withDefaults(defineProps<{
   error: '',
 })
 
-/** 请求在独立悬浮窗(AgentTeamWindow)中查看该团队的完整工作内容。 */
-const emit = defineEmits<{ 'open-detail': [team: AgentTeamDetail | AgentTeamSummary] }>()
+/** 请求在独立悬浮窗(AgentTeamWindow)中查看或仅重试失败项。 */
+const emit = defineEmits<{
+  'open-detail': [team: AgentTeamDetail | AgentTeamSummary]
+  'retry-failed': [team: AgentTeamDetail | AgentTeamSummary]
+}>()
 
 function openDetail(): void {
   if (props.team) emit('open-detail', props.team)
+}
+
+function retryFailed(): void {
+  if (props.team) emit('retry-failed', props.team)
 }
 
 const expanded = ref(false)
@@ -322,7 +329,16 @@ function hasTaskEvidence(task: AgentTeamTask): boolean {
       >
         <span class="agent-team-progress-fill" :style="{ width: `${progressPercent}%` }"></span>
       </div>
-      <span v-if="problemCount > 0" class="agent-team-progress-problems" role="status">失败/阻塞 {{ problemCount }}</span>
+      <div v-if="problemCount > 0" class="agent-team-progress-problems-wrap">
+        <span class="agent-team-progress-problems" role="status">失败/阻塞 {{ problemCount }}</span>
+        <button
+          v-if="team.status !== 'cancelled'"
+          class="agent-team-retry-failed"
+          type="button"
+          title="保留已完成任务结果，仅重跑失败或阻塞的任务"
+          @click="retryFailed"
+        >{{ counts.completed > 0 ? `仅重试失败项（${problemCount}）` : `重试失败项（${problemCount}）` }}</button>
+      </div>
     </div>
 
     <p v-if="error" class="agent-team-error" role="status">{{ error }}</p>
@@ -592,7 +608,23 @@ function hasTaskEvidence(task: AgentTeamTask): boolean {
 .agent-team-progress-label { color: var(--brand-600); font-size: 12px; font-weight: 700; }
 .agent-team-progress-track { height: 6px; overflow: hidden; border-radius: 999px; background: var(--gray-100); }
 .agent-team-progress-fill { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--brand-500), var(--accent-500)); transition: width 180ms ease-out; }
+.agent-team-progress-problems-wrap { display: inline-flex; align-items: center; gap: 6px; }
 .agent-team-progress-problems { color: var(--color-danger); font-size: 10.5px; white-space: nowrap; }
+.agent-team-retry-failed {
+  flex: none;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid #f0b8c0;
+  border-radius: 999px;
+  background: #fff5f6;
+  color: #b42b3b;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.agent-team-retry-failed:hover { background: #ffe8eb; border-color: #df8b96; }
 .agent-team-open-detail {
   flex: none;
   min-height: 32px;

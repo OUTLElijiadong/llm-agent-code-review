@@ -315,4 +315,22 @@ describe('AgentTeamTrace', () => {
     expect(wrapper.text()).toContain('最早消息 1')
     expect(wrapper.findAll('.agent-team-message')).toHaveLength(14)
   })
+
+  it('团队部分失败时展示仅重试失败项按钮并触发 retry-failed', async () => {
+    const partialFailedTeam = {
+      ...team,
+      status: 'failed' as const,
+      counts: { total: 3, completed: 1, running: 0, queued: 0, failed: 1, blocked: 1 },
+    }
+    const wrapper = mount(AgentTeamTrace, { props: { team: partialFailedTeam } })
+    const retryBtn = wrapper.get('.agent-team-retry-failed')
+    expect(retryBtn.text()).toBe('仅重试失败项（2）')
+    await retryBtn.trigger('click')
+    expect(wrapper.emitted('retry-failed')).toEqual([[partialFailedTeam]])
+
+    const cleanWrapper = mount(AgentTeamTrace, {
+      props: { team: { ...team, counts: { total: 2, completed: 2, running: 0, queued: 0, failed: 0, blocked: 0 }, status: 'completed' as const } },
+    })
+    expect(cleanWrapper.find('.agent-team-retry-failed').exists()).toBe(false)
+  })
 })

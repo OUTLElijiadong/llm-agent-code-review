@@ -285,4 +285,55 @@ describe('平台费率目录工作台', () => {
     expect(wrapper.text()).toContain('费率版本已批准')
     wrapper.unmount()
   })
+
+  it('实时显示单位换算与毛利预估，支持一键填入当前核验时间', async () => {
+    const wrapper = mountCatalog()
+    await flushPromises()
+    for (const model of pricing.billable_models) {
+      await wrapper.get(`input[aria-label="${model} 供应商输入价格，人民币微元每百万 Token"]`).setValue('2000000')
+      await wrapper.get(`input[aria-label="${model} 供应商输出价格，人民币微元每百万 Token"]`).setValue('8000000')
+    }
+    expect(wrapper.text()).toContain('≈ $0.30 / 百万')
+    expect(wrapper.text()).toContain('≈ ¥2.00 / 百万')
+    expect(wrapper.text()).toContain('49.62% 达标')
+
+    await wrapper.get(`input[aria-label="deepseek-flash 供应商输入价格，人民币微元每百万 Token"]`).setValue('3500000')
+    expect(wrapper.text()).toContain('低于 30% 红线')
+
+    const fillNowBtn = wrapper.findAll('button').find(button => button.text() === '核验时间设为当前')!
+    await fillNowBtn.trigger('click')
+    expect((wrapper.get('input[aria-label="模型人民币价格核验时间"]').element as HTMLInputElement).value).not.toBe('')
+    wrapper.unmount()
+  })
+
+  it('唯一超管支持创建并直接审核通过，历史拒绝版本默认折叠收纳', async () => {
+    account.profile = { id: 1, username: 'admin', role: 'super_admin', status: 1 }
+    const archived = { ...baseCatalog, id: 9, status: 'rejected' as const, change_note: '旧草稿退回测试' }
+    const created = { ...baseCatalog, id: 10, status: 'draft' as const, created_by: 1, effective_at: '2099-01-01T00:00:00Z' }
+    const approved = { ...created, status: 'approved' as const, approved_by: 1 }
+    api.list.mockResolvedValue({ items: [baseCatalog, archived] })
+    api.create.mockResolvedValue(created)
+    api.approve.mockResolvedValue(approved)
+
+    const wrapper = mountCatalog()
+    await flushPromises()
+    const historyGroup = wrapper.get('details.catalog-history-group')
+    expect(historyGroup.text()).toContain('已拒绝 / 已取消的历史记录（1 个版本）')
+    expect(historyGroup.text()).toContain('旧草稿退回测试')
+    expect((historyGroup.element as HTMLDetailsElement).open).toBe(false)
+
+    await wrapper.findAll('button').find(button => button.text() === '核验时间设为当前')!.trigger('click')
+    for (const model of pricing.billable_models) {
+      await wrapper.get(`input[aria-label="${model} 供应商输入价格，人民币微元每百万 Token"]`).setValue('2000000')
+      await wrapper.get(`input[aria-label="${model} 供应商输出价格，人民币微元每百万 Token"]`).setValue('8000000')
+    }
+    await wrapper.get('textarea').setValue('超管一键创建并审批')
+    const oneClickBtn = wrapper.findAll('button').find(button => button.text() === '创建并直接审核通过')!
+    await oneClickBtn.trigger('click')
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledOnce()
+    expect(api.approve).toHaveBeenCalledWith(10, 'catalog-session')
+    expect(wrapper.text()).toContain('已创建并直接审核通过')
+    wrapper.unmount()
+  })
 })

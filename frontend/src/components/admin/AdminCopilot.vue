@@ -100,6 +100,7 @@ import { useAgentChatScope } from '@/composables/useAgentChatScope'
 import { useSiteBrowserBridge } from '@/composables/useSiteBrowserBridge'
 import { useXiaolingFloatingChatPosition } from '@/composables/useFloatingChatPosition'
 import { actionableError } from '@/composables/withFeedback'
+import { humanizeUserError } from '@/utils/friendlyError'
 import { CHAT_IMAGE_MIME, useChatImages } from '@/composables/useChatImages'
 import {
   autoTitleAgentChatSession,
@@ -616,16 +617,17 @@ function appendErrorCard(
   content: string,
   metadata: { retryable?: boolean; nextAction?: string; requestId?: string; notifyUnread?: boolean } = {},
 ): void {
+  const friendly = humanizeUserError(content, metadata.nextAction)
   messages.value.push(assistantEntry({
     type: 'error',
-    content,
+    content: friendly.message,
     collapsed: false,
     retryable: metadata.retryable,
-    next_action: metadata.nextAction,
+    next_action: friendly.nextAction,
     request_id: metadata.requestId,
   }))
   const sessionKey = sessionId.value || 'unknown-session'
-  const normalizedContent = content.trim().replace(/\s+/g, ' ')
+  const normalizedContent = friendly.message.trim().replace(/\s+/g, ' ')
   const incidentKey = metadata.requestId
     ? 'request:' + metadata.requestId
     : sessionRun.value?.run_id

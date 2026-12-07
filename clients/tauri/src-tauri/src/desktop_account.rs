@@ -77,6 +77,10 @@ impl Identity {
     pub(crate) fn is_platform_admin(&self) -> bool {
         self.role == "super_admin"
     }
+
+    pub(crate) fn is_unique_super_admin(&self) -> bool {
+        self.role == "super_admin" && self.username == "admin"
+    }
 }
 
 impl Session {
@@ -1084,6 +1088,22 @@ mod transport_tests {
             });
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn unique_super_admin_matches_only_admin_super_admin() {
+        let make = |username: &str, role: &str| Identity {
+            id: "1".into(),
+            scope: "scope".into(),
+            username: username.into(),
+            nickname: None,
+            role: role.into(),
+            expires_in: 60,
+        };
+        assert!(make("admin", "super_admin").is_unique_super_admin());
+        assert!(!make("pricing-admin", "super_admin").is_unique_super_admin());
+        assert!(!make("admin", "admin").is_unique_super_admin());
+        assert!(!make("user1", "user").is_unique_super_admin());
     }
 }
 

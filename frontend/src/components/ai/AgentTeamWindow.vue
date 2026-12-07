@@ -342,6 +342,8 @@ async function cancelTeam(): Promise<void> {
     if (isTeamOperationTargetCurrent(target)) actionSubmitting.value = false
   }
 }
+
+defineExpose({ retryFailed })
 </script>
 
 <template>

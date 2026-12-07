@@ -137,13 +137,24 @@
   ];
 
   function ensureQuickPrompts() {
-    const tools = document.getElementById('assistant-tools-content');
-    if (!tools) return null;
-    let quick = tools.querySelector('.prism-quick-chips');
+    const memberWrap = document.getElementById('assistant-member-chat');
+    const compose = document.getElementById('assistant-chat-compose');
+    const fallbackTools = document.getElementById('assistant-tools-content');
+    const host = memberWrap && compose ? memberWrap : fallbackTools;
+    if (!host) return null;
+    let quick = document.getElementById('assistant-quick-prompts') || host.querySelector('.prism-quick-chips');
     if (!quick && kbContext?.scopes) {
       quick = el('div', 'prism-quick-chips');
       quick.setAttribute('aria-label', '小菱快捷指令');
-      tools.append(quick);
+      if (memberWrap && compose) {
+        quick.classList.add('is-composer-bar');
+        memberWrap.insertBefore(quick, compose);
+      } else {
+        fallbackTools?.append(quick);
+      }
+    } else if (quick && memberWrap && compose && quick.parentElement !== memberWrap) {
+      quick.classList.add('is-composer-bar');
+      memberWrap.insertBefore(quick, compose);
     }
     if (quick) quick.id = 'assistant-quick-prompts';
     return quick;

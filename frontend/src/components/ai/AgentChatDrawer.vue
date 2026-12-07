@@ -73,6 +73,7 @@ import { useAgentChatScope } from '@/composables/useAgentChatScope'
 import { useSiteBrowserBridge } from '@/composables/useSiteBrowserBridge'
 import { useXiaolingFloatingChatPosition } from '@/composables/useFloatingChatPosition'
 import { actionableError } from '@/composables/withFeedback'
+import { humanizeUserError } from '@/utils/friendlyError'
 import { CHAT_IMAGE_MIME, useChatImages } from '@/composables/useChatImages'
 import { buildAutoValidationPrompt } from '@/utils/autoValidation'
 import {
@@ -283,6 +284,7 @@ const uploadProgress = ref({ completed: 0, total: 0, phase: '' })
 const lastFailedRun = ref<{ kind: 'user-message' | 'approval' | 'input' }>({ kind: 'user-message' })
 
 /** 子 Agent 团队独立悬浮窗:当前点中查看的团队。 */
+const teamWindowRef = ref<InstanceType<typeof AgentTeamWindow> | null>(null)
 const teamWindowVisible = ref(false)
 const teamWindowTeamId = ref<number | null>(null)
 const teamWindowTeam = computed(() => (
@@ -351,7 +353,7 @@ function messageActivitySummary(message: ChatMessage): string {
   }
   if (!parts.length) {
     const count = message.steps?.length ?? message.planSteps?.length ?? 0
-    parts.push(`${count} 个调度步骤`)
+    parts.push(`${count} 个执行步骤`)
   }
   return parts.join(' · ')
 }
@@ -420,6 +422,16 @@ function openTeamWindow(team: AgentTeamDetail | AgentTeamSummary): void {
   teamWindowTeamId.value = team.team_id
   teamWindowVisible.value = true
   void refreshAgentTeam()
+}
+
+async function retryTeamFailed(team: AgentTeamDetail | AgentTeamSummary): Promise<void> {
+  teamWindowTeamId.value = team.team_id
+  teamWindowVisible.value = true
+  await refreshAgentTeam()
+  await nextTick()
+  if (teamWindowVisible.value && teamWindowTeam.value?.team_id === team.team_id) {
+    void teamWindowRef.value?.retryFailed()
+  }
 }
 
 /** 吉祥物与标题栏共享的agent状态:运行中/等待用户/空闲 */
@@ -1393,13 +1405,14 @@ function appendErrorCard(
   retryable: boolean,
   metadata: { nextAction?: string; requestId?: string } = {},
 ): void {
+  const friendly = humanizeUserError(content, metadata.nextAction)
   messages.value.push({
     id: messageId(),
     role: 'error',
-    content,
+    content: friendly.message,
     time: dayjs().format('HH:mm'),
     runId: sessionRun.value?.run_id,
-    errorCard: { retryable, ...metadata },
+    errorCard: { retryable, ...metadata, nextAction: friendly.nextAction },
   })
   persistSnapshot()
   void nextTick().then(scrollToBottom)
@@ -1939,7 +1952,7 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
     await handle.done
     if (!isCurrentSubmission() || deferred) return false
     if (protocolError) {
-      ElMessage.error(protocolError)
+      ElMessage.error(humanizeUserError(protocolError).message)
       appendErrorCard(protocolError, true)
       return false
     }
@@ -1963,7 +1976,7 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
       runStatusSyncPending.value = true
     }
     const info = actionableError(error, '小菱这次没连上,请再试一次')
-    ElMessage.error(info.message)
+    ElMessage.error(humanizeUserError(info.message).message)
     appendErrorCard(info.message, info.retryable, {
       nextAction: info.nextAction,
       requestId: info.requestId,
@@ -2305,6 +2318,11 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
  */
 function planTotalMs(steps: PlanStep[]): number {
   return steps.reduce((sum, s) => sum + (s.duration_ms || 0), 0)
+}
+
+function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0ms'
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`
 }
 
 /**
@@ -2884,7 +2902,7 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
                   :state="messageActivityState(msg)"
                 >
                   <section v-if="msg.steps?.length" class="step-stream">
-                    <h4 class="step-summary">Agent 调度链 · 共 {{ msg.steps.length }} 步</h4>
+                    <h4 class="step-summary">协作过程 · 共 {{ msg.steps.length }} 步</h4>
                     <ol class="step-list">
                       <li
                         v-for="(s, idx) in msg.steps"
@@ -2908,27 +2926,36 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
                   <section v-if="msg.planSteps?.length" class="plan-tree">
                     <h4 class="plan-summary">
                       <el-icon class="plan-icon" aria-hidden="true"><Connection /></el-icon>
-                      双层调度调用链 · LLM 规划 {{ msg.planSteps.length }} 步
-                      <span class="plan-total-ms">总耗时 {{ planTotalMs(msg.planSteps) }}ms</span>
+                      执行规划 · {{ msg.planSteps.length }} 步
+                      <span class="plan-total-ms">共耗时 {{ formatDurationMs(planTotalMs(msg.planSteps)) }}</span>
                     </h4>
                     <ol class="plan-list">
                       <li v-for="step in msg.planSteps" :key="step.step_index" class="plan-step" :class="{ 'plan-failed': !step.success }">
                         <div class="plan-step-head">
                           <span class="plan-step-idx">#{{ step.step_index + 1 }}</span>
-                          <code class="plan-tool">{{ step.tool_name }}</code>
+                          <span class="plan-tool-label">{{ toolDisplayInfo(step.tool_name).label }}</span>
                           <span class="plan-step-status" :class="step.success ? 'plan-ok' : 'plan-bad'">{{ step.success ? '✓' : '✗' }}</span>
-                          <span class="plan-step-ms">{{ step.duration_ms }}ms</span>
+                          <span class="plan-step-ms">{{ formatDurationMs(step.duration_ms) }}</span>
                         </div>
                         <p v-if="step.reason" class="plan-reason">{{ step.reason }}</p>
-                        <details v-if="step.arguments && Object.keys(step.arguments).length" class="plan-args">
-                          <summary>参数 ({{ Object.keys(step.arguments).length }})</summary>
-                          <pre class="plan-json">{{ JSON.stringify(step.arguments, null, 2) }}</pre>
-                        </details>
-                        <details v-if="step.data_preview" class="plan-preview">
-                          <summary>输出预览</summary>
-                          <pre class="plan-json">{{ step.data_preview }}</pre>
-                        </details>
                         <p v-if="!step.success && step.error" class="plan-error">{{ step.error }}</p>
+                        <details
+                          v-if="step.tool_name || (step.arguments && Object.keys(step.arguments).length) || step.data_preview"
+                          class="plan-tech-details"
+                        >
+                          <summary>查看技术细节</summary>
+                          <div class="plan-tech-body">
+                            <p v-if="step.tool_name" class="plan-tech-tool">接口：<code class="plan-tool">{{ step.tool_name }}</code></p>
+                            <details v-if="step.arguments && Object.keys(step.arguments).length" class="plan-args">
+                              <summary>参数 ({{ Object.keys(step.arguments).length }})</summary>
+                              <pre class="plan-json">{{ JSON.stringify(step.arguments, null, 2) }}</pre>
+                            </details>
+                            <details v-if="step.data_preview" class="plan-preview">
+                              <summary>输出预览</summary>
+                              <pre class="plan-json">{{ step.data_preview }}</pre>
+                            </details>
+                          </div>
+                        </details>
                       </li>
                     </ol>
                   </section>
@@ -2947,6 +2974,7 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
                       :loading="agentTeamLoading"
                       :error="teamIndex === 0 ? agentTeamError : ''"
                       @open-detail="openTeamWindow"
+                      @retry-failed="retryTeamFailed"
                     />
                   </template>
                 </AgentActivityDisclosure>
@@ -3196,6 +3224,7 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
               :loading="agentTeamLoading"
               :error="index === 0 ? agentTeamError : ''"
               @open-detail="openTeamWindow"
+              @retry-failed="retryTeamFailed"
             />
 
             <!-- 星图随消息流滚动，不再钉在消息区上方挤占对话；团队全部收口后隐藏，结果见消息内团队卡片。 -->
@@ -3348,6 +3377,7 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
       </div>
     </Transition>
     <AgentTeamWindow
+      ref="teamWindowRef"
       v-model:visible="teamWindowVisible"
       :team="teamWindowTeam"
       @refreshed="void refreshAgentTeam()"
@@ -4205,6 +4235,12 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
   font-size: 10.5px;
 }
 
+.plan-tool-label {
+  font-weight: 600;
+  color: var(--gray-800, #23283b);
+  font-size: 12px;
+}
+
 .plan-tool {
   font-family: var(--font-mono, monospace);
   color: var(--brand-600, #5B58E8);
@@ -4212,6 +4248,32 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
   background: rgba(91, 88, 232, 0.08);
   padding: 1px 6px;
   border-radius: 3px;
+}
+
+.plan-tech-details {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--gray-200, #e5e7ef);
+  font-size: 11px;
+
+  > summary {
+    cursor: pointer;
+    color: var(--gray-500, #8a90a2);
+    font-size: 10.5px;
+    user-select: none;
+  }
+}
+
+.plan-tech-body {
+  margin-top: 4px;
+  display: grid;
+  gap: 4px;
+}
+
+.plan-tech-tool {
+  margin: 0;
+  color: var(--gray-600, #606266);
+  font-size: 11px;
 }
 
 .plan-step-status {

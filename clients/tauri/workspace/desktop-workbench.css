@@ -10,7 +10,9 @@ body:has(#workspace:not([hidden])) .bar { height:66px; min-height:0; padding:0 c
 body:has(#workspace:not([hidden])) .app-identity { gap:11px; }
 body:has(#workspace:not([hidden])) .app-identity h1 { color:#222333; font-size:22px; letter-spacing:-.075em; font-weight:690; }
 body:has(#workspace:not([hidden])) .app-mark { width:28px; height:28px; border-radius:8px; background:linear-gradient(140deg,#7772ac,#424355); }
-body:has(#workspace:not([hidden])) .bar .actions { flex-wrap:nowrap; gap:5px; }
+body:has(#workspace:not([hidden])) .bar .actions { display:flex; align-items:center; flex-wrap:nowrap; gap:5px; }
+body:has(#workspace:not([hidden])) .bar .bar-divider { width:1px; height:18px; background:#d9dce6; margin:0 2px; flex:none; }
+body:has(#workspace:not([hidden])) .bar .bar-kbd { display:inline-flex; align-items:center; margin-left:5px; padding:1px 5px; border:1px solid #d4d8e4; border-radius:5px; background:#fff; color:#6b7285; font:600 10.5px/1.25 var(--mono); }
 body:has(#workspace:not([hidden])) .bar button { background:transparent; border:1px solid transparent; color:#555a6b;
   min-height:34px; padding:5px 11px; font-size:13px; border-radius:7px; font-weight:550; }
 body:has(#workspace:not([hidden])) .bar button:hover, body:has(#workspace:not([hidden])) .workbench-tools button:hover { background:#eeedf8; color:#49448a; }
@@ -102,6 +104,8 @@ body:has(#workspace:not([hidden])) .sections-options button { background:#f3f4f8
   body:has(#workspace:not([hidden])) .bar #choose { font-size:0; width:29px; position:relative; }
   body:has(#workspace:not([hidden])) .bar #choose::after { content:''; width:12px; height:12px; display:inline-block; vertical-align:middle; background:linear-gradient(#685f88,#685f88) center/12px 1.4px no-repeat,linear-gradient(#685f88,#685f88) center/1.4px 12px no-repeat; }
   body:has(#workspace:not([hidden])) .bar #workspace-source { display:none; }
+  body:has(#workspace:not([hidden])) .bar .bar-kbd,
+  body:has(#workspace:not([hidden])) .bar .bar-divider { display:none; }
   body:has(#workspace:not([hidden])) #tree-toggle { display:inline-flex; align-items:center; }
   body:has(#workspace:not([hidden])) #tree-toggle[aria-expanded=true] { background:#e5e3f5; }
   body:has(#workspace:not([hidden])) .workbench-grid, body:has(#workspace:not([hidden])) .workbench-grid:has(> #assistant-chat-panel:not([hidden])) { grid-template-columns:minmax(0,1fr); }

@@ -302,7 +302,7 @@ impl Request {
                 };
                 a.current().await.filter(|u| u.scope == s).ok_or(EXPIRED)?;
                 Ok(
-                    json!({"items":catalogs,"models":names,"can_create":create && !names.is_empty(),"viewer":who.id}),
+                    json!({"items":catalogs,"models":names,"can_create":create && !names.is_empty(),"viewer":who.id,"is_unique_super_admin":who.is_unique_super_admin()}),
                 )
             }
             Self::Detail { id } => {
@@ -317,9 +317,10 @@ impl Request {
                     Some(v) => item_by_id(v, &id)?,
                     None => strings(get(a, s, &format!("{REVIEWS}/{id}")).await?),
                 };
-                let independent = row["created_by"]
-                    .as_str()
-                    .is_some_and(|creator| creator != who.id);
+                let independent = who.is_unique_super_admin()
+                    || row["created_by"]
+                        .as_str()
+                        .is_some_and(|creator| creator != who.id);
                 let ready = row["status"] == "draft"
                     && independent
                     && complete_for_review(&row)
@@ -378,12 +379,14 @@ impl Request {
                 }
                 let is_admin = who.is_platform_admin() && admin_list(a, s).await?.is_some();
                 let source = strings(get(a, s, &format!("{REVIEWS}/{id}")).await?);
+                let actor_allowed = who.is_unique_super_admin()
+                    || source["created_by"].as_str().is_some_and(|v| v != who.id);
                 if !complete_for_review(&source)
                     || !same_version(&source, &id, &digest)
                     || source["status"] != "draft"
-                    || !source["created_by"].as_str().is_some_and(|v| v != who.id)
+                    || !actor_allowed
                 {
-                    return Err("草案已改变，或当前账号是创建人。".into());
+                    return Err("草案已改变，或当前账号无权复核本人草案。".into());
                 }
                 if !is_admin {
                     let evidence = receipt(a, s, &id).await?;

@@ -174,15 +174,25 @@
     }
     host.append(d);
   }
-  function nested(host, value) {
+  function formatBps(value) {
+    const n = Number(value);
+    return Number.isFinite(n) ? (n / 100).toFixed(2) + '%' : String(value ?? '—');
+  }
+  function localInput(d) {
+    const shifted = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+    return shifted.toISOString().slice(0, 16);
+  }
+  function nested(host, value, formatBpsValues = false) {
     if (value == null) return;
     if (typeof value !== 'object') {
-      host.append(el('span', String(value)));
+      host.append(el('span', formatBpsValues ? formatBps(value) : String(value)));
       return;
     }
     const labels = {
       input: '输入',
       output: '输出',
+      input_bps: '输入毛利',
+      output_bps: '输出毛利',
       model_name: '模型',
       field: '价格字段',
       old: '原值',
@@ -198,10 +208,21 @@
     const dl = el('dl');
     for (const [k, v] of Object.entries(value)) {
       const dd = el('dd');
-      nested(dd, v);
+      const isBps = formatBpsValues || k.endsWith('_bps');
+      nested(dd, v, isBps && typeof v !== 'object' ? true : formatBpsValues);
       dl.append(el('dt', labels[k] ?? k), dd);
     }
     host.append(dl);
+  }
+  function catalogRowElement(row) {
+    const entry = el('article', null, 'library-row');
+    entry.append(
+      btn('查看版本 ' + row.id, () => detail(row.id)),
+      el('span', states[row.status] ?? row.status),
+      el('p', row.change_note),
+      el('small', stamp(row.effective_at)),
+    );
+    return entry;
   }
   async function list() {
     const r = page('模型费率', true);
@@ -214,15 +235,18 @@
       if (v.can_create && v.models?.length)
         body.append(btn('创建费率草案', editor));
       if (!v.items?.length) body.append(el('p', '暂无费率版本'));
+      const archived = [];
       for (const row of v.items ?? []) {
-        const entry = el('article', null, 'library-row');
-        entry.append(
-          btn('查看版本 ' + row.id, () => detail(row.id)),
-          el('span', states[row.status] ?? row.status),
-          el('p', row.change_note),
-          el('small', stamp(row.effective_at)),
-        );
-        body.append(entry);
+        if (row.status === 'rejected' || row.status === 'canceled') {
+          archived.push(row);
+        } else {
+          body.append(catalogRowElement(row));
+        }
+      }
+      if (archived.length) {
+        const archiveBox = section(`历史已拒绝 / 已取消版本（${archived.length} 个）`);
+        for (const row of archived) archiveBox.append(catalogRowElement(row));
+        body.append(archiveBox);
       }
     } catch (e) {
       if (live(r)) fail(e, list);
@@ -275,14 +299,14 @@
       );
       body.append(charges);
       const margins = section('毛利与价格变化');
-      facts(margins, [['最低直采毛利（基点）', v.minimum_direct_margin_bps]]);
-      for (const [k, label] of [
-        ['margin_bps', '模型毛利（基点）'],
-        ['tool_margin_bps', '工具毛利（基点）'],
-        ['supplier_price_diff', '供应商价格变化'],
+      facts(margins, [['最低直采毛利', formatBps(v.minimum_direct_margin_bps)]]);
+      for (const [k, label, asBps] of [
+        ['margin_bps', '模型毛利', true],
+        ['tool_margin_bps', '工具毛利', true],
+        ['supplier_price_diff', '供应商价格变化', false],
       ]) {
         margins.append(el('h4', label));
-        nested(margins, v[k]);
+        nested(margins, v[k], asBps);
       }
       body.append(margins);
       if (v.events?.length) {
@@ -427,6 +451,23 @@
     const form = el('form');
     body.append(form);
     const effect = input(form, '生效时间（本地时区）', null, 'datetime-local');
+    const quickBar = el('div', null, 'sheet-actions');
+    quickBar.append(
+      btn('生效时间 +65 分钟', () => {
+        effect.value = localInput(new Date(Date.now() + 65 * 60000));
+        dirty = true;
+      }),
+      btn('核验时间设为当前', () => {
+        const nowStr = localInput(new Date());
+        for (const [url, when] of sources) {
+          if (!url.startsWith('tool_') || tools.some(([k]) => fields[k].value !== '0')) {
+            fields[when].value = nowStr;
+          }
+        }
+        dirty = true;
+      }),
+    );
+    form.append(quickBar);
     const fx = input(
         form,
         '人民币 / 美元（最多四位小数）',
@@ -534,7 +575,10 @@
         ask(
           '提交 ' +
             draft.items.length +
-            ' 个模型的费率草案，供另一位复核人审核？',
+            ' 个模型的费率草案，' +
+            (record?.is_unique_super_admin
+              ? '提交后你可在详情页直接审核通过？'
+              : '供另一位复核人审核？'),
           async () => {
             if (!live(r) || locked) return;
             busy(true);

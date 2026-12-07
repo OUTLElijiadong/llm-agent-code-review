@@ -125,17 +125,18 @@
     <div class="app-identity">
       <span class="app-mark" aria-hidden="true"></span>
       <h1>Prism</h1>
-      <button id="role-home-link" type="button" aria-label="返回账号首页">首页</button>
+      <button id="role-home-link" type="button" aria-label="返回账号首页" title="返回我的首页">首页</button>
     </div>
     <div class="actions">
       <button id="tree-toggle" type="button" aria-controls="project-rail" aria-expanded="false">文件树</button>
-      <button id="choose" type="button">选择文件夹</button>
+      <button id="choose" type="button" title="选择本地代码目录">选择文件夹</button>
       <div class="surface-switch" role="group" aria-label="工作区视图">
         <button id="workspace-source" class="compact-control" type="button" aria-pressed="true" aria-controls="workspace">源码</button>
-        <button id="sections-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K">导航</button>
+        <button id="sections-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" title="快速跳转任意功能 (⌘K)">导航<kbd class="bar-kbd" aria-hidden="true">⌘K</kbd></button>
       </div>
-      <button id="desktop-home" type="button" aria-haspopup="dialog">工作台</button>
-      <button id="workspace-options" type="button" aria-haspopup="dialog" aria-label="工作区选项">设置</button>
+      <span class="bar-divider" aria-hidden="true"></span>
+      <button id="desktop-home" type="button" aria-haspopup="dialog" title="查看全部功能与管理入口">全部功能</button>
+      <button id="workspace-options" type="button" aria-haspopup="dialog" aria-label="工作区选项" title="外观、服务与偏好设置">设置</button>
     </div>
   </header>
   <div class="workbench-grid">
