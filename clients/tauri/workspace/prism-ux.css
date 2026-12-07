@@ -1572,7 +1572,8 @@ dialog.prism-action-modal select {
 }
 
 .prism-global-back,
-.prism-page-back {
+.prism-page-back,
+.prism-global-forward {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1588,15 +1589,27 @@ dialog.prism-action-modal select {
   flex: none;
 }
 
+.prism-global-forward {
+  padding: 4px 8px;
+}
+
+.prism-global-back:disabled,
+.prism-global-forward:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .prism-global-back:hover:not(:disabled),
-.prism-page-back:hover:not(:disabled) {
+.prism-page-back:hover:not(:disabled),
+.prism-global-forward:hover:not(:disabled) {
   background: var(--prism-brand-soft);
   border-color: var(--prism-brand);
   color: var(--prism-brand);
 }
 
 .prism-global-back[hidden],
-.prism-page-back[hidden] {
+.prism-page-back[hidden],
+.prism-global-forward[hidden] {
   display: none !important;
 }
 
@@ -4986,5 +4999,281 @@ body:has(#workspace:not([hidden])) #code-paper {
   background: var(--prism-bg-elevated);
   border-color: var(--prism-border);
   color: var(--prism-text);
+}
+
+/* ==================== Desktop 0.27.20 Interaction Closure Styles ==================== */
+.prism-breadcrumb-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 14px 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--prism-border);
+  font-size: 12px;
+  color: var(--prism-muted);
+}
+.prism-breadcrumb-bar[hidden] {
+  display: none !important;
+}
+.prism-crumb-link {
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--prism-muted) !important;
+  padding: 2px 6px !important;
+  min-height: 22px !important;
+  border-radius: 6px !important;
+  font-size: 12px !important;
+  cursor: pointer;
+}
+.prism-crumb-link:hover {
+  background: var(--prism-brand-soft) !important;
+  color: var(--prism-brand) !important;
+}
+.prism-crumb-sep {
+  opacity: 0.55;
+  user-select: none;
+}
+.prism-crumb-current {
+  color: var(--prism-text);
+  font-weight: 600;
+  padding: 2px 6px;
+}
+
+/* Native Context Menu */
+.prism-ctx-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 210px;
+  max-width: 300px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--prism-border-strong);
+  background: color-mix(in srgb, var(--prism-bg-elevated) 92%, transparent);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.prism-ctx-menu[hidden] {
+  display: none !important;
+}
+.prism-ctx-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 0 !important;
+  border-radius: 7px !important;
+  background: transparent !important;
+  color: var(--prism-text) !important;
+  font-size: 12.5px !important;
+  text-align: left;
+  cursor: pointer;
+}
+.prism-ctx-item:hover:not(:disabled),
+.prism-ctx-item:focus-visible:not(:disabled) {
+  background: var(--prism-brand-soft) !important;
+  color: var(--prism-brand) !important;
+}
+.prism-ctx-item.is-danger {
+  color: #dc2626 !important;
+}
+.prism-ctx-item.is-danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.12) !important;
+}
+.prism-ctx-item:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.prism-ctx-kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--prism-muted);
+}
+.prism-ctx-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--prism-border);
+}
+
+/* Clickable Line Numbers, Gutter Dots & Line Ref Floating Bar */
+.prism-line-num {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: var(--prism-line-h, 23px);
+  line-height: var(--prism-line-h, 23px);
+  padding-right: 2px;
+  border-radius: 3px;
+}
+.prism-line-num:hover {
+  color: var(--prism-brand);
+}
+.prism-line-num.is-line-selected {
+  background: color-mix(in srgb, var(--prism-brand) 18%, transparent);
+  color: var(--prism-brand);
+  font-weight: 650;
+}
+.prism-gutter-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  flex: none;
+  background: #d97706;
+}
+.prism-gutter-dot.is-high {
+  background: #dc2626;
+}
+.prism-line-ref-bar {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-bg-elevated);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+}
+.prism-line-ref-bar[hidden] {
+  display: none !important;
+}
+.prism-line-ref-bar button {
+  min-height: 26px !important;
+  padding: 3px 9px !important;
+  font-size: 11.5px !important;
+}
+
+/* Live Progress Pill in Header */
+.prism-live-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px !important;
+  padding: 3px 10px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--prism-brand) !important;
+  background: var(--prism-brand-soft) !important;
+  color: var(--prism-brand) !important;
+  font-size: 12px !important;
+  font-weight: 600;
+}
+.prism-live-progress-pill[hidden] {
+  display: none !important;
+}
+.prism-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--prism-brand);
+  animation: prismPulseDot 1.4s ease-in-out infinite;
+}
+@keyframes prismPulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.75); }
+}
+
+/* Batch Selection Action Bar */
+.prism-issue-row.is-selected {
+  background: var(--prism-brand-soft) !important;
+  border-color: color-mix(in srgb, var(--prism-brand) 45%, var(--prism-border)) !important;
+}
+.prism-batch-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--prism-border-strong);
+  background: color-mix(in srgb, var(--prism-bg-elevated) 94%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+}
+.prism-batch-bar[hidden] {
+  display: none !important;
+}
+.prism-batch-bar > span {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--prism-text);
+  margin-right: auto;
+}
+
+/* Inline Blur Validation & Destructive Buttons */
+.prism-field-error {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #dc2626;
+  font-weight: 550;
+}
+input[aria-invalid="true"],
+textarea[aria-invalid="true"],
+select[aria-invalid="true"] {
+  border-color: #dc2626 !important;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.16) !important;
+}
+.prism-btn-danger {
+  background: #dc2626 !important;
+  border-color: #b91c1c !important;
+  color: #ffffff !important;
+}
+.prism-btn-danger:hover:not(:disabled) {
+  background: #b91c1c !important;
+}
+
+/* High-Contrast Keyboard Focus Visible Ring */
+:where(button, a, input, select, textarea, [role="tab"], [role="button"], [role="menuitem"], summary):focus-visible {
+  outline: 2px solid var(--prism-brand) !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--prism-brand) 24%, transparent) !important;
+}
+
+/* Smooth Sidebar & Assistant Panel Transitions */
+#prism-nav-rail,
+#project-rail,
+#assistant-chat-panel {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, width 0.2s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+:root[data-theme="dark"] .prism-breadcrumb-bar,
+:root[data-theme="dark"] .prism-line-ref-bar,
+:root[data-theme="dark"] .prism-batch-bar {
+  border-color: var(--prism-border-strong);
+}
+:root[data-theme="dark"] #code-lines {
+  background: #171b26 !important;
+  color: #7c859e !important;
+}
+:root[data-theme="dark"] #code-paper,
+:root[data-theme="dark"] #preview {
+  background: #12151f !important;
+  color: #e4e7f2 !important;
+}
+:root[data-theme="dark"] .prism-field-error {
+  color: #f87171;
 }
 

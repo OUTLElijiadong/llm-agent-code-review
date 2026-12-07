@@ -94,6 +94,13 @@
       button('重新读取', () => lookup(username, expected)),
       button('查找其他账号', () => search()),
     );
+    if (role === 'user') actionBtn.classList.add('prism-btn-danger');
+    body.append(
+      node('p', row.username + ' · ' + titles[row.role] + ' → ' + titles[role]),
+      node('p', owner ? '变更后，该账号需要重新登录。' : '最高平台管理员批准后生效。'),
+      button('返回', () => record(row)),
+      actionBtn,
+    );
   }
   async function lookup(username, expected) {
     const v = panel('账号角色');
@@ -142,46 +149,58 @@
   }
   function confirm(row, role) {
     const v = panel('核对角色变更');
+    const actionBtn = button(owner ? '确认变更' : '提交审批', async () => {
+      if (!valid(v)) return;
+      if (window.prismUX?.confirm) {
+        const agreed = await window.prismUX.confirm({
+          title: '核对角色变更',
+          message: `${row.username} · ${titles[row.role]} → ${titles[role]}\n${owner ? '变更后，该账号需要重新登录。' : '需最高平台管理员批准后生效。'}`,
+          okLabel: owner ? '确认变更' : '提交审批',
+          cancelLabel: '取消',
+          destructive: role === 'user',
+        });
+        if (!agreed || !valid(v)) return;
+      }
+      const t = panel('正在保存');
+      const expected = { id: row.id, role, revision: row.revision + 1 };
+      try {
+        const result = await call({
+          action: 'assign',
+          id: row.id,
+          expected_role: row.role,
+          expected_revision: row.revision,
+          role,
+          confirmed: true,
+        });
+        if (!valid(t)) return;
+        if (result.status === 'pending') {
+          if (result.id !== row.id || result.role !== row.role || result.revision !== row.revision ||
+              typeof result.approval_id !== 'string' || !/^[1-9][0-9]*$/.test(result.approval_id)) {
+            throw Error('申请回执不一致，请核对审批记录。');
+          }
+          panel('等待角色审批');
+          note.textContent = '申请单 ' + result.approval_id + ' 已提交。当前角色仍为' + titles[row.role] + '。';
+          body.append(button('查看当前角色', () => lookup(row.username)));
+          return;
+        }
+        if (
+          result.id !== row.id ||
+          result.role !== role ||
+          result.revision !== expected.revision
+        )
+          throw Error('写入回执不一致，请重新读取。');
+        window.dispatchEvent(new Event('prism:user-role-updated'));
+        await lookup(row.username, expected);
+      } catch (e) {
+        readError(t, row.username, expected, e);
+      }
+    });
+    if (role === 'user') actionBtn.classList.add('prism-btn-danger');
     body.append(
       node('p', row.username + ' · ' + titles[row.role] + ' → ' + titles[role]),
       node('p', owner ? '变更后，该账号需要重新登录。' : '最高平台管理员批准后生效。'),
       button('返回', () => record(row)),
-      button(owner ? '确认变更' : '提交审批', async () => {
-        if (!valid(v)) return;
-        const t = panel('正在保存');
-        const expected = { id: row.id, role, revision: row.revision + 1 };
-        try {
-          const result = await call({
-            action: 'assign',
-            id: row.id,
-            expected_role: row.role,
-            expected_revision: row.revision,
-            role,
-            confirmed: true,
-          });
-          if (!valid(t)) return;
-          if (result.status === 'pending') {
-            if (result.id !== row.id || result.role !== row.role || result.revision !== row.revision ||
-                typeof result.approval_id !== 'string' || !/^[1-9][0-9]*$/.test(result.approval_id)) {
-              throw Error('申请回执不一致，请核对审批记录。');
-            }
-            panel('等待角色审批');
-            note.textContent = '申请单 ' + result.approval_id + ' 已提交。当前角色仍为' + titles[row.role] + '。';
-            body.append(button('查看当前角色', () => lookup(row.username)));
-            return;
-          }
-          if (
-            result.id !== row.id ||
-            result.role !== role ||
-            result.revision !== expected.revision
-          )
-            throw Error('写入回执不一致，请重新读取。');
-          window.dispatchEvent(new Event('prism:user-role-updated'));
-          await lookup(row.username, expected);
-        } catch (e) {
-          readError(t, row.username, expected, e);
-        }
-      }),
+      actionBtn,
     );
   }
   function describeTargets(item, kind) {

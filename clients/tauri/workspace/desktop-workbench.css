@@ -54,8 +54,8 @@ body:has(#workspace:not([hidden])) #code-paper { display:grid; grid-template-col
 body:has(#workspace:not([hidden])) #code-paper:has(#preview[hidden]) { display:none; }
 body:has(#workspace:not([hidden])) #code-lines, body:has(#workspace:not([hidden])) #preview { border:0; border-radius:0; margin:0; font-family:var(--mono);
   font-size:13px; line-height:23px; tab-size:4; padding-top:19px; }
-body:has(#workspace:not([hidden])) #code-lines { display:block; align-self:start; padding-inline:4px 12px; background:#f3f3f8; color:#696c7b;
-  pointer-events:none; user-select:none; text-align:right; }
+body:has(#workspace:not([hidden])) #code-lines { display:block; align-self:start; padding-inline:4px 10px; background:#f3f3f8; color:#696c7b;
+  pointer-events:auto; cursor:pointer; user-select:none; text-align:right; position:relative; z-index:2; }
 body:has(#workspace:not([hidden])) #preview { display:block; min-width:0; resize:none; width:100%; height:100%; overflow:auto; background:#fbfbfd; color:#343445;
   padding-inline:15px; padding-bottom:19px; border-left:1px solid #e5e5ee; caret-color:#696193; scrollbar-color:#bfc0cf #f7f7fa; }
 body:has(#workspace:not([hidden])) #preview::selection { color:#29243c; background:#d9d6ee; }

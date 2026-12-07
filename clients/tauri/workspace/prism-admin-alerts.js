@@ -112,10 +112,12 @@
   }
 
   function updateBell(count) {
+    const shown = Math.max(0, Number(count) || 0);
     bellBtn.hidden = !isAdmin(rights);
-    bellCount.textContent = String(count);
-    bellCount.hidden = count <= 0;
-    bellBtn.classList.toggle('has-pending', count > 0);
+    bellCount.textContent = String(shown);
+    bellCount.hidden = shown <= 0;
+    bellBtn.classList.toggle('has-pending', shown > 0);
+    window.prismNativeStatus?.setPendingBadge?.(isAdmin(rights) ? shown : 0);
   }
 
   function normalizeInbox(raw) {
@@ -338,22 +340,36 @@
       const ops = el('div', 'prism-major-alert-actions');
       if (approval.showApprove) {
         ops.append(btn('批准执行', 'primary', async () => {
+          row.style.opacity = '0.45';
+          const prevTotal = Number(bellCount.textContent || 0);
+          updateBell(Math.max(0, prevTotal - 1));
           try {
             await invokeRuntime('decide_approval', { item_id: String(ap.id), approve: true, note: `${noteRole()}审批通过` });
             removePopCard(`approval:${ap.id}`);
-            await refresh(true);
+            row.remove();
+            window.prismUX?.toast?.(`已批准审批单 #${ap.id}`);
+            void refresh(true);
           } catch (err) {
+            row.style.opacity = '';
+            updateBell(prevTotal);
             window.prismUX?.toast?.(String(err?.message || err || '审批提交失败'));
           }
         }));
       }
       if (approval.showReject) {
         ops.append(btn('驳回', 'prism-btn-danger', async () => {
+          row.style.opacity = '0.45';
+          const prevTotal = Number(bellCount.textContent || 0);
+          updateBell(Math.max(0, prevTotal - 1));
           try {
             await invokeRuntime('decide_approval', { item_id: String(ap.id), approve: false, note: `${noteRole()}驳回` });
             removePopCard(`approval:${ap.id}`);
-            await refresh(true);
+            row.remove();
+            window.prismUX?.toast?.(`已驳回审批单 #${ap.id}`);
+            void refresh(true);
           } catch (err) {
+            row.style.opacity = '';
+            updateBell(prevTotal);
             window.prismUX?.toast?.(String(err?.message || err || '驳回失败'));
           }
         }));
@@ -370,9 +386,19 @@
       );
       const ops = el('div', 'prism-major-alert-actions');
       ops.append(btn('标记已读', '', async () => {
-        await invokeRuntime('mark_alert_read', { alert_id: String(al.id) });
-        removePopCard(`alert:${al.id}`);
-        await refresh(true);
+        row.style.opacity = '0.45';
+        const prevTotal = Number(bellCount.textContent || 0);
+        updateBell(Math.max(0, prevTotal - 1));
+        try {
+          await invokeRuntime('mark_alert_read', { alert_id: String(al.id) });
+          removePopCard(`alert:${al.id}`);
+          row.remove();
+          void refresh(true);
+        } catch (err) {
+          row.style.opacity = '';
+          updateBell(prevTotal);
+          window.prismUX?.toast?.(String(err?.message || err || '标记已读失败'));
+        }
       }));
       row.append(ops);
       list.append(row);
@@ -427,10 +453,22 @@
         .filter((k) => k && !notifiedKeys.has(k));
       if (unnotified.length) {
         for (const k of unnotified) notifiedKeys.add(k);
-        const firstCard = cards[0];
         const nTitle = firstCard?.querySelector('.prism-major-alert-title')?.textContent || 'Prism 重大运维审批提醒';
         const nBody = firstCard?.querySelector('.prism-major-alert-summary')?.textContent || '管理小菱触发高危告警或等待最高管理员审批。';
         void invokeRuntime('notify_native', { title: nTitle, body: nBody }).catch(() => {});
+        window.prismNativeStatus?.notify?.({ title: nTitle, body: nBody });
+      }
+      for (const ap of inbox.approvals) {
+        const ak = `approval:${ap.id}`;
+        if (ap.id && !notifiedKeys.has(ak)) {
+          notifiedKeys.add(ak);
+          if (firstRunDelayDone && inbox.approvals.length <= 5) {
+            window.prismNativeStatus?.notify?.({
+              title: `待审批 #${ap.id}`,
+              body: ap.reason || ap.action || '收到新的重大运维审批请求。',
+            });
+          }
+        }
       }
       if (cards.length) {
         savePopped(scope, poppedSet);
@@ -455,6 +493,7 @@
     latestInbox = null;
     bellBtn.hidden = true;
     bellCount.hidden = true;
+    window.prismNativeStatus?.setPendingBadge?.(0);
     closeDrawer();
     stack.replaceChildren();
     stack.hidden = true;

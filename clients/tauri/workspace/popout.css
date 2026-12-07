@@ -1,0 +1,184 @@
+:root {
+  --pop-bg: #f6f7fb;
+  --pop-surface: #ffffff;
+  --pop-gutter: #f2f3f8;
+  --pop-border: #dde0ea;
+  --pop-text: #202331;
+  --pop-muted: #666c7c;
+  --pop-accent: #554ea2;
+  --pop-highlight: #fde68a;
+}
+
+:root[data-theme="dark"] {
+  --pop-bg: #0f121a;
+  --pop-surface: #151924;
+  --pop-gutter: #1b202e;
+  --pop-border: #272d3d;
+  --pop-text: #e6e8f0;
+  --pop-muted: #9aa2b6;
+  --pop-accent: #9d96e8;
+  --pop-highlight: rgba(234, 179, 8, 0.32);
+}
+
+html, body.prism-popout-body {
+  height: 100%;
+  margin: 0;
+  background: var(--pop-bg);
+  color: var(--pop-text);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+}
+
+.prism-popout-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 16px;
+  background: var(--pop-surface);
+  border-bottom: 1px solid var(--pop-border);
+  flex: none;
+}
+
+.prism-popout-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.prism-popout-badge {
+  align-self: flex-start;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--pop-accent) 14%, transparent);
+  color: var(--pop-accent);
+}
+
+.prism-popout-meta h1 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prism-popout-subtitle {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--pop-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prism-popout-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.prism-popout-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prism-popout-search input {
+  width: 170px;
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+  border-radius: 7px;
+  border: 1px solid var(--pop-border);
+  background: var(--pop-bg);
+  color: var(--pop-text);
+}
+
+.prism-popout-count {
+  font-size: 11px;
+  color: var(--pop-muted);
+  min-width: 40px;
+}
+
+.prism-popout-actions button {
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--pop-border);
+  background: var(--pop-surface);
+  color: var(--pop-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.prism-popout-actions button:hover {
+  border-color: var(--pop-accent);
+  color: var(--pop-accent);
+}
+
+.prism-popout-main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0;
+}
+
+#popout-status {
+  margin: 18px;
+  font-size: 13px;
+  color: var(--pop-muted);
+}
+
+.prism-popout-code-wrap {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 100%;
+  background: var(--pop-surface);
+}
+
+.prism-popout-lines {
+  margin: 0;
+  padding: 14px 10px 14px 12px;
+  background: var(--pop-gutter);
+  color: var(--pop-muted);
+  font: 12.5px/21px var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  text-align: right;
+  user-select: none;
+  border-right: 1px solid var(--pop-border);
+}
+
+.prism-popout-code {
+  margin: 0;
+  padding: 14px 16px;
+  font: 12.5px/21px var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  white-space: pre;
+  overflow-x: auto;
+  tab-size: 4;
+}
+
+.prism-popout-report {
+  max-width: 860px;
+  margin: 18px auto;
+  padding: 20px 24px;
+  background: var(--pop-surface);
+  border: 1px solid var(--pop-border);
+  border-radius: 12px;
+  line-height: 1.7;
+  font-size: 13.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+mark.prism-pop-hit {
+  background: var(--pop-highlight);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}

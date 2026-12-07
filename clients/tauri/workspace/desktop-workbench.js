@@ -8,6 +8,10 @@
   const paper = document.getElementById('code-paper');
   const ink = document.getElementById('code-ink');
   let count = 0, lines = null;
+  let findingsMap = new Map();
+  let selAnchorLine = null;
+  let selRange = null;
+  let draggingLines = false;
   const tokens = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(\/\/.*$|^\s*#.*$)|\b(import|export|from|const|let|return|if|else|function|class|interface|type|async|await|new|pub|fn|use|struct|enum|impl|def|match|for|while|in|try|catch|throw|as|extends|filter|true|false|null|None|undefined)\b|\b(\d+(?:\.\d+)?)\b/g;
   function highlight(text, host) {
     if (text.length > 8000) { host.append(document.createTextNode(text)); return; }
@@ -80,13 +84,96 @@
     tree.classList.toggle('tree-open', open);
     toggle.setAttribute('aria-expanded', String(open));
   }
+  const lineRefBar = document.createElement('div');
+  lineRefBar.id = 'prism-line-ref-bar';
+  lineRefBar.className = 'prism-line-ref-bar';
+  lineRefBar.hidden = true;
+  const lineRefCopy = document.createElement('button');
+  lineRefCopy.type = 'button';
+  lineRefCopy.className = 'primary';
+  lineRefCopy.textContent = '复制引用';
+  const lineRefAsk = document.createElement('button');
+  lineRefAsk.type = 'button';
+  lineRefAsk.textContent = '问小菱';
+  const lineRefClear = document.createElement('button');
+  lineRefClear.type = 'button';
+  lineRefClear.setAttribute('aria-label', '取消行选择');
+  lineRefClear.textContent = '✕';
+  lineRefBar.append(lineRefCopy, lineRefAsk, lineRefClear);
+  paper.append(lineRefBar);
+
+  function hideLineRefBar() {
+    selRange = null;
+    lineRefBar.hidden = true;
+    gutter.querySelectorAll('.is-line-selected').forEach((n) => n.classList.remove('is-line-selected'));
+  }
+
+  function applyLineSelection(a, b) {
+    const lo = Math.max(1, Math.min(count || 1, Math.min(a, b)));
+    const hi = Math.max(lo, Math.min(count || lo, Math.max(a, b)));
+    selRange = { start: lo, end: hi };
+    const result = window.prismLocalWorkspace?.selectLineRange?.(lo, hi);
+    const activePath = window.prismLocalWorkspace?.activeFilePath?.() || '';
+    const refLabel = hi > lo ? `${activePath}:L${lo}-L${hi}` : `${activePath}:L${lo}`;
+    lineRefCopy.textContent = `复制 ${hi > lo ? `L${lo}-${hi}` : `L${lo}`}`;
+    lineRefCopy.title = refLabel;
+    lineRefBar.hidden = false;
+    drawLines();
+    return result;
+  }
+
+  lineRefCopy.addEventListener('click', () => {
+    if (!selRange) return;
+    void window.prismLocalWorkspace?.copyLineReference?.(selRange.start, selRange.end);
+  });
+  lineRefAsk.addEventListener('click', () => {
+    if (!selRange) return;
+    const activePath = window.prismLocalWorkspace?.activeFilePath?.() || '';
+    const info = window.prismLocalWorkspace?.selectLineRange?.(selRange.start, selRange.end);
+    const panel = document.getElementById('assistant-chat-panel');
+    if (panel?.hidden) document.getElementById('workspace-chat')?.click();
+    const snippet = (info?.snippet || '').slice(0, 1200);
+    const question = `请分析 ${activePath} 第 L${selRange.start}-L${selRange.end} 行代码：\n\`\`\`\n${snippet}\n\`\`\``;
+    window.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: question } }));
+  });
+  lineRefClear.addEventListener('click', hideLineRefBar);
+
+  window.addEventListener('prism:file-findings-updated', (e) => {
+    findingsMap = new Map();
+    const list = Array.isArray(e?.detail?.items) ? e.detail.items : [];
+    for (const item of list) {
+      const ln = Number(item?.line);
+      if (ln > 0 && !findingsMap.has(ln)) findingsMap.set(ln, item);
+    }
+    drawLines();
+  });
+
   function drawLines() {
     if (preview.hidden || !preview.clientHeight) return;
-    const line = parseFloat(getComputedStyle(preview).lineHeight);
+    const line = parseFloat(getComputedStyle(preview).lineHeight) || 23;
+    paper.style.setProperty('--prism-line-h', `${line}px`);
     const first = Math.floor(preview.scrollTop / line);
     const visible = Math.ceil(preview.clientHeight / line) + 2;
-    const nums = Array.from({ length: Math.min(visible, Math.max(0, count-first)) }, (_,i) => first+i+1);
-    gutter.textContent = nums.join('\n');
+    const len = Math.min(visible, Math.max(0, count - first));
+    const fragGutter = document.createDocumentFragment();
+    for (let i = 0; i < len; i++) {
+      const n = first + i + 1;
+      const row = document.createElement('span');
+      row.className = 'prism-line-num';
+      row.dataset.line = String(n);
+      if (selRange && n >= selRange.start && n <= selRange.end) row.classList.add('is-line-selected');
+      const finding = findingsMap.get(n);
+      if (finding) {
+        const dot = document.createElement('span');
+        const sev = String(finding.severity || 'medium').toLowerCase();
+        dot.className = `prism-gutter-dot is-${sev.includes('高') || sev.includes('危') || sev === 'high' || sev === 'severe' ? 'high' : 'medium'}`;
+        dot.title = `L${n} · ${finding.message || '审查发现'}`;
+        row.append(dot);
+      }
+      row.append(document.createTextNode(String(n)));
+      fragGutter.append(row);
+    }
+    gutter.replaceChildren(fragGutter);
     const shiftY = -(preview.scrollTop % line);
     gutter.style.transform = 'translateY(' + shiftY + 'px)';
     if (lines) {
@@ -97,7 +184,30 @@
       ink.style.transform = 'translate(' + -preview.scrollLeft + 'px,' + shiftY + 'px)';
     }
   }
+
+  gutter.addEventListener('pointerdown', (e) => {
+    const row = e.target?.closest?.('.prism-line-num');
+    if (!row) return;
+    const n = Number(row.dataset.line);
+    if (!n) return;
+    e.preventDefault();
+    draggingLines = true;
+    const anchor = e.shiftKey && selAnchorLine ? selAnchorLine : n;
+    selAnchorLine = anchor;
+    applyLineSelection(anchor, n);
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!draggingLines) return;
+    const target = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.prism-line-num');
+    const n = Number(target?.dataset?.line);
+    if (n && selAnchorLine) applyLineSelection(selAnchorLine, n);
+  });
+  window.addEventListener('pointerup', () => {
+    draggingLines = false;
+  });
   function paint(event) {
+    hideLineRefBar();
+    selAnchorLine = null;
     const filename = document.getElementById('file').textContent;
     const colored = /\.(?:[cm]?[jt]sx?|jsx|rs|py|java|kt|swift|css|json|yml|yaml|toml)$/i.test(filename);
     lines = colored ? preview.value.split('\n') : null;
@@ -174,12 +284,13 @@
   let flashTimer = 0;
   window.addEventListener('prism:highlight-line', (event) => {
     const lineNum = Number(event?.detail?.line);
+    const endNum = Math.max(lineNum, Number(event?.detail?.endLine) || lineNum);
     if (!Number.isFinite(lineNum) || lineNum < 1 || preview.hidden) return;
     const lineHeight = parseFloat(getComputedStyle(preview).lineHeight) || 23;
     const padTop = parseFloat(getComputedStyle(preview).paddingTop) || 19;
     const top = Math.max(0, padTop + (lineNum - 1) * lineHeight - preview.scrollTop);
     lineFlash.style.top = `${top}px`;
-    lineFlash.style.height = `${lineHeight}px`;
+    lineFlash.style.height = `${lineHeight * (endNum - lineNum + 1)}px`;
     lineFlash.hidden = false;
     lineFlash.classList.remove('is-active');
     void lineFlash.offsetWidth;

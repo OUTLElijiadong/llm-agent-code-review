@@ -637,7 +637,7 @@
         renderUpdateBanner(info);
         if (statusEl && manual) statusEl.textContent = `发现新版本 v${info.latest}，顶部已显示下载引导条。`;
       } else if (manual) {
-        const msg = `当前 v${info?.current || '0.27.19'} 已是最新版本。`;
+        const msg = `当前 v${info?.current || '0.27.20'} 已是最新版本。`;
         if (statusEl) statusEl.textContent = msg;
         window.prismUX?.toast?.(msg);
       }
@@ -811,6 +811,14 @@
       document.getElementById('workspace-options')?.click();
     } else if (action === 'open-shortcuts') {
       openShortcutsModal();
+    } else if (action === 'nav-back') {
+      window.prismPageHost?.goBack?.();
+    } else if (action === 'nav-forward') {
+      window.prismPageHost?.goForward?.();
+    } else if (action === 'goto-line') {
+      window.prismLocalWorkspace?.openGotoLine?.();
+    } else if (action === 'detach-window') {
+      void window.prismPopout?.openCurrent?.();
     }
   }
 

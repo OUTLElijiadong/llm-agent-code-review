@@ -94,6 +94,16 @@
       const cancel = button('取消', () => load(1, expected));
       const save = button('确认创建新版本', async () => {
         if (save.disabled || !valid(g)) return;
+        if (window.prismUX?.confirm) {
+          const agreed = await window.prismUX.confirm({
+            title: '确认还原版本',
+            message: `将基于当前 v${expected} 之前选中的历史快照创建新版本，请确认操作。`,
+            okLabel: '确认还原',
+            cancelLabel: '取消',
+            destructive: true,
+          });
+          if (!agreed || !valid(g)) return;
+        }
         save.disabled = cancel.disabled = true;
         msg.textContent = '正在创建新版本…';
         try {

@@ -19,6 +19,7 @@ const fileActions = byId('file-actions');
 const fileActionsDialog = byId('file-actions-dialog');
 const quickLocalReview = byId('quick-local-review');
 const quickAskLing = byId('quick-ask-ling');
+const popoutCurrentFile = byId('popout-current-file');
 const entriesFilter = byId('entries-filter');
 const editDirtyBadge = byId('edit-dirty-badge');
 const dropOverlay = byId('prism-drop-overlay');
@@ -26,6 +27,8 @@ const openFileTabsEl = byId('open-file-tabs');
 const codeFindBar = byId('code-find-bar');
 const codeFindInput = byId('code-find-input');
 const codeFindCount = byId('code-find-count');
+const codeGotoBar = byId('code-goto-bar');
+const codeGotoInput = byId('code-goto-input');
 const workspaceSearchBtn = byId('workspace-search-open');
 const workspaceSearchDialog = byId('workspace-search-dialog');
 const workspaceSearchInput = byId('workspace-search-input');
@@ -35,6 +38,53 @@ let openTabs = [];
 let findMatches = [];
 let findIndex = -1;
 let closeArmed = false;
+let restoringSession = false;
+let activeFileFindings = [];
+const findingsByFile = new Map();
+const WS_SESSION_PREFIX = 'prism.desktop.wsSession.v1::';
+
+function wsSessionStorageKey() {
+  if (!scope) return '';
+  const idPart = scope.identity || scope.label || '';
+  return idPart ? `${WS_SESSION_PREFIX}${idPart}` : '';
+}
+
+function readWsSession() {
+  const key = wsSessionStorageKey();
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeWsSession() {
+  if (restoringSession) return;
+  const key = wsSessionStorageKey();
+  if (!key) return;
+  try {
+    const prev = readWsSession() || {};
+    const scrollMap = { ...(prev.scrollMap || {}) };
+    if (activeFile && !preview.hidden) {
+      scrollMap[activeFile] = Math.max(0, Math.round(preview.scrollTop || 0));
+    }
+    const trimmedMap = {};
+    for (const tab of openTabs) {
+      if (scrollMap[tab.path] != null) trimmedMap[tab.path] = scrollMap[tab.path];
+    }
+    if (activeFile && scrollMap[activeFile] != null) trimmedMap[activeFile] = scrollMap[activeFile];
+    localStorage.setItem(key, JSON.stringify({
+      tabs: openTabs.map((t) => t.path).slice(-10),
+      activeFile: activeFile || null,
+      locationPath: locationPath || '',
+      scrollMap: trimmedMap,
+      updatedAt: Date.now(),
+    }));
+  } catch { /* ignore */ }
+}
 const edit = byId('edit');
 const editDialog = byId('edit-dialog');
 const editTitle = byId('edit-title');
@@ -146,6 +196,7 @@ function refreshControls() {
   fileActions.hidden = !activeFile;
   if (quickLocalReview) quickLocalReview.hidden = !activeFile;
   if (quickAskLing) quickAskLing.hidden = !activeFile;
+  if (popoutCurrentFile) popoutCurrentFile.hidden = !activeFile;
   if (entriesFilter) entriesFilter.hidden = workspace.hidden;
   if (workspaceSearchBtn) workspaceSearchBtn.hidden = workspace.hidden || !scope;
   edit.hidden = !activeEditable;
@@ -218,6 +269,8 @@ function clearFile() {
   activeFile = null;
   activeContents = '';
   activeEditable = false;
+  activeFileFindings = [];
+  window.dispatchEvent(new CustomEvent('prism:file-findings-updated', { detail: { file: null, items: [] } }));
   draft = null;
   if (editDialog.open) editDialog.close();
   editText.value = '';
@@ -278,6 +331,7 @@ async function loadDirectory(relative, targetPath = null) {
   while (targetPath && !listedFiles.has(targetPath) && directoryOffset !== null) await loadNextPage();
   directory.textContent = [scope.label, relative].filter(Boolean).join(' / ');
   status.textContent = directoryOffset !== null ? '可继续显示更多文件。' : (listedNames.size ? '' : '此目录没有可预览文件');
+  window.dispatchEvent(new Event('prism:workspace-updated'));
   return listedFiles;
 }
 
@@ -311,10 +365,14 @@ async function openFile(entry, relative, button, verifiedSource) {
   fileTitle.textContent = relative;
   displaySource(contents);
   rememberOpenTab(entry, relative);
+  activeFileFindings = findingsByFile.get(relative) || [];
+  window.dispatchEvent(new CustomEvent('prism:file-findings-updated', { detail: { file: relative, items: activeFileFindings } }));
   if (codeFindBar && !codeFindBar.hidden && codeFindInput?.value) refreshFindMatches(true);
   entries.querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
   if (button) button.setAttribute('aria-current', 'true');
   status.textContent = refreshed ? '原文已更新，已保留草稿。' : `已打开 ${entry.name}`;
+  writeWsSession();
+  window.dispatchEvent(new Event('prism:workspace-updated'));
 }
 
 function renderOpenTabs() {
@@ -325,6 +383,7 @@ function renderOpenTabs() {
   openTabs.forEach((tab, idx) => {
     const chip = document.createElement('div');
     chip.className = 'prism-open-tab';
+    chip.dataset.path = tab.path;
     if (tab.path === activeFile) chip.classList.add('is-active');
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -361,6 +420,7 @@ function rememberOpenTab(entry, relative) {
     openTabs = [...openTabs.slice(-9), { path: relative, name, editable: Boolean(entry?.editable) }];
   }
   renderOpenTabs();
+  writeWsSession();
 }
 
 function closeOpenTab(targetPath) {
@@ -372,6 +432,7 @@ function closeOpenTab(targetPath) {
     if (nextTabs.length) {
       const next = nextTabs[Math.min(idx, nextTabs.length - 1)];
       renderOpenTabs();
+      writeWsSession();
       void openWorkspaceFileByPath(next.path);
       return;
     }
@@ -380,6 +441,19 @@ function closeOpenTab(targetPath) {
     refreshControls();
   }
   renderOpenTabs();
+  writeWsSession();
+}
+
+function closeOtherTabs(keepPath) {
+  if (!keepPath) return;
+  const keep = openTabs.find(t => t.path === keepPath);
+  if (!keep) return;
+  openTabs = [keep];
+  renderOpenTabs();
+  writeWsSession();
+  if (activeFile !== keepPath) {
+    void openWorkspaceFileByPath(keepPath);
+  }
 }
 
 async function openWorkspaceFileByPath(relative, targetLine = null) {
@@ -431,6 +505,8 @@ function renderEntries(list, checkpoint = null, append = false) {
     button.type = 'button';
     const relative = [checkpoint?.folder ?? locationPath, entry.name].filter(Boolean).join('/');
     button.disabled = Boolean(checkpoint);
+    button.dataset.relative = relative;
+    button.dataset.isDir = String(Boolean(entry.directory));
     if ((checkpoint?.selected_file ?? activeFile) === relative) button.setAttribute('aria-current', 'true');
     if (entry.directory) button.setAttribute('aria-label', `打开文件夹 ${entry.name}`);
     button.append(marker, document.createTextNode(entry.name));
@@ -567,6 +643,52 @@ async function applyOpenedWorkspace(nextScope, opener = null, showWaiting = null
   if (showWaiting) showWaiting(DIRECTORY_WAIT_MESSAGE);
   const restoredFolder = await restoreChosenPosition(nextScope.resume || null);
   if (restoredFolder && nextScope.resume) showResumeContext(nextScope.resume);
+  const saved = readWsSession();
+  if (saved && Array.isArray(saved.tabs) && saved.tabs.length) {
+    restoringSession = true;
+    try {
+      const existingTabs = [];
+      for (const tabPath of saved.tabs.slice(-10)) {
+        if (typeof tabPath !== 'string' || !tabPath) continue;
+        existingTabs.push({
+          path: tabPath,
+          name: tabPath.split('/').pop() || tabPath,
+          editable: false,
+        });
+      }
+      if (!nextScope.resume?.selected_file && saved.activeFile) {
+        try {
+          const folder = parentPath(saved.activeFile);
+          const files = await loadDirectory(folder, saved.activeFile);
+          const item = files.get(saved.activeFile);
+          if (item && !item.entry.directory) {
+            await openFile(item.entry, saved.activeFile, item.button);
+            const savedScroll = Number(saved.scrollMap?.[saved.activeFile] || 0);
+            if (savedScroll > 0) {
+              requestAnimationFrame(() => {
+                preview.scrollTop = savedScroll;
+                preview.dispatchEvent(new Event('scroll'));
+              });
+            }
+          }
+        } catch {
+          if (saved.locationPath) {
+            try { await loadDirectory(saved.locationPath); } catch { /* ignore */ }
+          }
+        }
+      }
+      for (const tab of existingTabs) {
+        if (!openTabs.some(t => t.path === tab.path)) {
+          openTabs.unshift(tab);
+        }
+      }
+      openTabs = openTabs.slice(-10);
+      renderOpenTabs();
+    } finally {
+      restoringSession = false;
+      writeWsSession();
+    }
+  }
   const opened = new CustomEvent('prism:project-opened', { cancelable: true, detail: opener });
   if (workspace.dispatchEvent(opened)) directory.focus();
   return true;
@@ -1130,6 +1252,28 @@ function renderFindingContext() {
   byId('finding-recheck').textContent = report.mode === 'model' ? '模型复查…' : '复查当前文件';
 }
 
+function syncFindingsForFile(report, focusFinding = null) {
+  if (!report?.relative_path) return;
+  const list = Array.isArray(report.findings) ? report.findings : [];
+  const items = list
+    .filter((f) => Number(f?.line) > 0)
+    .map((f) => ({
+      line: Number(f.line),
+      severity: String(f.severity || 'medium'),
+      message: String(f.message || ''),
+      rule: String(f.rule || ''),
+      report,
+      finding: f,
+    }));
+  findingsByFile.set(report.relative_path, items);
+  if (activeFile === report.relative_path) {
+    activeFileFindings = items;
+    window.dispatchEvent(new CustomEvent('prism:file-findings-updated', {
+      detail: { file: activeFile, items, focusLine: focusFinding?.line || null },
+    }));
+  }
+}
+
 function locateFinding(report, finding) {
   if (pending || reviewBusy) return;
   const revision = reviewRevision;
@@ -1155,6 +1299,7 @@ function locateFinding(report, finding) {
       if (revision !== reviewRevision) return;
       await openFile(item.entry, relative, item.button, contents);
       findingContext = { report, finding, position };
+      syncFindingsForFile(report, finding);
       renderFindingContext();
       reviewOpener = preview;
       if (reviewDialog.open) reviewDialog.close();
@@ -1163,9 +1308,7 @@ function locateFinding(report, finding) {
       workspace.dispatchEvent(new CustomEvent('prism:file-opened', { detail: preview }));
       preview.focus();
       if (position && finding) {
-        preview.setSelectionRange(position.start, position.end);
-        const lineHeight = Number.parseFloat(getComputedStyle(preview).lineHeight) || 20;
-        preview.scrollTop = Math.max(0, lineHeight * (finding.line - 1) - preview.clientHeight / 3);
+        jumpToLine(finding.line, position.start, position.end);
       }
     } catch (problem) {
       if (revision !== reviewRevision) return;
@@ -1400,6 +1543,7 @@ function startLocalReview(opener, previousFinding = null) {
   fileActionsDialog.close();
   void showReview(opener, async () => {
     const report = await invoke('workspace_review_file', { relative, expected });
+    syncFindingsForFile(report);
     let note = '';
     if (previousFinding?.rule) {
       const remaining = report.findings.filter(item => item.rule === previousFinding.rule).length;
@@ -1413,6 +1557,11 @@ function startLocalReview(opener, previousFinding = null) {
   }, '正在检查本地规则…');
 }
 reviewFile.addEventListener('click', () => startLocalReview(fileActions));
+if (popoutCurrentFile) {
+  popoutCurrentFile.addEventListener('click', () => {
+    window.prismPopout?.openCurrent?.();
+  });
+}
 if (quickLocalReview) quickLocalReview.addEventListener('click', () => startLocalReview(quickLocalReview));
 if (quickAskLing) {
   quickAskLing.addEventListener('click', () => {
@@ -1552,6 +1701,95 @@ workspaceOptionsDialog.addEventListener('click', event => {
   if (event.target.closest('button[aria-haspopup="dialog"]')) workspaceOptionsDialog.close();
 }, { capture: true });
 
+let scrollPersistTimer = 0;
+preview.addEventListener('scroll', () => {
+  if (!activeFile || preview.hidden) return;
+  window.clearTimeout(scrollPersistTimer);
+  scrollPersistTimer = window.setTimeout(writeWsSession, 250);
+}, { passive: true });
+
+function selectLineRange(startLine, endLine) {
+  if (preview.hidden || !activeContents) return null;
+  const lines = activeContents.split(/\r\n|\r|\n/);
+  const lo = Math.max(1, Math.min(lines.length, Math.min(startLine, endLine)));
+  const hi = Math.max(lo, Math.min(lines.length, Math.max(startLine, endLine)));
+  let startOff = 0;
+  for (let i = 0; i < lo - 1; i++) startOff += lines[i].length + 1;
+  let endOff = startOff;
+  for (let i = lo - 1; i < hi; i++) endOff += lines[i].length + (i < hi - 1 ? 1 : 0);
+  preview.focus({ preventScroll: true });
+  preview.setSelectionRange(startOff, endOff);
+  window.dispatchEvent(new CustomEvent('prism:highlight-line', { detail: { line: lo, endLine: hi } }));
+  return { startLine: lo, endLine: hi, snippet: activeContents.slice(startOff, endOff) };
+}
+
+function getSelectionLineRange() {
+  if (preview.hidden || !activeContents) return null;
+  const start = preview.selectionStart ?? 0;
+  const end = Math.max(start, preview.selectionEnd ?? start);
+  const startLine = activeContents.slice(0, start).split(/\r\n|\r|\n/).length;
+  const endLine = activeContents.slice(0, end).split(/\r\n|\r|\n/).length;
+  return { startLine, endLine, snippet: activeContents.slice(start, end) };
+}
+
+async function copyLineReference(startLine, endLine = startLine) {
+  if (!activeFile) return false;
+  const lo = Math.max(1, Number(startLine) || 1);
+  const hi = Math.max(lo, Number(endLine) || lo);
+  const ref = hi > lo ? `${activeFile}:L${lo}-L${hi}` : `${activeFile}:L${lo}`;
+  const ok = window.prismDiff?.copyClipboard
+    ? await window.prismDiff.copyClipboard(ref)
+    : false;
+  if (ok) window.prismUX?.toast?.(`已复制引用：${ref}`, { tone: 'success' });
+  return ok;
+}
+
+function openGotoLineBar() {
+  if (!codeGotoBar || workspace.hidden || !activeFile) {
+    window.prismUX?.toast?.('请先打开本地源码文件后再跳转到指定行');
+    return;
+  }
+  window.prismPageHost?.closeAllPages?.();
+  codeGotoBar.hidden = false;
+  codeGotoInput?.focus();
+  codeGotoInput?.select();
+}
+
+function submitGotoLine() {
+  const raw = codeGotoInput?.value?.trim() || '';
+  const match = raw.match(/^:?(\d+)(?::(\d+))?$/);
+  if (!match) {
+    window.prismUX?.toast?.('请输入有效的行号（如 42 或 42:8）', 'warn');
+    return;
+  }
+  const line = Number(match[1]);
+  const col = match[2] ? Math.max(0, Number(match[2]) - 1) : null;
+  const lines = activeContents ? activeContents.split(/\r\n|\r|\n/) : [];
+  const clamped = Math.max(1, Math.min(Math.max(1, lines.length), line));
+  let offset = 0;
+  for (let i = 0; i < clamped - 1; i++) offset += (lines[i]?.length || 0) + 1;
+  const caret = col !== null ? offset + Math.min(col, lines[clamped - 1]?.length || 0) : null;
+  codeGotoBar.hidden = true;
+  jumpToLine(clamped, caret, caret !== null ? caret : null);
+}
+
+codeGotoInput?.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    submitGotoLine();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    codeGotoBar.hidden = true;
+    preview.focus({ preventScroll: true });
+  }
+});
+byId('code-goto-submit')?.addEventListener('click', submitGotoLine);
+byId('code-goto-close')?.addEventListener('click', () => {
+  codeGotoBar.hidden = true;
+  preview.focus({ preventScroll: true });
+});
+
 window.prismLocalWorkspace = Object.freeze({
   choose: () => chooseWorkspace(),
   openDownloaded: (nextScope, opener = document.activeElement) =>
@@ -1564,11 +1802,42 @@ window.prismLocalWorkspace = Object.freeze({
     openEditor(document.activeElement, proposedCode, true);
   }),
   activeFilePath: () => activeFile,
+  getActiveContents: () => activeContents,
+  getScopeLabel: () => scope?.label || '',
+  getLocationPath: () => locationPath,
+  getOpenTabs: () => openTabs.map((t) => ({ ...t })),
+  openDirectory: (rel = '') => run(async () => {
+    if (!scope) return;
+    await loadDirectory(String(rel || ''));
+    directory.focus();
+  }, DIRECTORY_WAIT_MESSAGE),
+  revealRelative: async (relative) => {
+    if (!scope || !relative) return;
+    try {
+      await projectRequest('workspace_reveal', { relative });
+    } catch (err) {
+      window.prismUX?.toast?.(typeof err === 'string' ? err : '无法在 Finder 中显示', 'warn');
+    }
+  },
+  triggerLocalReviewFor: async (relative) => {
+    if (!scope || !relative) return;
+    const opened = await openWorkspaceFileByPath(relative);
+    if (opened && activeFile === relative) {
+      startLocalReview(quickLocalReview || fileActions);
+    }
+  },
   jumpToLine,
+  selectLineRange,
+  getSelectionLineRange,
+  copyLineReference,
+  getActiveFindings: () => activeFileFindings,
   openFileAtLine: openWorkspaceFileByPath,
   closeActiveTab: () => { if (activeFile) closeOpenTab(activeFile); },
+  closeTab: closeOpenTab,
+  closeOtherTabs,
   openFind: () => openCodeFindBar(),
   openSearch: () => openWorkspaceSearch(),
+  openGotoLine: () => openGotoLineBar(),
   focusOrChoose: () => {
     window.prismPageHost?.closeAllPages?.();
     if (!scope || workspace.hidden) return chooseWorkspace();
@@ -1749,9 +2018,15 @@ document.addEventListener('keydown', (e) => {
   if (key === 'f' && e.shiftKey && !blocked) {
     e.preventDefault();
     openWorkspaceSearch();
+  } else if (key === 'd' && e.shiftKey && !blocked) {
+    e.preventDefault();
+    window.prismPopout?.openCurrent?.();
   } else if (key === 'f' && !e.shiftKey && !workspace.hidden && activeFile && !blocked) {
     e.preventDefault();
     openCodeFindBar();
+  } else if (key === 'g' && !e.shiftKey && !workspace.hidden && activeFile && !blocked) {
+    e.preventDefault();
+    openGotoLineBar();
   } else if (key === 'w' && !e.shiftKey && !workspace.hidden && activeFile && !blocked) {
     e.preventDefault();
     closeOpenTab(activeFile);
@@ -1770,22 +2045,35 @@ window.__TAURI__?.event?.listen?.('prism:drag-state', (event) => {
 });
 window.__TAURI__?.event?.listen?.('prism:drop-paths', (event) => {
   if (dropOverlay) dropOverlay.hidden = true;
-  const paths = Array.isArray(event?.payload) ? event.payload : [];
+  const paths = Array.isArray(event?.payload) ? event.payload.slice(0, 10) : [];
   if (!paths.length) return;
   void run(async (showWaiting) => {
-    const res = await projectRequest('workspace_open_path', { path: String(paths[0]) });
-    if (res?.workspace) {
-      await applyOpenedWorkspace(res.workspace, document.activeElement, showWaiting);
+    window.prismPageHost?.closeAllPages?.();
+    let openedFiles = 0;
+    let firstFile = null;
+    for (const rawPath of paths) {
+      const res = await projectRequest('workspace_open_path', { path: String(rawPath) });
+      if (res?.workspace) {
+        await applyOpenedWorkspace(res.workspace, document.activeElement, showWaiting);
+      }
+      if (res?.relative) {
+        const folder = parentPath(res.relative);
+        const files = (folder === locationPath && listedFiles.size)
+          ? listedFiles
+          : await loadDirectory(folder, res.relative);
+        const item = files.get(res.relative);
+        if (item && !item.entry.directory) {
+          rememberOpenTab(item.entry, res.relative);
+          if (!firstFile) firstFile = { item, relative: res.relative };
+          openedFiles += 1;
+        }
+      }
     }
-    if (res?.relative) {
-      const folder = parentPath(res.relative);
-      const files = (folder === locationPath && listedFiles.size)
-        ? listedFiles
-        : await loadDirectory(folder, res.relative);
-      const item = files.get(res.relative);
-      if (item && !item.entry.directory) {
-        await openFile(item.entry, res.relative, item.button);
-        preview.focus();
+    if (firstFile) {
+      await openFile(firstFile.item.entry, firstFile.relative, firstFile.item.button);
+      preview.focus();
+      if (openedFiles > 1) {
+        window.prismUX?.toast?.(`已拖入并打开 ${openedFiles} 个源码文件标签`, { tone: 'success' });
       }
     }
   });

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-popout-payload"
+description = "Enables the workspace_popout_payload command without any pre-configured scope."
+commands.allow = ["workspace_popout_payload"]
+
+[[permission]]
+identifier = "deny-workspace-popout-payload"
+description = "Denies the workspace_popout_payload command without any pre-configured scope."
+commands.deny = ["workspace_popout_payload"]

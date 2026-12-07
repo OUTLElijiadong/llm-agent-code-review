@@ -22,8 +22,12 @@ use super::{
 use super::local_edit_journal::{LocalEditJournal, UndoReceipt};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -31,10 +35,12 @@ use tauri::{
     async_runtime::spawn_blocking,
     menu::{Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    window::{ProgressBarState, ProgressBarStatus},
     AppHandle, Builder, DragDropEvent, Emitter, Manager, State, Url,
     UserAttentionType, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_notification::NotificationExt;
 
 const WINDOW_LABEL: &str = "workspace";
 const MENU_ID: &str = "prism-workspace";
@@ -2131,14 +2137,22 @@ struct WindowGeometry {
     height: f64,
     x: Option<i32>,
     y: Option<i32>,
+    #[serde(default)]
+    maximized: bool,
 }
 
-fn clamp_window_geometry(width: f64, height: f64, x: Option<i32>, y: Option<i32>) -> WindowGeometry {
+fn clamp_window_geometry(
+    width: f64,
+    height: f64,
+    x: Option<i32>,
+    y: Option<i32>,
+    maximized: bool,
+) -> WindowGeometry {
     let w = if width.is_finite() { width.clamp(720.0, 3840.0) } else { 1240.0 };
     let h = if height.is_finite() { height.clamp(520.0, 2160.0) } else { 800.0 };
     let safe_x = x.filter(|v| (-16000..=16000).contains(v));
     let safe_y = y.filter(|v| (-16000..=16000).contains(v));
-    WindowGeometry { width: w, height: h, x: safe_x, y: safe_y }
+    WindowGeometry { width: w, height: h, x: safe_x, y: safe_y, maximized }
 }
 
 fn geometry_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -2146,7 +2160,7 @@ fn geometry_path(app: &AppHandle) -> Option<std::path::PathBuf> {
 }
 
 fn load_window_geometry(app: &AppHandle) -> WindowGeometry {
-    let fallback = WindowGeometry { width: 1240.0, height: 800.0, x: None, y: None };
+    let fallback = WindowGeometry { width: 1240.0, height: 800.0, x: None, y: None, maximized: false };
     let Some(path) = geometry_path(app) else {
         return fallback;
     };
@@ -2156,23 +2170,30 @@ fn load_window_geometry(app: &AppHandle) -> WindowGeometry {
     let Ok(parsed) = serde_json::from_str::<WindowGeometry>(&raw) else {
         return fallback;
     };
-    clamp_window_geometry(parsed.width, parsed.height, parsed.x, parsed.y)
+    clamp_window_geometry(parsed.width, parsed.height, parsed.x, parsed.y, parsed.maximized)
 }
 
 fn save_window_geometry(window: &tauri::Window) {
-    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+    if window.is_minimized().unwrap_or(false) {
         return;
     }
-    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-    let Ok(size) = window.inner_size() else {
-        return;
-    };
-    let width = f64::from(size.width) / scale;
-    let height = f64::from(size.height) / scale;
-    let pos = window.outer_position().ok();
-    let geo = clamp_window_geometry(width, height, pos.map(|p| p.x), pos.map(|p| p.y));
+    let maximized = window.is_maximized().unwrap_or(false);
     let Some(path) = geometry_path(window.app_handle()) else {
         return;
+    };
+    let geo = if maximized {
+        let mut prev = load_window_geometry(window.app_handle());
+        prev.maximized = true;
+        prev
+    } else {
+        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+        let Ok(size) = window.inner_size() else {
+            return;
+        };
+        let width = f64::from(size.width) / scale;
+        let height = f64::from(size.height) / scale;
+        let pos = window.outer_position().ok();
+        clamp_window_geometry(width, height, pos.map(|p| p.x), pos.map(|p| p.y), false)
     };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -2180,6 +2201,68 @@ fn save_window_geometry(window: &tauri::Window) {
     if let Ok(json) = serde_json::to_string(&geo) {
         let _ = std::fs::write(path, json);
     }
+}
+
+fn position_visible_on_monitors(app: &AppHandle, x: i32, y: i32, w: f64, h: f64) -> bool {
+    let Ok(monitors) = app.available_monitors() else {
+        return true;
+    };
+    if monitors.is_empty() {
+        return true;
+    }
+    let win_right = x.saturating_add(w.round() as i32);
+    let win_bottom = y.saturating_add(h.round() as i32);
+    monitors.into_iter().any(|m| {
+        let pos = m.position();
+        let size = m.size();
+        let left = pos.x;
+        let top = pos.y;
+        let right = left.saturating_add(size.width as i32);
+        let bottom = top.saturating_add(size.height as i32);
+        let overlap_x = win_right.min(right).saturating_sub(x.max(left));
+        let overlap_y = win_bottom.min(bottom).saturating_sub(y.max(top));
+        overlap_x >= 120 && overlap_y >= 120
+    })
+}
+
+fn sanitize_window_title(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Prism".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct PopoutPayload {
+    title: String,
+    subtitle: String,
+    kind: String,
+    content: String,
+    deep_link: Option<String>,
+}
+
+#[derive(Default)]
+struct PopoutStore {
+    next_id: AtomicU64,
+    entries: Mutex<HashMap<String, PopoutPayload>>,
+}
+
+fn popout_navigation(url: &Url) -> bool {
+    url.scheme() == LOCAL_ORIGIN.0
+        && url.host_str() == Some(LOCAL_ORIGIN.1)
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/popout.html"
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 fn validate_official_external_url(raw: &str) -> Result<Url, String> {
@@ -2203,9 +2286,28 @@ async fn workspace_open_url(window: Webview, url: String) -> Result<(), String> 
 }
 
 #[tauri::command]
-async fn workspace_notify(window: Webview, _title: String, _body: String) -> Result<(), String> {
+async fn workspace_notify(
+    window: Webview,
+    title: String,
+    body: String,
+    deep_link: Option<String>,
+) -> Result<(), String> {
     require_workspace(&window)?;
     let app = window.app_handle().clone();
+    let clean_title: String = title.chars().filter(|c| !c.is_control()).take(160).collect();
+    let final_title = if clean_title.trim().is_empty() {
+        "Prism".to_string()
+    } else {
+        clean_title.trim().to_string()
+    };
+    let clean_body: String = body.chars().filter(|c| !c.is_control()).take(400).collect();
+    let mut notif = app.notification().builder().title(final_title).body(clean_body.trim());
+    if let Some(link) = deep_link.as_deref().map(str::trim) {
+        if link.starts_with("prism://") && link.len() <= 256 {
+            notif = notif.extra("deep_link", link);
+        }
+    }
+    let _ = notif.show();
     if let Some(main_win) = app.get_webview_window(WINDOW_LABEL) {
         let focused = main_win.is_focused().unwrap_or(true);
         let visible = main_win.is_visible().unwrap_or(true);
@@ -2214,6 +2316,158 @@ async fn workspace_notify(window: Webview, _title: String, _body: String) -> Res
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn workspace_set_window_status(
+    window: Webview,
+    title: Option<String>,
+    badge_count: Option<i64>,
+    progress_percent: Option<u64>,
+    progress_state: Option<String>,
+) -> Result<(), String> {
+    require_workspace(&window)?;
+    let win = window.window();
+    if let Some(raw_title) = title {
+        let _ = win.set_title(&sanitize_window_title(&raw_title));
+    }
+    if let Some(count) = badge_count {
+        let next = if count <= 0 { None } else { Some(count.min(999)) };
+        let _ = win.set_badge_count(next);
+    }
+    if progress_state.is_some() || progress_percent.is_some() {
+        let status = match progress_state.as_deref().map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("none") | Some("clear") => Some(ProgressBarStatus::None),
+            Some("indeterminate") => Some(ProgressBarStatus::Indeterminate),
+            Some("paused") => Some(ProgressBarStatus::Paused),
+            Some("error") => Some(ProgressBarStatus::Error),
+            Some("normal") | None => Some(ProgressBarStatus::Normal),
+            _ => Some(ProgressBarStatus::Normal),
+        };
+        let progress = progress_percent.map(|v| v.min(100));
+        let _ = win.set_progress_bar(ProgressBarState { status, progress });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn workspace_confirm_dialog(
+    window: Webview,
+    title: String,
+    message: String,
+    ok_label: Option<String>,
+    cancel_label: Option<String>,
+    destructive: Option<bool>,
+) -> Result<bool, String> {
+    require_workspace(&window)?;
+    let clean_title = sanitize_window_title(&title);
+    let clean_msg: String = message.chars().filter(|c| !c.is_control() || *c == '\n').take(1200).collect();
+    let ok_text = ok_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("确认")
+        .to_string();
+    let cancel_text = cancel_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("取消")
+        .to_string();
+    let kind = if destructive.unwrap_or(false) {
+        MessageDialogKind::Warning
+    } else {
+        MessageDialogKind::Info
+    };
+    let parent_win = window.window();
+    let mut builder = window
+        .dialog()
+        .message(clean_msg)
+        .title(clean_title)
+        .kind(kind)
+        .buttons(MessageDialogButtons::OkCancelCustom(ok_text, cancel_text));
+    builder = builder.parent(&parent_win);
+    spawn_blocking(move || builder.blocking_show())
+        .await
+        .map_err(|_| "无法显示确认对话框。".to_string())
+}
+
+#[tauri::command]
+async fn workspace_open_secondary_window(
+    window: Webview,
+    store: State<'_, PopoutStore>,
+    title: String,
+    content: String,
+    kind: Option<String>,
+    subtitle: Option<String>,
+    deep_link: Option<String>,
+) -> Result<String, String> {
+    require_workspace(&window)?;
+    if content.len() > 512_000 {
+        return Err("待查看内容超过独立窗口限制。".into());
+    }
+    let app = window.app_handle().clone();
+    let active_popouts = app
+        .webview_windows()
+        .keys()
+        .filter(|k| k.starts_with("popout-"))
+        .count();
+    if active_popouts >= 8 {
+        return Err("已达到同时打开独立窗口上限（8 个），请先关闭部分窗口。".into());
+    }
+    let id = store.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+    let label = format!("popout-{id}");
+    let clean_title = sanitize_window_title(&title);
+    let payload = PopoutPayload {
+        title: clean_title.clone(),
+        subtitle: subtitle
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(240)
+            .collect(),
+        kind: match kind.as_deref() {
+            Some("code") => "code".to_string(),
+            Some("report") => "report".to_string(),
+            _ => "markdown".to_string(),
+        },
+        content,
+        deep_link: deep_link.filter(|u| u.starts_with("prism://") && u.len() <= 256),
+    };
+    {
+        let mut map = store.entries.lock().map_err(|_| "无法初始化独立窗口内容。".to_string())?;
+        map.insert(label.clone(), payload);
+    }
+    if let Err(err) = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("popout.html".into()))
+        .title(format!("{clean_title} — Prism"))
+        .inner_size(860.0, 680.0)
+        .min_inner_size(480.0, 360.0)
+        .on_navigation(popout_navigation)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .build()
+    {
+        if let Ok(mut map) = store.entries.lock() {
+            map.remove(&label);
+        }
+        return Err(format!("无法创建独立窗口：{err}"));
+    }
+    Ok(label)
+}
+
+#[tauri::command]
+async fn workspace_popout_payload(
+    window: Webview,
+    store: State<'_, PopoutStore>,
+) -> Result<PopoutPayload, String> {
+    if !window.label().starts_with("popout-")
+        || !window.url().is_ok_and(|url| popout_navigation(&url))
+    {
+        return Err("此窗口无法读取独立对照内容。".into());
+    }
+    let map = store.entries.lock().map_err(|_| "无法读取独立窗口数据。".to_string())?;
+    map.get(window.label())
+        .cloned()
+        .ok_or_else(|| "独立窗口内容已过期或被关闭。".to_string())
 }
 
 #[tauri::command]
@@ -2321,9 +2575,14 @@ pub(crate) fn open_or_focus(app: &AppHandle) -> tauri::Result<()> {
         .on_navigation(local_navigation)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
     if let (Some(x), Some(y)) = (geo.x, geo.y) {
-        builder = builder.position(f64::from(x), f64::from(y));
+        if position_visible_on_monitors(app, x, y, geo.width, geo.height) {
+            builder = builder.position(f64::from(x), f64::from(y));
+        }
     }
-    builder.build()?;
+    let created = builder.build()?;
+    if geo.maximized {
+        let _ = created.maximize();
+    }
     Ok(())
 }
 
@@ -2374,10 +2633,12 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
     let workspace = WorkspaceState { identity: account.local_identity_reader(), ..Default::default() };
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(workspace)
         .manage(account)
         .manage(DesktopDevice::default())
         .manage(AssistantResume::default())
+        .manage(PopoutStore::default())
         .menu(|app| {
             let menu = Menu::new(app)?;
             let app_open = MenuItemBuilder::with_id(MENU_ID, if cfg!(target_os = "linux") { "Local Workspace" } else { "打开 Prism 主窗口" })
@@ -2426,6 +2687,7 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
                 .separator()
                 .item(&MenuItemBuilder::with_id("find-in-file", "文件内查找…").accelerator("CmdOrCtrl+F").build(app)?)
                 .item(&MenuItemBuilder::with_id("search-workspace", "工作区全局搜索…").accelerator("CmdOrCtrl+Shift+F").build(app)?)
+                .item(&MenuItemBuilder::with_id("goto-line", "跳转到指定行…").accelerator("CmdOrCtrl+G").build(app)?)
                 .build()?;
 
             let view_menu = SubmenuBuilder::new(app, "视图")
@@ -2435,12 +2697,17 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
                 .build()?;
 
             let nav_menu = SubmenuBuilder::new(app, "导航")
+                .item(&MenuItemBuilder::with_id("nav-back", "后退").accelerator("CmdOrCtrl+[").build(app)?)
+                .item(&MenuItemBuilder::with_id("nav-forward", "前进").accelerator("CmdOrCtrl+]").build(app)?)
+                .separator()
                 .item(&MenuItemBuilder::with_id("open-command", "功能导航与快捷动作…").accelerator("CmdOrCtrl+K").build(app)?)
                 .item(&MenuItemBuilder::with_id("reports", "查看审查报告").build(app)?)
                 .item(&MenuItemBuilder::with_id("tasks", "任务进度中心").build(app)?)
                 .build()?;
 
             let win_menu = SubmenuBuilder::new(app, "窗口")
+                .item(&MenuItemBuilder::with_id("detach-window", "在独立窗口中打开当前内容").accelerator("CmdOrCtrl+Shift+D").build(app)?)
+                .separator()
                 .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
                 .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
                 .build()?;
@@ -2485,6 +2752,14 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             });
         })
         .on_window_event(|window, event| {
+            if window.label().starts_with("popout-") {
+                if matches!(event, WindowEvent::Destroyed) {
+                    if let Ok(mut map) = window.state::<PopoutStore>().entries.lock() {
+                        map.remove(window.label());
+                    }
+                }
+                return;
+            }
             if window.label() != WINDOW_LABEL {
                 return;
             }
@@ -2610,6 +2885,10 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             workspace_open_path,
             workspace_open_url,
             workspace_notify,
+            workspace_set_window_status,
+            workspace_confirm_dialog,
+            workspace_open_secondary_window,
+            workspace_popout_payload,
         ])
 }
 
@@ -2803,16 +3082,45 @@ mod tests {
 
     #[test]
     fn window_geometry_clamp_enforces_sane_bounds() {
-        let clamped = super::clamp_window_geometry(300.0, 200.0, Some(99999), Some(-100));
+        let clamped = super::clamp_window_geometry(300.0, 200.0, Some(99999), Some(-100), false);
         assert_eq!(clamped.width, 720.0);
         assert_eq!(clamped.height, 520.0);
         assert_eq!(clamped.x, None);
         assert_eq!(clamped.y, Some(-100));
+        assert!(!clamped.maximized);
 
-        let valid = super::clamp_window_geometry(1440.0, 900.0, Some(120), Some(80));
+        let valid = super::clamp_window_geometry(1440.0, 900.0, Some(120), Some(80), true);
         assert_eq!(valid.width, 1440.0);
         assert_eq!(valid.height, 900.0);
         assert_eq!(valid.x, Some(120));
         assert_eq!(valid.y, Some(80));
+        assert!(valid.maximized);
+    }
+
+    #[test]
+    fn popout_navigation_allows_only_local_popout_html() {
+        let ok = if cfg!(target_os = "windows") {
+            "http://tauri.localhost/popout.html"
+        } else {
+            "tauri://localhost/popout.html"
+        };
+        assert!(super::popout_navigation(&Url::parse(ok).unwrap()));
+        for bad in [
+            "tauri://localhost/index.html",
+            "tauri://localhost/popout.html?x=1",
+            "tauri://localhost/popout.html#h",
+            "https://www.lijiadong.cn/popout.html",
+        ] {
+            assert!(!super::popout_navigation(&Url::parse(bad).unwrap()), "{bad} should fail");
+        }
+    }
+
+    #[test]
+    fn sanitize_window_title_strips_controls_and_bounds_length() {
+        assert_eq!(super::sanitize_window_title("\n\t  \r"), "Prism");
+        let long = format!("项目\x07\n{}", "a".repeat(200));
+        let cleaned = super::sanitize_window_title(&long);
+        assert!(!cleaned.contains('\n') && !cleaned.contains('\x07'));
+        assert_eq!(cleaned.chars().count(), 120);
     }
 }

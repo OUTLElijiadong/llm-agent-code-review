@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-open-secondary-window"
+description = "Enables the workspace_open_secondary_window command without any pre-configured scope."
+commands.allow = ["workspace_open_secondary_window"]
+
+[[permission]]
+identifier = "deny-workspace-open-secondary-window"
+description = "Denies the workspace_open_secondary_window command without any pre-configured scope."
+commands.deny = ["workspace_open_secondary_window"]

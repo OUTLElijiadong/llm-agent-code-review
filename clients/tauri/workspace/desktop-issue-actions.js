@@ -39,6 +39,7 @@
     page,
     size,
     selected,
+    lastCheckedIdx = -1,
     returnTo,
     lastRow;
   const req = (request) =>
@@ -116,6 +117,7 @@
         return list(message);
       }
       selected = new Set();
+      lastCheckedIdx = -1;
       note.textContent = message || '共 ' + data.total + ' 条';
       const tools = el('div');
       tools.className = 'dialog-actions prism-issue-tools';
@@ -139,8 +141,8 @@
         void list();
       });
       tools.append(searchForm, btn('筛选', filterPanel));
-      const batch = btn('批量标记已修复', () => confirmBatch([...selected], 'fixed'));
-      const batchIgnore = btn('批量标记已忽略', () => confirmBatch([...selected], 'ignored'));
+      const batch = btn('批量标记已修复', () => void runBatchOptimistic([...selected], 'fixed'));
+      const batchIgnore = btn('批量标记已忽略', () => void runBatchOptimistic([...selected], 'ignored'));
       if (rights.batch) {
         batch.disabled = true;
         batchIgnore.disabled = true;
@@ -194,11 +196,50 @@
 
       const rows = el('ul');
       rows.className = 'library-list';
+      const checkEntries = [];
+      const rowStatusById = new Map();
+      const batchBar = el('div');
+      batchBar.className = 'prism-batch-bar';
+      batchBar.hidden = true;
+      const batchCountText = el('span', '已选 0 项');
+      const syncBatchUi = () => {
+        batch.disabled = !selected.size;
+        batchIgnore.disabled = !selected.size;
+        batchBar.hidden = !rights.batch || !selected.size;
+        batchCountText.textContent = `已选 ${selected.size} 项`;
+      };
+      if (rights.batch) {
+        const selectAllBtn = btn('全选本页', () => {
+          for (const entry of checkEntries) {
+            selected.add(entry.row.id);
+            entry.check.checked = true;
+            entry.li.classList.add('is-selected');
+          }
+          syncBatchUi();
+        });
+        const fixBarBtn = btn('批量标记已修复', () => void runBatchOptimistic([...selected], 'fixed', rowStatusById));
+        fixBarBtn.className = 'primary';
+        const ignoreBarBtn = btn('批量标记已忽略', () => void runBatchOptimistic([...selected], 'ignored', rowStatusById));
+        const clearBarBtn = btn('取消选择', () => {
+          selected.clear();
+          lastCheckedIdx = -1;
+          for (const entry of checkEntries) {
+            entry.check.checked = false;
+            entry.li.classList.remove('is-selected');
+          }
+          syncBatchUi();
+        });
+        batchBar.append(batchCountText, selectAllBtn, fixBarBtn, ignoreBarBtn, clearBarBtn);
+      }
       let focus;
       for (const row of data.items) {
         const li = el('li'),
           title = row.title || '问题 #' + row.id;
         li.className = 'prism-issue-row';
+        li.dataset.issueId = String(row.id);
+        li.dataset.issueStatus = String(row.status || '');
+        li.dataset.canHandle = String(Boolean(row.can_handle === true));
+        rowStatusById.set(row.id, String(row.status || 'unfixed'));
         const sevRaw = String(row.severity || '').toLowerCase();
         li.dataset.severity = sevRaw.includes('严重') || sevRaw.includes('危急') || sevRaw === 'severe'
           ? 'severe'
@@ -210,7 +251,14 @@
         if (row.status === 'fixed' || row.status === 'ignored') {
           li.dataset.resolved = 'true';
         }
-        const b = btn(title, () => {
+        let checkBox = null;
+        const b = btn(title, (ev) => {
+          if (rights.batch && row.can_handle === true && (ev.metaKey || ev.ctrlKey || ev.shiftKey) && checkBox) {
+            ev.preventDefault();
+            const entryIdx = checkEntries.findIndex((c) => c.row.id === row.id);
+            toggleCheckRange(entryIdx, ev.shiftKey, !checkBox.checked);
+            return;
+          }
           lastRow = row.id;
           detail(row.id);
         });
@@ -218,15 +266,38 @@
         if (row.id === lastRow) focus = b;
         if (rights.batch && row.can_handle === true) {
           const check = el('input');
+          checkBox = check;
           check.type = 'checkbox';
           check.setAttribute('aria-label', '选择 ' + title);
-          check.addEventListener('change', () => {
-            if (check.checked) selected.add(row.id);
-            else selected.delete(row.id);
-            batch.disabled = !selected.size;
-            batchIgnore.disabled = !selected.size;
+          const entryIdx = checkEntries.length;
+          checkEntries.push({ row, check, li });
+          check.addEventListener('click', (ev) => {
+            if (ev.shiftKey && lastCheckedIdx >= 0 && lastCheckedIdx !== entryIdx) {
+              toggleCheckRange(entryIdx, true, check.checked);
+            } else {
+              lastCheckedIdx = entryIdx;
+              if (check.checked) selected.add(row.id);
+              else selected.delete(row.id);
+              li.classList.toggle('is-selected', check.checked);
+              syncBatchUi();
+            }
           });
           li.append(check);
+        }
+        function toggleCheckRange(targetIdx, useRange, targetVal) {
+          if (targetIdx < 0 || !checkEntries.length) return;
+          const from = useRange && lastCheckedIdx >= 0 ? Math.min(lastCheckedIdx, targetIdx) : targetIdx;
+          const to = useRange && lastCheckedIdx >= 0 ? Math.max(lastCheckedIdx, targetIdx) : targetIdx;
+          for (let i = from; i <= to; i++) {
+            const entry = checkEntries[i];
+            if (!entry) continue;
+            entry.check.checked = targetVal;
+            entry.li.classList.toggle('is-selected', targetVal);
+            if (targetVal) selected.add(entry.row.id);
+            else selected.delete(entry.row.id);
+          }
+          lastCheckedIdx = targetIdx;
+          syncBatchUi();
         }
         li.append(
           b,
@@ -245,7 +316,49 @@
         rows.append(li);
       }
       body.append(rows);
-      if (!rows.childElementCount) body.append(el('p', '没有符合条件的问题。'));
+      if (rights.batch) {
+        body.append(batchBar);
+        const onListKeydown = (e) => {
+          if (!dialog.open || !rows.isConnected) return;
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+            const tag = document.activeElement?.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+            e.preventDefault();
+            for (const entry of checkEntries) {
+              selected.add(entry.row.id);
+              entry.check.checked = true;
+              entry.li.classList.add('is-selected');
+            }
+            syncBatchUi();
+          }
+        };
+        rows.setAttribute('tabindex', '-1');
+        rows.addEventListener('keydown', onListKeydown);
+        dialog.addEventListener('keydown', onListKeydown, { once: false });
+      }
+      if (!rows.childElementCount) {
+        if (window.prismUX?.emptyState) {
+          body.append(window.prismUX.emptyState({
+            icon: 'check',
+            title: '没有符合条件的问题',
+            description: '当前筛选条件或状态下暂无待处理缺陷，可以放宽筛选或发起新的代码审查。',
+            primaryLabel: '查看全部问题',
+            onPrimary: () => {
+              filters = { ...defaults(), status: 'all' };
+              page = 1;
+              void list();
+            },
+            secondaryLabel: '发起云端审查',
+            onSecondary: () => {
+              dialog.close();
+              if (window.prismQualityReview?.open) window.prismQualityReview.open(trigger);
+              else window.prismParityOps?.open?.(trigger, 'start-review');
+            },
+          }));
+        } else {
+          body.append(el('p', '没有符合条件的问题。'));
+        }
+      }
       const pager = el('div');
       pager.className = 'dialog-actions';
       if (page > 1)
@@ -402,8 +515,10 @@
       async function quickTransition(nextStatus) {
         if (busy) return;
         const prevStatus = item.status;
+        const firstDd = dl.querySelector('dd');
+        if (firstDd) firstDd.textContent = names[nextStatus] || nextStatus;
         lock(true);
-        note.textContent = '正在更新状态…';
+        note.textContent = '已更新为' + (names[nextStatus] || nextStatus) + '，正在同步…';
         try {
           await req({ action: 'set_status', id: item.id, status: nextStatus });
           if (!valid(v)) return;
@@ -416,6 +531,7 @@
             },
           });
         } catch (e) {
+          if (firstDd) firstDd.textContent = names[prevStatus] || prevStatus;
           fail(v, e, () => detail(item.id, null, true));
         }
       }
@@ -471,6 +587,67 @@
     body.append(form);
     status.focus();
   }
+  async function runBatchOptimistic(ids, targetStatus = 'fixed', prevStatusMap = null) {
+    if (!rights.batch || !ids.length) return;
+    const labelText = targetStatus === 'ignored' ? '已忽略' : '已修复';
+    if (ids.length > 10 && window.prismUX?.confirm) {
+      const agreed = await window.prismUX.confirm({
+        title: `确认批量标记${labelText}`,
+        message: `将把选中的 ${ids.length} 条问题统一标记为「${labelText}」，是否继续？`,
+        okLabel: `确认标记 ${ids.length} 条`,
+        cancelLabel: '取消',
+        destructive: targetStatus === 'ignored',
+      });
+      if (!agreed) return;
+    }
+    const v = generation;
+    const restoreItems = ids.map((id) => ({ id, status: prevStatusMap?.get?.(id) || 'unfixed' }));
+    lock(true);
+    note.textContent = `正在批量标记 ${ids.length} 条为${labelText}…`;
+    try {
+      await req({ action: 'batch_status', ids, status: targetStatus, confirmed: true });
+      if (!valid(v)) return;
+      await list(`已将 ${ids.length} 条问题标记为${labelText}。`);
+      window.prismUX?.toast?.(`已批量标记 ${ids.length} 条为${labelText}`, {
+        undoLabel: '撤销全部',
+        onUndo: async () => {
+          for (const entry of restoreItems) {
+            await req({ action: 'set_status', id: entry.id, status: entry.status }).catch(() => {});
+          }
+          if (dialog.open) await list('已撤销上次批量状态修改。');
+        },
+      });
+    } catch (e) {
+      fail(v, e, () => confirmBatch(ids, targetStatus));
+    }
+  }
+
+  async function quickSetStatusFromRow(id, nextStatus, prevStatus) {
+    if (!scope || !id) return;
+    const rowEl = body.querySelector(`.prism-issue-row[data-issue-id="${CSS.escape(String(id))}"]`);
+    if (rowEl) {
+      rowEl.dataset.issueStatus = nextStatus;
+      rowEl.style.opacity = '0.55';
+    }
+    try {
+      await req({ action: 'set_status', id, status: nextStatus });
+      window.prismUX?.toast?.(`问题 #${id} 已标记为${names[nextStatus] || nextStatus}`, {
+        undoLabel: '撤销',
+        onUndo: async () => {
+          await req({ action: 'set_status', id, status: prevStatus || 'unfixed' });
+          if (dialog.open) await list();
+        },
+      });
+      if (dialog.open && !busy) await list();
+    } catch (err) {
+      if (rowEl) {
+        rowEl.dataset.issueStatus = prevStatus || '';
+        rowEl.style.opacity = '';
+      }
+      window.prismUX?.toast?.(typeof err === 'string' ? err : '更新状态失败', 'warn');
+    }
+  }
+
   function confirmBatch(ids, targetStatus = 'fixed') {
     if (!rights.batch || !ids.length) return;
     const labelText = targetStatus === 'ignored' ? '已忽略' : '已修复';
@@ -582,5 +759,6 @@
           note.textContent = String(e?.message || e);
       }
     },
+    quickSetStatus: quickSetStatusFromRow,
   });
 })();

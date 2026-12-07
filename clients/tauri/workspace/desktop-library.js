@@ -365,8 +365,9 @@
     const cacheKey = `library:list:${key}:${next}:${keyword}${key === 'forum' ? `:${forumCategory}:${forumSort}` : ''}`;
     const hasHit = Boolean(window.prismCache?.get?.(cacheKey, { ttlMs: 30000 })?.hit);
     if (!hasHit) awaitRead();
+    const reqSignal = window.prismPageHost?.currentSignal?.() || null;
     const renderList = (result) => {
-      if (!current(step) || view !== 'list' || section !== key || page !== next) return;
+      if (reqSignal?.aborted || !current(step) || view !== 'list' || section !== key || page !== next) return;
       ready();
       body.replaceChildren();
       if (key === 'forum') {
@@ -539,6 +540,9 @@
         if (!result.items.length) list.append(el('li', '暂无记录。', 'library-empty'));
         for (const row of result.items) {
           const item = el('li');
+          item.dataset.recordKind = key;
+          if (row.id != null) item.dataset.recordId = String(row.id);
+          item.dataset.recordTitle = String(row.title || '');
           const rowStatus = String(row.status || (row.facts?.find?.(([k]) => k === '状态')?.[1]) || '').toLowerCase();
           item.dataset.taskStatus = rowStatus;
           const caption = row.readable
@@ -564,9 +568,49 @@
       }
       const list = el('ul', undefined, 'library-list');
       body.append(list);
-      if (!result.items.length) list.append(el('li', '暂无记录。', 'library-empty'));
+      if (!result.items.length) {
+        if (window.prismUX?.emptyState) {
+          const cta = key === 'projects'
+            ? {
+                icon: 'folder',
+                title: '暂无云端项目',
+                description: '您可以先打开本地项目目录进行预审，或等待团队共享云端仓库。',
+                primaryLabel: '打开本地项目',
+                onPrimary: () => {
+                  panel.close();
+                  void window.prismLocalWorkspace?.choose?.();
+                },
+              }
+            : key === 'tasks' || key === 'reports'
+              ? {
+                  icon: key === 'reports' ? 'report' : 'tasks',
+                  title: key === 'reports' ? '暂无审查报告' : '暂无审查任务',
+                  description: '发起一次代码审查任务后，实时进度与结构化报告会呈现在这里。',
+                  primaryLabel: '发起云端审查',
+                  onPrimary: () => {
+                    panel.close();
+                    if (window.prismQualityReview?.open) window.prismQualityReview.open(origin);
+                    else window.prismParityOps?.open?.(origin, 'start-review');
+                  },
+                }
+              : {
+                  icon: 'grid',
+                  title: '暂无记录',
+                  description: keyword ? `未找到匹配「${keyword}」的记录，试试清空搜索关键词。` : '当前分组下暂时没有内容。',
+                  primaryLabel: keyword ? '清空筛选' : '',
+                  onPrimary: keyword ? () => { keyword = ''; void showList(key, 1); } : null,
+                };
+          list.append(el('li', undefined, 'library-empty'));
+          list.lastElementChild.append(window.prismUX.emptyState(cta));
+        } else {
+          list.append(el('li', '暂无记录。', 'library-empty'));
+        }
+      }
       for (const row of result.items) {
         const item = el('li');
+        item.dataset.recordKind = key;
+        if (row.id != null) item.dataset.recordId = String(row.id);
+        item.dataset.recordTitle = String(row.title || '');
         const caption = row.readable
           ? button(row.title, () => statusOnly ? taskStatus(row.id) : detail(row.id), 'library-row-button')
           : row.domain_report
@@ -619,10 +663,11 @@
         ? await window.prismCache.swr(cacheKey, fetcher, {
             ttlMs: 30000,
             revalidateAlways: true,
+            signal: reqSignal,
             onUpdate: (fresh) => renderList(fresh),
           })
         : await fetcher();
-      renderList(result);
+      if (result) renderList(result);
     } catch (error) {
       fail(step, error, () => showList(key, next));
     }
@@ -765,18 +810,35 @@
         const artActions = el('div', undefined, 'prism-forum-article-actions');
         window.prismPersonalActions.forum(artActions, row, session.scope, () => detail(id), () => showList(key, page));
         if (row.can_pin === true) {
-          const pinBtn = button(row.is_pinned ? '取消置顶' : '置顶帖子', async () => {
+          let isPinned = Boolean(row.is_pinned);
+          const pinBtn = button(isPinned ? '取消置顶' : '置顶帖子', async () => {
             if (!current(step) || pinBtn.disabled) return;
+            const prevPinned = isPinned;
+            isPinned = !isPinned;
+            pinBtn.textContent = isPinned ? '取消置顶' : '置顶帖子';
+            let pinBadge = artHead.querySelector('.prism-forum-pin-badge');
+            if (isPinned && !pinBadge) {
+              pinBadge = el('span', '置顶', 'prism-forum-pin-badge');
+              artHead.prepend(pinBadge);
+            } else if (!isPinned && pinBadge) {
+              pinBadge.remove();
+            }
             pinBtn.disabled = true;
             try {
-              await call({ action: 'pin_post', id, pinned: !row.is_pinned });
+              await call({ action: 'pin_post', id, pinned: isPinned });
               window.prismCache?.invalidate('library:');
-              if (current(step)) await detail(id);
+              window.prismUX?.toast?.(isPinned ? '已置顶该帖子' : '已取消置顶');
             } catch (err) {
               if (current(step)) {
-                pinBtn.disabled = false;
+                isPinned = prevPinned;
+                pinBtn.textContent = isPinned ? '取消置顶' : '置顶帖子';
+                const badgeNow = artHead.querySelector('.prism-forum-pin-badge');
+                if (isPinned && !badgeNow) artHead.prepend(el('span', '置顶', 'prism-forum-pin-badge'));
+                else if (!isPinned && badgeNow) badgeNow.remove();
                 message.textContent = String(err?.message || err || '置顶操作失败。');
               }
+            } finally {
+              if (current(step)) pinBtn.disabled = false;
             }
           });
           artActions.append(pinBtn);
@@ -870,14 +932,23 @@
         return;
       }
       body.append(el('h3', row.title, 'library-detail-title'), recordFacts(row));
-      if (key === 'tasks' || key === 'projects') {
-        const webPath = key === 'tasks' ? `/reviews/${encodeURIComponent(id)}` : `/projects/${encodeURIComponent(id)}`;
+      if (key === 'tasks' || key === 'projects' || key === 'reports') {
+        const webPath = key === 'reports'
+          ? `/reports/${encodeURIComponent(id)}`
+          : key === 'tasks'
+            ? `/reviews/${encodeURIComponent(id)}`
+            : `/projects/${encodeURIComponent(id)}`;
         const webUrl = `https://www.lijiadong.cn${webPath}`;
         const shareRow = el('div', undefined, 'prism-detail-quick-actions');
         if (window.prismUX?.copyButton) shareRow.append(window.prismUX.copyButton(webUrl, '复制网页链接'));
         shareRow.append(button('在浏览器打开', () => {
           void window.__TAURI__?.core?.invoke?.('workspace_open_url', { url: webUrl });
         }));
+        if (key === 'tasks' || key === 'reports') {
+          shareRow.append(button('独立窗口对照', () => {
+            void window.prismPopout?.openCurrent?.();
+          }));
+        }
         body.append(shareRow);
       }
       if (key === 'tasks') {

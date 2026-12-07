@@ -148,8 +148,21 @@
     // A request cancelled while this sheet changed mode may not have populated the list.
     if ($('prev').disabled && $('next').disabled && !$('position').textContent) void load();
   }
-  function confirm(request,label,button) {
-    target=request; $('question').textContent=label; enter('confirm',button);
+  async function confirm(request, label, button) {
+    if (request?.action === 'remove' && window.prismUX?.confirm) {
+      const ok = await window.prismUX.confirm({
+        title: '删除知识库文档',
+        message: `${label}\n删除后该文档的切片将同步移除。`,
+        okLabel: '确认删除',
+        cancelLabel: '取消',
+        destructive: true,
+      });
+      if (ok) void mutate(request);
+      return;
+    }
+    target = request;
+    $('question').textContent = label;
+    enter('confirm', button);
   }
   async function mutate(request) {
     if(!scope)return;

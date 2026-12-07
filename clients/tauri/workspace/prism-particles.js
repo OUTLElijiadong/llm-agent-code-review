@@ -167,9 +167,74 @@
     window.prismUX.setTheme(next);
     return next;
   }
+  async function confirm({
+    title = '请确认操作',
+    message = '',
+    okLabel = '确认',
+    cancelLabel = '取消',
+    destructive = false,
+  } = {}) {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (typeof invoke === 'function') {
+      try {
+        return Boolean(await invoke('workspace_confirm_dialog', {
+          title: String(title),
+          message: String(message),
+          okLabel: String(okLabel),
+          cancelLabel: String(cancelLabel),
+          destructive: Boolean(destructive),
+        }));
+      } catch {
+        /* fallback to native DOM modal if OS dialog is unavailable */
+      }
+    }
+    return new Promise((resolve) => {
+      const dlg = document.createElement('dialog');
+      dlg.className = 'app-sheet prism-confirm-dialog';
+      dlg.setAttribute('data-prism-modal', 'true');
+      dlg.setAttribute('aria-modal', 'true');
+      const h = document.createElement('header');
+      const h2 = document.createElement('h2');
+      h2.textContent = String(title);
+      h.append(h2);
+      const p = document.createElement('p');
+      p.textContent = String(message);
+      p.style.whiteSpace = 'pre-wrap';
+      const actions = document.createElement('div');
+      actions.className = 'dialog-actions';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = String(cancelLabel);
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = destructive ? 'prism-btn-danger' : 'primary';
+      okBtn.textContent = String(okLabel);
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        if (dlg.open) dlg.close();
+        dlg.remove();
+        resolve(val);
+      };
+      cancelBtn.addEventListener('click', () => done(false));
+      okBtn.addEventListener('click', () => done(true));
+      dlg.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        done(false);
+      });
+      actions.append(cancelBtn, okBtn);
+      dlg.append(h, p, actions);
+      document.body.append(dlg);
+      dlg.showModal();
+      cancelBtn.focus();
+    });
+  }
+
   window.prismUX = Object.freeze({
     icon: createIcon,
     toast,
+    confirm,
     copyButton,
     emptyState,
     getTheme: () => readStorage(THEME_KEY, 'system'),
@@ -275,7 +340,7 @@
       exportBtn.addEventListener('click', async () => {
         const statusEl = document.getElementById('workspace-resume-status');
         const payload = {
-          app_version: '0.27.19',
+          app_version: '0.27.20',
           exported_at: new Date().toISOString(),
           account_scope: window.prismAccount?.scope?.() || null,
           role: window.prismRoleRights?.role || 'guest',

@@ -59,11 +59,25 @@ mod workspace_window;
 
 pub fn run() -> tauri::Result<()> {
     use tauri::Emitter;
+    use tauri_plugin_notification::NotificationExt;
 
     let app = workspace_window::configure(tauri::Builder::default())
         .setup(|app| {
             workspace_window::open_or_focus(app.handle())?;
             workspace_window::build_tray(app.handle())?;
+            let app_for_notif = app.handle().clone();
+            let _ = app.notification().on_action(move |action| {
+                let _ = workspace_window::open_or_focus(&app_for_notif);
+                if let Some(link) = action
+                    .notification()
+                    .and_then(|n| n.extra().get("deep_link"))
+                    .and_then(|v| v.as_str())
+                {
+                    if link.starts_with("prism://") {
+                        let _ = app_for_notif.emit_to("workspace", "prism:deep-link", link.to_string());
+                    }
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())?;

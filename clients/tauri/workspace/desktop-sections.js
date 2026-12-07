@@ -33,17 +33,44 @@
   function current(id) { return dialog.open && id === revision; }
   function problem(error) { return typeof error === 'string' ? error : '暂时无法读取，请重试。'; }
   const RECENT_SECTIONS_KEY = 'prism.desktop.recentSections';
-  function readRecentSections() {
+  const FRECENCY_KEY = 'prism.desktop.sectionFrecency.v1';
+  function readFrecencyMap() {
     try {
-      const raw = localStorage.getItem(RECENT_SECTIONS_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed.filter(v => typeof v === 'string').slice(0, 5) : [];
-    } catch { return []; }
+      const raw = localStorage.getItem(FRECENCY_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      }
+      const legacy = JSON.parse(localStorage.getItem(RECENT_SECTIONS_KEY) || '[]');
+      if (Array.isArray(legacy)) {
+        const seeded = {};
+        const now = Date.now();
+        legacy.forEach((k, idx) => {
+          if (typeof k === 'string') seeded[k] = { count: Math.max(1, 5 - idx), lastUsed: now - idx * 3600000 };
+        });
+        return seeded;
+      }
+    } catch { /* ignore */ }
+    return {};
+  }
+  function readRecentSections() {
+    const map = readFrecencyMap();
+    const scorer = window.prismPinyin?.frecencyScore || ((e) => Number(e?.count || 0));
+    return Object.entries(map)
+      .sort((a, b) => scorer(b[1]) - scorer(a[1]) || (b[1]?.lastUsed || 0) - (a[1]?.lastUsed || 0))
+      .slice(0, 6)
+      .map(([k]) => k);
   }
   function pushRecentSection(key) {
     if (!key) return;
-    const next = [key, ...readRecentSections().filter(k => k !== key)].slice(0, 5);
-    try { localStorage.setItem(RECENT_SECTIONS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+    const map = readFrecencyMap();
+    const prev = map[key] || { count: 0, lastUsed: 0 };
+    map[key] = { count: Math.min(999, Number(prev.count || 0) + 1), lastUsed: Date.now() };
+    try {
+      localStorage.setItem(FRECENCY_KEY, JSON.stringify(map));
+      const legacy = Object.keys(map).slice(0, 6);
+      localStorage.setItem(RECENT_SECTIONS_KEY, JSON.stringify(legacy));
+    } catch { /* ignore */ }
   }
   function browse(focus = false) {
     reset('功能导航');
@@ -96,16 +123,24 @@
       idGroup.append(idList);
       body.append(idGroup);
     }
-    const quickActions = [
-      { label: `切换外观（当前：${window.prismUX?.getThemeLabel?.() || '跟随系统'}）`, keys: '主题 深色 浅色 外观 theme dark light', run: () => window.prismShellUpdate?.dispatchTrayAction?.('cycle-theme') },
+    const frecencyMap = readFrecencyMap();
+    const quickActionDefs = [
+      { key: 'action:cycle-theme', label: `切换外观（当前：${window.prismUX?.getThemeLabel?.() || '跟随系统'}）`, keys: '主题 深色 浅色 外观 theme dark light', run: () => window.prismShellUpdate?.dispatchTrayAction?.('cycle-theme') },
       ...(!platformAdmin() ? [
-        { label: '打开本地项目文件夹 (⌘O)', keys: '本地 项目 文件夹 open folder', run: () => window.prismShellUpdate?.dispatchTrayAction?.('open-folder') },
-        { label: '工作区全局搜索 (⇧⌘F)', keys: '全局 搜索 search workspace find', run: () => window.prismShellUpdate?.dispatchTrayAction?.('search-workspace') },
+        { key: 'action:open-folder', label: '打开本地项目文件夹 (⌘O)', keys: '本地 项目 文件夹 open folder', run: () => window.prismShellUpdate?.dispatchTrayAction?.('open-folder') },
+        { key: 'action:search-workspace', label: '工作区全局搜索 (⇧⌘F)', keys: '全局 搜索 search workspace find', run: () => window.prismShellUpdate?.dispatchTrayAction?.('search-workspace') },
+        { key: 'action:goto-line', label: '跳转到指定行 (⌘G)', keys: '跳转 行号 line goto', run: () => window.prismShellUpdate?.dispatchTrayAction?.('goto-line') },
       ] : []),
-      { label: '打开 / 收起小菱助手 (⌘J)', keys: '小菱 助手 ai chat', run: () => window.prismShellUpdate?.dispatchTrayAction?.('toggle-assistant') },
-      { label: '检查客户端更新', keys: '更新 版本 update', run: () => window.prismShellUpdate?.dispatchTrayAction?.('check-update') },
-      { label: '快捷键速查 (?)', keys: '快捷键 帮助 shortcuts help', run: () => window.prismShellUpdate?.dispatchTrayAction?.('open-shortcuts') },
-    ].filter(item => !term || `${item.label} ${item.keys}`.toLocaleLowerCase().includes(term));
+      { key: 'action:detach-window', label: '在独立窗口中打开当前内容 (⇧⌘D)', keys: '独立 窗口 分屏 popout window detach', run: () => window.prismShellUpdate?.dispatchTrayAction?.('detach-window') },
+      { key: 'action:nav-back', label: '后退到上一页 (⌘[)', keys: '后退 返回 上一页 back', run: () => window.prismShellUpdate?.dispatchTrayAction?.('nav-back') },
+      { key: 'action:nav-forward', label: '前进到下一页 (⌘])', keys: '前进 下一页 forward', run: () => window.prismShellUpdate?.dispatchTrayAction?.('nav-forward') },
+      { key: 'action:toggle-assistant', label: '打开 / 收起小菱助手 (⌘J)', keys: '小菱 助手 ai chat', run: () => window.prismShellUpdate?.dispatchTrayAction?.('toggle-assistant') },
+      { key: 'action:check-update', label: '检查客户端更新', keys: '更新 版本 update', run: () => window.prismShellUpdate?.dispatchTrayAction?.('check-update') },
+      { key: 'action:open-shortcuts', label: '快捷键速查 (?)', keys: '快捷键 帮助 shortcuts help', run: () => window.prismShellUpdate?.dispatchTrayAction?.('open-shortcuts') },
+    ];
+    const quickActions = window.prismPinyin
+      ? window.prismPinyin.rankWithFrecency(quickActionDefs, rawValue, frecencyMap, (item) => ({ key: item.key, title: item.label, extra: item.keys }))
+      : quickActionDefs.filter(item => !term || `${item.label} ${item.keys}`.toLocaleLowerCase().includes(term));
     if (quickActions.length) {
       const quickGroup = element('section');
       quickGroup.append(element('h3', '快捷动作'));
@@ -113,6 +148,7 @@
       quickList.className = 'sections-options';
       for (const act of quickActions) {
         quickList.append(action(act.label, () => {
+          pushRecentSection(act.key);
           dialog.close();
           act.run();
         }));
@@ -120,16 +156,21 @@
       quickGroup.append(quickList);
       body.append(quickGroup);
     }
-    const visibleSections = menu.filter(section => {
-      if (platformAdmin() && codeSection(section.key)) return false;
-      return (section.group + section.title + section.key).toLocaleLowerCase().includes(term);
-    });
+    const baseVisibleSections = menu.filter(section => !(platformAdmin() && codeSection(section.key)));
+    const visibleSections = window.prismPinyin
+      ? window.prismPinyin.rankWithFrecency(
+          baseVisibleSections,
+          rawValue,
+          frecencyMap,
+          (section) => ({ key: section.key, title: section.title, extra: `${section.group} ${section.key}` }),
+        )
+      : baseVisibleSections.filter(section => (section.group + section.title + section.key).toLocaleLowerCase().includes(term));
     if (!term) {
       const byKey = new Map(visibleSections.map(s => [s.key, s]));
       const recents = readRecentSections().map(k => byKey.get(k)).filter(Boolean);
       if (recents.length) {
         const recGroup = element('section');
-        recGroup.append(element('h3', '最近访问'));
+        recGroup.append(element('h3', '最近与常用'));
         const recList = element('div');
         recList.className = 'sections-options';
         for (const item of recents) recList.append(action(item.title, () => detail(item)));

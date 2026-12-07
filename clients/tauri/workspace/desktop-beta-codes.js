@@ -150,20 +150,22 @@
         });
     });
   }
-  function confirm(row, action) {
+  async function confirm(row, action) {
     const verb = action === 'revoke' ? '撤销' : '删除';
-    const id = screen(verb + '内测码');
-    body.append(
-      el('p', row.display_prefix + ' · ' + labels[row.status]),
-      el(
-        'p',
-        action === 'delete'
-          ? '删除后无法恢复这条记录。'
-          : '撤销后此码无法注册。',
-      ),
-      btn('取消', () => list()),
-      btn('确认' + verb, () => commit(id, { action, id: row.id })),
-    );
+    const detailMsg = action === 'delete'
+      ? `将永久删除内测码 ${row.display_prefix}（${labels[row.status]}），删除后无法恢复。`
+      : `确认撤销内测码 ${row.display_prefix}？撤销后此码无法继续用于注册。`;
+    const ok = await (window.prismUX?.confirm
+      ? window.prismUX.confirm({
+          title: `${verb}内测码`,
+          message: detailMsg,
+          okLabel: `确认${verb}`,
+          cancelLabel: '取消',
+          destructive: true,
+        })
+      : Promise.resolve(true));
+    if (!ok) return;
+    await commit(generation, { action, id: row.id });
   }
   async function list(message = '') {
     const id = screen('内测码');

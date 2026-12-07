@@ -1,6 +1,87 @@
 (() => {
   'use strict';
 
+  function createNavHistoryStack(limit = 30) {
+    const backStack = [];
+    const forwardStack = [];
+    let suppressKey = null;
+
+    return {
+      push(fromKey, toKey) {
+        if (!fromKey || fromKey === toKey) return false;
+        if (suppressKey && (toKey === suppressKey || suppressKey === '*')) {
+          suppressKey = null;
+          return false;
+        }
+        forwardStack.length = 0;
+        if (backStack[backStack.length - 1] !== fromKey) {
+          backStack.push(fromKey);
+          if (backStack.length > limit) backStack.shift();
+        }
+        return true;
+      },
+      stepBack(currentKey, resolver) {
+        while (backStack.length) {
+          const prevKey = backStack.pop();
+          if (!prevKey || prevKey === currentKey) continue;
+          suppressKey = prevKey;
+          const ok = typeof resolver === 'function' ? resolver(prevKey) : true;
+          if (ok) {
+            if (currentKey && forwardStack[forwardStack.length - 1] !== currentKey) {
+              forwardStack.push(currentKey);
+              if (forwardStack.length > limit) forwardStack.shift();
+            }
+            return prevKey;
+          }
+          suppressKey = null;
+        }
+        return null;
+      },
+      stepForward(currentKey, resolver) {
+        while (forwardStack.length) {
+          const nextKey = forwardStack.pop();
+          if (!nextKey || nextKey === currentKey) continue;
+          suppressKey = nextKey;
+          const ok = typeof resolver === 'function' ? resolver(nextKey) : true;
+          if (ok) {
+            if (currentKey && backStack[backStack.length - 1] !== currentKey) {
+              backStack.push(currentKey);
+              if (backStack.length > limit) backStack.shift();
+            }
+            return nextKey;
+          }
+          suppressKey = null;
+        }
+        return null;
+      },
+      suppressNext(key = '*') {
+        suppressKey = key;
+      },
+      clearSuppress() {
+        suppressKey = null;
+      },
+      canStepBack() {
+        return backStack.length > 0;
+      },
+      canStepForward() {
+        return forwardStack.length > 0;
+      },
+      clear() {
+        backStack.length = 0;
+        forwardStack.length = 0;
+        suppressKey = null;
+      },
+      snapshot() {
+        return { back: [...backStack], forward: [...forwardStack] };
+      },
+    };
+  }
+
+  if (typeof module === 'object' && module.exports) {
+    module.exports = { createNavHistoryStack };
+    return;
+  }
+
   const canvas = document.querySelector('main.editor-canvas');
   if (!canvas) return;
 
@@ -32,14 +113,29 @@
   const origClose = HTMLDialogElement.prototype.close;
 
   const pageStack = [];
-  const navHistory = [];
+  const history = createNavHistoryStack(30);
+  const modalOriginMap = new WeakMap();
+  let pageAbortController = new AbortController();
+  let pageGen = 1;
   let pendingNavKey = null;
   let pendingFromKey = null;
-  let suppressHistoryKey = null;
   let currentNavKey = null;
   let settledNavKey = null;
   let switching = false;
   let switchTimer = 0;
+  let dirtyConfirming = false;
+  let lastNavTrigger = null;
+
+  function resetPageAbort() {
+    pageGen += 1;
+    try {
+      pageAbortController.abort();
+    } catch {
+      /* ignore */
+    }
+    pageAbortController = new AbortController();
+    return pageAbortController.signal;
+  }
 
   function makeChevronLeftIcon() {
     const svgNS = 'http://www.w3.org/2000/svg';
@@ -53,16 +149,28 @@
     return svg;
   }
 
+  function makeChevronRightIcon() {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('prism-back-icon');
+    const path = document.createElementNS(svgNS, 'path');
+    path.setAttribute('d', 'M5.75 3.5L10.25 8l-4.5 4.5');
+    svg.append(path);
+    return svg;
+  }
+
   function createBackButton(id = '', cls = 'prism-page-back') {
     const b = document.createElement('button');
     b.type = 'button';
     if (id) b.id = id;
     b.className = cls;
     b.dataset.prismBack = 'true';
-    b.setAttribute('aria-label', '回退');
-    b.title = '回退到上一页 (⌘[ / Alt+←)';
+    b.setAttribute('aria-label', '后退');
+    b.title = '后退到上一页 (⌘[ / Alt+←)';
     const label = document.createElement('span');
-    label.textContent = '回退';
+    label.textContent = '后退';
     b.append(makeChevronLeftIcon(), label);
     b.addEventListener('click', () => {
       void goBack();
@@ -70,15 +178,32 @@
     return b;
   }
 
+  function createForwardButton() {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.id = 'prism-global-forward';
+    b.className = 'prism-global-forward';
+    b.setAttribute('aria-label', '前进');
+    b.title = '前进到下一页 (⌘] / Alt+→)';
+    b.append(makeChevronRightIcon());
+    b.addEventListener('click', () => {
+      void goForward();
+    });
+    return b;
+  }
+
   const globalBackBtn = createBackButton('prism-global-back', 'prism-global-back');
   globalBackBtn.hidden = true;
+  const globalForwardBtn = createForwardButton();
+  globalForwardBtn.hidden = true;
   const appIdentity = document.querySelector('.bar .app-identity');
   const roleHomeLink = document.getElementById('role-home-link');
   if (appIdentity) {
     if (roleHomeLink && roleHomeLink.parentElement === appIdentity) {
       appIdentity.insertBefore(globalBackBtn, roleHomeLink);
+      appIdentity.insertBefore(globalForwardBtn, roleHomeLink);
     } else {
-      appIdentity.append(globalBackBtn);
+      appIdentity.append(globalBackBtn, globalForwardBtn);
     }
   }
 
@@ -184,15 +309,8 @@
   }
 
   function pushHistory(fromKey, toKey) {
-    if (!fromKey || fromKey === toKey) return;
-    if (suppressHistoryKey && (toKey === suppressHistoryKey || suppressHistoryKey === '*')) {
-      suppressHistoryKey = null;
-      return;
-    }
-    if (navHistory[navHistory.length - 1] !== fromKey) {
-      navHistory.push(fromKey);
-      if (navHistory.length > 30) navHistory.shift();
-    }
+    history.push(fromKey, toKey);
+    syncGlobalBack();
   }
 
   function findNativeSubBack(page) {
@@ -244,14 +362,24 @@
 
   function canGoBack() {
     if (hasTrueModal()) return false;
-    if (pageStack.length > 0) return true;
+    if (pageStack.length > 0 || history.canStepBack()) return true;
     if (document.body.classList.contains('on-role-home')) return false;
     const ws = document.getElementById('workspace');
     return Boolean(ws && !ws.hidden && document.body.classList.contains('has-role-account'));
   }
 
+  function canGoForward() {
+    if (hasTrueModal()) return false;
+    return history.canStepForward();
+  }
+
   function syncGlobalBack() {
-    globalBackBtn.hidden = !canGoBack();
+    const backOk = canGoBack();
+    const fwdOk = canGoForward();
+    globalBackBtn.hidden = !backOk && !fwdOk;
+    globalBackBtn.disabled = !backOk;
+    globalForwardBtn.hidden = !backOk && !fwdOk;
+    globalForwardBtn.disabled = !fwdOk;
   }
 
   function emitPageChanged(page = activePage()) {
@@ -337,8 +465,28 @@
     emitPageChanged(activePage());
   }
 
+  function restoreModalFocus(dialog) {
+    const origin = modalOriginMap.get(dialog);
+    modalOriginMap.delete(dialog);
+    if (!origin?.isConnected) return;
+    queueMicrotask(() => {
+      if (hasTrueModal()) return;
+      const active = document.activeElement;
+      if (active === document.body || active === null || dialog.contains(active)) {
+        try {
+          origin.focus({ preventScroll: true });
+        } catch {
+          /* ignore */
+        }
+      }
+    });
+  }
+
   HTMLDialogElement.prototype.showModal = function prismPatchedShowModal() {
     if (isModal(this)) {
+      if (!this.open && document.activeElement instanceof HTMLElement) {
+        modalOriginMap.set(this, document.activeElement);
+      }
       return origShowModal.call(this);
     }
     return enterPage(this);
@@ -348,15 +496,55 @@
     if (pageStack.includes(this) || (this.classList.contains('prism-page-surface') && this.parentElement === stage)) {
       return exitPage(this, returnValue);
     }
-    return origClose.call(this, returnValue);
+    const res = origClose.call(this, returnValue);
+    if (isModal(this)) restoreModalFocus(this);
+    return res;
   };
 
+  function clearDirtyFlags(scopeEl) {
+    if (!scopeEl) return;
+    if (scopeEl.hasAttribute?.('data-prism-dirty')) scopeEl.removeAttribute('data-prism-dirty');
+    scopeEl.querySelectorAll?.('[data-prism-dirty]')?.forEach((el) => el.removeAttribute('data-prism-dirty'));
+  }
+
+  function findDirtyInPages(pages) {
+    for (const p of pages) {
+      if (!p?.open) continue;
+      if (p.dataset?.prismDirty === 'true' || p.querySelector('[data-prism-dirty="true"]')) return p;
+    }
+    return null;
+  }
+
+  function confirmDirtyLeave(dirtyPage, replayFn) {
+    if (dirtyConfirming) return;
+    dirtyConfirming = true;
+    const ask = window.prismUX?.confirm
+      ? window.prismUX.confirm({
+          title: '离开当前页面？',
+          message: '当前表单有尚未保存的更改，离开后内容将丢失。',
+          okLabel: '放弃更改并离开',
+          cancelLabel: '继续编辑',
+          destructive: true,
+        })
+      : Promise.resolve(true);
+    void ask
+      .then((ok) => {
+        if (!ok) return;
+        clearDirtyFlags(dirtyPage);
+        if (typeof replayFn === 'function') replayFn();
+      })
+      .finally(() => {
+        dirtyConfirming = false;
+      });
+  }
+
   // Close all open embedded pages (respecting explicit write locks without triggering subview cancel navigation)
-  function prepareSwitch(navKey = null, { stayOnStage = true } = {}) {
+  function prepareSwitch(navKey = null, { stayOnStage = true, replayFn = null } = {}) {
     if (hasTrueModal()) return false;
     const fromKey = settledNavKey || activeViewKey();
     if (!pageStack.length) {
-      pendingFromKey = suppressHistoryKey ? null : fromKey;
+      resetPageAbort();
+      pendingFromKey = history.snapshot().back.length || fromKey ? fromKey : null;
       pendingNavKey = navKey;
       currentNavKey = navKey;
       emitPageChanged(null);
@@ -374,7 +562,21 @@
       }
     }
 
-    pendingFromKey = suppressHistoryKey ? null : fromKey;
+    const dirtyPage = findDirtyInPages(snapshot);
+    if (dirtyPage) {
+      const triggerEl = lastNavTrigger;
+      const replay =
+        typeof replayFn === 'function'
+          ? replayFn
+          : triggerEl?.isConnected
+            ? () => triggerEl.click()
+            : null;
+      confirmDirtyLeave(dirtyPage, replay);
+      return false;
+    }
+
+    resetPageAbort();
+    pendingFromKey = fromKey;
     pendingNavKey = navKey;
     currentNavKey = navKey;
     switching = Boolean(stayOnStage);
@@ -400,8 +602,8 @@
     return pageStack.length === 0;
   }
 
-  function closeAllPages() {
-    const ok = prepareSwitch(null, { stayOnStage: false });
+  function closeAllPages(replayFn = null) {
+    const ok = prepareSwitch(null, { stayOnStage: false, replayFn });
     if (ok) {
       pendingFromKey = null;
       settledNavKey = activeViewKey();
@@ -410,17 +612,53 @@
   }
 
   function goHomeCleanly() {
-    suppressHistoryKey = '*';
+    history.suppressNext('*');
     if (window.prismRoleHome?.preferHome) {
       window.prismRoleHome.preferHome();
     } else {
-      closeAllPages();
+      closeAllPages(() => goHomeCleanly());
       const homeLink = document.getElementById('role-home-link');
       if (homeLink && !homeLink.hidden) homeLink.click();
     }
     settledNavKey = activeViewKey();
-    suppressHistoryKey = null;
+    history.clearSuppress();
     syncGlobalBack();
+  }
+
+  function navigateToKey(targetKey) {
+    if (!targetKey) return false;
+    if (targetKey === 'home') {
+      goHomeCleanly();
+      return true;
+    }
+    if (targetKey === 'local') {
+      const ws = document.getElementById('workspace');
+      if (ws && !ws.hidden) {
+        closeAllPages();
+        if (document.body.classList.contains('on-role-home')) {
+          ws.dispatchEvent(new CustomEvent('prism:project-opened', { detail: globalBackBtn }));
+        }
+        document.getElementById('file')?.focus({ preventScroll: true });
+        settledNavKey = 'local';
+        history.clearSuppress();
+        syncGlobalBack();
+        return true;
+      }
+      return false;
+    }
+    if (targetKey === 'sections') {
+      if (prepareSwitch('sections', { stayOnStage: true })) {
+        window.prismSections?.open?.(globalBackBtn);
+        return true;
+      }
+      return false;
+    }
+    const navBtn = document.querySelector(`#prism-nav-rail .prism-nav-item[data-nav-key="${CSS.escape(targetKey)}"]`);
+    if (navBtn && !navBtn.disabled) {
+      navBtn.click();
+      return true;
+    }
+    return false;
   }
 
   function goBack() {
@@ -438,44 +676,11 @@
       }
     }
 
-    while (navHistory.length) {
-      const prevKey = navHistory.pop();
-      if (!prevKey || prevKey === activeViewKey()) continue;
-      if (prevKey === 'home') {
-        goHomeCleanly();
-        return true;
-      }
-      if (prevKey === 'local') {
-        const ws = document.getElementById('workspace');
-        if (ws && !ws.hidden) {
-          suppressHistoryKey = 'local';
-          closeAllPages();
-          if (document.body.classList.contains('on-role-home')) {
-            ws.dispatchEvent(new CustomEvent('prism:project-opened', { detail: globalBackBtn }));
-          }
-          document.getElementById('file')?.focus({ preventScroll: true });
-          settledNavKey = 'local';
-          suppressHistoryKey = null;
-          syncGlobalBack();
-          return true;
-        }
-        continue;
-      }
-      if (prevKey === 'sections') {
-        suppressHistoryKey = 'sections';
-        if (prepareSwitch('sections', { stayOnStage: true })) {
-          window.prismSections?.open?.(globalBackBtn);
-          return true;
-        }
-        suppressHistoryKey = null;
-        continue;
-      }
-      const navBtn = document.querySelector(`#prism-nav-rail .prism-nav-item[data-nav-key="${CSS.escape(prevKey)}"]`);
-      if (navBtn && !navBtn.disabled) {
-        suppressHistoryKey = prevKey;
-        navBtn.click();
-        return true;
-      }
+    const curKey = activeViewKey();
+    const stepped = history.stepBack(curKey, (prevKey) => navigateToKey(prevKey));
+    if (stepped) {
+      syncGlobalBack();
+      return true;
     }
 
     if (pageStack.length) {
@@ -495,7 +700,31 @@
     return false;
   }
 
-  // Handle Escape (close page) & Back navigation shortcuts (Cmd+[ / Alt+ArrowLeft)
+  function goForward() {
+    if (hasTrueModal()) return false;
+    const curKey = activeViewKey();
+    const stepped = history.stepForward(curKey, (nextKey) => navigateToKey(nextKey));
+    if (stepped) {
+      syncGlobalBack();
+      return true;
+    }
+    return false;
+  }
+
+  // Track nav button clicks synchronously so dirty-form leave confirmation can replay the action
+  document.addEventListener('click', (event) => {
+    const btn = event.target?.closest?.(
+      '#prism-nav-rail .prism-nav-item, #prism-top-tabs .prism-top-tab, #role-home-link, #sections-open, #desktop-home',
+    );
+    if (btn) {
+      lastNavTrigger = btn;
+      queueMicrotask(() => {
+        if (lastNavTrigger === btn) lastNavTrigger = null;
+      });
+    }
+  }, true);
+
+  // Handle Escape (close page) & Back/Forward shortcuts (⌘[/⌘], Alt+Left/Right)
   document.addEventListener('keydown', (event) => {
     if (event.defaultPrevented || event.isComposing) return;
     if (hasTrueModal()) return;
@@ -506,6 +735,13 @@
       if (canGoBack()) {
         event.preventDefault();
         goBack();
+      }
+      return;
+    }
+    if (!isTyping && (((event.metaKey || event.ctrlKey) && event.key === ']') || (event.altKey && event.key === 'ArrowRight'))) {
+      if (canGoForward()) {
+        event.preventDefault();
+        goForward();
       }
       return;
     }
@@ -521,18 +757,70 @@
     }
   });
 
+  // Mouse side buttons (Back = 3, Forward = 4)
+  window.addEventListener('mouseup', (event) => {
+    if (hasTrueModal()) return;
+    if (event.button === 3 && canGoBack()) {
+      event.preventDefault();
+      goBack();
+    } else if (event.button === 4 && canGoForward()) {
+      event.preventDefault();
+      goForward();
+    }
+  });
+
+  // Trackpad two-finger horizontal swipe navigation (disabled inside horizontal scrollers)
+  let swipeDx = 0;
+  let swipeResetTimer = 0;
+  let swipeCooldownUntil = 0;
+  function hasHorizontalScroller(el) {
+    let cur = el instanceof Element ? el : el?.parentElement;
+    while (cur && cur !== document.body) {
+      if (cur.id === 'preview' || cur.tagName === 'PRE' || cur.tagName === 'CODE' || cur.classList?.contains('prism-open-tabs')) {
+        return true;
+      }
+      if (cur.scrollWidth > cur.clientWidth + 4) {
+        const overflowX = getComputedStyle(cur).overflowX;
+        if (overflowX === 'auto' || overflowX === 'scroll') return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+  window.addEventListener('wheel', (event) => {
+    if (hasTrueModal()) return;
+    const now = Date.now();
+    if (now < swipeCooldownUntil) return;
+    if (Math.abs(event.deltaX) <= Math.abs(event.deltaY) * 2.2 || Math.abs(event.deltaX) < 12) return;
+    if (hasHorizontalScroller(event.target)) return;
+    swipeDx += event.deltaX;
+    window.clearTimeout(swipeResetTimer);
+    swipeResetTimer = window.setTimeout(() => {
+      swipeDx = 0;
+    }, 180);
+    if (swipeDx <= -110 && canGoBack()) {
+      swipeDx = 0;
+      swipeCooldownUntil = now + 450;
+      goBack();
+    } else if (swipeDx >= 110 && canGoForward()) {
+      swipeDx = 0;
+      swipeCooldownUntil = now + 450;
+      goForward();
+    }
+  }, { passive: true });
+
   window.addEventListener('prism:account-changed', () => {
-    navHistory.length = 0;
+    history.clear();
+    resetPageAbort();
     pendingFromKey = null;
-    suppressHistoryKey = null;
     settledNavKey = activeViewKey();
     syncGlobalBack();
   });
 
   window.addEventListener('prism:space-changed', () => {
-    navHistory.length = 0;
+    history.clear();
+    resetPageAbort();
     pendingFromKey = null;
-    suppressHistoryKey = null;
     settledNavKey = activeViewKey();
     syncGlobalBack();
   });
@@ -596,7 +884,14 @@
     prepareSwitch,
     closeAllPages,
     goBack,
+    goForward,
     canGoBack,
+    canGoForward,
+    goHomeCleanly,
+    activeViewKey,
+    currentSignal: () => pageAbortController.signal,
+    pageGeneration: () => pageGen,
+    clearDirtyFlags,
     refreshNav: () => emitPageChanged(activePage()),
     currentNavKey: () => currentNavKey,
     setPendingNavKey(key) {

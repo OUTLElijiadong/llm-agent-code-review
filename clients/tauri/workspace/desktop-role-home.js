@@ -365,7 +365,22 @@
       li.append(meta);
       ul.append(li);
     }
-    return ul.childElementCount ? ul : node('p', '暂无最近审查。', 'role-note');
+    if (ul.childElementCount) return ul;
+    if (window.prismUX?.emptyState) {
+      return window.prismUX.emptyState({
+        icon: 'report',
+        title: '暂无最近审查记录',
+        description: '打开本地代码文件夹立即执行规则预审，或对云端仓库发起多智能体深度审查。',
+        primaryLabel: '打开本地项目',
+        onPrimary: () => window.prismLocalWorkspace?.choose?.(),
+        secondaryLabel: '发起云端审查',
+        onSecondary: () => {
+          if (window.prismQualityReview?.open) window.prismQualityReview.open(document.activeElement);
+          else window.prismParityOps?.open?.(document.activeElement, 'start-review');
+        },
+      });
+    }
+    return node('p', '暂无最近审查。', 'role-note');
   }
 
   let reviewOffset = 0;

@@ -69,7 +69,7 @@
     const key = opts.key || `analytics:${action}:${JSON.stringify(payload)}`;
     const fetcher = () => invokeAnalytics(action, payload);
     if (window.prismCache?.swr) {
-      return window.prismCache.swr(key, fetcher, opts);
+      return window.prismCache.swr(key, fetcher, { bindPage: true, ...opts });
     }
     return fetcher();
   }

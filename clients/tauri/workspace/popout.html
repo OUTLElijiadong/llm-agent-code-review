@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>独立查看 — Prism</title>
+  <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="popout.css">
+  <script src="popout.js" defer></script>
+</head>
+<body class="prism-popout-body">
+  <header class="prism-popout-header">
+    <div class="prism-popout-meta">
+      <span id="popout-kind" class="prism-popout-badge">只读对照</span>
+      <h1 id="popout-title">正在读取…</h1>
+      <p id="popout-subtitle" class="prism-popout-subtitle" hidden></p>
+    </div>
+    <div class="prism-popout-actions">
+      <div class="prism-popout-search">
+        <input id="popout-find" type="search" placeholder="窗口内查找 (⌘F)" aria-label="窗口内查找" autocomplete="off">
+        <span id="popout-find-status" class="prism-popout-count"></span>
+      </div>
+      <button id="popout-copy" type="button">复制内容</button>
+      <button id="popout-close" type="button">关闭</button>
+    </div>
+  </header>
+  <main id="popout-main" class="prism-popout-main" tabindex="0">
+    <p id="popout-status" class="status" role="status">正在加载独立窗口内容…</p>
+    <div id="popout-code-wrap" class="prism-popout-code-wrap" hidden>
+      <pre id="popout-lines" class="prism-popout-lines" aria-hidden="true"></pre>
+      <pre id="popout-code" class="prism-popout-code"></pre>
+    </div>
+    <article id="popout-report" class="prism-popout-report" hidden></article>
+  </main>
+</body>
+</html>

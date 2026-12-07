@@ -1,6 +1,6 @@
 [package]
 name = "prism-client"
-version = "0.27.19"
+version = "0.27.20"
 edition = "2021"
 
 [lib]
@@ -30,6 +30,7 @@ uuid = { version = "=1.29.3", features = ["serde", "v4"] }
 wasmi = { version = "=2.0.2", default-features = false, features = ["std", "validate", "auto-dispatch"] }
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-opener = "=2.7.3"
+tauri-plugin-notification = "=2.8.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

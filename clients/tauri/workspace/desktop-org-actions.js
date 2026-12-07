@@ -126,9 +126,20 @@
   }
   function confirm(heading, details, request, back, after, secret = false) {
     const turn = reset(heading, back);
+    const isDestructive = /删除|移除|解散|撤销|停用/.test(heading);
     body.append(el('p', details));
     const submit = btn('确认' + heading, async () => {
       if (!current(turn) || submit.disabled) return;
+      if (isDestructive && window.prismUX?.confirm) {
+        const agreed = await window.prismUX.confirm({
+          title: `确认${heading}`,
+          message: details,
+          okLabel: `确认${heading}`,
+          cancelLabel: '取消',
+          destructive: true,
+        });
+        if (!agreed || !current(turn)) return;
+      }
       const writeScope = session.scope;
       if (writingScopes.has(writeScope)) {
         status.textContent = '上次提交仍在处理中，请稍后刷新。';
@@ -176,6 +187,7 @@
         writingScopes.delete(writeScope);
       }
     });
+    if (isDestructive) submit.classList.add('prism-btn-danger');
     body.append(submit);
   }
   function edit(heading, back, fields, onReview) {
