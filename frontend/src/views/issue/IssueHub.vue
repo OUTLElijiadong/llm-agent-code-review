@@ -78,6 +78,13 @@
             @click="applyQuickSeverity(sev.value)"
           >{{ sev.label }}</button>
         </div>
+        <div class="quick-chip-group" role="group" aria-label="保存的筛选视图">
+          <button type="button" class="quick-chip" @click="saveCurrentIssuePreset">保存筛选</button>
+          <span v-for="p in issuePresets" :key="p.id" class="saved-preset-chip">
+            <button type="button" class="quick-chip" @click="applySavedIssuePreset(p.id)">{{ p.name }}</button>
+            <button type="button" class="preset-remove-btn" aria-label="删除筛选预设" @click="deleteIssuePreset(p.id)">×</button>
+          </span>
+        </div>
       </div>
       <PrismOptionsDialog v-if="canViewIssues" v-model="filtersVisible" title="筛选问题">
         <div class="dialog-filter-fields">
@@ -260,6 +267,7 @@ import { dimLabel } from '@/constants/dim'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { showUndoToast } from '@/composables/useUndoToast'
+import { useSavedFilters } from '@/composables/useSavedFilters'
 import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
@@ -307,6 +315,37 @@ const statusFilterLabels: Record<string, string> = {
   fixed: '已修复',
   ignored: '已忽略',
   pending_review: '待复查',
+}
+
+const {
+  presets: issuePresets,
+  savePreset: saveIssuePreset,
+  deletePreset: deleteIssuePreset,
+  applyPreset: getIssuePreset,
+} = useSavedFilters<{ project_id?: number; severity: string; issue_type: string; status: string; keyword: string }>('issue-hub')
+
+function saveCurrentIssuePreset(): void {
+  const label = filterSummary.value || filters.keyword || '自定义筛选'
+  saveIssuePreset(label, {
+    project_id: filters.project_id,
+    severity: filters.severity,
+    issue_type: filters.issue_type,
+    status: filters.status,
+    keyword: filters.keyword,
+  })
+  ElMessage.success('已保存筛选视图')
+}
+
+function applySavedIssuePreset(id: string): void {
+  const vals = getIssuePreset(id)
+  if (!vals) return
+  filters.project_id = vals.project_id
+  filters.severity = vals.severity || ''
+  filters.issue_type = vals.issue_type || ''
+  filters.status = vals.status || 'active'
+  filters.keyword = vals.keyword || ''
+  page.value = 1
+  void loadIssues()
 }
 const quickStatusChips = [
   { value: 'active', label: '处理中' },

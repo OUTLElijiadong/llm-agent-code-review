@@ -30,11 +30,37 @@ const codeFindCount = byId('code-find-count');
 const codeGotoBar = byId('code-goto-bar');
 const codeGotoInput = byId('code-goto-input');
 const workspaceSearchBtn = byId('workspace-search-open');
+const quickOpenBtn = byId('workspace-quick-open-btn');
+const quickOpenDialog = byId('quick-open-dialog');
+const quickOpenInput = byId('quick-open-input');
+const quickOpenStatus = byId('quick-open-status');
+const quickOpenResults = byId('quick-open-results');
+const recentWorkspacesBar = byId('recent-workspaces-bar');
+const gitStatusBar = byId('git-status-bar');
+const gitStatusBranch = byId('git-status-branch');
+const gitFilterToggle = byId('git-filter-toggle');
+const gitBatchReviewBtn = byId('git-batch-review-btn');
+const batchReviewPanel = byId('batch-review-panel');
+const codeWrapToggle = byId('code-wrap-toggle');
+const zenModeToggle = byId('zen-mode-toggle');
 const workspaceSearchDialog = byId('workspace-search-dialog');
 const workspaceSearchInput = byId('workspace-search-input');
 const workspaceSearchStatus = byId('workspace-search-status');
 const workspaceSearchResults = byId('workspace-search-results');
 let openTabs = [];
+let closedTabsStack = [];
+let wrapEnabled = false;
+let codeZoomPx = (() => {
+  try {
+    const n = Number(localStorage.getItem('prism:codeZoom'));
+    return n >= 11 && n <= 22 ? n : 13.5;
+  } catch { return 13.5; }
+})();
+let zenMode = false;
+let findingStepIndex = -1;
+let gitStatusData = null;
+let gitFilterOnly = false;
+let gitModifiedSet = new Set();
 let findMatches = [];
 let findIndex = -1;
 let closeArmed = false;
@@ -197,7 +223,10 @@ function refreshControls() {
   if (quickLocalReview) quickLocalReview.hidden = !activeFile;
   if (quickAskLing) quickAskLing.hidden = !activeFile;
   if (popoutCurrentFile) popoutCurrentFile.hidden = !activeFile;
+  if (codeWrapToggle) codeWrapToggle.hidden = !activeFile;
+  if (zenModeToggle) zenModeToggle.hidden = workspace.hidden;
   if (entriesFilter) entriesFilter.hidden = workspace.hidden;
+  if (quickOpenBtn) quickOpenBtn.hidden = workspace.hidden || !scope;
   if (workspaceSearchBtn) workspaceSearchBtn.hidden = workspace.hidden || !scope;
   edit.hidden = !activeEditable;
   edit.disabled = !activeEditable;
@@ -384,7 +413,34 @@ function renderOpenTabs() {
     const chip = document.createElement('div');
     chip.className = 'prism-open-tab';
     chip.dataset.path = tab.path;
+    chip.draggable = true;
     if (tab.path === activeFile) chip.classList.add('is-active');
+    chip.addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        closeOpenTab(tab.path);
+      }
+    });
+    chip.addEventListener('dragstart', (e) => {
+      e.dataTransfer?.setData('text/plain', tab.path);
+      chip.classList.add('is-dragging');
+    });
+    chip.addEventListener('dragend', () => chip.classList.remove('is-dragging'));
+    chip.addEventListener('dragover', (e) => { e.preventDefault(); });
+    chip.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const srcPath = e.dataTransfer?.getData('text/plain');
+      if (!srcPath || srcPath === tab.path) return;
+      const from = openTabs.findIndex(t => t.path === srcPath);
+      const to = openTabs.findIndex(t => t.path === tab.path);
+      if (from < 0 || to < 0) return;
+      const copy = [...openTabs];
+      const [moved] = copy.splice(from, 1);
+      copy.splice(to, 0, moved);
+      openTabs = copy;
+      renderOpenTabs();
+      writeWsSession();
+    });
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'prism-open-tab-btn';
@@ -426,6 +482,10 @@ function rememberOpenTab(entry, relative) {
 function closeOpenTab(targetPath) {
   const idx = openTabs.findIndex(t => t.path === targetPath);
   if (idx === -1) return;
+  const removed = openTabs[idx];
+  if (removed) {
+    closedTabsStack = [removed, ...closedTabsStack.filter(t => t.path !== targetPath)].slice(0, 15);
+  }
   const nextTabs = openTabs.filter(t => t.path !== targetPath);
   openTabs = nextTabs;
   if (targetPath === activeFile) {
@@ -629,6 +689,13 @@ async function restoreChosenPosition(resume) {
 async function applyOpenedWorkspace(nextScope, opener = null, showWaiting = null) {
   if (!nextScope?.label) return false;
   openTabs = [];
+  closedTabsStack = [];
+  gitFilterOnly = false;
+  if (gitFilterToggle) gitFilterToggle.setAttribute('aria-pressed', 'false');
+  if (batchReviewPanel) {
+    batchReviewPanel.hidden = true;
+    batchReviewPanel.replaceChildren();
+  }
   renderOpenTabs();
   workspace.hidden = false;
   window.prismPageHost?.closeAllPages?.();
@@ -1573,14 +1640,304 @@ if (quickAskLing) {
   });
 }
 if (entriesFilter) {
-  entriesFilter.addEventListener('input', () => {
-    const q = entriesFilter.value.trim().toLowerCase();
-    for (const li of entries.querySelectorAll('li')) {
-      const name = (li.textContent || '').toLowerCase();
-      li.hidden = Boolean(q && !name.includes(q));
-    }
+  entriesFilter.addEventListener('input', () => applyEntriesFilter());
+}
+
+function applyEntriesFilter() {
+  const q = (entriesFilter?.value || '').trim().toLowerCase();
+  for (const li of entries.querySelectorAll('li')) {
+    const name = (li.textContent || '').toLowerCase();
+    const rel = li.querySelector('button')?.dataset?.relative || '';
+    const isDir = li.querySelector('.entry-icon')?.dataset?.kind === 'folder';
+    const textMatch = !q || name.includes(q);
+    const gitMatch = !gitFilterOnly || isDir || (rel && gitModifiedSet.has(rel));
+    li.hidden = !(textMatch && gitMatch);
+  }
+}
+
+async function reopenClosedTab() {
+  if (!scope || !closedTabsStack.length) {
+    window.prismUX?.toast?.('没有可恢复的已关闭标签');
+    return false;
+  }
+  const next = closedTabsStack.shift();
+  if (!next?.path) return false;
+  const opened = await openWorkspaceFileByPath(next.path);
+  if (opened) window.prismUX?.hud?.('file', `已恢复 ${next.name}`);
+  return opened;
+}
+
+function applyCodeAppearance() {
+  const paper = byId('code-paper');
+  if (paper) {
+    paper.style.setProperty('--code-font-size', `${codeZoomPx}px`);
+    paper.classList.toggle('is-wrapped', wrapEnabled);
+  }
+  if (preview) preview.wrap = wrapEnabled ? 'soft' : 'off';
+  if (codeWrapToggle) codeWrapToggle.setAttribute('aria-pressed', String(wrapEnabled));
+  window.dispatchEvent(new Event('resize'));
+}
+applyCodeAppearance();
+
+function toggleWrap() {
+  wrapEnabled = !wrapEnabled;
+  applyCodeAppearance();
+  window.prismUX?.hud?.('code', wrapEnabled ? '自动换行：开启' : '自动换行：关闭');
+  return wrapEnabled;
+}
+
+function adjustCodeZoom(delta) {
+  if (delta === 0) codeZoomPx = 13.5;
+  else codeZoomPx = Math.max(11, Math.min(22, Number((codeZoomPx + delta * 1.5).toFixed(1))));
+  try { localStorage.setItem('prism:codeZoom', String(codeZoomPx)); } catch { /* ignore */ }
+  applyCodeAppearance();
+  window.prismUX?.hud?.('code', `字号 ${codeZoomPx}px`);
+  return codeZoomPx;
+}
+
+function toggleZenMode(force) {
+  zenMode = typeof force === 'boolean' ? force : !zenMode;
+  document.body.classList.toggle('is-zen-mode', zenMode);
+  if (zenModeToggle) zenModeToggle.setAttribute('aria-pressed', String(zenMode));
+  window.prismUX?.hud?.('sparkles', zenMode ? '专注模式 · ⇧⌘Z 退出' : '退出专注模式');
+  return zenMode;
+}
+
+function stepFinding(dir = 1) {
+  if (!activeFileFindings.length) {
+    window.prismUX?.toast?.('当前文件暂无本地审查发现');
+    return null;
+  }
+  findingStepIndex = (findingStepIndex + dir + activeFileFindings.length) % activeFileFindings.length;
+  const item = activeFileFindings[findingStepIndex];
+  if (item?.line) {
+    jumpToLine(item.line);
+    window.dispatchEvent(new CustomEvent('prism:show-finding-popover', { detail: { finding: item, index: findingStepIndex, total: activeFileFindings.length } }));
+    window.prismUX?.hud?.('alert', `发现 ${findingStepIndex + 1}/${activeFileFindings.length} · L${item.line}`);
+  }
+  return item;
+}
+
+openFileTabsEl?.addEventListener('dblclick', (e) => {
+  if (e.target === openFileTabsEl) toggleZenMode();
+});
+codeWrapToggle?.addEventListener('click', () => toggleWrap());
+zenModeToggle?.addEventListener('click', () => toggleZenMode());
+
+let quickOpenGen = 0;
+let quickOpenItems = [];
+let quickOpenActive = 0;
+
+function renderQuickOpenList() {
+  if (!quickOpenResults) return;
+  quickOpenResults.replaceChildren();
+  quickOpenItems.forEach((entry, idx) => {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'prism-search-hit';
+    if (idx === quickOpenActive) btn.classList.add('is-active');
+    const pathEl = document.createElement('strong');
+    pathEl.textContent = entry.path;
+    const metaEl = document.createElement('span');
+    metaEl.className = 'prism-quick-open-meta';
+    metaEl.textContent = `${entry.editable ? '可编辑' : '只读'} · ${(Number(entry.size || 0) / 1024).toFixed(1)} KB`;
+    btn.append(pathEl, metaEl);
+    btn.addEventListener('click', () => {
+      quickOpenDialog?.close();
+      void openWorkspaceFileByPath(entry.path);
+    });
+    li.append(btn);
+    quickOpenResults.append(li);
   });
 }
+
+async function runQuickOpen() {
+  if (!quickOpenInput || !quickOpenStatus) return;
+  const gen = ++quickOpenGen;
+  const query = quickOpenInput.value.trim();
+  quickOpenStatus.textContent = '正在扫描项目文件…';
+  try {
+    const reply = await projectRequest('workspace_list_files', { query: query || null, limit: 80 });
+    if (gen !== quickOpenGen) return;
+    quickOpenItems = Array.isArray(reply?.files) ? reply.files : [];
+    quickOpenActive = 0;
+    renderQuickOpenList();
+    quickOpenStatus.textContent = quickOpenItems.length
+      ? `匹配 ${quickOpenItems.length} 个文件（已扫描 ${reply?.scanned || 0} 个${reply?.truncated ? '，结果已截断' : ''}）`
+      : '未找到匹配的文件。';
+  } catch (err) {
+    if (gen !== quickOpenGen) return;
+    quickOpenStatus.textContent = typeof err === 'string' ? err : '文件列表读取失败。';
+  }
+}
+
+function openQuickOpen() {
+  if (!scope || !quickOpenDialog) {
+    window.prismUX?.toast?.('请先选择一个本地工作区目录');
+    return;
+  }
+  window.prismPageHost?.closeAllPages?.();
+  if (!quickOpenDialog.open) quickOpenDialog.showModal();
+  quickOpenInput?.focus();
+  quickOpenInput?.select();
+  void runQuickOpen();
+}
+
+quickOpenBtn?.addEventListener('click', () => openQuickOpen());
+byId('quick-open-close')?.addEventListener('click', () => quickOpenDialog?.close());
+let quickOpenTimer = 0;
+quickOpenInput?.addEventListener('input', () => {
+  window.clearTimeout(quickOpenTimer);
+  quickOpenTimer = window.setTimeout(() => void runQuickOpen(), 120);
+});
+quickOpenInput?.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  if (e.key === 'ArrowDown' && quickOpenItems.length) {
+    e.preventDefault();
+    quickOpenActive = (quickOpenActive + 1) % quickOpenItems.length;
+    renderQuickOpenList();
+  } else if (e.key === 'ArrowUp' && quickOpenItems.length) {
+    e.preventDefault();
+    quickOpenActive = (quickOpenActive - 1 + quickOpenItems.length) % quickOpenItems.length;
+    renderQuickOpenList();
+  } else if (e.key === 'Enter' && quickOpenItems[quickOpenActive]) {
+    e.preventDefault();
+    const chosen = quickOpenItems[quickOpenActive];
+    quickOpenDialog?.close();
+    void openWorkspaceFileByPath(chosen.path);
+  }
+});
+
+async function refreshRecentWorkspaces() {
+  if (!recentWorkspacesBar || !window.__TAURI__?.core?.invoke) return;
+  try {
+    const items = await invoke('workspace_recent_workspaces');
+    recentWorkspacesBar.replaceChildren();
+    if (!Array.isArray(items) || !items.length) {
+      recentWorkspacesBar.hidden = true;
+      return;
+    }
+    const label = document.createElement('span');
+    label.className = 'prism-recent-label';
+    label.textContent = '最近：';
+    recentWorkspacesBar.append(label);
+    for (const item of items.slice(0, 5)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'prism-recent-pill';
+      btn.textContent = item.branch ? `${item.label} (${item.branch})` : item.label;
+      btn.title = `切换到最近工作区：${item.label}`;
+      btn.addEventListener('click', () => void openRecentWorkspace(item.id));
+      recentWorkspacesBar.append(btn);
+    }
+    recentWorkspacesBar.hidden = false;
+  } catch {
+    recentWorkspacesBar.hidden = true;
+  }
+}
+
+async function openRecentWorkspace(id) {
+  if (!id) return false;
+  let switched = false;
+  await run(async (showWaiting) => {
+    const next = await invoke('workspace_open_recent', { id });
+    if (next) {
+      switched = await applyOpenedWorkspace(next, document.activeElement, showWaiting);
+      void refreshRecentWorkspaces();
+      void refreshGitStatus();
+    }
+  }, '正在切换工作区…');
+  return switched;
+}
+
+async function refreshGitStatus() {
+  if (!gitStatusBar || !scope) {
+    if (gitStatusBar) gitStatusBar.hidden = true;
+    gitStatusData = null;
+    gitModifiedSet = new Set();
+    return null;
+  }
+  try {
+    const reply = await projectRequest('workspace_git_status');
+    gitStatusData = reply;
+    gitModifiedSet = new Set((reply?.modified || []).map((m) => m.path));
+    if (!reply?.available) {
+      gitStatusBar.hidden = true;
+      return reply;
+    }
+    const count = reply.modified?.length || 0;
+    if (gitStatusBranch) {
+      gitStatusBranch.textContent = `⎇ ${reply.branch || 'HEAD'}${reply.commit_short ? ` · ${reply.commit_short}` : ''}${count ? ` · ${count} 改动` : ' · 干净'}`;
+    }
+    if (gitFilterToggle) gitFilterToggle.disabled = count === 0;
+    if (gitBatchReviewBtn) gitBatchReviewBtn.disabled = count === 0;
+    gitStatusBar.hidden = false;
+    window.dispatchEvent(new CustomEvent('prism:git-status-updated', { detail: reply }));
+    applyEntriesFilter();
+    return reply;
+  } catch {
+    gitStatusBar.hidden = true;
+    return null;
+  }
+}
+
+async function batchReviewPaths(paths) {
+  if (!scope || !Array.isArray(paths) || !paths.length) {
+    window.prismUX?.toast?.('当前没有待预检的文件');
+    return null;
+  }
+  const reply = await projectRequest('workspace_batch_review', { relativePaths: paths.slice(0, 25) });
+  if (batchReviewPanel) {
+    batchReviewPanel.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'prism-batch-head';
+    const summary = document.createElement('strong');
+    summary.textContent = `批量预检完成：${reply.total_files} 个文件，${reply.files_with_findings} 个存在发现（共 ${reply.total_findings} 条）`;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '收起';
+    closeBtn.addEventListener('click', () => { batchReviewPanel.hidden = true; });
+    head.append(summary, closeBtn);
+    batchReviewPanel.append(head);
+    const list = document.createElement('ul');
+    list.className = 'prism-batch-list';
+    for (const item of reply.items || []) {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = item.error
+        ? `${item.path} · 读取失败：${item.error}`
+        : `${item.path} · ${item.findings.length ? `${item.findings.length} 条规则发现` : '未发现规则问题'}`;
+      btn.addEventListener('click', () => {
+        const firstLine = item.findings?.[0]?.line || 1;
+        void openWorkspaceFileByPath(item.path, firstLine);
+      });
+      li.append(btn);
+      list.append(li);
+    }
+    batchReviewPanel.append(list);
+    batchReviewPanel.hidden = false;
+  }
+  return reply;
+}
+
+gitFilterToggle?.addEventListener('click', () => {
+  gitFilterOnly = !gitFilterOnly;
+  gitFilterToggle.setAttribute('aria-pressed', String(gitFilterOnly));
+  applyEntriesFilter();
+  window.prismUX?.hud?.('filter', gitFilterOnly ? '仅显示 Git 改动文件' : '显示全部文件');
+});
+gitBatchReviewBtn?.addEventListener('click', () => {
+  const paths = (gitStatusData?.modified || []).map((m) => m.path);
+  void run(() => batchReviewPaths(paths), '正在批量预检改动文件…');
+});
+
+window.addEventListener('prism:account-changed', () => void refreshRecentWorkspaces());
+workspace.addEventListener('prism:project-opened', () => {
+  void refreshRecentWorkspaces();
+  void refreshGitStatus();
+});
 historyOpener.addEventListener('click', () => showReview(
   historyOpener, () => invoke('workspace_review_history'), '正在读取本地记录…',
 ));
@@ -1838,6 +2195,17 @@ window.prismLocalWorkspace = Object.freeze({
   openFind: () => openCodeFindBar(),
   openSearch: () => openWorkspaceSearch(),
   openGotoLine: () => openGotoLineBar(),
+  openQuickOpen: () => openQuickOpen(),
+  reopenClosedTab: () => reopenClosedTab(),
+  toggleZenMode: (force) => toggleZenMode(force),
+  toggleWrap: () => toggleWrap(),
+  adjustCodeZoom: (delta) => adjustCodeZoom(delta),
+  stepFinding: (dir) => stepFinding(dir),
+  refreshGitStatus: () => refreshGitStatus(),
+  openRecent: (id) => openRecentWorkspace(id),
+  batchReviewPaths: (paths) => batchReviewPaths(paths),
+  getGitStatus: () => gitStatusData,
+  refreshRecentWorkspaces: () => refreshRecentWorkspaces(),
   focusOrChoose: () => {
     window.prismPageHost?.closeAllPages?.();
     if (!scope || workspace.hidden) return chooseWorkspace();

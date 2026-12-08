@@ -74,6 +74,25 @@
   let localAuthority = 0;
   let localDrafts = new WeakMap();
   let timer;
+  const sentHistory = [];
+  let historyIdx = -1;
+  let draftBeforeHistory = '';
+  const DRAFT_KEY_PREFIX = 'prism:assistant:draft::';
+
+  function persistDraft(sessionKey, value) {
+    try {
+      const key = `${DRAFT_KEY_PREFIX}${sessionKey || 'default'}`;
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+    } catch { /* ignore */ }
+  }
+  function loadPersistedDraft(sessionKey) {
+    try {
+      return localStorage.getItem(`${DRAFT_KEY_PREFIX}${sessionKey || 'default'}`) || '';
+    } catch {
+      return '';
+    }
+  }
 
   function runtimeSurface() {
     return window.prismAssistantRich?.getSurface?.() || 'user';
@@ -169,6 +188,11 @@
       const name = typeof item.name === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(item.name) ? item.name : 'tool';
       const callId = typeof item.call_id === 'string' ? item.call_id : '';
       const projection = {call_id:callId, name, status:typeof item.status === 'string' ? item.status : ''};
+      if (item.denial_recovery && typeof item.denial_recovery === 'object') {
+        projection.denial_recovery = item.denial_recovery;
+      }
+      if (item.summary) projection.summary = item.summary;
+      if (item.error) projection.error = item.error;
       const key = callId ? `id:${callId}` : `nm:${name}`;
       if (byKey.has(key)) {
         const idx = byKey.get(key);
@@ -1435,6 +1459,12 @@
     if (!attempt) {
       if (!eligible(input.value)) return;
       const draftText = input.value.trim();
+      if (!sentHistory.length || sentHistory[sentHistory.length - 1] !== draftText) {
+        sentHistory.push(draftText);
+        if (sentHistory.length > 30) sentHistory.shift();
+      }
+      historyIdx = -1;
+      draftBeforeHistory = '';
       if (!teamPlan && window.prismAssistantRich?.interceptSend) {
         input.value = '';
         present(panel);
@@ -1442,17 +1472,26 @@
         const handled = await window.prismAssistantRich.interceptSend(panel, draftText);
         if (!visible(panel) || panel.sessionId !== originalSession) return;
         if (handled) {
-          present(current);
-          return;
+          persistDraft(panel.sessionId, '');
+          if (typeof handled === 'object' && handled.rewrittenPrompt) {
+            input.value = handled.rewrittenPrompt.slice(0, input.maxLength);
+          } else {
+            present(current);
+            return;
+          }
+        } else {
+          input.value = draftText;
         }
-        input.value = draftText;
       }
+      const effectiveText = input.value.trim() || draftText;
       const isRt = panel.engine === 'agent_runtime';
       const sessionId = panel.sessionId || (isRt ? newRuntimeSessionId() : crypto.randomUUID());
       const turnId = crypto.randomUUID();
-      attempt = { sessionId, turnId, expectedRunId:`run_${turnId.replace(/-/g, '')}`, text:draftText };
+      attempt = { sessionId, turnId, expectedRunId:`run_${turnId.replace(/-/g, '')}`, text:effectiveText };
       if (!panel.sessionId) chat.localSessions.set(sessionId, Array.from(attempt.text).slice(0, 40).join(''));
       sessionDrafts(chat).delete(panel.sessionId);
+      persistDraft(panel.sessionId, '');
+      persistDraft(sessionId, '');
       chat.attempts.set(sessionId, attempt);
       panel.sessionId = sessionId;
       chat.lastSessionId = sessionId;
@@ -1500,6 +1539,7 @@
           stepText: '等待智能体与多工具响应…',
         });
         const onEvent = progressChannel(chat, attempt.sessionId, attempt);
+        const butlerPrefs = window.prismButler?.getBackendPrefs?.() || null;
         const res = await invokeRuntime(chat, 'stream_run', {
           surface: surf,
           session_id: attempt.sessionId,
@@ -1510,6 +1550,7 @@
           knowledge_scopes: activeTiers,
           enterprise_id: kbFields.enterprise_id || null,
           group_id: kbFields.group_id || null,
+          ...(butlerPrefs ? {butler_prefs: butlerPrefs} : {}),
         }, onEvent);
         if (res?.run_id) attempt.runId = res.run_id;
         const intent = chat.stopRequests.get(attempt.sessionId);
@@ -2273,13 +2314,52 @@
     const drafts = sessionDrafts(current.chat);
     if (input.value) drafts.set(current.sessionId, input.value);
     else drafts.delete(current.sessionId);
+    persistDraft(current.sessionId, input.value);
     present(current);
   });
   input.addEventListener('keydown', event => {
     if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'ArrowUp' && !event.shiftKey && !event.metaKey && !event.ctrlKey && sentHistory.length) {
+      const atStart = input.selectionStart === 0 && input.selectionEnd === 0;
+      if (!input.value || atStart || historyIdx !== -1) {
+        event.preventDefault();
+        if (historyIdx === -1) {
+          draftBeforeHistory = input.value;
+          historyIdx = sentHistory.length - 1;
+        } else if (historyIdx > 0) {
+          historyIdx -= 1;
+        }
+        input.value = sentHistory[historyIdx] || '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
+    } else if (event.key === 'ArrowDown' && historyIdx !== -1 && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+      const atEnd = input.selectionStart === input.value.length;
+      if (atEnd) {
+        event.preventDefault();
+        if (historyIdx < sentHistory.length - 1) {
+          historyIdx += 1;
+          input.value = sentHistory[historyIdx] || '';
+        } else {
+          historyIdx = -1;
+          input.value = draftBeforeHistory;
+        }
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       if (!send.disabled) byId('assistant-chat-compose').requestSubmit(send);
+    }
+  });
+  input.addEventListener('focus', () => {
+    if (current && !input.value && !input.disabled) {
+      const savedDraft = loadPersistedDraft(current.sessionId);
+      if (savedDraft) {
+        input.value = savedDraft;
+        present(current);
+      }
     }
   });
   byId('assistant-chat-compose').addEventListener('submit', sendMessage);
@@ -2301,5 +2381,19 @@
     const hasPending = (current?.turns || []).some((turn) => turn.unconfirmed || turn.status === 'running');
     // readSession 的 fromBg 守卫还会挡住发送中的 attempt；这里再限制只处理未确认/运行中的回合。
     if (!document.hidden && current && hasPending) void readSession(current, true);
+  });
+
+  window.prismAssistantActions = Object.freeze({
+    getTurns: () => (Array.isArray(current?.turns) ? current.turns.slice() : []),
+    stopStream: () => cancelMessage(),
+    regenerateLast: () => {
+      if (!current || !Array.isArray(current.turns) || pendingTurn(current) || input.disabled) return false;
+      const last = [...current.turns].reverse().find((t) => t?.user_text && t.status !== 'running');
+      if (!last?.user_text) return false;
+      input.value = String(last.user_text).slice(0, input.maxLength);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      composeForm?.requestSubmit(send);
+      return true;
+    },
   });
 })();

@@ -71,6 +71,96 @@ pub struct WorkspaceSearchReply {
     pub scanned_files: usize,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceFileEntry {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub editable: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceFileListReply {
+    pub query: String,
+    pub files: Vec<WorkspaceFileEntry>,
+    pub scanned: usize,
+    pub truncated: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceLineRangeReply {
+    pub relative: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub total_lines: usize,
+    pub truncated: bool,
+    pub text: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitChangedFile {
+    pub path: String,
+    pub code: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceGitStatusReply {
+    pub available: bool,
+    pub branch: String,
+    pub commit_short: String,
+    pub modified: Vec<GitChangedFile>,
+}
+
+fn fuzzy_path_score(query: &str, path: &str) -> Option<i32> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(1);
+    }
+    let path_lower = path.to_lowercase();
+    let name_lower = path
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .to_lowercase();
+    if name_lower == q {
+        return Some(200);
+    }
+    if name_lower.starts_with(&q) {
+        return Some(160 - path_lower.len() as i32);
+    }
+    if name_lower.contains(&q) {
+        return Some(120 - path_lower.len() as i32);
+    }
+    if path_lower.contains(&q) {
+        return Some(90 - path_lower.len() as i32);
+    }
+    let mut qi = q.chars();
+    let mut cur = qi.next()?;
+    let mut streak = 0_i32;
+    let mut best = 0_i32;
+    for ch in path_lower.chars() {
+        if ch == cur {
+            streak += 1;
+            if streak > best {
+                best = streak;
+            }
+            match qi.next() {
+                Some(next) => cur = next,
+                None => return Some(40 + best * 4 - path_lower.len() as i32),
+            }
+        } else {
+            streak = 0;
+        }
+    }
+    None
+}
+
 impl DirectoryView {
     pub(crate) fn valid_checkpoint(&self) -> bool {
         self.entries.len() <= MAX_DIRECTORY_ENTRIES
@@ -305,6 +395,229 @@ impl Workspace {
         let path = checked_relative_path(relative)?;
         let (parent, name) = parent_and_name(&self.root, &path)?;
         read_text(&parent, name).map(|(text, _)| text)
+    }
+
+    pub fn read_line_range(
+        &self,
+        relative: &str,
+        start_line: usize,
+        end_line: usize,
+    ) -> Result<WorkspaceLineRangeReply, String> {
+        let contents = self.read(relative)?;
+        let lines: Vec<&str> = contents.lines().collect();
+        let total_lines = lines.len();
+        if total_lines == 0 {
+            return Ok(WorkspaceLineRangeReply {
+                relative: relative.to_owned(),
+                start_line: 1,
+                end_line: 0,
+                total_lines: 0,
+                truncated: false,
+                text: String::new(),
+            });
+        }
+        let s = start_line.max(1).min(total_lines);
+        let max_span = 400_usize;
+        let requested_end = if end_line < s { s.saturating_add(79) } else { end_line };
+        let capped_end = requested_end.min(total_lines).min(s.saturating_add(max_span - 1));
+        let truncated = requested_end > capped_end;
+        let slice = lines[(s - 1)..capped_end].join("\n");
+        Ok(WorkspaceLineRangeReply {
+            relative: relative.to_owned(),
+            start_line: s,
+            end_line: capped_end,
+            total_lines,
+            truncated,
+            text: slice,
+        })
+    }
+
+    pub fn list_files(
+        &self,
+        query: &str,
+        max_results: usize,
+    ) -> Result<WorkspaceFileListReply, String> {
+        let needle = query.trim().to_owned();
+        let limit = max_results.clamp(1, 300);
+        let max_scanned = 3000_usize;
+        let root = self.current_root()?;
+        let mut candidates: Vec<(i32, WorkspaceFileEntry)> = Vec::new();
+        let mut scanned = 0_usize;
+        let mut truncated = false;
+        let mut stack: Vec<(Dir, String)> = vec![(root, String::new())];
+
+        while let Some((dir, prefix)) = stack.pop() {
+            let Ok(entries_iter) = dir.entries() else {
+                continue;
+            };
+            let mut names = Vec::new();
+            for item in entries_iter {
+                let Ok(entry) = item else { continue };
+                let name_os = entry.file_name();
+                let Some(name) = name_os.to_str().filter(|n| allowed_name(n)) else {
+                    continue;
+                };
+                if names.len() >= MAX_DIRECTORY_SCAN {
+                    truncated = true;
+                    break;
+                }
+                names.push(name.to_owned());
+            }
+            names.sort();
+            for name in names.into_iter().rev() {
+                let rel = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                if rel.len() > MAX_RELATIVE_BYTES {
+                    continue;
+                }
+                let Ok(meta) = dir.symlink_metadata(&name) else {
+                    continue;
+                };
+                let Some(is_dir) = visible_kind(&meta) else {
+                    continue;
+                };
+                #[cfg(target_os = "macos")]
+                if check_macos_entry_visible(&dir, OsStr::new(&name), is_dir).is_err() {
+                    continue;
+                }
+                if is_dir {
+                    if matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "build" | "out" | "coverage" | "target" | "dist"
+                    ) {
+                        continue;
+                    }
+                    if let Ok(sub) = open_child_directory(&dir, OsStr::new(&name)) {
+                        stack.push((sub, rel));
+                    }
+                    continue;
+                }
+                if scanned >= max_scanned {
+                    truncated = true;
+                    break;
+                }
+                scanned += 1;
+                if let Some(score) = fuzzy_path_score(&needle, &rel) {
+                    let editable = editable_source(Path::new(&rel));
+                    candidates.push((
+                        score,
+                        WorkspaceFileEntry {
+                            path: rel,
+                            name,
+                            size: meta.len(),
+                            editable,
+                        },
+                    ));
+                }
+            }
+            if scanned >= max_scanned {
+                break;
+            }
+        }
+
+        candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
+        if candidates.len() > limit {
+            truncated = true;
+            candidates.truncate(limit);
+        }
+        let files = candidates.into_iter().map(|(_, entry)| entry).collect();
+        Ok(WorkspaceFileListReply {
+            query: needle,
+            files,
+            scanned,
+            truncated,
+        })
+    }
+
+    pub fn git_status(&self) -> WorkspaceGitStatusReply {
+        let mut branch = String::new();
+        let mut commit_short = String::new();
+        if let Ok(head_raw) = self.root.read_to_string(".git/HEAD") {
+            let line = head_raw.trim();
+            if let Some(r) = line.strip_prefix("ref:") {
+                let clean_ref = r.trim();
+                branch = clean_ref
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(clean_ref)
+                    .to_owned();
+            } else if !line.is_empty() {
+                branch = "detached".to_owned();
+                commit_short = line.chars().take(8).collect();
+            }
+        } else if self.root.symlink_metadata(".git").is_err() {
+            return WorkspaceGitStatusReply {
+                available: false,
+                branch: String::new(),
+                commit_short: String::new(),
+                modified: Vec::new(),
+            };
+        }
+
+        if commit_short.is_empty() {
+            if let crate::local_git_head::GitHead::Commit { sha } = self.git_head() {
+                commit_short = sha.chars().take(8).collect();
+            }
+        }
+
+        let mut modified = Vec::new();
+        let output = std::process::Command::new("git")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .arg("-C")
+            .arg(&self.root_path)
+            .arg("--no-optional-locks")
+            .arg("status")
+            .arg("--porcelain=v1")
+            .arg("-uall")
+            .output();
+
+        let available = match output {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for raw in text.lines() {
+                    if raw.len() < 4 || modified.len() >= 400 {
+                        continue;
+                    }
+                    let code = raw[..2].trim().to_owned();
+                    let raw_path = raw[3..].trim();
+                    let candidate = raw_path
+                        .rsplit(" -> ")
+                        .next()
+                        .unwrap_or(raw_path)
+                        .trim_matches('"');
+                    if checked_relative_path(candidate).is_err() {
+                        continue;
+                    }
+                    let kind = if code.contains('?') {
+                        "untracked"
+                    } else if code.contains('D') {
+                        "deleted"
+                    } else if code.contains('A') {
+                        "added"
+                    } else if code.contains('R') {
+                        "renamed"
+                    } else {
+                        "modified"
+                    };
+                    modified.push(GitChangedFile {
+                        path: candidate.to_owned(),
+                        code,
+                        kind: kind.to_owned(),
+                    });
+                }
+                true
+            }
+            _ => !branch.is_empty() || !commit_short.is_empty(),
+        };
+
+        WorkspaceGitStatusReply {
+            available,
+            branch,
+            commit_short,
+            modified,
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1093,6 +1406,34 @@ mod tests {
         let full = workspace.search_text("TOKENVALUE", 10).unwrap();
         assert_eq!(full.matches.len(), 2);
         assert!(!full.truncated);
+    }
+
+    #[test]
+    fn list_files_matches_fuzzy_subsequence_and_skips_ignored_dirs() {
+        let fixture = Fixture::new();
+        fs::create_dir_all(fixture.0.join("src/nested")).unwrap();
+        fs::create_dir(fixture.0.join("node_modules")).unwrap();
+        fixture.write("src/nested/workspace_window.rs", "fn a() {}\nfn b() {}\nfn c() {}\n");
+        fixture.write("node_modules/ignored.rs", "fn ignored() {}\n");
+
+        let workspace = fixture.open();
+        let reply = workspace.list_files("wswrs", 20).unwrap();
+        assert_eq!(reply.scanned, 1);
+        assert_eq!(reply.files.len(), 1);
+        assert_eq!(reply.files[0].path, "src/nested/workspace_window.rs");
+    }
+
+    #[test]
+    fn read_line_range_returns_exact_clamped_slice() {
+        let fixture = Fixture::new();
+        fixture.write("demo.rs", "line1\nline2\nline3\nline4\n");
+        let workspace = fixture.open();
+        let range = workspace.read_line_range("demo.rs", 2, 3).unwrap();
+        assert_eq!(range.start_line, 2);
+        assert_eq!(range.end_line, 3);
+        assert_eq!(range.total_lines, 4);
+        assert!(!range.truncated);
+        assert_eq!(range.text, "line2\nline3");
     }
 
     #[test]

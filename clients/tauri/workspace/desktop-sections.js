@@ -189,7 +189,21 @@
       }
       groups.get(section.group).append(action(section.title, () => detail(section)));
     }
-    if (!groups.size) status.textContent = term ? '没有匹配的分区。' : '此账户暂无可用分区。';
+    if (!groups.size) status.textContent = term ? '没有匹配的分区，可直接让小菱处理。' : '此账户暂无可用分区。';
+    if (term) {
+      const butlerBox = element('section');
+      butlerBox.className = 'prism-sections-butler-fallback';
+      butlerBox.append(element('h3', '小菱管家直达'));
+      const askBtn = action(`问小菱：「${rawValue}」`, () => {
+        dialog.close();
+        const chatPanel = document.getElementById('assistant-chat-panel');
+        if (chatPanel?.hidden) document.getElementById('workspace-chat')?.click();
+        window.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: rawValue } }));
+      });
+      askBtn.className = 'primary';
+      butlerBox.append(askBtn);
+      body.append(butlerBox);
+    }
     if (enterpriseUnavailable) {
       status.textContent = '暂时无法核验企业权限。';
       body.append(action('重新核验企业分区', () => { dialog.close(); void open(origin); }));

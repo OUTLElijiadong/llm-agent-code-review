@@ -717,3 +717,30 @@ html.dark {
     color: var(--color-text-primary);
   }
 }
+
+/* 信息密度 3 档响应（紧凑 / 标准 / 宽松）与保存筛选预设芯片 */
+html[data-density="compact"] {
+  .el-card__body { padding: 12px 14px; }
+  .el-table .el-table__cell { padding: 6px 8px; }
+  .filter-bar { gap: 6px; margin-bottom: 10px; }
+}
+html[data-density="comfortable"] {
+  .el-card__body { padding: 22px 24px; }
+  .el-table .el-table__cell { padding: 14px 12px; }
+  .filter-bar { gap: 14px; margin-bottom: 18px; }
+}
+.saved-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.preset-remove-btn {
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary, #6b7280);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  &:hover { color: #dc2626; }
+}

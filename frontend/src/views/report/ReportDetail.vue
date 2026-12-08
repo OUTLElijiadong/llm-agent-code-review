@@ -69,9 +69,16 @@
       </div>
     </header>
 
-    <el-alert v-if="loadError" data-testid="report-load-error" class="no-print" :title="loadError" type="warning" :closable="false" show-icon>
-      <el-button :loading="loading" @click="loadReport">重试读取报告</el-button>
-    </el-alert>
+    <ErrorRecoveryCard
+      v-if="loadError"
+      data-testid="report-load-error"
+      class="no-print"
+      title="报告加载未完成"
+      :detail="loadError"
+      retry-label="重试读取报告"
+      :show-ask-butler="false"
+      @retry="loadReport"
+    />
     <el-alert
       v-if="reportAccessRevoked"
       data-testid="report-access-revoked"
@@ -180,6 +187,14 @@
         <p v-if="report.summary && !domainReportHtml" class="cover-summary">{{ summaryText }}</p>
       </section>
 
+      <nav class="report-toc no-print" aria-label="报告目录">
+        <a href="#report-section-overview">概览与分布</a>
+        <a v-if="cvssScoreBreakdown" href="#report-cvss-score-title">评分依据</a>
+        <a v-if="canViewReport && issuesLoadState === 'loaded' && issues.length > 0" href="#report-issues-heading">
+          问题明细 ({{ filteredIssues.length }})
+        </a>
+      </nav>
+
       <section
         v-if="cvssScoreBreakdown"
         class="card cvss-score-details"
@@ -216,7 +231,7 @@
       </section>
 
       <!-- ============ 严重度 + 修复进度 + 评分历史 ============ -->
-      <section class="row-grid no-break">
+      <section id="report-section-overview" class="row-grid no-break">
         <div class="rg-card">
           <div class="rg-title font-display">严重度分布</div>
           <div class="sev-rows">
@@ -371,19 +386,41 @@
           <h3 id="report-issues-heading" class="font-display">问题明细（{{ issues.length }}）</h3>
           <p class="card-desc">逐条列出本报告记录的问题，包括未评分和待核实条目；严重度与复核状态沿用服务端记录。每页展示 {{ issueDisplayPageSize }} 条，避免长报告一次渲染过多内容。</p>
         </header>
-        <div v-if="issues.length > issueDisplayPageSize" class="report-issues-navigation" data-testid="report-issues-navigation">
-          <span>显示第 {{ issueDisplayRangeStart }}–{{ issueDisplayRangeEnd }} 条，共 {{ issues.length }} 条</span>
+        <div class="report-issues-filter no-print" aria-label="筛选问题明细">
+          <div class="report-filter-pills" role="group" aria-label="按严重度过滤">
+            <button
+              v-for="opt in issueSeverityFilters"
+              :key="opt.value"
+              type="button"
+              class="report-filter-pill"
+              :class="{ active: issueFilterSeverity === opt.value }"
+              @click="issueFilterSeverity = opt.value"
+            >{{ opt.label }}</button>
+          </div>
+          <el-input
+            v-model="issueFilterFile"
+            size="small"
+            clearable
+            placeholder="按文件路径或标题筛选…"
+            class="report-filter-input"
+          />
+          <el-checkbox v-model="issueFilterUnresolved" size="small">仅看未解决</el-checkbox>
+          <span class="report-filter-count">匹配 {{ filteredIssues.length }} / {{ issues.length }} 条</span>
+        </div>
+        <div v-if="filteredIssues.length > issueDisplayPageSize" class="report-issues-navigation" data-testid="report-issues-navigation">
+          <span>显示第 {{ issueDisplayRangeStart }}–{{ issueDisplayRangeEnd }} 条，共 {{ filteredIssues.length }} 条</span>
           <el-pagination
             data-testid="report-issues-pagination"
             layout="prev, pager, next"
             :pager-count="5"
             :current-page="issueDisplayPage"
             :page-size="issueDisplayPageSize"
-            :total="issues.length"
+            :total="filteredIssues.length"
             :disabled="issuesLoading"
             @current-change="setIssueDisplayPage"
           />
         </div>
+        <p v-if="!filteredIssues.length" class="report-issues-empty-filter">当前筛选条件下暂无匹配问题，请调整过滤条件。</p>
         <ol class="report-issue-list">
           <li
             v-for="(issue, index) in displayedIssues"
@@ -765,6 +802,7 @@ import { useCountUp } from '@/composables/useCountUp'
 import { taskDisplayTitle } from '@/utils/taskDisplayTitle'
 import { chunkReceiptLine, readChunkReceipts } from '@/utils/chunkReceipts'
 import { scoreKindOf } from '@/constants/scoreKind'
+import ErrorRecoveryCard from '@/components/common/ErrorRecoveryCard.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -808,18 +846,56 @@ const issues = ref<ReportIssue[]>([])
 /** issues 是否正在加载 */
 const issuesLoading = ref(false)
 const issuesLoadState = ref<'loading' | 'loaded' | 'forbidden' | 'failed'>('loading')
+const issueFilterSeverity = ref<string>('all')
+const issueFilterFile = ref('')
+const issueFilterUnresolved = ref(false)
+const issueSeverityFilters = [
+  { value: 'all', label: '全部' },
+  { value: 'severe', label: '严重' },
+  { value: 'high', label: '高危' },
+  { value: 'medium', label: '中危' },
+  { value: 'low', label: '低危' },
+] as const
+const filteredIssues = computed(() => {
+  const fileQ = issueFilterFile.value.trim().toLowerCase()
+  return issues.value.filter((issue) => {
+    if (issueFilterSeverity.value !== 'all') {
+      const label = severityDisplayLabel(issue.severity) || ''
+      const sevMap: Record<string, string[]> = {
+        severe: ['严重', 'critical', 'severe'],
+        high: ['高危', '高', 'high'],
+        medium: ['中危', '中', 'medium'],
+        low: ['低危', '低', 'low'],
+      }
+      const allowed = sevMap[issueFilterSeverity.value] || []
+      const raw = `${issue.severity || ''} ${label}`.toLowerCase()
+      if (!allowed.some((k) => raw.includes(k))) return false
+    }
+    if (issueFilterUnresolved.value && ['fixed', 'ignored'].includes(String(issue.status || '').toLowerCase())) {
+      return false
+    }
+    if (fileQ) {
+      const hay = `${issue.file_name || ''} ${issue.title || ''} ${issue.issue_type || ''}`.toLowerCase()
+      if (!hay.includes(fileQ)) return false
+    }
+    return true
+  })
+})
 const issueDisplayPage = ref(1)
 const issueDisplayPageSize = 20
+watch([issueFilterSeverity, issueFilterFile, issueFilterUnresolved], () => {
+  issueDisplayPage.value = 1
+})
 const displayedIssues = computed(() => {
   const start = (issueDisplayPage.value - 1) * issueDisplayPageSize
-  return issues.value.slice(start, start + issueDisplayPageSize)
+  return filteredIssues.value.slice(start, start + issueDisplayPageSize)
 })
-const issueDisplayRangeStart = computed(() => issues.value.length
+const issueDisplayRangeStart = computed(() => filteredIssues.value.length
   ? (issueDisplayPage.value - 1) * issueDisplayPageSize + 1
   : 0)
-const issueDisplayRangeEnd = computed(() => Math.min(issueDisplayPage.value * issueDisplayPageSize, issues.value.length))
+const issueDisplayRangeEnd = computed(() => Math.min(issueDisplayPage.value * issueDisplayPageSize, filteredIssues.value.length))
 function setIssueDisplayPage(page: number): void {
-  const lastPage = Math.max(1, Math.ceil(issues.value.length / issueDisplayPageSize))
+  const lastPage = Math.max(1, Math.ceil(filteredIssues.value.length / issueDisplayPageSize))
   issueDisplayPage.value = Math.min(Math.max(1, page), lastPage)
 }
 function captureAccessScope(): () => boolean {
@@ -3143,5 +3219,83 @@ useAgentPageRefresh({ pages: ['/reports', '/reviews', '/issues'], refresh: loadR
 @page {
   size: A4;
   margin: 1.5cm;
+}
+
+.report-toc {
+  position: sticky;
+  top: 8px;
+  z-index: 12;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--color-border-light, #e5e7eb);
+
+  a {
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--color-text-secondary, #4b5563);
+    text-decoration: none;
+
+    &:hover {
+      background: rgba(91, 88, 232, 0.1);
+      color: var(--brand-600, #5b58e8);
+    }
+  }
+}
+
+.report-issues-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--gray-50, #f8fafc);
+  border: 1px solid var(--color-border-light, #e5e7eb);
+}
+
+.report-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.report-filter-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border-light, #d1d5db);
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+
+  &.active {
+    background: var(--brand-600, #5b58e8);
+    color: #fff;
+    border-color: transparent;
+  }
+}
+
+.report-filter-input {
+  width: 210px;
+}
+
+.report-filter-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--color-text-secondary, #6b7280);
+}
+
+.report-issues-empty-filter {
+  padding: 16px;
+  text-align: center;
+  color: var(--color-text-secondary, #6b7280);
+  font-size: 13px;
 }
 </style>

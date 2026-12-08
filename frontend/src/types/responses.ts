@@ -56,6 +56,20 @@ export interface ResponseOutputItemAddedEvent extends ResponseStreamEventBase {
   item: Record<string, unknown>
 }
 
+export interface ButlerAlternativeOption {
+  label: string
+  description?: string
+  action_kind?: 'navigate' | 'ask_butler' | 'copy_command' | string
+  target?: string
+}
+
+export interface ButlerDenialRecovery {
+  title?: string
+  butler_message?: string
+  message?: string
+  alternatives?: ButlerAlternativeOption[]
+}
+
 export interface ResponseToolLifecycleEvent extends ResponseStreamEventBase {
   type: 'response.tool.started' | 'response.tool.completed' | 'response.tool.failed' | 'response.tool.rejected'
   call_id?: string
@@ -68,6 +82,7 @@ export interface ResponseToolLifecycleEvent extends ResponseStreamEventBase {
   output_summary?: unknown
   preview?: unknown
   error?: string | Record<string, unknown>
+  denial_recovery?: ButlerDenialRecovery
   cached?: boolean
 }
 

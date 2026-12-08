@@ -135,6 +135,7 @@ import { Loading, FolderOpened } from '@element-plus/icons-vue'
 import { analyzeFolder } from '@/api/project'
 import type { ProjectOut } from '@/types/project'
 import { ElMessage } from 'element-plus/es/components/message/index'
+import { useUnsavedGuard } from '@/composables/useUnsavedGuard'
 
 interface Props {
   visible: boolean
@@ -172,6 +173,24 @@ const form = reactive({
   description: '',
   language: '',
 })
+
+const baseline = reactive({
+  project_name: '',
+  description: '',
+  language: '',
+})
+
+const isDirty = computed(() => (
+  props.visible
+  && !props.submitting
+  && (
+    form.project_name !== baseline.project_name
+    || form.description !== baseline.description
+    || form.language !== baseline.language
+    || selectedFiles.value.length > 0
+  )
+))
+useUnsavedGuard(isDirty, '项目表单中有尚未保存的修改或已选文件，离开后将丢失，确定离开吗？')
 
 const rules: FormRules = {
   project_name: [
@@ -226,6 +245,9 @@ function handleOpen(): void {
     form.description = ''
     form.language = ''
   }
+  baseline.project_name = form.project_name
+  baseline.description = form.description
+  baseline.language = form.language
 }
 
 /**

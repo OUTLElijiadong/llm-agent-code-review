@@ -59,6 +59,7 @@ from app.services import (
     agent_governance_service,
     agent_knowledge_service,
     agent_supervisor_service,
+    butler_denial_recovery,
     code_file_service,
     ops_service,
     page_guide_service,
@@ -1545,6 +1546,12 @@ class PrismToolExecutor:
         if self._session_validator is not None and not self._session_validator():
             raise AgentSessionExpiredError("账号已在另一台设备登录，当前设备已下线")
 
+    def _granted_permission_codes(self) -> set[str]:
+        try:
+            return rbac_service.get_user_permissions(self._db, self._user.id)
+        except Exception:  # noqa: BLE001
+            return set()
+
     def _has_permission(self, permission_code: str) -> bool:
         """普通管理员继续管理程序内容，服务器权限只认唯一 admin 超管。"""
 
@@ -1698,9 +1705,9 @@ class PrismToolExecutor:
                 "scope": "当前后端进程与数据库；未检查公网 HTTPS、前端或宿主机",
             }))
         if call.name.startswith(_ADMIN_TOOL_PREFIX) and not self._is_admin:
-            return await self._failed_attempt(call, "当前用户没有管理员工具权限")
+            return await self._denied_attempt(call, "admin_surface", "当前用户没有管理员工具权限")
         if call.name in _SUPER_ADMIN_FIXED_TOOLS and not self._is_super_admin:
-            return await self._failed_attempt(call, "仅超级管理员 admin 可使用服务器工具")
+            return await self._denied_attempt(call, "server_ops:super_admin", "仅超级管理员 admin 可使用服务器工具")
         if call.name == "operate_current_page":
             if (set(call.arguments) != {"action", "args"}
                     or call.arguments.get("action") not in {
@@ -1710,14 +1717,14 @@ class PrismToolExecutor:
                 return await self._failed_attempt(call, "页面动作参数不符合已登记契约")
         permission = FIXED_DOMAIN_TOOL_PERMISSIONS.get(call.name)
         if permission and not self._has_permission(permission):
-            return await self._failed_attempt(call, f"当前用户缺少 {permission} 权限")
+            return await self._denied_attempt(call, permission, f"当前用户缺少 {permission} 权限")
         is_managed_mcp = bool(
             getattr(self._mcp, "is_managed_tool", lambda _tool_name: False)(call.name)
         )
         if call.name.startswith("mcp_") and not self._is_super_admin and not is_managed_mcp:
-            return await self._failed_attempt(call, "仅超级管理员 admin 可使用外部 MCP 工具")
+            return await self._denied_attempt(call, "server_ops:super_admin", "仅超级管理员 admin 可使用外部 MCP 工具")
         if call.name == "trigger_evolution" and not self._has_permission(PermissionCode.AGENT_CONFIGURE):
-            return await self._failed_attempt(call, "当前用户缺少 Agent 配置权限")
+            return await self._denied_attempt(call, PermissionCode.AGENT_CONFIGURE, "当前用户缺少 Agent 配置权限")
         if is_fixed_tool(call.name):
             try:
                 arguments, tolerated = validate_fixed_tool_arguments_tolerant(call.name, call.arguments)
@@ -3143,6 +3150,30 @@ class PrismToolExecutor:
             current_rejection=rejection,
         )
 
+    async def _denied_attempt(
+        self,
+        call: ToolCall,
+        permission: str,
+        raw_error: str,
+    ) -> ToolExecutionResult:
+        recovery = butler_denial_recovery.build_denial_recovery(
+            permission,
+            raw_error=raw_error,
+            user_permissions=self._granted_permission_codes(),
+            is_admin=self._is_admin,
+            is_super_admin=self._is_super_admin,
+        )
+        rejection = ToolExecutionResult.failure(
+            recovery.formatted_guidance,
+            failure_kind=strategy_learning_service.classify_failure(raw_error),
+        )
+        setattr(rejection, "_denial_recovery", recovery.to_dict())
+        return await self._execute_once(
+            call,
+            lambda: rejection,
+            current_rejection=rejection,
+        )
+
     async def _emit_tool_event(
         self,
         event_type: str,
@@ -3209,12 +3240,17 @@ class PrismToolExecutor:
                 team_id=(result.output.get("team_id") if isinstance(result.output, Mapping) else None),
             )
             return
+        extra_fail: dict[str, Any] = {}
+        denial_payload = getattr(result, "_denial_recovery", None)
+        if isinstance(denial_payload, Mapping):
+            extra_fail["denial_recovery"] = dict(denial_payload)
         await self._emit_tool_event(
             "response.tool.failed",
             call,
             status="failed",
             cached=cached,
             error=_summarize_tool_value(result.error or "工具执行失败"),
+            **extra_fail,
         )
 
     def _tool_agent_code(self, call: ToolCall) -> str:
@@ -5209,7 +5245,12 @@ def _instructions(surface: str, user: Optional[User] = None, is_super_admin: boo
         "超级管理员(admin)拥有平台全部能力:管理能力注册表中的任何能力(含各页面增删改查)都可执行,"
         "不要以「页面未开放/权限不足」拒绝;查询准备可直接执行，页面业务任务自动交给页面执行子 Agent 团队；"
         "低、中风险按当前账号权限自动执行，高风险和危急风险等待用户点击确认。普通管理员仍按权限执行。"
-        "用户请求超出权限时直接说明原因并拒绝,不要尝试调用也不会报'工具权限不足'错误。"
+        "用户请求超出权限或工具返回 [管家权限边界引导] 时，绝不能只冷漠回复「无权限」，"
+        "而要像专属管家一样：① 用自然温和的话解释权限或风控边界；② 立刻提供当前账号真正有权执行的替代方案"
+        "（例如改做只读排查、本机规则预审、草拟建议并整理影响清单）；③ 顺手附上可直接转发给审批人/负责人的协作申请草稿。"
+        "绝不建议或尝试任何绕过权限的做法，不要调用明知不可用的工具。"
+        "执行优先级：优先使用已提供的结构化业务工具静默快执并呈现结果卡片；仅在用户要求「带我看/在哪找/帮我填」"
+        "或缺少业务工具入口时才调用 operate_current_page 协同操作界面；涉及删库、改角色、资金、全局配置与主机的写入始终必须先经确认。"
         "所有事实查询和操作必须使用已提供工具；不要编造工具结果，也不要声称未执行的动作已完成。"
         "回复先给结论，再列必要证据、阻塞原因或下一步；默认用短段落和少量要点，突出关键结果。"
         "不要重复复述需求、计划、工具过程或整份成员输出；简单问题简短回答，用户明确要详情时再展开。"

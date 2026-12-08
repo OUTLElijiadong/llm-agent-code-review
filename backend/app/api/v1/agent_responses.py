@@ -233,12 +233,28 @@ class AgentResponseMessage(StrictInputModel):
         return value
 
 
+class ButlerPreferences(StrictInputModel):
+    """用户自定义的专属小菱管家偏好（仅作回复风格与引导侧重参考，不影响任何权限门槛）。"""
+
+    reply_style: Literal["concise", "detailed", "patch_first"] = "concise"
+    review_focus: Literal["balanced", "security", "performance", "architecture"] = "balanced"
+    cursor_mode: Literal["silent", "guided"] = "silent"
+    custom_note: str = Field(default="", max_length=200)
+
+    @field_validator("custom_note")
+    @classmethod
+    def validate_custom_note(cls, value: str) -> str:
+        normalize_plain_text(value, field_name="管家习惯备注", allow_empty=True)
+        return value.strip()
+
+
 class AgentPageContext(StrictInputModel):
     """Client-reported SPA location; a navigation hint, never an authorization claim."""
 
     path: str = Field(min_length=1, max_length=300)
     section: str = Field(default="", max_length=80)
     enterprise_id: Optional[int] = Field(default=None, strict=True, gt=0, le=2**53 - 1)
+    butler_prefs: Optional[ButlerPreferences] = None
 
     @field_validator("path")
     @classmethod
@@ -1821,6 +1837,12 @@ async def stream_agent_response(
             page_context = page_guide_service.current_page_context_block(
                 payload.surface, path=page.path if page else "", section=page.section if page else "",
             )
+            if page is not None and page.butler_prefs is not None:
+                from app.services.butler_denial_recovery import build_butler_prefs_prompt
+
+                prefs_block = build_butler_prefs_prompt(page.butler_prefs.model_dump())
+                if prefs_block:
+                    page_context += prefs_block
             if owns_run_db:
                 run_session_factory = sessionmaker(
                     bind=db.get_bind(),

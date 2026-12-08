@@ -637,7 +637,7 @@
         renderUpdateBanner(info);
         if (statusEl && manual) statusEl.textContent = `发现新版本 v${info.latest}，顶部已显示下载引导条。`;
       } else if (manual) {
-        const msg = `当前 v${info?.current || '0.27.20'} 已是最新版本。`;
+        const msg = `当前 v${info?.current || '0.27.21'} 已是最新版本。`;
         if (statusEl) statusEl.textContent = msg;
         window.prismUX?.toast?.(msg);
       }
@@ -682,6 +682,7 @@
       if (existing) {
         existing.remove();
         window.prismUX?.toast?.('网络已恢复连接', { tone: 'success' });
+        window.dispatchEvent(new Event('prism:network-reconnected'));
       }
       return;
     }
@@ -692,27 +693,78 @@
     bar.id = 'prism-network-banner';
     bar.className = 'prism-network-banner';
     bar.setAttribute('role', 'status');
-    bar.textContent = '当前网络连接已断开，本地文件浏览仍可用；恢复网络后将自动重连。';
+    const msg = document.createElement('span');
+    msg.textContent = '当前网络连接已断开，本地文件浏览仍可用；恢复网络后将自动重连。';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = '立即重连';
+    retry.addEventListener('click', () => {
+      if (navigator.onLine !== false) {
+        syncNetworkBanner();
+        window.dispatchEvent(new Event('prism:network-reconnected'));
+      } else {
+        window.prismUX?.toast?.('当前仍处于离线状态，请检查网络连接', 'warn');
+      }
+    });
+    bar.append(msg, retry);
     header.insertAdjacentElement('afterend', bar);
   }
   window.addEventListener('offline', syncNetworkBanner);
   window.addEventListener('online', syncNetworkBanner);
   if (navigator.onLine === false) syncNetworkBanner();
 
-  // Global macOS keyboard shortcuts (⌘\, ⌘J, ⌘O, ⌘P, ⌘,, ⌘/, ?)
+  // Global macOS keyboard shortcuts (⌘\, ⌘J, ⌘O, ⌘P, ⇧⌘T, ⇧⌘Z, ⌥Z, ⌘+/-/0, F8, ⌘., ⌘,, ⌘/, ?)
   document.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.altKey) return;
-    if (window.prismPageHost?.hasTrueModal?.()) return;
+    if (e.isComposing) return;
     const tag = document.activeElement?.tagName;
     const inEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable;
     const mod = e.metaKey || e.ctrlKey;
+
+    if ((mod && e.key === '.') || (!mod && !e.altKey && e.key === 'Escape' && !document.querySelector('dialog[open]'))) {
+      const stopBtn = document.getElementById('assistant-chat-stop');
+      if (stopBtn && !stopBtn.hidden) {
+        e.preventDefault();
+        stopBtn.click();
+        return;
+      }
+    }
+
+    if (e.altKey && !mod && !e.shiftKey && e.key.toLowerCase() === 'z' && !inEditable) {
+      e.preventDefault();
+      window.prismLocalWorkspace?.toggleWrap?.();
+      return;
+    }
+
+    if (window.prismPageHost?.hasTrueModal?.()) return;
+
+    if (!mod && !e.shiftKey && !e.altKey && e.key === 'F8' && !inEditable) {
+      e.preventDefault();
+      window.prismLocalWorkspace?.stepFinding?.(1);
+      return;
+    }
+    if (!mod && e.shiftKey && !e.altKey && e.key === 'F8' && !inEditable) {
+      e.preventDefault();
+      window.prismLocalWorkspace?.stepFinding?.(-1);
+      return;
+    }
+
     if (!mod && !e.shiftKey && (e.key === '?' || (e.key === '/' && e.shiftKey)) && !inEditable) {
       e.preventDefault();
       openShortcutsModal();
       return;
     }
-    if (!mod || e.shiftKey) return;
+    if (!mod || e.altKey) return;
     const key = e.key.toLowerCase();
+    if (e.shiftKey) {
+      if (key === 't') {
+        e.preventDefault();
+        window.prismLocalWorkspace?.reopenClosedTab?.();
+      } else if (key === 'z' && !inEditable) {
+        e.preventDefault();
+        window.prismLocalWorkspace?.toggleZenMode?.();
+      }
+      return;
+    }
     if (key === '\\') {
       e.preventDefault();
       if (currentRights) toggleBtn.click();
@@ -727,13 +779,26 @@
       e.preventDefault();
       if (currentRights && currentRights.overview !== true) document.getElementById('choose')?.click();
     } else if (key === 'p') {
-      const filterInput = document.getElementById('entries-filter');
-      if (filterInput && !filterInput.hidden) {
-        e.preventDefault();
-        window.prismPageHost?.closeAllPages?.();
-        filterInput.focus();
-        filterInput.select();
+      e.preventDefault();
+      if (window.prismLocalWorkspace?.openQuickOpen) {
+        void window.prismLocalWorkspace.openQuickOpen();
+      } else {
+        const filterInput = document.getElementById('entries-filter');
+        if (filterInput && !filterInput.hidden) {
+          window.prismPageHost?.closeAllPages?.();
+          filterInput.focus();
+          filterInput.select();
+        }
       }
+    } else if (key === '=' || key === '+') {
+      e.preventDefault();
+      window.prismLocalWorkspace?.adjustCodeZoom?.(1);
+    } else if (key === '-') {
+      e.preventDefault();
+      window.prismLocalWorkspace?.adjustCodeZoom?.(-1);
+    } else if (key === '0' && !inEditable) {
+      e.preventDefault();
+      window.prismLocalWorkspace?.adjustCodeZoom?.(0);
     } else if (key === ',' && !inEditable) {
       e.preventDefault();
       document.getElementById('workspace-options')?.click();
@@ -790,6 +855,22 @@
       else window.prismParityOps?.open?.(document.body, 'start-review');
     } else if (action === 'open-folder') {
       window.prismLocalWorkspace?.choose?.();
+    } else if (action === 'quick-open') {
+      void window.prismLocalWorkspace?.openQuickOpen?.();
+    } else if (action === 'reopen-tab') {
+      window.prismLocalWorkspace?.reopenClosedTab?.();
+    } else if (action === 'toggle-zen') {
+      window.prismLocalWorkspace?.toggleZenMode?.();
+    } else if (action === 'toggle-wrap') {
+      window.prismLocalWorkspace?.toggleWrap?.();
+    } else if (action === 'zoom-in') {
+      window.prismLocalWorkspace?.adjustCodeZoom?.(1);
+    } else if (action === 'zoom-out') {
+      window.prismLocalWorkspace?.adjustCodeZoom?.(-1);
+    } else if (action === 'zoom-reset') {
+      window.prismLocalWorkspace?.adjustCodeZoom?.(0);
+    } else if (action.startsWith('open-recent:')) {
+      void window.prismLocalWorkspace?.openRecent?.(action.slice('open-recent:'.length));
     } else if (action === 'close-tab') {
       window.prismLocalWorkspace?.closeActiveTab?.();
     } else if (action === 'toggle-sidebar') {

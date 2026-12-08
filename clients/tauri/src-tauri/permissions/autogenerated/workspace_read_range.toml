@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-read-range"
+description = "Enables the workspace_read_range command without any pre-configured scope."
+commands.allow = ["workspace_read_range"]
+
+[[permission]]
+identifier = "deny-workspace-read-range"
+description = "Denies the workspace_read_range command without any pre-configured scope."
+commands.deny = ["workspace_read_range"]

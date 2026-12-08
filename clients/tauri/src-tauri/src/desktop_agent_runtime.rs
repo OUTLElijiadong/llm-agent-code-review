@@ -87,6 +87,8 @@ pub(crate) enum AgentRuntimeRequest {
         page_path: Option<String>,
         #[serde(default)]
         page_section: Option<String>,
+        #[serde(default)]
+        butler_prefs: Option<Value>,
     },
     SteerTeam {
         team_id: String,
@@ -471,6 +473,9 @@ pub(crate) fn parse_agent_sse_stream(raw_text: &str) -> ParsedSseTrace {
                     if !ev["agent_code"].is_null() {
                         existing["agent_code"] = ev["agent_code"].clone();
                     }
+                    if !ev["denial_recovery"].is_null() {
+                        existing["denial_recovery"] = ev["denial_recovery"].clone();
+                    }
                 } else {
                     trace.tool_calls.push(json!({
                         "call_id": call_id,
@@ -481,6 +486,7 @@ pub(crate) fn parse_agent_sse_stream(raw_text: &str) -> ParsedSseTrace {
                         "agent_code": ev["agent_code"],
                         "team_id": ev["team_id"],
                         "error": ev["error"],
+                        "denial_recovery": ev["denial_recovery"],
                     }));
                 }
                 for candidate in [&ev["team_id"], &ev["output"], &ev["output_summary"], &ev["result"], &ev["preview"], &ev] {
@@ -967,6 +973,7 @@ impl AgentRuntimeRequest {
                 group_id,
                 page_path,
                 page_section,
+                butler_prefs,
             } => {
                 let mesh_id = mesh_message_id.as_deref().filter(|m| !m.trim().is_empty());
                 let has_mesh = mesh_id.is_some();
@@ -1007,7 +1014,7 @@ impl AgentRuntimeRequest {
                         }
                     }
                 }
-                let page_ctx = page_path
+                let mut page_ctx = page_path
                     .as_deref()
                     .filter(|p| p.starts_with('/') && !p.contains(".."))
                     .map(|p| {
@@ -1016,6 +1023,28 @@ impl AgentRuntimeRequest {
                             "section": page_section.as_deref().unwrap_or("")
                         })
                     });
+                if let Some(Value::Object(map)) = butler_prefs {
+                    let mut clean_prefs = serde_json::Map::new();
+                    for k in ["reply_style", "review_focus", "cursor_mode", "custom_note"] {
+                        if let Some(v) = map.get(k) {
+                            if !v.is_null() {
+                                clean_prefs.insert(k.to_string(), v.clone());
+                            }
+                        }
+                    }
+                    if !clean_prefs.is_empty() {
+                        let mut ctx = page_ctx.unwrap_or_else(|| {
+                            json!({
+                                "path": "/desktop",
+                                "section": page_section.as_deref().unwrap_or("workspace")
+                            })
+                        });
+                        if let Some(obj) = ctx.as_object_mut() {
+                            obj.insert("butler_prefs".into(), Value::Object(clean_prefs));
+                        }
+                        page_ctx = Some(ctx);
+                    }
+                }
                 if let Some(id) = run_id {
                     if has_mesh || !id.starts_with("run_") || id.len() != 36
                         || !id[4..].bytes().all(|c| c.is_ascii_hexdigit()) {

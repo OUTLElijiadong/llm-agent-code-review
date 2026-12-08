@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-recent-workspaces"
+description = "Enables the workspace_recent_workspaces command without any pre-configured scope."
+commands.allow = ["workspace_recent_workspaces"]
+
+[[permission]]
+identifier = "deny-workspace-recent-workspaces"
+description = "Denies the workspace_recent_workspaces command without any pre-configured scope."
+commands.deny = ["workspace_recent_workspaces"]

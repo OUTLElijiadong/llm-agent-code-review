@@ -41,6 +41,22 @@
   stopBtn.type = 'button';
   stopBtn.textContent = '停止接管';
 
+  const MODE_KEY = 'prism:butler:cursorMode';
+  function getMode() {
+    try {
+      return localStorage.getItem(MODE_KEY) === 'guided' ? 'guided' : 'silent';
+    } catch {
+      return 'silent';
+    }
+  }
+  function setMode(mode) {
+    const next = mode === 'guided' ? 'guided' : 'silent';
+    try { localStorage.setItem(MODE_KEY, next); } catch { /* ignore */ }
+    window.dispatchEvent(new CustomEvent('prism:butler-cursor-mode', { detail: next }));
+    window.prismUX?.hud?.('sparkles', next === 'guided' ? '小菱视觉接管 · 演示模式' : '小菱视觉接管 · 静默快执');
+    return next;
+  }
+
   let aborted = false;
   let running = false;
   let curX = Math.max(80, window.innerWidth - 110);
@@ -187,6 +203,21 @@
       return { ok: false, reason: `涉及敏感或破坏性操作「${candidate.label}」，已交由用户确认` };
     }
 
+    const mode = opts.mode || getMode();
+    if (mode === 'silent') {
+      aborted = false;
+      running = true;
+      candidate.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      candidate.el.classList.add('prism-vc-target-flash');
+      window.prismUX?.hud?.('sparkles', `小菱已执行「${opts.stepLabel || candidate.label}」`);
+      candidate.el.click();
+      window.setTimeout(() => {
+        candidate.el.classList.remove('prism-vc-target-flash');
+        if (!opts.keepOpen) running = false;
+      }, 420);
+      return { ok: true, label: candidate.label, navKey: candidate.navKey || '', mode: 'silent' };
+    }
+
     ensureMounted();
     aborted = false;
     running = true;
@@ -244,7 +275,7 @@
       });
       results.push(res);
       if (!res.ok) break;
-      await new Promise((r) => setTimeout(r, 160));
+      await new Promise((r) => setTimeout(r, getMode() === 'silent' ? 70 : 160));
     }
     stop();
     return results;
@@ -256,5 +287,7 @@
     executePlan,
     stop,
     isRunning: () => running,
+    getMode,
+    setMode,
   });
 })();

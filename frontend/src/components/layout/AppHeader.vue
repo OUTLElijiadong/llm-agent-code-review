@@ -11,6 +11,7 @@ import { isNavigationPathAllowed } from '@/utils/agentNavigation'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import PrismMascot from '@/components/ai/PrismMascot.vue'
 import { useTheme } from '@/composables/useTheme'
+import { useDensity } from '@/composables/useDensity'
 import { adminAssistantUnreadKey } from '@/utils/assistantSurface'
 
 const route = useRoute()
@@ -40,6 +41,8 @@ const recentCommandPaths = ref<string[]>([])
 const openAgentChat = inject<() => void>('openAgentChat', () => {})
 const adminUnread = inject(adminAssistantUnreadKey, ref(0))
 const { themeLabel, cycleTheme } = useTheme()
+const { density, cycleDensity } = useDensity()
+const densityLabel = computed(() => (density.value === 'compact' ? '紧凑' : density.value === 'comfortable' ? '宽松' : '标准'))
 
 const crumbs = computed(() => {
   const titles: string[] = []
@@ -380,6 +383,15 @@ onBeforeUnmount(() => {
         @click="cycleTheme"
       >
         <span>{{ themeLabel }}</span>
+      </button>
+      <button
+        class="theme-trigger density-trigger"
+        type="button"
+        :aria-label="`切换信息密度（当前：${densityLabel}）`"
+        :title="`切换页面信息密度：${densityLabel}`"
+        @click="cycleDensity"
+      >
+        <span>密度·{{ densityLabel }}</span>
       </button>
 
       <button v-if="canUseAgent" class="agent-trigger" type="button" aria-label="打开小菱助手" title="打开小菱助手" @click="openAgent">

@@ -102,6 +102,56 @@
   lineRefBar.append(lineRefCopy, lineRefAsk, lineRefClear);
   paper.append(lineRefBar);
 
+  const findingPopover = document.createElement('div');
+  findingPopover.id = 'prism-finding-popover';
+  findingPopover.className = 'prism-finding-popover';
+  findingPopover.hidden = true;
+  paper.append(findingPopover);
+
+  function hideFindingPopover() {
+    findingPopover.hidden = true;
+    findingPopover.replaceChildren();
+  }
+
+  function showFindingPopover(finding) {
+    if (!finding || !findingPopover) return;
+    hideFindingPopover();
+    const head = document.createElement('div');
+    head.className = 'prism-finding-popover-head';
+    const badge = document.createElement('span');
+    badge.className = 'prism-finding-popover-rule';
+    badge.textContent = `L${finding.line} · ${finding.rule || '本地规则'}`;
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.setAttribute('aria-label', '关闭发现详情');
+    close.textContent = '✕';
+    close.addEventListener('click', hideFindingPopover);
+    head.append(badge, close);
+    const msg = document.createElement('p');
+    msg.className = 'prism-finding-popover-msg';
+    msg.textContent = finding.message || '检测到潜在代码问题。';
+    const actions = document.createElement('div');
+    actions.className = 'prism-finding-popover-actions';
+    const ask = document.createElement('button');
+    ask.type = 'button';
+    ask.className = 'primary';
+    ask.textContent = '问小菱修复';
+    ask.addEventListener('click', () => {
+      const activePath = window.prismLocalWorkspace?.activeFilePath?.() || '';
+      const panel = document.getElementById('assistant-chat-panel');
+      if (panel?.hidden) document.getElementById('workspace-chat')?.click();
+      const question = `请针对 ${activePath} 第 ${finding.line} 行的发现（规则：${finding.rule || '本地规则'}，提示：${finding.message}）给出修复建议和改动方案。`;
+      window.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: question } }));
+      hideFindingPopover();
+    });
+    actions.append(ask);
+    findingPopover.append(head, msg, actions);
+    findingPopover.hidden = false;
+  }
+  window.addEventListener('prism:show-finding-popover', (e) => {
+    if (e?.detail?.finding) showFindingPopover(e.detail.finding);
+  });
+
   function hideLineRefBar() {
     selRange = null;
     lineRefBar.hidden = true;
@@ -164,10 +214,17 @@
       if (selRange && n >= selRange.start && n <= selRange.end) row.classList.add('is-line-selected');
       const finding = findingsMap.get(n);
       if (finding) {
-        const dot = document.createElement('span');
+        const dot = document.createElement('button');
+        dot.type = 'button';
         const sev = String(finding.severity || 'medium').toLowerCase();
         dot.className = `prism-gutter-dot is-${sev.includes('高') || sev.includes('危') || sev === 'high' || sev === 'severe' ? 'high' : 'medium'}`;
-        dot.title = `L${n} · ${finding.message || '审查发现'}`;
+        dot.title = `L${n} · ${finding.message || '审查发现'}（点击查看详情）`;
+        dot.setAttribute('aria-label', `第 ${n} 行审查发现`);
+        dot.addEventListener('pointerdown', (e) => e.stopPropagation());
+        dot.addEventListener('click', (e) => {
+          e.stopPropagation();
+          showFindingPopover(finding);
+        });
         row.append(dot);
       }
       row.append(document.createTextNode(String(n)));
@@ -207,6 +264,7 @@
   });
   function paint(event) {
     hideLineRefBar();
+    hideFindingPopover();
     selAnchorLine = null;
     const filename = document.getElementById('file').textContent;
     const colored = /\.(?:[cm]?[jt]sx?|jsx|rs|py|java|kt|swift|css|json|yml|yaml|toml)$/i.test(filename);

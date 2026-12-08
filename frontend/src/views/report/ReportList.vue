@@ -13,6 +13,11 @@
     <el-card shadow="hover">
       <div class="filter-bar">
         <el-button aria-label="筛选审查报告" aria-haspopup="dialog" @click="openFilters" :disabled="!canViewReport">筛选</el-button>
+        <el-button link size="small" :disabled="!canViewReport" @click="saveCurrentReportPreset">保存筛选</el-button>
+        <span v-for="p in reportPresets" :key="p.id" class="saved-preset-chip">
+          <el-button size="small" plain @click="applySavedReportPreset(p.id)">{{ p.name }}</el-button>
+          <button type="button" class="preset-remove-btn" aria-label="删除报告筛选预设" @click="deleteReportPreset(p.id)">×</button>
+        </span>
         <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
       </div>
       <PrismOptionsDialog v-model="filtersVisible" title="筛选审查报告">
@@ -180,6 +185,7 @@ import { scoreKindOf } from '@/constants/scoreKind'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { confirmDanger } from '@/composables/useDangerConfirm'
 import { useUserStore } from '@/stores/user'
+import { useSavedFilters } from '@/composables/useSavedFilters'
 
 const router = useRouter()
 const userStore = useUserStore()
@@ -222,6 +228,31 @@ const filterSummary = computed(() => [
   dateRange.value?.join(' 至 '),
   includeHistory.value && '含历史记录',
 ].filter(Boolean).join(' · '))
+
+const {
+  presets: reportPresets,
+  savePreset: saveReportPreset,
+  deletePreset: deleteReportPreset,
+  applyPreset: getReportPreset,
+} = useSavedFilters<{ projectId: number | null; includeHistory: boolean }>('report-list')
+
+function saveCurrentReportPreset() {
+  const name = filterSummary.value || '默认视图'
+  saveReportPreset(name, {
+    projectId: filterProjectId.value,
+    includeHistory: includeHistory.value,
+  })
+  ElMessage.success('已保存报告筛选')
+}
+
+function applySavedReportPreset(id: string) {
+  const vals = getReportPreset(id)
+  if (!vals) return
+  filterProjectId.value = vals.projectId ?? null
+  includeHistory.value = Boolean(vals.includeHistory)
+  page.value = 1
+  void loadData()
+}
 
 function openFilters() {
   if (!canViewReport.value) return

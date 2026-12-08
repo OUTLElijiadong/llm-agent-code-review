@@ -1,0 +1,500 @@
+((root) => {
+  'use strict';
+
+  const PREFS_KEY = 'prism:butler:prefs';
+  const GIT_DISMISS_KEY = 'prism:butler:gitPromptDismissed';
+  const ALLOWED_BACKEND_KEYS = ['reply_style', 'review_focus', 'cursor_mode', 'custom_note'];
+  const DEFAULT_PREFS = Object.freeze({
+    reply_style: 'concise',
+    review_focus: 'balanced',
+    cursor_mode: 'silent',
+    autonomy_level: 'L1',
+    custom_note: '',
+  });
+
+  function readStorage(key, fallback = '') {
+    try {
+      return root.localStorage?.getItem(key) ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function writeStorage(key, value) {
+    try {
+      root.localStorage?.setItem(key, value);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function sanitizePrefs(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const reply_style = ['concise', 'detailed', 'coach'].includes(src.reply_style) ? src.reply_style : 'concise';
+    const review_focus = ['security', 'performance', 'maintainability', 'balanced'].includes(src.review_focus)
+      ? src.review_focus
+      : 'balanced';
+    const cursor_mode = src.cursor_mode === 'guided' ? 'guided' : 'silent';
+    const autonomy_level = ['L0', 'L1', 'L2'].includes(src.autonomy_level) ? src.autonomy_level : 'L1';
+    const custom_note = String(src.custom_note || '').replace(/[\r\n\u0000-\u001f]+/g, ' ').trim().slice(0, 200);
+    return { reply_style, review_focus, cursor_mode, autonomy_level, custom_note };
+  }
+
+  function getPrefs() {
+    try {
+      const raw = readStorage(PREFS_KEY, '');
+      const parsed = raw ? JSON.parse(raw) : null;
+      const clean = sanitizePrefs(parsed);
+      if (root.prismVirtualCursor?.getMode) {
+        clean.cursor_mode = root.prismVirtualCursor.getMode() === 'guided' ? 'guided' : 'silent';
+      }
+      return clean;
+    } catch {
+      return { ...DEFAULT_PREFS };
+    }
+  }
+
+  function savePrefs(patch) {
+    const merged = sanitizePrefs({ ...getPrefs(), ...(patch || {}) });
+    writeStorage(PREFS_KEY, JSON.stringify(merged));
+    if (patch && 'cursor_mode' in patch && root.prismVirtualCursor?.setMode) {
+      root.prismVirtualCursor.setMode(merged.cursor_mode);
+    }
+    if (root.dispatchEvent && typeof root.CustomEvent === 'function') {
+      root.dispatchEvent(new root.CustomEvent('prism:butler-prefs-changed', { detail: merged }));
+    }
+    return merged;
+  }
+
+  function getBackendPrefs(rawPrefs) {
+    const clean = sanitizePrefs(rawPrefs || getPrefs());
+    const out = {};
+    for (const k of ALLOWED_BACKEND_KEYS) out[k] = clean[k];
+    return out;
+  }
+
+  function formatTranscriptMarkdown(turns = [], meta = {}) {
+    const list = Array.isArray(turns) ? turns : [];
+    const header = [
+      `# ${meta.title || '小菱代码审查对话记录'}`,
+      '',
+      `- 导出时间：${meta.exportedAt || new Date().toISOString()}`,
+      meta.workspace ? `- 工作区：${meta.workspace}` : '',
+      '',
+      '---',
+      '',
+    ].filter(Boolean);
+    const body = [];
+    for (const t of list) {
+      if (!t || typeof t !== 'object') continue;
+      if (t.user_text) {
+        body.push('## 我', '', String(t.user_text).trim(), '');
+      }
+      const reply = String(t.answer || t.output_text || t.error || '').trim();
+      if (reply) {
+        body.push('## 小菱', '', reply, '');
+      }
+      if (Array.isArray(t.tool_calls) && t.tool_calls.length) {
+        body.push('**执行步骤：**');
+        for (const tc of t.tool_calls) {
+          body.push(`- \`${tc.name || 'tool'}\` · ${tc.status || 'completed'}${tc.summary ? `：${tc.summary}` : ''}`);
+        }
+        body.push('');
+      }
+      body.push('---', '');
+    }
+    return [...header, ...body].join('\n');
+  }
+
+  function exportTranscriptMarkdown(turns, meta = {}) {
+    if (typeof document === 'undefined') return '';
+    const md = formatTranscriptMarkdown(turns, meta);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    a.href = url;
+    a.download = `prism-xiaoling-${stamp}.md`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    root.prismUX?.hud?.('file', '已导出 Markdown 对话记录');
+    return md;
+  }
+
+  function el(tag, cls = '', text = '') {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function renderButlerTimeline(steps) {
+    const list = Array.isArray(steps) ? steps : [];
+    if (!list.length || typeof document === 'undefined') return null;
+    const box = el('div', 'prism-butler-timeline');
+    box.setAttribute('aria-label', '小菱执行轨迹');
+    for (const step of list) {
+      const row = el('div', `prism-butler-step is-${step.status || 'completed'}`);
+      const badge = el('span', 'prism-butler-step-badge', step.badge || (step.status === 'failed' ? '失败' : '完成'));
+      const title = el('strong', 'prism-butler-step-title', step.title || step.name || '本地工具');
+      const detail = el('span', 'prism-butler-step-detail', step.detail || '');
+      row.append(badge, title, detail);
+      box.append(row);
+    }
+    return box;
+  }
+
+  function renderDenialRecoveryCard(recovery, onFollowUp) {
+    if (!recovery || typeof recovery !== 'object' || typeof document === 'undefined') return null;
+    const card = el('div', 'prism-denial-card');
+    card.setAttribute('role', 'note');
+    const head = el('div', 'prism-denial-head');
+    head.append(
+      el('span', 'prism-denial-badge', '小菱管家贴士'),
+      el('strong', '', recovery.title || '换个方式帮你推进'),
+    );
+    const body = el('p', 'prism-denial-msg', recovery.butler_message || recovery.message || '当前账号暂未开通该操作的直接执行权限，可以通过下面的安全替代路径继续。');
+    card.append(head, body);
+    const alts = Array.isArray(recovery.alternatives) ? recovery.alternatives : [];
+    if (alts.length) {
+      const actions = el('div', 'prism-denial-actions');
+      for (const alt of alts) {
+        if (!alt?.label) continue;
+        const btn = el('button', 'prism-mini-chip', alt.label);
+        btn.type = 'button';
+        btn.title = alt.description || alt.label;
+        btn.addEventListener('click', () => {
+          const kind = String(alt.action_kind || 'ask_butler');
+          const target = String(alt.target || '');
+          if (kind === 'navigate' && target) {
+            if (target === 'local-workspace') void root.prismLocalWorkspace?.focusOrChoose?.();
+            else root.prismSections?.open?.(btn, target);
+            return;
+          }
+          if (kind === 'copy_command' && target) {
+            void root.prismDiff?.copyClipboard?.(target);
+            root.prismUX?.hud?.('copy', `已复制指令：${target}`);
+            return;
+          }
+          if (typeof onFollowUp === 'function') {
+            onFollowUp(target || alt.description || `请按这个思路协助我：${alt.label}`);
+          } else {
+            root.dispatchEvent(new root.CustomEvent('prism:open-report-question', {
+              detail: { text: target || alt.description || `请用我有权限的方式协助完成：${alt.label}` },
+            }));
+          }
+        });
+        actions.append(btn);
+      }
+      card.append(actions);
+    }
+    return card;
+  }
+
+  async function invokeIpc(cmd, args) {
+    const invoke = root.__TAURI__?.core?.invoke;
+    if (!invoke) throw new Error('当前环境不支持本地工作区命令');
+    return invoke(cmd, args);
+  }
+
+  async function runAuditChanges() {
+    const timeline = [];
+    const git = await invokeIpc('workspace_git_status', {});
+    if (!git?.available) {
+      timeline.push({ title: '检查 Git 状态', status: 'failed', detail: '当前工作区未初始化 Git 仓库' });
+      return {
+        handled: true,
+        timeline,
+        answer: '当前打开的目录不是 Git 仓库。你可以改用 `/scan-project` 让小菱扫描整个项目源码，或按 `⌘P` 打开单个文件做本地预检。',
+      };
+    }
+    const modified = Array.isArray(git.modified) ? git.modified : [];
+    timeline.push({
+      title: `读取 Git 状态 (${git.branch || 'HEAD'})`,
+      status: 'completed',
+      detail: `发现 ${modified.length} 个未提交改动文件`,
+    });
+    if (!modified.length) {
+      return {
+        handled: true,
+        timeline,
+        answer: `当前分支 \`${git.branch || 'HEAD'}\` 工作树干净，暂未检测到未提交改动。`,
+      };
+    }
+    const paths = modified.slice(0, 25).map((m) => m.path);
+    const batch = await invokeIpc('workspace_batch_review', { relativePaths: paths });
+    timeline.push({
+      title: '本地规则批量预检',
+      status: 'completed',
+      detail: `扫描 ${batch.total_files} 个改动文件 · ${batch.total_findings} 条规则发现`,
+    });
+    const lines = [
+      `已完成分支 \`${git.branch || 'HEAD'}\` 的未提交变更预检（共 ${batch.total_files} 个文件，发现 ${batch.total_findings} 条问题）：`,
+      '',
+    ];
+    for (const item of (batch.items || []).slice(0, 12)) {
+      if (item.error) {
+        lines.push(`- \`${item.path}\`：读取跳过（${item.error}）`);
+      } else if (item.findings?.length) {
+        const preview = item.findings.slice(0, 3).map((f) => `L${f.line} ${f.message}`).join('；');
+        lines.push(`- **${item.path}**（${item.findings.length} 条）：${preview}`);
+      } else {
+        lines.push(`- \`${item.path}\`：通过本地预检`);
+      }
+    }
+    return { handled: true, timeline, answer: lines.join('\n') };
+  }
+
+  async function runScanProject(query) {
+    const timeline = [];
+    const listed = await invokeIpc('workspace_list_files', { query: query || null, limit: 20 });
+    const files = Array.isArray(listed?.files) ? listed.files : [];
+    timeline.push({
+      title: '递归索引工作区文件',
+      status: 'completed',
+      detail: `扫描 ${listed?.scanned || 0} 个文件，命中 ${files.length} 项`,
+    });
+    const targets = files.filter((f) => f.editable).slice(0, 12).map((f) => f.path);
+    if (!targets.length) {
+      return {
+        handled: true,
+        timeline,
+        answer: query
+          ? `在工作区中未找到与「${query}」匹配的可审查源码文件。`
+          : '当前工作区暂无可批量预检的文本源码文件。',
+      };
+    }
+    const batch = await invokeIpc('workspace_batch_review', { relativePaths: targets });
+    timeline.push({
+      title: '多文件规则体检',
+      status: 'completed',
+      detail: `检查 ${batch.total_files} 个核心文件 · 发现 ${batch.total_findings} 条线索`,
+    });
+    const hits = (batch.items || []).filter((i) => i.findings?.length);
+    const lines = [
+      `已抽样体检 ${batch.total_files} 个项目文件${query ? `（筛选词：\`${query}\`）` : ''}：`,
+      '',
+      ...(hits.length
+        ? hits.map((h) => `- **${h.path}**（${h.findings.length} 条）：${h.findings.slice(0, 2).map((f) => `L${f.line} ${f.message}`).join('；')}`)
+        : ['- 未命中高风险本地静态规则，核心源码状态良好。']),
+    ];
+    return { handled: true, timeline, answer: lines.join('\n') };
+  }
+
+  async function runFindCommand(keyword) {
+    if (!keyword) {
+      return {
+        handled: true,
+        timeline: [],
+        answer: '请在 `/find` 后输入要检索的关键词，例如 `/find auth_token`。',
+      };
+    }
+    const res = await invokeIpc('workspace_search_text', { query: keyword, maxResults: 30 });
+    const hits = Array.isArray(res?.matches) ? res.matches : (Array.isArray(res?.results) ? res.results : []);
+    const timeline = [{
+      title: `全文检索 "${keyword}"`,
+      status: 'completed',
+      detail: `命中 ${hits.length} 处匹配`,
+    }];
+    if (!hits.length) {
+      return { handled: true, timeline, answer: `当前工作区中未检索到 \`${keyword}\`。` };
+    }
+    const lines = [
+      `在当前工作区找到 ${hits.length} 处包含 \`${keyword}\` 的位置：`,
+      '',
+      ...hits.slice(0, 12).map((h) => `- \`${h.path || h.relative}:${h.line}\`：${String(h.line_text || h.snippet || h.text || '').trim().slice(0, 100)}`),
+    ];
+    return { handled: true, timeline, answer: lines.join('\n') };
+  }
+
+  async function buildFixPrompt(argPath) {
+    const targetPath = argPath || root.prismLocalWorkspace?.activeFilePath?.() || '';
+    if (!targetPath) {
+      return {
+        handled: true,
+        timeline: [],
+        answer: '请先打开需要修复的源码文件，或在指令后指定路径（如 `/fix src/auth.ts`）。',
+      };
+    }
+    const slice = await invokeIpc('workspace_read_range', { relativePath: targetPath, startLine: 1, endLine: 180 });
+    const rewrittenPrompt = `请扮演资深代码管家“小菱”，分析并给出以下本地文件 \`${targetPath}\`（第 ${slice.start_line}-${slice.end_line} 行 / 共 ${slice.total_lines} 行）的可直接应用修复建议与完整修改代码块：\n\n\`\`\`\n${slice.text}\n\`\`\``;
+    return { handled: false, rewrittenPrompt };
+  }
+
+  async function interceptSlash(text) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed.startsWith('/')) return null;
+    const [cmdRaw, ...rest] = trimmed.split(/\s+/);
+    const cmd = cmdRaw.toLowerCase();
+    const arg = rest.join(' ').trim();
+    try {
+      if (cmd === '/audit-changes') return await runAuditChanges();
+      if (cmd === '/scan-project') return await runScanProject(arg);
+      if (cmd === '/find') return await runFindCommand(arg);
+      if (cmd === '/fix') return await buildFixPrompt(arg);
+    } catch (err) {
+      return {
+        handled: true,
+        timeline: [{ title: `执行 ${cmd}`, status: 'failed', detail: String(err?.message || err || '本地工具调用失败') }],
+        answer: `抱歉，${cmd} 暂时无法完成：${String(err?.message || err || '请确认已打开本地项目工作区后重试。')}`,
+      };
+    }
+    return null;
+  }
+
+  function mountButlerControls() {
+    if (typeof document === 'undefined') return;
+    const controls = document.querySelector('#assistant-member-chat .assistant-chat-controls');
+    const host = document.getElementById('assistant-member-chat');
+    if (!controls || !host || document.getElementById('prism-butler-bar')) return;
+
+    const bar = el('div', 'prism-butler-bar');
+    bar.id = 'prism-butler-bar';
+
+    const modeBtn = el('button', 'prism-butler-pill');
+    modeBtn.id = 'prism-butler-cursor-pill';
+    modeBtn.type = 'button';
+    modeBtn.title = '切换小菱虚拟鼠标接管模式：静默快执 vs 视觉演示';
+    const syncModeBtn = () => {
+      const m = getPrefs().cursor_mode;
+      modeBtn.textContent = m === 'guided' ? '鼠标·视觉演示' : '鼠标·静默快执';
+      modeBtn.dataset.mode = m;
+    };
+    modeBtn.addEventListener('click', () => {
+      const cur = getPrefs().cursor_mode;
+      savePrefs({ cursor_mode: cur === 'guided' ? 'silent' : 'guided' });
+      syncModeBtn();
+    });
+    syncModeBtn();
+
+    const prefsBtn = el('button', 'prism-butler-pill', '管家偏好');
+    prefsBtn.id = 'prism-butler-prefs-btn';
+    prefsBtn.type = 'button';
+    prefsBtn.setAttribute('aria-expanded', 'false');
+
+    const exportBtn = el('button', 'prism-butler-pill', '导出 .md');
+    exportBtn.id = 'prism-butler-export-btn';
+    exportBtn.type = 'button';
+    exportBtn.title = '将当前小菱会话导出为 Markdown 文件';
+    exportBtn.addEventListener('click', () => {
+      const turns = root.prismAssistantActions?.getTurns?.() || [];
+      exportTranscriptMarkdown(turns, {
+        workspace: root.prismLocalWorkspace?.currentLabel?.() || '',
+      });
+    });
+
+    const pop = el('div', 'prism-butler-prefs-popover');
+    pop.id = 'prism-butler-prefs-popover';
+    pop.hidden = true;
+
+    const makeSelect = (labelText, key, options) => {
+      const wrap = el('label', 'prism-butler-field');
+      wrap.append(document.createTextNode(labelText));
+      const sel = document.createElement('select');
+      for (const [val, txt] of options) sel.add(new Option(txt, val));
+      sel.value = getPrefs()[key];
+      sel.addEventListener('change', () => savePrefs({ [key]: sel.value }));
+      wrap.append(sel);
+      return wrap;
+    };
+
+    const noteWrap = el('label', 'prism-butler-field');
+    noteWrap.append(document.createTextNode('自定义管家嘱咐'));
+    const noteInput = document.createElement('input');
+    noteInput.type = 'text';
+    noteInput.maxLength = 200;
+    noteInput.placeholder = '例如：涉及 SQL 或权限改动时请先给出风险清单';
+    noteInput.value = getPrefs().custom_note;
+    noteInput.addEventListener('change', () => savePrefs({ custom_note: noteInput.value }));
+    noteWrap.append(noteInput);
+
+    pop.append(
+      makeSelect('回答风格', 'reply_style', [['concise', '精炼直给'], ['detailed', '详尽展开'], ['coach', '教学引导']]),
+      makeSelect('默认侧重', 'review_focus', [['balanced', '全面均衡'], ['security', '安全优先'], ['performance', '性能优先'], ['maintainability', '可维护性']]),
+      makeSelect('自主执行档位', 'autonomy_level', [['L0', 'L0 仅分析建议'], ['L1', 'L1 安全只读工具（推荐）'], ['L2', 'L2 授权辅助执行']]),
+      noteWrap,
+    );
+
+    prefsBtn.addEventListener('click', () => {
+      const next = pop.hidden;
+      pop.hidden = !next;
+      prefsBtn.setAttribute('aria-expanded', String(next));
+    });
+
+    const gitBanner = el('div', 'prism-butler-git-banner');
+    gitBanner.id = 'prism-butler-git-banner';
+    gitBanner.hidden = true;
+
+    const syncGitPrompt = (git) => {
+      const count = git?.modified?.length || 0;
+      const key = `${git?.branch || 'HEAD'}:${count}`;
+      if (!git?.available || !count || readStorage(GIT_DISMISS_KEY, '') === key) {
+        gitBanner.hidden = true;
+        return;
+      }
+      gitBanner.replaceChildren();
+      const txt = el('span', '', `检测到 ${count} 个未提交改动，提交前需要小菱先做一次本地预审吗？`);
+      const go = el('button', 'primary', '立即预审');
+      go.type = 'button';
+      go.addEventListener('click', () => {
+        gitBanner.hidden = true;
+        const inp = document.getElementById('assistant-chat-input');
+        const form = document.getElementById('assistant-chat-compose');
+        if (inp && form && !inp.disabled) {
+          inp.value = '/audit-changes';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          form.requestSubmit(document.getElementById('assistant-chat-send'));
+        }
+      });
+      const dismiss = el('button', '', '暂不');
+      dismiss.type = 'button';
+      dismiss.addEventListener('click', () => {
+        writeStorage(GIT_DISMISS_KEY, key);
+        gitBanner.hidden = true;
+      });
+      gitBanner.append(txt, go, dismiss);
+      gitBanner.hidden = false;
+    };
+
+    root.addEventListener?.('prism:git-status-updated', (e) => syncGitPrompt(e?.detail));
+    root.addEventListener?.('prism:butler-cursor-mode', syncModeBtn);
+
+    bar.append(modeBtn, prefsBtn, exportBtn);
+    controls.insertAdjacentElement('afterend', bar);
+    bar.insertAdjacentElement('afterend', pop);
+    pop.insertAdjacentElement('afterend', gitBanner);
+
+    const existingGit = root.prismLocalWorkspace?.getGitStatus?.();
+    if (existingGit) syncGitPrompt(existingGit);
+  }
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', mountButlerControls);
+    } else {
+      mountButlerControls();
+    }
+  }
+
+  const api = Object.freeze({
+    sanitizePrefs,
+    getPrefs,
+    savePrefs,
+    getBackendPrefs,
+    formatTranscriptMarkdown,
+    exportTranscriptMarkdown,
+    renderButlerTimeline,
+    renderDenialRecoveryCard,
+    interceptSlash,
+    mountButlerControls,
+  });
+
+  if (typeof window !== 'undefined') {
+    window.prismButler = api;
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

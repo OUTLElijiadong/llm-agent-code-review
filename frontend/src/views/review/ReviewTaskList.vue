@@ -30,6 +30,11 @@
           clearable
         />
         <el-button aria-label="筛选审查任务" aria-haspopup="dialog" @click="openFilters">筛选</el-button>
+        <el-button link size="small" @click="saveCurrentTaskPreset">保存筛选</el-button>
+        <span v-for="p in taskPresets" :key="p.id" class="saved-preset-chip">
+          <el-button size="small" plain @click="applySavedTaskPreset(p.id)">{{ p.name }}</el-button>
+          <button type="button" class="preset-remove-btn" aria-label="删除任务筛选预设" @click="deleteTaskPreset(p.id)">×</button>
+        </span>
         <span v-if="filterSummary" class="filter-summary">{{ filterSummary }}</span>
         <div role="status" aria-live="polite" class="task-sync-meta">
           <span v-if="refreshing" class="sync-text">正在读取任务状态…</span>
@@ -182,6 +187,8 @@
 <script setup lang="ts">
 import { useAgentPageRefresh } from '@/composables/useAgentPageRefresh'
 import { taskDisplayTitle } from '@/utils/taskDisplayTitle'
+import { useSavedFilters } from '@/composables/useSavedFilters'
+import { ElMessage } from 'element-plus/es/components/message/index'
 import EmptyState from '@/components/common/EmptyState.vue'
 import ListSkeleton from '@/components/common/ListSkeleton.vue'
 import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
@@ -197,7 +204,6 @@ import { getProjects } from '@/api/project'
 import type { TaskOut } from '@/types/review'
 import type { ProjectOut } from '@/types/project'
 import { reviewTypeLabel } from '@/constants/reviewType'
-import { ElMessage } from 'element-plus/es/components/message/index'
 import { confirmDanger } from '@/composables/useDangerConfirm'
 import { useUserStore } from '@/stores/user'
 
@@ -260,6 +266,34 @@ const filterSummary = computed(() => [
   filterProjectId.value && (projects.value.find(project => project.id === filterProjectId.value)?.project_name || `项目 #${filterProjectId.value}`),
   dateRange.value?.join(' 至 '),
 ].filter(Boolean).join(' · '))
+
+const {
+  presets: taskPresets,
+  savePreset: saveTaskPreset,
+  deletePreset: deleteTaskPreset,
+  applyPreset: getTaskPreset,
+} = useSavedFilters<{ status: string; projectId: number | null; keyword: string }>('review-tasks')
+
+function saveCurrentTaskPreset() {
+  const name = filterSummary.value || searchKeyword.value.trim() || '全部任务'
+  saveTaskPreset(name, {
+    status: filterStatus.value,
+    projectId: filterProjectId.value,
+    keyword: searchKeyword.value,
+  })
+  ElMessage.success('已保存任务筛选')
+}
+
+function applySavedTaskPreset(id: string) {
+  const vals = getTaskPreset(id)
+  if (!vals) return
+  filterStatus.value = vals.status || ''
+  filterProjectId.value = vals.projectId ?? null
+  searchKeyword.value = vals.keyword || ''
+  selectedRows.value = []
+  page.value = 1
+  void loadData()
+}
 
 function openFilters() {
   draft.projectId = filterProjectId.value

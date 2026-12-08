@@ -203,10 +203,58 @@
     byId('role-all').hidden = true;
   }
 
+  function mountOnboardingChecklist() {
+    if (!home || !session || ['admin', 'super_admin'].includes(session.role)) return;
+    try {
+      if (localStorage.getItem('prism:onboarding:dismissed') === '1') return;
+    } catch { /* ignore */ }
+    if (body.querySelector('#prism-onboarding-card')) return;
+    const step1Done = Boolean(document.getElementById('workspace') && !document.getElementById('workspace').hidden)
+      || Boolean(window.prismLocalWorkspace?.currentLabel?.());
+    const step2Done = (window.prismLocalWorkspace?.getOpenTabs?.()?.length || 0) > 0;
+    let step3Done = false;
+    try {
+      step3Done = Boolean(localStorage.getItem('prism:butler:prefs'));
+    } catch { /* ignore */ }
+    const doneCount = [step1Done, step2Done, step3Done].filter(Boolean).length;
+
+    const card = node('section', null, 'prism-onboarding-card');
+    card.id = 'prism-onboarding-card';
+    card.setAttribute('aria-label', '新手快速上手清单');
+    const head = node('div', null, 'prism-onboarding-head');
+    head.append(
+      node('h3', `3 步上手 Prism（${doneCount}/3）`),
+      button('知道了', null, () => {
+        try { localStorage.setItem('prism:onboarding:dismissed', '1'); } catch { /* ignore */ }
+        card.remove();
+      }),
+    );
+    const list = node('ul', null, 'prism-onboarding-list');
+    const addStep = (done, label, cta, handler) => {
+      const li = node('li', null, done ? 'is-done' : '');
+      li.append(node('span', done ? '✓' : '○', 'prism-onboarding-check'), node('span', label, 'prism-onboarding-label'));
+      if (!done && cta && typeof handler === 'function') {
+        const go = button(cta, null, handler);
+        go.className = 'prism-mini-chip';
+        li.append(go);
+      }
+      list.append(li);
+    };
+    addStep(step1Done, '打开一个本地项目或连接云端代码仓', '选择本地项目', () => window.prismLocalWorkspace?.choose?.());
+    addStep(step2Done, '用 ⌘P 快速打开源码文件并尝试本地审查', '快速打开', () => window.prismLocalWorkspace?.openQuickOpen?.());
+    addStep(step3Done, '按 ⌘J 唤出小菱，试试 /audit-changes 变更预检', '呼出小菱', () => {
+      const panel = document.getElementById('assistant-chat-panel');
+      if (panel?.hidden) document.getElementById('workspace-chat')?.click();
+    });
+    card.append(head, list);
+    body.prepend(card);
+  }
+
   function visibility() {
     home.hidden = !session || (!workspace.hidden && !showOverSource);
     document.body.classList.toggle('on-role-home', !home.hidden);
     document.body.classList.toggle('has-role-account', Boolean(session));
+    if (!home.hidden) mountOnboardingChecklist();
   }
 
   function reset(who) {

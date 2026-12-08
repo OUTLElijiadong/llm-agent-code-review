@@ -117,7 +117,14 @@
             "allow-workspace-search-text",
             "allow-workspace-set-window-status",
             "allow-workspace-confirm-dialog",
-            "allow-workspace-open-secondary-window"
+            "allow-workspace-open-secondary-window",
+            "allow-workspace-list-files",
+            "allow-workspace-read-range",
+            "allow-workspace-git-status",
+            "allow-workspace-batch-review",
+            "allow-workspace-recent-workspaces",
+            "allow-workspace-open-recent",
+            "allow-workspace-update-tray-menu"
           ]
         },
         {

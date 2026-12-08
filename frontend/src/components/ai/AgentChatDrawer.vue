@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { currentPageContext } from '@/utils/pageContext'
+import { currentPageContext, type ButlerPrefsHint } from '@/utils/pageContext'
 import { pageActionTargetHint, notifyCompletedPageAction, notifyVerifiedTeamPageActions, applyTeamResultToToolCalls } from '@/utils/agentPageActions'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { adminAssistantUnreadKey } from '@/utils/assistantSurface'
@@ -101,6 +101,7 @@ import {
   type ResponseToolCallStatus,
 } from '@/utils/responsesTimeline'
 import type {
+  ButlerAlternativeOption,
   ResponseApprovalRequiredEvent,
   ResponseApprovalDecision,
   ResponseInputRequiredEvent,
@@ -225,6 +226,118 @@ function selectSlashItem(item: typeof slashPresets[number]): void {
     return
   }
   inputText.value = item.fill || ''
+  void nextTick(() => chatInputRef.value?.focus())
+}
+
+// @ context completion alongside `/` slash commands
+const atIndex = ref(0)
+const atPresets = [
+  { tag: '@当前页面', desc: '结合当前路由与页面上下文分析', fill: '@当前页面 ' },
+  { tag: '@当前项目', desc: '关联我最近打开的项目与代码仓', fill: '@当前项目 ' },
+  { tag: '@最近报告', desc: '结合最近一次代码审查报告', fill: '@最近报告 ' },
+  { tag: '@未解决问题', desc: '聚焦当前待处理的未关闭问题', fill: '@未解决问题 ' },
+  { tag: '@高危漏洞', desc: '重点筛选高危 / 严重安全漏洞', fill: '@高危漏洞 ' },
+  { tag: '@评审规则', desc: '参照团队安全与质量评审规范', fill: '@评审规则 ' },
+]
+const atTokenQuery = computed(() => {
+  const match = inputText.value.match(/(?:^|\s)@([^\s@]*)$/)
+  return match ? match[1].toLowerCase() : null
+})
+const atMatches = computed(() => {
+  if (atTokenQuery.value === null || slashMatches.value.length > 0) return []
+  const q = atTokenQuery.value
+  return atPresets.filter(item => !q || item.tag.toLowerCase().includes(q) || item.desc.toLowerCase().includes(q))
+})
+function selectAtItem(item: typeof atPresets[number]): void {
+  inputText.value = inputText.value.replace(/@([^\s@]*)$/, item.fill)
+  atIndex.value = 0
+  void nextTick(() => chatInputRef.value?.focus())
+}
+
+// Xiaoling Butler preferences (persisted locally + forwarded to AgentPageContext.butler_prefs)
+const BUTLER_PREFS_KEY = 'prism:butler:prefs'
+const butlerPrefsOpen = ref(false)
+const hasCustomButlerPrefs = ref(false)
+function loadButlerPrefs(): Required<ButlerPrefsHint> {
+  try {
+    const raw = localStorage.getItem(BUTLER_PREFS_KEY)
+    if (raw) hasCustomButlerPrefs.value = true
+    const parsed = raw ? JSON.parse(raw) : {}
+    return {
+      reply_style: ['concise', 'detailed', 'coach'].includes(parsed.reply_style) ? parsed.reply_style : 'concise',
+      review_focus: ['security', 'performance', 'maintainability', 'balanced'].includes(parsed.review_focus) ? parsed.review_focus : 'balanced',
+      cursor_mode: parsed.cursor_mode === 'guided' ? 'guided' : 'silent',
+      custom_note: typeof parsed.custom_note === 'string' ? parsed.custom_note.slice(0, 200) : '',
+    }
+  } catch {
+    return { reply_style: 'concise', review_focus: 'balanced', cursor_mode: 'silent', custom_note: '' }
+  }
+}
+const butlerPrefs = reactive<Required<ButlerPrefsHint>>(loadButlerPrefs())
+watch(butlerPrefs, (val) => {
+  hasCustomButlerPrefs.value = (
+    val.reply_style !== 'concise'
+    || val.review_focus !== 'balanced'
+    || val.cursor_mode !== 'silent'
+    || Boolean(val.custom_note?.trim())
+  )
+  try {
+    if (hasCustomButlerPrefs.value) {
+      localStorage.setItem(BUTLER_PREFS_KEY, JSON.stringify({
+        reply_style: val.reply_style,
+        review_focus: val.review_focus,
+        cursor_mode: val.cursor_mode,
+        custom_note: String(val.custom_note || '').slice(0, 200),
+      }))
+    } else {
+      localStorage.removeItem(BUTLER_PREFS_KEY)
+    }
+  } catch { /* ignore */ }
+}, { deep: true })
+
+function exportConversationMarkdown(): void {
+  const rows = messages.value.filter(m => m.content && !isWelcomeText(m.content))
+  if (!rows.length) {
+    ElMessage.info('当前对话暂无可导出的正文内容')
+    return
+  }
+  const lines = [
+    `# 小菱管家对话记录`,
+    '',
+    `- 导出时间：${dayjs().format('YYYY-MM-DD HH:mm:ss')}`,
+    `- 会话编号：${sessionId.value || '当前会话'}`,
+    '',
+    '---',
+    '',
+  ]
+  for (const m of rows) {
+    lines.push(m.role === 'user' ? `## 我 (${m.time})` : `## 小菱 (${m.time})`, '', m.content, '')
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `prism-xiaoling-${dayjs().format('YYYYMMDD-HHmmss')}.md`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+  ElMessage.success('已导出 Markdown 对话记录')
+}
+
+function handleDenialAlternative(alt: ButlerAlternativeOption): void {
+  const kind = alt.action_kind || 'ask_butler'
+  const target = alt.target || ''
+  if (kind === 'navigate' && target && isNavigationPathAllowed(router, target, userStore)) {
+    void router.push(target)
+    return
+  }
+  if (kind === 'copy_command' && target) {
+    void navigator.clipboard?.writeText(target)
+    ElMessage.success('已复制建议指令到剪贴板')
+    return
+  }
+  inputText.value = target || alt.description || `请用我有权限的方式协助完成：${alt.label}`
   void nextTick(() => chatInputRef.value?.focus())
 }
 const loading = ref(false)
@@ -1734,6 +1847,7 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
       page_context: currentPageContext(
         activeRoute?.path || window.location.pathname,
         typeof activeRoute?.query?.section === 'string' ? activeRoute.query.section : '',
+        hasCustomButlerPrefs.value ? butlerPrefs : undefined,
       ),
     }
     : payload
@@ -2301,6 +2415,29 @@ async function submitInput(message: ChatMessage, selectedAnswer?: string): Promi
 
 function handleKeydown(e: KeyboardEvent): void {
   if (e.isComposing || e.keyCode === 229) return
+  if (atMatches.value.length > 0) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      atIndex.value = (atIndex.value + 1) % atMatches.value.length
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      atIndex.value = (atIndex.value - 1 + atMatches.value.length) % atMatches.value.length
+      return
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      const picked = atMatches.value[atIndex.value] || atMatches.value[0]
+      if (picked) selectAtItem(picked)
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      inputText.value = inputText.value.replace(/@([^\s@]*)$/, '')
+      return
+    }
+  }
   if (slashMatches.value.length > 0) {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -2864,6 +3001,19 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
               </div>
             </div>
             <div class="chat-header-actions">
+              <button
+                class="header-mini-btn"
+                type="button"
+                title="设置小菱管家偏好"
+                :aria-expanded="butlerPrefsOpen"
+                @click="butlerPrefsOpen = !butlerPrefsOpen"
+              >偏好</button>
+              <button
+                class="header-mini-btn"
+                type="button"
+                title="导出当前对话为 Markdown"
+                @click="exportConversationMarkdown"
+              >导出</button>
               <AssistantSurfaceSwitch v-if="userStore.isAdmin()" current="user" :admin-unread="adminUnread" @select="emit('switch-surface', $event)" />
               <div id="roundtable-user-assistant-slot" class="roundtable-assistant-slot"></div>
               <button
@@ -2876,6 +3026,37 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
                 <el-icon><Close /></el-icon>
               </button>
             </div>
+          </div>
+
+          <div v-if="butlerPrefsOpen" class="butler-prefs-popover">
+            <label class="butler-pref-field">
+              <span>回答风格</span>
+              <select v-model="butlerPrefs.reply_style">
+                <option value="concise">精炼直给</option>
+                <option value="detailed">详尽展开</option>
+                <option value="coach">教学引导</option>
+              </select>
+            </label>
+            <label class="butler-pref-field">
+              <span>默认侧重</span>
+              <select v-model="butlerPrefs.review_focus">
+                <option value="balanced">全面均衡</option>
+                <option value="security">安全优先</option>
+                <option value="performance">性能优先</option>
+                <option value="maintainability">可维护性</option>
+              </select>
+            </label>
+            <label class="butler-pref-field">
+              <span>页面演示</span>
+              <select v-model="butlerPrefs.cursor_mode">
+                <option value="silent">静默快执</option>
+                <option value="guided">视觉演示</option>
+              </select>
+            </label>
+            <label class="butler-pref-field">
+              <span>自定义嘱咐</span>
+              <input v-model="butlerPrefs.custom_note" maxlength="200" placeholder="例如：发现越权时先给安全替代方案" >
+            </label>
           </div>
 
           <div class="chat-body-region">
@@ -3013,6 +3194,30 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
                     :audit-phases="msg.auditPhases"
                     :active="Boolean(msg.runId && msg.runId === sessionRun?.run_id && isAgentResponseSessionActive(sessionRun?.status))"
                   />
+
+                  <template v-for="tc in msg.toolCalls ?? []" :key="`denial-${tc.key}`">
+                    <div v-if="tc.denialRecovery" class="butler-denial-card" role="note">
+                      <div class="butler-denial-head">
+                        <span class="butler-denial-badge">小菱管家贴士</span>
+                        <strong>{{ tc.denialRecovery.title || '换个方式帮你推进' }}</strong>
+                      </div>
+                      <p class="butler-denial-msg">
+                        {{ tc.denialRecovery.butler_message || tc.denialRecovery.message }}
+                      </p>
+                      <div v-if="tc.denialRecovery.alternatives?.length" class="butler-denial-actions">
+                        <button
+                          v-for="(alt, altIdx) in tc.denialRecovery.alternatives"
+                          :key="altIdx"
+                          type="button"
+                          class="quick-chip"
+                          :title="alt.description || alt.label"
+                          @click="handleDenialAlternative(alt)"
+                        >
+                          {{ alt.label }}
+                        </button>
+                      </div>
+                    </div>
+                  </template>
 
                   <template v-for="(teamId, teamIndex) in msg.teamIds ?? []" :key="`team-${teamId}`">
                     <AgentTeamTrace
@@ -3376,6 +3581,21 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
             >
               正在等待服务端确认停止…
             </p>
+            <div v-if="atMatches.length" class="slash-command-menu" role="listbox" aria-label="引用上下文">
+              <button
+                v-for="(item, idx) in atMatches"
+                :key="item.tag"
+                type="button"
+                class="slash-command-item"
+                :class="{ active: idx === atIndex }"
+                role="option"
+                :aria-selected="idx === atIndex"
+                @mousedown.prevent="selectAtItem(item)"
+              >
+                <strong>{{ item.tag }}</strong>
+                <span>{{ item.desc }}</span>
+              </button>
+            </div>
             <div v-if="slashMatches.length" class="slash-command-menu" role="listbox" aria-label="快捷指令">
               <button
                 v-for="(item, idx) in slashMatches"
@@ -4925,7 +5145,78 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
   color: var(--el-color-primary);
 }
 .slash-command-item span { font-size: 12px; color: var(--el-text-color-secondary); }
-:global(html.dark) :is(.chat-panel, .chat-drawer, .chat-composer, .chat-input-box, .quick-chip, .slash-command-menu) {
+.header-mini-btn {
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--color-border-light);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.header-mini-btn:hover {
+  color: var(--brand-600);
+  border-color: var(--brand-300);
+}
+.butler-prefs-popover {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-border-light);
+  background: rgba(91, 88, 232, 0.04);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+.butler-pref-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+  select, input {
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid var(--color-border-light);
+    background: var(--el-bg-color, #fff);
+    color: var(--color-text-primary);
+    font-size: 12px;
+  }
+}
+.butler-denial-card {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(91, 88, 232, 0.24);
+  background: rgba(91, 88, 232, 0.05);
+}
+.butler-denial-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  margin-bottom: 4px;
+}
+.butler-denial-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(91, 88, 232, 0.14);
+  color: var(--brand-600);
+  font-size: 11px;
+  font-weight: 600;
+}
+.butler-denial-msg {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--color-text-primary);
+}
+.butler-denial-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+:global(html.dark) :is(.chat-panel, .chat-drawer, .chat-composer, .chat-input-box, .quick-chip, .slash-command-menu, .butler-prefs-popover, .butler-denial-card) {
   background: var(--color-bg-card);
   border-color: var(--color-border-light);
   color: var(--color-text-primary);

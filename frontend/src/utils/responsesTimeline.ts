@@ -1,4 +1,4 @@
-import type { ResponseInputRequiredEvent, ResponseStreamEvent } from '@/types/responses'
+import type { ButlerDenialRecovery, ResponseInputRequiredEvent, ResponseStreamEvent } from '@/types/responses'
 
 export type ResponseToolCallStatus =
   | 'streaming'
@@ -32,6 +32,7 @@ export interface ResponseToolCall {
   status: ResponseToolCallStatus
   resultPreview?: string
   error?: string
+  denialRecovery?: ButlerDenialRecovery
   supervision?: {
     decision: 'allow' | 'escalate' | 'deny'
     riskLevel: 'low' | 'medium' | 'high' | 'critical'
@@ -256,6 +257,9 @@ export function applyResponseToolEvent(
     if (event.type === 'response.tool.failed') {
       call.status = 'failed'
       call.error = formatResponseValue(event.error) || '工具执行失败'
+      if (event.denial_recovery && typeof event.denial_recovery === 'object') {
+        call.denialRecovery = event.denial_recovery
+      }
     }
   }
 }

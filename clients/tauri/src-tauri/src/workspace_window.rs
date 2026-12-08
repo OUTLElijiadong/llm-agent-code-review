@@ -8,11 +8,15 @@ use super::{
     local_assistant::{self, LocalAssistantHistory, LocalAssistantRequest, ResolvedSource, SourceOperation},
     local_memory::{sample_local_memory, LocalMemorySample},
     local_rule_sandbox,
+    local_review_rules::Finding,
     local_review_store::{
         hosting_export, LocalReviewFailure, LocalReviewHistory, LocalReviewReport, LocalReviewStore,
         LocalReviewTaskHistory, ReviewTaskBinding,
     },
-    local_workspace::{DirectoryView, Workspace, WorkspaceSearchReply},
+    local_workspace::{
+        DirectoryView, Workspace, WorkspaceFileListReply, WorkspaceGitStatusReply,
+        WorkspaceLineRangeReply, WorkspaceSearchReply,
+    },
     local_workspace_snapshot::{
         RestoredWorkspaceView, ReviewDraftState, WorkspaceResumeHint, WorkspaceSnapshotStore,
     },
@@ -22,13 +26,14 @@ use super::{
 use super::local_edit_journal::{LocalEditJournal, UndoReceipt};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
-    path::Path,
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, MutexGuard,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 use tauri::{
@@ -44,6 +49,9 @@ use tauri_plugin_notification::NotificationExt;
 
 const WINDOW_LABEL: &str = "workspace";
 const MENU_ID: &str = "prism-workspace";
+const TRAY_ID: &str = "prism-tray";
+const MAX_RECENT_WORKSPACES: usize = 8;
+const MAX_BATCH_REVIEW_FILES: usize = 25;
 #[cfg(target_os = "windows")]
 const LOCAL_ORIGIN: (&str, &str) = ("http", "tauri.localhost");
 #[cfg(not(target_os = "windows"))]
@@ -181,11 +189,14 @@ pub(crate) fn bind_local_workspace(
     }
     let label = directory.label().to_owned();
     let identity = directory.snapshot_identity().ok();
+    let dir_ref = Arc::new(directory);
     session.epoch = session.epoch.wrapping_add(1);
-    session.directory = Some(Arc::new(directory));
+    session.directory = Some(Arc::clone(&dir_ref));
     session.remote_review = None;
     session.selected_shared = None;
     session.pending_shared = None;
+    drop(session);
+    record_recent_workspace(&app, &dir_ref);
     Ok(ChosenWorkspace { identity, label, resume })
 }
 
@@ -228,6 +239,7 @@ async fn workspace_choose(
     let epoch = state.session()?.begin_selection()?;
     let app = window.app_handle().clone();
     let identity = review_identity(&app)?;
+    let app_for_pick = app.clone();
     let dialog = window
         .dialog()
         .file()
@@ -242,9 +254,9 @@ async fn workspace_choose(
             .into_path()
             .map_err(|_| "请选择一个本机目录。".to_string())?;
         let directory = Workspace::open(&path)?;
-        check_review_identity(&app, identity)?;
-        let resume = open_workspace_snapshot(&app, identity.0).ok().and_then(|store| store.resume(&directory));
-        check_review_identity(&app, identity)?;
+        check_review_identity(&app_for_pick, identity)?;
+        let resume = open_workspace_snapshot(&app_for_pick, identity.0).ok().and_then(|store| store.resume(&directory));
+        check_review_identity(&app_for_pick, identity)?;
         Ok(Some((directory, resume)))
     })
     .await
@@ -257,11 +269,14 @@ async fn workspace_choose(
     };
     let label = directory.label().to_owned();
     let identity = directory.snapshot_identity().ok();
+    let dir_ref = Arc::new(directory);
     session.epoch = session.epoch.wrapping_add(1);
-    session.directory = Some(Arc::new(directory));
+    session.directory = Some(Arc::clone(&dir_ref));
     session.remote_review = None;
     session.selected_shared = None;
     session.pending_shared = None;
+    drop(session);
+    record_recent_workspace(&app, &dir_ref);
     Ok(Some(ChosenWorkspace { identity, label, resume }))
 }
 
@@ -464,6 +479,266 @@ async fn workspace_search_text(
         directory.search_text(&query, max_results.unwrap_or(80))
     })
     .await
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct StoredRecentWorkspace {
+    id: String,
+    label: String,
+    path: String,
+    branch: String,
+    opened_at: u64,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct RecentWorkspaceSummary {
+    id: String,
+    label: String,
+    branch: String,
+    opened_at: u64,
+}
+
+impl From<StoredRecentWorkspace> for RecentWorkspaceSummary {
+    fn from(entry: StoredRecentWorkspace) -> Self {
+        Self {
+            id: entry.id,
+            label: entry.label,
+            branch: entry.branch,
+            opened_at: entry.opened_at,
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct BatchReviewFileItem {
+    path: String,
+    findings: Vec<Finding>,
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct WorkspaceBatchReviewReply {
+    total_files: usize,
+    files_with_findings: usize,
+    total_findings: usize,
+    items: Vec<BatchReviewFileItem>,
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn recent_workspaces_store_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("recent_workspaces.json"))
+}
+
+fn load_recent_workspaces(app: &AppHandle) -> Vec<StoredRecentWorkspace> {
+    let Some(path) = recent_workspaces_store_path(app) else {
+        return Vec::new();
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let mut items: Vec<StoredRecentWorkspace> = serde_json::from_str(&raw).unwrap_or_default();
+    items.truncate(MAX_RECENT_WORKSPACES);
+    items
+}
+
+fn save_recent_workspaces(app: &AppHandle, items: &[StoredRecentWorkspace]) {
+    let Some(path) = recent_workspaces_store_path(app) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(items) {
+        let _ = fs::write(&path, serialized);
+    }
+}
+
+fn hash_workspace_id(canonical_path: &Path) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(canonical_path.to_string_lossy().as_bytes());
+    let digest = hasher.finalize();
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+fn refresh_tray_with_recent(app: &AppHandle, unread_count: u32, active_tasks: u32) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        if let Ok(menu) = build_tray_menu(app, unread_count, active_tasks) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        let tooltip = if unread_count > 0 || active_tasks > 0 {
+            format!("Prism · 棱镜（{unread_count} 条未读 · {active_tasks} 个进行中）")
+        } else {
+            "Prism · 棱镜".to_string()
+        };
+        let _ = tray.set_tooltip(Some(&tooltip));
+    }
+}
+
+fn record_recent_workspace(app: &AppHandle, directory: &Workspace) {
+    let root = directory.root_path();
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let id = hash_workspace_id(&canonical);
+    let branch = directory.git_status().branch;
+    let mut items = load_recent_workspaces(app);
+    items.retain(|item| item.id != id);
+    items.insert(
+        0,
+        StoredRecentWorkspace {
+            id,
+            label: directory.label().to_owned(),
+            path: canonical.to_string_lossy().into_owned(),
+            branch,
+            opened_at: unix_now_ms(),
+        },
+    );
+    items.truncate(MAX_RECENT_WORKSPACES);
+    save_recent_workspaces(app, &items);
+    refresh_tray_with_recent(app, 0, 0);
+}
+
+#[tauri::command]
+async fn workspace_list_files(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<WorkspaceFileListReply, String> {
+    let q = query.unwrap_or_default();
+    let cap = limit.unwrap_or(120).clamp(1, 500);
+    read_workspace(&window, state.inner(), move |directory| {
+        directory.list_files(&q, cap)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_read_range(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative_path: String,
+    start_line: usize,
+    end_line: usize,
+) -> Result<WorkspaceLineRangeReply, String> {
+    read_workspace(&window, state.inner(), move |directory| {
+        directory.read_line_range(&relative_path, start_line, end_line)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_git_status(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+) -> Result<WorkspaceGitStatusReply, String> {
+    read_workspace(&window, state.inner(), |directory| Ok(directory.git_status())).await
+}
+
+#[tauri::command]
+async fn workspace_batch_review(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative_paths: Vec<String>,
+) -> Result<WorkspaceBatchReviewReply, String> {
+    read_workspace(&window, state.inner(), move |directory| {
+        let mut seen = HashSet::new();
+        let mut items = Vec::new();
+        let mut files_with_findings = 0usize;
+        let mut total_findings = 0usize;
+        for rel in relative_paths
+            .into_iter()
+            .filter(|p| !p.trim().is_empty() && seen.insert(p.clone()))
+            .take(MAX_BATCH_REVIEW_FILES)
+        {
+            match directory.read(&rel).and_then(|contents| local_rule_sandbox::inspect(&contents)) {
+                Ok(findings) => {
+                    if !findings.is_empty() {
+                        files_with_findings += 1;
+                        total_findings += findings.len();
+                    }
+                    items.push(BatchReviewFileItem {
+                        path: rel,
+                        findings,
+                        error: None,
+                    });
+                }
+                Err(err) => {
+                    items.push(BatchReviewFileItem {
+                        path: rel,
+                        findings: Vec::new(),
+                        error: Some(err),
+                    });
+                }
+            }
+        }
+        Ok(WorkspaceBatchReviewReply {
+            total_files: items.len(),
+            files_with_findings,
+            total_findings,
+            items,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_recent_workspaces(window: Webview) -> Result<Vec<RecentWorkspaceSummary>, String> {
+    require_workspace(&window)?;
+    if window
+        .state::<DesktopAccount>()
+        .local_identity_reader()
+        .is_admin()
+        .unwrap_or(false)
+    {
+        return Ok(Vec::new());
+    }
+    let items = load_recent_workspaces(&window.app_handle());
+    Ok(items.into_iter().map(RecentWorkspaceSummary::from).collect())
+}
+
+#[tauri::command]
+async fn workspace_open_recent(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    id: String,
+) -> Result<ChosenWorkspace, String> {
+    require_code_workspace(&window)?;
+    let app = window.app_handle().clone();
+    let mut items = load_recent_workspaces(&app);
+    let Some(entry) = items.iter().find(|item| item.id == id).cloned() else {
+        return Err("找不到对应的最近工作区记录。".into());
+    };
+    let target = PathBuf::from(&entry.path);
+    if !target.is_dir() {
+        items.retain(|item| item.id != id);
+        save_recent_workspaces(&app, &items);
+        refresh_tray_with_recent(&app, 0, 0);
+        return Err("该工作区目录已不存在，已从最近列表移除。".into());
+    }
+    bind_local_workspace(&window, state.inner(), &target)
+}
+
+#[tauri::command]
+async fn workspace_update_tray_menu(
+    window: Webview,
+    unread_count: Option<u32>,
+    active_tasks: Option<u32>,
+) -> Result<(), String> {
+    require_workspace(&window)?;
+    refresh_tray_with_recent(
+        &window.app_handle(),
+        unread_count.unwrap_or(0),
+        active_tasks.unwrap_or(0),
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -2586,19 +2861,68 @@ pub(crate) fn open_or_focus(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub(crate) fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+fn build_tray_menu(
+    app: &AppHandle,
+    unread_count: u32,
+    active_tasks: u32,
+) -> tauri::Result<Menu<Wry>> {
     let show = MenuItem::with_id(app, "show", "打开 Prism", true, None::<&str>)?;
+    let status_line = if unread_count > 0 || active_tasks > 0 {
+        Some(MenuItem::with_id(
+            app,
+            "tray-status",
+            format!("消息未读 {unread_count} · 进行中任务 {active_tasks}"),
+            false,
+            None::<&str>,
+        )?)
+    } else {
+        None
+    };
     let new_review = MenuItem::with_id(app, "new-review", "发起云端审查", true, None::<&str>)?;
     let reports = MenuItem::with_id(app, "reports", "查看审查报告", true, None::<&str>)?;
     let tasks = MenuItem::with_id(app, "tasks", "任务进度中心", true, None::<&str>)?;
+    let recent_items = load_recent_workspaces(app);
+    let mut recent_builder = SubmenuBuilder::with_id(app, "recent-workspaces", "最近打开的工作区");
+    if recent_items.is_empty() {
+        let empty = MenuItem::with_id(app, "recent-empty", "暂无最近工作区", false, None::<&str>)?;
+        recent_builder = recent_builder.item(&empty);
+    } else {
+        for item in recent_items {
+            let label = if item.branch.is_empty() {
+                item.label
+            } else {
+                format!("{} ({})", item.label, item.branch)
+            };
+            let menu_item = MenuItem::with_id(
+                app,
+                format!("open-recent:{}", item.id),
+                label,
+                true,
+                None::<&str>,
+            )?;
+            recent_builder = recent_builder.item(&menu_item);
+        }
+    }
+    let recent_submenu = recent_builder.build()?;
     let check_update = MenuItem::with_id(app, "check-update", "检查更新", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Prism", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[&show, &new_review, &reports, &tasks, &check_update, &sep, &quit],
-    )?;
-    TrayIconBuilder::new()
+    if let Some(status) = status_line.as_ref() {
+        Menu::with_items(
+            app,
+            &[&show, status, &new_review, &reports, &tasks, &recent_submenu, &check_update, &sep, &quit],
+        )
+    } else {
+        Menu::with_items(
+            app,
+            &[&show, &new_review, &reports, &tasks, &recent_submenu, &check_update, &sep, &quit],
+        )
+    }
+}
+
+pub(crate) fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = build_tray_menu(app, 0, 0)?;
+    TrayIconBuilder::with_id(TRAY_ID)
         .icon(tauri::include_image!("assets/tray.png"))
         .tooltip("Prism · 棱镜")
         .menu(&menu)
@@ -2663,16 +2987,24 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             let open_folder = MenuItemBuilder::with_id("open-folder", "打开本地文件夹…")
                 .accelerator("CmdOrCtrl+O")
                 .build(app)?;
+            let quick_open = MenuItemBuilder::with_id("quick-open", "快速打开文件…")
+                .accelerator("CmdOrCtrl+P")
+                .build(app)?;
             let new_review = MenuItemBuilder::with_id("new-review", "发起云端审查")
                 .accelerator("CmdOrCtrl+Shift+N")
+                .build(app)?;
+            let reopen_tab = MenuItemBuilder::with_id("reopen-tab", "重新打开刚关闭的标签")
+                .accelerator("CmdOrCtrl+Shift+T")
                 .build(app)?;
             let close_tab = MenuItemBuilder::with_id("close-tab", "关闭当前文件标签")
                 .accelerator("CmdOrCtrl+W")
                 .build(app)?;
             let file_menu = SubmenuBuilder::new(app, "文件")
                 .item(&open_folder)
+                .item(&quick_open)
                 .item(&new_review)
                 .separator()
+                .item(&reopen_tab)
                 .item(&close_tab)
                 .build()?;
 
@@ -2693,6 +3025,13 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             let view_menu = SubmenuBuilder::new(app, "视图")
                 .item(&MenuItemBuilder::with_id("toggle-sidebar", "显示/隐藏文件树").accelerator("CmdOrCtrl+\\").build(app)?)
                 .item(&MenuItemBuilder::with_id("toggle-assistant", "打开/收起小菱助手").accelerator("CmdOrCtrl+J").build(app)?)
+                .item(&MenuItemBuilder::with_id("toggle-zen", "进入/退出专注模式").accelerator("CmdOrCtrl+Shift+Z").build(app)?)
+                .item(&MenuItemBuilder::with_id("toggle-wrap", "切换自动换行").accelerator("Alt+Z").build(app)?)
+                .separator()
+                .item(&MenuItemBuilder::with_id("zoom-in", "放大代码字号").accelerator("CmdOrCtrl+=").build(app)?)
+                .item(&MenuItemBuilder::with_id("zoom-out", "缩小代码字号").accelerator("CmdOrCtrl+-").build(app)?)
+                .item(&MenuItemBuilder::with_id("zoom-reset", "重置代码字号").accelerator("CmdOrCtrl+0").build(app)?)
+                .separator()
                 .item(&MenuItemBuilder::with_id("cycle-theme", "切换外观（浅色/深色/系统）").build(app)?)
                 .build()?;
 
@@ -2812,6 +3151,13 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             workspace_list,
             workspace_read,
             workspace_search_text,
+            workspace_list_files,
+            workspace_read_range,
+            workspace_git_status,
+            workspace_batch_review,
+            workspace_recent_workspaces,
+            workspace_open_recent,
+            workspace_update_tray_menu,
             workspace_sample_memory,
             workspace_account,
             workspace_device_status,

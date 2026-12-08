@@ -908,6 +908,8 @@
       error: null,
       knowledge_hits: meta.knowledge_hits || null,
       applied_scopes: meta.applied_scopes || null,
+      timeline: Array.isArray(meta.timeline) ? meta.timeline : null,
+      tool_calls: Array.isArray(meta.tool_calls) ? meta.tool_calls : null,
       images: Array.isArray(meta.images) ? meta.images : null,
     };
     richTurnsMeta.set(id, meta);
@@ -1043,6 +1045,19 @@
             void window.prismLocalWorkspace?.openProposedDiff?.(rawCode);
           });
           codeBar.append(diffBtn);
+        }
+        if (window.prismPopout?.openPayload) {
+          const popBtn = el('button', 'prism-mini-chip', '独立窗口');
+          popBtn.type = 'button';
+          popBtn.addEventListener('click', () => {
+            void window.prismPopout.openPayload({
+              title: window.prismLocalWorkspace?.activeFilePath?.()?.split('/').pop() || '小菱代码建议',
+              subtitle: window.prismLocalWorkspace?.activeFilePath?.() || '小菱输出代码块',
+              kind: 'code',
+              content: rawCode,
+            });
+          });
+          codeBar.append(popBtn);
         }
         const pre = el('pre', 'prism-md-pre');
         const code = document.createElement('code');
@@ -1598,6 +1613,39 @@
       }
     }
 
+    const timelineSteps = Array.isArray(turn.timeline) ? turn.timeline : (meta.timeline || []);
+    if (timelineSteps.length && window.prismButler?.renderButlerTimeline) {
+      const timelineEl = window.prismButler.renderButlerTimeline(timelineSteps);
+      if (timelineEl) {
+        if (answerNode) li.insertBefore(timelineEl, answerNode);
+        else li.append(timelineEl);
+      }
+    }
+
+    if (Array.isArray(tools) && tools.length && window.prismButler?.renderDenialRecoveryCard) {
+      for (const tc of tools) {
+        if (!tc?.denial_recovery) continue;
+        const card = window.prismButler.renderDenialRecoveryCard(tc.denial_recovery, (followText) => {
+          const inp = document.getElementById('assistant-chat-input');
+          const form = document.getElementById('assistant-chat-compose');
+          if (inp && form && followText) {
+            inp.value = String(followText).slice(0, inp.maxLength);
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            form.requestSubmit(document.getElementById('assistant-chat-send'));
+          }
+        });
+        if (card) li.append(card);
+      }
+    }
+
+    const turnsList = activePanelRef?.turns || [];
+    if (turnsList.length && turnsList[turnsList.length - 1]?.id === turn.id && turn.status !== 'running' && turn.user_text) {
+      const regen = el('button', 'prism-mini-chip prism-regen-btn', '重新生成');
+      regen.type = 'button';
+      regen.addEventListener('click', () => window.prismAssistantActions?.regenerateLast?.());
+      li.append(regen);
+    }
+
     const images = Array.isArray(turn.images) ? turn.images : Array.isArray(meta.images) ? meta.images : [];
     if (images.length) {
       const gallery = el('div', 'assistant-chat-images');
@@ -1916,6 +1964,24 @@
         });
       }
       return true;
+    }
+
+    // 0. Local Codex-grade Butler workflows (/audit-changes, /scan-project, /find, /fix)
+    if (window.prismButler?.interceptSlash) {
+      const butlerRes = await window.prismButler.interceptSlash(text);
+      if (butlerRes) {
+        if (butlerRes.handled) {
+          appendSyntheticRichTurn(text, {
+            answer: butlerRes.answer,
+            timeline: butlerRes.timeline || [],
+            status: 'completed',
+          });
+          return true;
+        }
+        if (butlerRes.rewrittenPrompt) {
+          return { rewrittenPrompt: butlerRes.rewrittenPrompt };
+        }
+      }
     }
 
     // 1. Virtual Cursor Navigation / UI Operation
@@ -2367,6 +2433,10 @@
 
     const PINNED_KEY = 'prism.desktop.pinnedPrompts';
     const SLASH_PRESETS = [
+      { cmd: '/audit-changes', desc: 'Codex 级本地 Git 变更批量预审', fill: '/audit-changes' },
+      { cmd: '/scan-project', desc: '全项目文件索引与规则体检', fill: '/scan-project' },
+      { cmd: '/find', desc: '全项目全文检索关键词（如 /find token）', fill: '/find ' },
+      { cmd: '/fix', desc: '读取当前源码并让小菱生成修复代码', fill: '/fix' },
       { cmd: '/审查', desc: '审查当前文件或项目代码风险', fill: '请重点审查当前代码的注入、鉴权越权与边界异常风险，并给出修复建议：' },
       { cmd: '/解释', desc: '逐步讲解核心逻辑与调用链路', fill: '请清晰梳理当前文件或模块的核心流程、关键状态流转与潜在注意点：' },
       { cmd: '/修安全', desc: '给出可落地的安全修复代码', fill: '请针对当前安全风险给出可直接应用替换的完整安全修复代码：' },

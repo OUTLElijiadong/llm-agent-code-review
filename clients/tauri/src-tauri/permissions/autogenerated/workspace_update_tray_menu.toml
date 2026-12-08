@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-update-tray-menu"
+description = "Enables the workspace_update_tray_menu command without any pre-configured scope."
+commands.allow = ["workspace_update_tray_menu"]
+
+[[permission]]
+identifier = "deny-workspace-update-tray-menu"
+description = "Denies the workspace_update_tray_menu command without any pre-configured scope."
+commands.deny = ["workspace_update_tray_menu"]

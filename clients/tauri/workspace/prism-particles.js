@@ -4,6 +4,7 @@
   const THEME_KEY = 'prism.ux.theme';
   const PARTICLE_KEY = 'prism.ux.particles';
   const SPACE_KEY = 'prism.ux.space';
+  const DENSITY_KEY = 'prism:density';
   const quiet = matchMedia('(prefers-reduced-motion: reduce)');
   const sysDark = matchMedia('(prefers-color-scheme: dark)');
 
@@ -22,12 +23,18 @@
     }
   }
 
+  function getDensity() {
+    const raw = readStorage(DENSITY_KEY, 'standard');
+    return ['compact', 'standard', 'comfortable'].includes(raw) ? raw : 'standard';
+  }
+
   function applyTheme() {
     const pref = readStorage(THEME_KEY, 'system');
     const resolved = pref === 'system' ? (sysDark.matches ? 'dark' : 'light') : pref;
     document.documentElement.dataset.theme = resolved;
     document.documentElement.dataset.themePref = pref;
     document.documentElement.dataset.particles = readStorage(PARTICLE_KEY, 'vivid');
+    document.documentElement.dataset.density = getDensity();
   }
   applyTheme();
   sysDark.addEventListener('change', applyTheme);
@@ -231,12 +238,89 @@
     });
   }
 
+  // Centered translucent 0.8s HUD for instant feedback (zoom, wrap, zen, cursor, copy)
+  let hudEl = null;
+  let hudTimer = 0;
+  function hud(iconCode, label, durationMs = 800) {
+    if (!label) return;
+    if (!hudEl) {
+      hudEl = document.createElement('div');
+      hudEl.id = 'prism-hud';
+      hudEl.className = 'prism-hud';
+      hudEl.setAttribute('role', 'status');
+      hudEl.setAttribute('aria-live', 'polite');
+    }
+    const host = document.activeElement?.closest('dialog[open]') || document.body;
+    if (hudEl.parentElement !== host) host.append(hudEl);
+    hudEl.replaceChildren();
+    if (iconCode) hudEl.append(createIcon(iconCode, 'prism-hud-icon'));
+    const span = document.createElement('span');
+    span.textContent = String(label);
+    hudEl.append(span);
+    hudEl.classList.add('is-visible');
+    clearTimeout(hudTimer);
+    hudTimer = window.setTimeout(() => {
+      hudEl?.classList.remove('is-visible');
+    }, Math.max(450, Number(durationMs) || 800));
+  }
+
+  function errorCard({ title = '操作未完成', message = '', hint = '', actions = [] } = {}) {
+    const card = document.createElement('div');
+    card.className = 'prism-error-card';
+    card.setAttribute('role', 'alert');
+    const head = document.createElement('div');
+    head.className = 'prism-error-card-head';
+    head.append(createIcon('alert', 'prism-icon prism-error-card-icon'));
+    const titleEl = document.createElement('strong');
+    titleEl.textContent = String(title);
+    head.append(titleEl);
+    card.append(head);
+    if (message) {
+      const p = document.createElement('p');
+      p.className = 'prism-error-card-msg';
+      p.textContent = String(message);
+      card.append(p);
+    }
+    if (hint) {
+      const h = document.createElement('p');
+      h.className = 'prism-error-card-hint';
+      h.textContent = String(hint);
+      card.append(h);
+    }
+    if (Array.isArray(actions) && actions.length) {
+      const row = document.createElement('div');
+      row.className = 'prism-error-card-actions';
+      for (const act of actions) {
+        if (!act?.label || typeof act.onClick !== 'function') continue;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        if (act.primary) btn.className = 'primary';
+        btn.textContent = String(act.label);
+        btn.addEventListener('click', () => void act.onClick(btn));
+        row.append(btn);
+      }
+      if (row.children.length) card.append(row);
+    }
+    return card;
+  }
+
   window.prismUX = Object.freeze({
     icon: createIcon,
     toast,
+    hud,
+    errorCard,
     confirm,
     copyButton,
     emptyState,
+    getDensity,
+    setDensity(tier) {
+      if (!['compact', 'standard', 'comfortable'].includes(tier)) return;
+      writeStorage(DENSITY_KEY, tier);
+      applyTheme();
+      window.dispatchEvent(new Event('prism:ux-prefs-changed'));
+      const names = { compact: '紧凑', standard: '标准', comfortable: '宽松' };
+      hud('layers', `信息密度 · ${names[tier] || tier}`);
+    },
     getTheme: () => readStorage(THEME_KEY, 'system'),
     getThemeLabel: () => themeLabel(readStorage(THEME_KEY, 'system')),
     setTheme(mode) {
@@ -331,6 +415,16 @@
         window.prismUX.getParticles,
         window.prismUX.setParticles,
       ),
+      segmented(
+        '界面信息密度',
+        [
+          ['compact', '紧凑'],
+          ['standard', '标准'],
+          ['comfortable', '宽松'],
+        ],
+        window.prismUX.getDensity,
+        window.prismUX.setDensity,
+      ),
     );
     host.insertBefore(section, footer);
 
@@ -340,7 +434,7 @@
       exportBtn.addEventListener('click', async () => {
         const statusEl = document.getElementById('workspace-resume-status');
         const payload = {
-          app_version: '0.27.20',
+          app_version: '0.27.21',
           exported_at: new Date().toISOString(),
           account_scope: window.prismAccount?.scope?.() || null,
           role: window.prismRoleRights?.role || 'guest',
