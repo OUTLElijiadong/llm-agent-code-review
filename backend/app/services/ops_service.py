@@ -514,6 +514,15 @@ def execute(
         action,
         "运维动作完成" if row.status == "success" else "运维动作失败",
     )
+    from app.services import butler_council_service
+
+    butler_council_service.notify_ops_event(
+        db,
+        actor=actor,
+        action=action,
+        status=row.status,
+        summary="运维动作完成" if row.status == "success" else (row.error or "运维动作失败"),
+    )
     return execution
 
 

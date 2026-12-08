@@ -1,0 +1,711 @@
+((root) => {
+  'use strict';
+
+  const KEYWORDS = new Set([
+    'import', 'export', 'from', 'default', 'const', 'let', 'var', 'function', 'return', 'if', 'else',
+    'for', 'while', 'switch', 'case', 'break', 'continue', 'try', 'catch', 'finally', 'throw',
+    'async', 'await', 'class', 'extends', 'implements', 'interface', 'type', 'enum', 'struct',
+    'impl', 'pub', 'fn', 'mod', 'use', 'match', 'def', 'elif', 'pass', 'with', 'as', 'lambda',
+    'yield', 'raise', 'in', 'is', 'not', 'and', 'or', 'new', 'true', 'false', 'null', 'None',
+    'undefined', 'self', 'Self', 'SELECT', 'FROM', 'WHERE', 'INSERT', 'UPDATE', 'DELETE', 'JOIN',
+  ]);
+  const TYPES = new Set([
+    'String', 'Result', 'Option', 'Vec', 'HashMap', 'Promise', 'Array', 'Number', 'Boolean',
+    'Object', 'dict', 'list', 'tuple', 'str', 'int', 'float', 'bool', 'Webview', 'State',
+  ]);
+
+  function tokenizeCodeRegex(line, lang) {
+    if (typeof line !== 'string' || !line.length) return [];
+    const text = line.length > 6000 ? line.slice(0, 6000) : line;
+    const isPy = lang === 'python' || lang === 'py' || lang === 'sh' || lang === 'yaml';
+    const regex = isPy
+      ? /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(#.*$)|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\()|\b([A-Za-z_][A-Za-z0-9_]*)\b/g
+      : /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(\/\/.*$|\/\*.*?\*\/)|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_$][A-Za-z0-9_$]*)(?=\s*\()|\b([A-Za-z_$][A-Za-z0-9_$]*)\b/g;
+
+    const tokens = [];
+    let cursor = 0;
+    for (const match of text.matchAll(regex)) {
+      if (match.index > cursor) {
+        tokens.push({ kind: 'plain', text: text.slice(cursor, match.index) });
+      }
+      if (match[1]) {
+        tokens.push({ kind: 'str', text: match[0] });
+      } else if (match[2]) {
+        tokens.push({ kind: 'cmt', text: match[0] });
+      } else if (match[3]) {
+        tokens.push({ kind: 'num', text: match[0] });
+      } else if (match[4]) {
+        tokens.push({ kind: KEYWORDS.has(match[4]) ? 'kw' : 'fn', text: match[0] });
+      } else if (match[5]) {
+        const word = match[5];
+        const kind = KEYWORDS.has(word) ? 'kw' : (TYPES.has(word) ? 'type' : 'plain');
+        tokens.push({ kind, text: word });
+      }
+      cursor = match.index + match[0].length;
+    }
+    if (cursor < text.length) {
+      tokens.push({ kind: 'plain', text: text.slice(cursor) });
+    }
+    return tokens;
+  }
+
+  function highlightLine(line, lang = '') {
+    return tokenizeCodeRegex(String(line ?? ''), String(lang || '').toLowerCase());
+  }
+
+  function detectLang(relative) {
+    const ext = String(relative || '').split('.').pop().toLowerCase();
+    if (ext === 'py') return 'python';
+    if (ext === 'rs') return 'rust';
+    if (ext === 'ts' || ext === 'tsx' || ext === 'vue') return 'ts';
+    if (ext === 'js' || ext === 'jsx' || ext === 'cjs' || ext === 'mjs') return 'js';
+    if (ext === 'sh' || ext === 'zsh' || ext === 'yml' || ext === 'yaml') return 'sh';
+    return ext;
+  }
+
+  function computeDiffHunks(oldText, newText) {
+    const a = String(oldText ?? '').split(/\r?\n/);
+    const b = String(newText ?? '').split(/\r?\n/);
+    const ops = [];
+    // Myers/LCS dynamic programming with fallback linear slice for very large files
+    if (a.length * b.length <= 240000) {
+      const m = a.length;
+      const n = b.length;
+      const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+      for (let i = m - 1; i >= 0; i--) {
+        for (let j = n - 1; j >= 0; j--) {
+          if (a[i] === b[j]) dp[i][j] = dp[i + 1][j + 1] + 1;
+          else dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+      let i = 0;
+      let j = 0;
+      while (i < m && j < n) {
+        if (a[i] === b[j]) {
+          ops.push({ type: 'eq', oldIndex: i, newIndex: j, line: a[i] });
+          i++;
+          j++;
+        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+          ops.push({ type: 'del', oldIndex: i, line: a[i] });
+          i++;
+        } else {
+          ops.push({ type: 'add', newIndex: j, line: b[j] });
+          j++;
+        }
+      }
+      while (i < m) ops.push({ type: 'del', oldIndex: i, line: a[i++] });
+      while (j < n) ops.push({ type: 'add', newIndex: j, line: b[j++] });
+    } else {
+      let start = 0;
+      while (start < a.length && start < b.length && a[start] === b[start]) {
+        ops.push({ type: 'eq', oldIndex: start, newIndex: start, line: a[start] });
+        start++;
+      }
+      let endA = a.length - 1;
+      let endB = b.length - 1;
+      const tail = [];
+      while (endA >= start && endB >= start && a[endA] === b[endB]) {
+        tail.push({ type: 'eq', oldIndex: endA, newIndex: endB, line: a[endA] });
+        endA--;
+        endB--;
+      }
+      for (let i = start; i <= endA; i++) ops.push({ type: 'del', oldIndex: i, line: a[i] });
+      for (let j = start; j <= endB; j++) ops.push({ type: 'add', newIndex: j, line: b[j] });
+      for (let t = tail.length - 1; t >= 0; t--) ops.push(tail[t]);
+    }
+
+    const hunks = [];
+    let cur = null;
+    let idx = 0;
+    while (idx < ops.length) {
+      if (ops[idx].type === 'eq') {
+        idx++;
+        continue;
+      }
+      const ctxStart = Math.max(0, idx - 2);
+      let end = idx;
+      while (end < ops.length) {
+        if (ops[end].type !== 'eq') {
+          end++;
+          continue;
+        }
+        let lookahead = end;
+        while (lookahead < ops.length && lookahead < end + 3 && ops[lookahead].type === 'eq') lookahead++;
+        if (lookahead < ops.length && ops[lookahead].type !== 'eq') {
+          end = lookahead;
+        } else {
+          break;
+        }
+      }
+      const ctxEnd = Math.min(ops.length, end + 2);
+      const slice = ops.slice(ctxStart, ctxEnd);
+      const oldLines = slice.filter((o) => o.type !== 'add');
+      const newLines = slice.filter((o) => o.type !== 'del');
+      const oldStart = (oldLines[0]?.oldIndex ?? 0) + 1;
+      const newStart = (newLines[0]?.newIndex ?? 0) + 1;
+      cur = {
+        id: `hunk-${hunks.length + 1}`,
+        oldStart,
+        oldCount: oldLines.length,
+        newStart,
+        newCount: newLines.length,
+        lines: slice.map((o) => ({
+          type: o.type,
+          text: o.line,
+          oldIndex: o.oldIndex,
+          newIndex: o.newIndex,
+        })),
+      };
+      hunks.push(cur);
+      idx = ctxEnd;
+    }
+    return hunks;
+  }
+
+  function applyHunkDecisions(oldText, hunks, decisions = {}) {
+    const baseLines = String(oldText ?? '').split(/\r?\n/);
+    if (!Array.isArray(hunks) || !hunks.length) return String(oldText ?? '');
+    const sorted = [...hunks].sort((x, y) => x.oldStart - y.oldStart);
+    const out = [];
+    let cursor = 0; // 0-based index into baseLines
+    for (const hunk of sorted) {
+      const accepted = decisions[hunk.id] !== false && decisions[hunk.id] !== 'reject';
+      const hunkStart0 = Math.max(0, hunk.oldStart - 1);
+      while (cursor < hunkStart0 && cursor < baseLines.length) {
+        out.push(baseLines[cursor++]);
+      }
+      if (accepted) {
+        for (const item of hunk.lines) {
+          if (item.type === 'eq' || item.type === 'add') out.push(item.text);
+        }
+      } else {
+        for (const item of hunk.lines) {
+          if (item.type === 'eq' || item.type === 'del') out.push(item.text);
+        }
+      }
+      cursor = Math.min(baseLines.length, hunkStart0 + hunk.oldCount);
+    }
+    while (cursor < baseLines.length) {
+      out.push(baseLines[cursor++]);
+    }
+    return out.join('\n');
+  }
+
+  const exportedApi = { highlightLine, computeDiffHunks, applyHunkDecisions };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = exportedApi;
+  }
+  if (typeof document === 'undefined') return;
+
+  // Browser Workspace Mount
+  const paper = document.getElementById('code-paper');
+  const preview = document.getElementById('preview');
+  const headerActions = document.querySelector('#workspace .source-header .actions');
+  if (!paper || !preview) return;
+
+  const host = document.createElement('div');
+  host.id = 'prism-editor-host';
+  host.className = 'prism-ed-root';
+  host.setAttribute('role', 'region');
+  host.setAttribute('aria-label', '代码高亮与行内审查视图');
+
+  const inlineButlerWrap = document.createElement('div');
+  inlineButlerWrap.id = 'prism-inline-butler';
+  inlineButlerWrap.className = 'prism-inline-butler';
+  inlineButlerWrap.hidden = true;
+
+  const checkpointMenu = document.createElement('div');
+  checkpointMenu.id = 'prism-checkpoint-menu';
+  checkpointMenu.className = 'prism-checkpoint-menu';
+  checkpointMenu.hidden = true;
+
+  paper.classList.add('is-v2-engine', 'is-view-mode');
+  paper.prepend(inlineButlerWrap, checkpointMenu);
+  paper.append(host);
+
+  let currentText = '';
+  let currentPath = '';
+  let currentFindings = [];
+  let expandedFindingLines = new Set();
+  let editMode = false;
+  let activeLineNumber = 0;
+
+  // Toolbar extras inside source header
+  const toolbar = document.createElement('div');
+  toolbar.className = 'prism-editor-toolbar-extras';
+  const btnInlineAsk = document.createElement('button');
+  btnInlineAsk.type = 'button';
+  btnInlineAsk.textContent = '⌘I 改写';
+  btnInlineAsk.title = '行内唤醒小菱生成补丁 (⌘I)';
+
+  const btnEditMode = document.createElement('button');
+  btnEditMode.type = 'button';
+  btnEditMode.textContent = '⌘E 编辑';
+  btnEditMode.title = '切换行内编辑模式 (⌘E)';
+
+  const btnSaveEdit = document.createElement('button');
+  btnSaveEdit.type = 'button';
+  btnSaveEdit.className = 'primary';
+  btnSaveEdit.textContent = '⌘S 保存';
+  btnSaveEdit.hidden = true;
+
+  const btnCheckpoints = document.createElement('button');
+  btnCheckpoints.type = 'button';
+  btnCheckpoints.textContent = '时间机';
+  btnCheckpoints.title = '查看或恢复本地检查点快照';
+
+  toolbar.append(btnInlineAsk, btnEditMode, btnSaveEdit, btnCheckpoints);
+  if (headerActions) {
+    headerActions.prepend(toolbar);
+  }
+
+  function invokeTauri(cmd, args) {
+    return root.__TAURI__?.core?.invoke?.(cmd, args);
+  }
+
+  function syncToolbarVisibility() {
+    const hasFile = Boolean(currentPath);
+    toolbar.hidden = !hasFile;
+    btnSaveEdit.hidden = !editMode;
+    btnEditMode.textContent = editMode ? '退出编辑' : '⌘E 编辑';
+  }
+
+  function setEditMode(next) {
+    editMode = Boolean(next) && Boolean(currentPath);
+    paper.classList.toggle('is-edit-mode', editMode);
+    paper.classList.toggle('is-view-mode', !editMode);
+    preview.readOnly = !editMode;
+    syncToolbarVisibility();
+    if (editMode) {
+      preview.focus();
+    } else {
+      renderRows();
+    }
+  }
+
+  async function saveCheckpointSnapshot(note) {
+    if (!currentPath) return null;
+    try {
+      return await invokeTauri('workspace_checkpoint_save', {
+        relative: currentPath,
+        content: preview.value,
+        note: note || '手动保存',
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveInPlaceEdits() {
+    if (!currentPath || !editMode) return;
+    const expected = currentText;
+    const replacement = preview.value;
+    if (replacement === expected) {
+      setEditMode(false);
+      return;
+    }
+    try {
+      await saveCheckpointSnapshot('修改前自动备份');
+      await invokeTauri('workspace_apply_edit', {
+        relative: currentPath,
+        expected,
+        replacement,
+      });
+      await saveCheckpointSnapshot('⌘S 保存修改');
+      currentText = replacement;
+      setEditMode(false);
+      preview.dispatchEvent(new CustomEvent('prism:source-painted', { detail: { lines: replacement.split(/\r?\n/).length } }));
+      root.prismUX?.hud?.('check', '已保存修改并生成检查点');
+    } catch (err) {
+      root.prismUX?.toast?.(typeof err === 'string' ? err : '保存失败', 'warn');
+    }
+  }
+
+  function renderFindingCard(finding, lineNum) {
+    const card = document.createElement('div');
+    card.className = 'prism-ed-finding-card';
+    const head = document.createElement('div');
+    head.className = 'prism-ed-finding-head';
+    const title = document.createElement('strong');
+    title.textContent = `L${lineNum} · ${finding.rule || '本地规则'} (${finding.severity || 'medium'})`;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '收起';
+    closeBtn.addEventListener('click', () => {
+      expandedFindingLines.delete(lineNum);
+      renderRows();
+    });
+    head.append(title, closeBtn);
+
+    const msg = document.createElement('p');
+    msg.textContent = finding.message || '检测到潜在代码隐患。';
+
+    const actions = document.createElement('div');
+    actions.className = 'prism-ed-finding-actions';
+    const fixBtn = document.createElement('button');
+    fixBtn.type = 'button';
+    fixBtn.className = 'primary';
+    fixBtn.textContent = '问小菱修复';
+    fixBtn.addEventListener('click', () => {
+      const panel = document.getElementById('assistant-chat-panel');
+      if (panel?.hidden) document.getElementById('workspace-chat')?.click();
+      const q = `请针对 ${currentPath} 第 ${lineNum} 行（规则 ${finding.rule || '本地规则'}：${finding.message}）给出修复补丁建议。`;
+      root.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: q } }));
+    });
+    const inlineDiffBtn = document.createElement('button');
+    inlineDiffBtn.type = 'button';
+    inlineDiffBtn.textContent = '⌘I 行内修复';
+    inlineDiffBtn.addEventListener('click', () => {
+      openInlineButler(`修复第 ${lineNum} 行：${finding.message || finding.rule || '代码隐患'}`);
+    });
+    actions.append(fixBtn, inlineDiffBtn);
+    card.append(head, msg, actions);
+    return card;
+  }
+
+  function renderRows() {
+    if (editMode) return;
+    currentPath = root.prismLocalWorkspace?.activeFilePath?.() || document.getElementById('file')?.textContent || '';
+    currentText = typeof preview.value === 'string' ? preview.value : '';
+    syncToolbarVisibility();
+    host.replaceChildren();
+    const lines = currentText ? currentText.split(/\r\n|\r|\n/) : [];
+    const findingsByLine = new Map();
+    for (const item of currentFindings) {
+      const ln = Number(item?.line);
+      if (ln > 0 && !findingsByLine.has(ln)) findingsByLine.set(ln, item);
+    }
+    const lang = detectLang(currentPath);
+    const frag = document.createDocumentFragment();
+    const limit = Math.min(lines.length, 4000);
+    for (let i = 0; i < limit; i++) {
+      const lineNum = i + 1;
+      const row = document.createElement('div');
+      row.className = 'prism-ed-row';
+      row.dataset.line = String(lineNum);
+      if (lineNum === activeLineNumber) row.classList.add('is-active-line');
+      const finding = findingsByLine.get(lineNum);
+      if (finding) row.classList.add('is-has-finding');
+
+      const gutter = document.createElement('div');
+      gutter.className = 'prism-ed-gutter';
+      if (finding) {
+        const dot = document.createElement('button');
+        dot.type = 'button';
+        dot.className = 'prism-ed-finding-btn';
+        const sev = String(finding.severity || '').toLowerCase();
+        if (sev.includes('high') || sev.includes('crit') || sev.includes('高') || sev.includes('危')) {
+          dot.classList.add('is-high');
+        }
+        dot.title = finding.message || '展开问题卡片';
+        dot.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (expandedFindingLines.has(lineNum)) expandedFindingLines.delete(lineNum);
+          else expandedFindingLines.add(lineNum);
+          renderRows();
+        });
+        gutter.append(dot);
+      }
+      const numSpan = document.createElement('span');
+      numSpan.textContent = String(lineNum);
+      gutter.append(numSpan);
+      gutter.addEventListener('click', () => {
+        activeLineNumber = lineNum;
+        renderRows();
+      });
+
+      const codeEl = document.createElement('pre');
+      codeEl.className = 'prism-ed-code';
+      const tokens = highlightLine(lines[i], lang);
+      if (!tokens.length) {
+        codeEl.textContent = ' ';
+      } else {
+        for (const tok of tokens) {
+          if (tok.kind === 'plain') {
+            codeEl.append(document.createTextNode(tok.text));
+          } else {
+            const span = document.createElement('span');
+            span.className = `tok-${tok.kind}`;
+            span.textContent = tok.text;
+            codeEl.append(span);
+          }
+        }
+      }
+      row.append(gutter, codeEl);
+      if (finding && expandedFindingLines.has(lineNum)) {
+        row.append(renderFindingCard(finding, lineNum));
+      }
+      frag.append(row);
+    }
+    if (lines.length > limit) {
+      const notice = document.createElement('div');
+      notice.className = 'prism-ed-row';
+      notice.textContent = `…… 文件共 ${lines.length} 行，已渲染前 ${limit} 行（切换 ⌘E 编辑模式可查看全文）`;
+      frag.append(notice);
+    }
+    host.append(frag);
+  }
+
+  function renderInlineDiffHunks(oldText, newText) {
+    const hunks = computeDiffHunks(oldText, newText);
+    const decisions = {};
+    hunks.forEach((h) => { decisions[h.id] = true; });
+    const viewer = document.createElement('div');
+    viewer.className = 'prism-hunk-viewer';
+    if (!hunks.length) {
+      const empty = document.createElement('p');
+      empty.textContent = '小菱建议与当前文件内容一致，无差异 Hunk。';
+      viewer.append(empty);
+      return viewer;
+    }
+    for (const h of hunks) {
+      const box = document.createElement('div');
+      box.className = 'prism-hunk';
+      const head = document.createElement('div');
+      head.className = 'prism-hunk-head';
+      const info = document.createElement('span');
+      info.textContent = `@@ -${h.oldStart},${h.oldCount} +${h.newStart},${h.newCount} @@`;
+      const btns = document.createElement('div');
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'primary';
+      toggle.textContent = '已接受';
+      toggle.addEventListener('click', () => {
+        decisions[h.id] = !decisions[h.id];
+        toggle.classList.toggle('primary', decisions[h.id]);
+        toggle.textContent = decisions[h.id] ? '已接受' : '已忽略';
+      });
+      btns.append(toggle);
+      head.append(info, btns);
+
+      const linesBox = document.createElement('div');
+      linesBox.className = 'prism-hunk-lines';
+      for (const ln of h.lines) {
+        const div = document.createElement('div');
+        div.className = 'prism-hunk-line';
+        if (ln.type === 'add') div.classList.add('is-add');
+        else if (ln.type === 'del') div.classList.add('is-del');
+        const prefix = ln.type === 'add' ? '+ ' : ln.type === 'del' ? '- ' : '  ';
+        div.textContent = prefix + ln.text;
+        linesBox.append(div);
+      }
+      box.append(head, linesBox);
+      viewer.append(box);
+    }
+
+    const applyBar = document.createElement('div');
+    applyBar.className = 'prism-inline-butler-row';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'primary';
+    applyBtn.textContent = '应用已选 Hunk 并存快照';
+    applyBtn.addEventListener('click', async () => {
+      const nextText = applyHunkDecisions(oldText, hunks, decisions);
+      try {
+        await saveCheckpointSnapshot('⌘I 应用前自动备份');
+        await invokeTauri('workspace_apply_edit', {
+          relative: currentPath,
+          expected: oldText,
+          replacement: nextText,
+        });
+        await saveCheckpointSnapshot('⌘I 应用小菱补丁');
+        currentText = nextText;
+        preview.value = nextText;
+        inlineButlerWrap.hidden = true;
+        preview.dispatchEvent(new CustomEvent('prism:source-painted', { detail: { lines: nextText.split(/\r?\n/).length } }));
+        root.prismUX?.hud?.('check', '已应用 Hunk 差异并保存检查点');
+      } catch (err) {
+        root.prismUX?.toast?.(typeof err === 'string' ? err : '应用补丁失败', 'warn');
+      }
+    });
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = '关闭对比';
+    cancelBtn.addEventListener('click', () => { inlineButlerWrap.hidden = true; });
+    applyBar.append(applyBtn, cancelBtn);
+    viewer.append(applyBar);
+    return viewer;
+  }
+
+  function extractReplacementBlock(text) {
+    const m = String(text || '').match(/```[a-zA-Z0-9_-]*\n([\s\S]*?)```/);
+    return m ? m[1] : null;
+  }
+
+  function openInlineButler(prefill = '') {
+    if (!currentPath) {
+      root.prismUX?.toast?.('请先在左侧选择或打开一个本地源码文件');
+      return;
+    }
+    inlineButlerWrap.hidden = false;
+    inlineButlerWrap.replaceChildren();
+    const row = document.createElement('div');
+    row.className = 'prism-inline-butler-row';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'prism-inline-butler-input';
+    input.placeholder = `让小菱改写 ${currentPath}（输入需求后回车）…`;
+    input.value = prefill;
+    const goBtn = document.createElement('button');
+    goBtn.type = 'button';
+    goBtn.className = 'primary';
+    goBtn.textContent = '生成 Hunk Diff';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '取消';
+    closeBtn.addEventListener('click', () => { inlineButlerWrap.hidden = true; });
+    row.append(input, goBtn, closeBtn);
+    const statusLine = document.createElement('p');
+    statusLine.className = 'status';
+    inlineButlerWrap.append(row, statusLine);
+
+    async function requestProposal() {
+      const prompt = input.value.trim();
+      if (!prompt) return;
+      goBtn.disabled = true;
+      statusLine.textContent = '小菱正在生成局部代码变更提案…';
+      try {
+        const res = await invokeTauri('workspace_local_assistant_proposal', {
+          request: {
+            relative: currentPath,
+            instruction: prompt,
+            expected: currentText,
+          },
+        });
+        const proposed = res?.replacement || extractReplacementBlock(res?.answer || res?.reply || '') || currentText;
+        statusLine.textContent = '请勾选要应用的 Hunk 差异块：';
+        const existingViewer = inlineButlerWrap.querySelector('.prism-hunk-viewer');
+        if (existingViewer) existingViewer.remove();
+        inlineButlerWrap.append(renderInlineDiffHunks(currentText, proposed));
+      } catch (err) {
+        statusLine.textContent = typeof err === 'string' ? err : '本机模型生成失败，请在右侧小菱面板中发起对话。';
+      } finally {
+        goBtn.disabled = false;
+      }
+    }
+    goBtn.addEventListener('click', requestProposal);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        void requestProposal();
+      } else if (e.key === 'Escape') {
+        inlineButlerWrap.hidden = true;
+      }
+    });
+    input.focus();
+  }
+
+  async function toggleCheckpointsPopover() {
+    if (!checkpointMenu.hidden) {
+      checkpointMenu.hidden = true;
+      return;
+    }
+    if (!currentPath) return;
+    checkpointMenu.hidden = false;
+    checkpointMenu.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'prism-inline-butler-row';
+    const title = document.createElement('strong');
+    title.textContent = `检查点时间机 · ${currentPath}`;
+    const snapBtn = document.createElement('button');
+    snapBtn.type = 'button';
+    snapBtn.className = 'primary';
+    snapBtn.textContent = '+ 立即保存快照';
+    snapBtn.addEventListener('click', async () => {
+      await saveCheckpointSnapshot('手动时间点');
+      checkpointMenu.hidden = true;
+      await toggleCheckpointsPopover();
+    });
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '关闭';
+    closeBtn.addEventListener('click', () => { checkpointMenu.hidden = true; });
+    head.append(title, snapBtn, closeBtn);
+    checkpointMenu.append(head);
+
+    try {
+      const data = await invokeTauri('workspace_checkpoint_list', { relative: currentPath });
+      const items = Array.isArray(data?.items) ? data.items : [];
+      if (!items.length) {
+        const empty = document.createElement('p');
+        empty.className = 'status';
+        empty.textContent = '当前文件暂无检查点，点击“+ 立即保存快照”或在 ⌘S / ⌘I 保存时自动创建。';
+        checkpointMenu.append(empty);
+        return;
+      }
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'prism-checkpoint-item';
+        const ts = item.created_at ? new Date(item.created_at * 1000).toLocaleString() : '';
+        const meta = document.createElement('span');
+        meta.textContent = `${item.note || '代码快照'} · ${ts} · ${item.bytes} B`;
+        const restoreBtn = document.createElement('button');
+        restoreBtn.type = 'button';
+        restoreBtn.textContent = '恢复此版本';
+        restoreBtn.addEventListener('click', async () => {
+          try {
+            const res = await invokeTauri('workspace_checkpoint_restore', { checkpointId: item.id });
+            if (typeof res?.content === 'string') {
+              currentText = res.content;
+              preview.value = res.content;
+              checkpointMenu.hidden = true;
+              preview.dispatchEvent(new CustomEvent('prism:source-painted', { detail: { lines: res.content.split(/\r?\n/).length } }));
+              root.prismUX?.hud?.('check', '已恢复至历史检查点');
+            }
+          } catch (err) {
+            root.prismUX?.toast?.(typeof err === 'string' ? err : '恢复失败', 'warn');
+          }
+        });
+        row.append(meta, restoreBtn);
+        checkpointMenu.append(row);
+      }
+    } catch (err) {
+      const p = document.createElement('p');
+      p.className = 'status';
+      p.textContent = typeof err === 'string' ? err : '无法读取检查点历史';
+      checkpointMenu.append(p);
+    }
+  }
+
+  btnInlineAsk.addEventListener('click', () => openInlineButler());
+  btnEditMode.addEventListener('click', () => setEditMode(!editMode));
+  btnSaveEdit.addEventListener('click', () => void saveInPlaceEdits());
+  btnCheckpoints.addEventListener('click', () => void toggleCheckpointsPopover());
+
+  preview.addEventListener('prism:source-painted', () => {
+    inlineButlerWrap.hidden = true;
+    checkpointMenu.hidden = true;
+    renderRows();
+  });
+
+  root.addEventListener('prism:file-findings-updated', (e) => {
+    currentFindings = Array.isArray(e?.detail?.items) ? e.detail.items : [];
+    expandedFindingLines.clear();
+    if (currentFindings.length) expandedFindingLines.add(Number(currentFindings[0].line));
+    renderRows();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.isComposing || document.body.classList.contains('prism-role-admin')) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (key === 'i') {
+      e.preventDefault();
+      openInlineButler();
+    } else if (key === 'e') {
+      e.preventDefault();
+      setEditMode(!editMode);
+    } else if (key === 's' && editMode) {
+      e.preventDefault();
+      void saveInPlaceEdits();
+    }
+  });
+
+  root.prismEditor = Object.freeze({
+    ...exportedApi,
+    openInlineButler,
+    setEditMode,
+    renderRows,
+  });
+})(typeof window !== 'undefined' ? window : globalThis);

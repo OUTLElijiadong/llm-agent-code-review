@@ -28,6 +28,7 @@ from app.api.v1 import (
     avatars,
     beta_invites,
     billing,
+    butler_council,
     code_files,
     copilot_security,
     secops,
@@ -136,3 +137,4 @@ api_router.include_router(rbac.router, prefix="/rbac", tags=["RBAC权限管理"]
 api_router.include_router(pentest.router, prefix="/pentest", tags=["渗透测试"])
 api_router.include_router(pentest_admin_evidence.router, prefix="/pentest")
 api_router.include_router(remote_pentest.router, prefix="/remote-pentest", tags=["远程网站安全评估"])
+api_router.include_router(butler_council.router, prefix="/butler-council", tags=["小菱协同群"])

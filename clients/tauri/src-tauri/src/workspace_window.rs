@@ -48,6 +48,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 
 const WINDOW_LABEL: &str = "workspace";
+const TRAY_POPOVER_LABEL: &str = "tray-popover";
 const MENU_ID: &str = "prism-workspace";
 const TRAY_ID: &str = "prism-tray";
 const MAX_RECENT_WORKSPACES: usize = 8;
@@ -2540,6 +2541,364 @@ fn popout_navigation(url: &Url) -> bool {
         && url.fragment().is_none()
 }
 
+fn tray_popover_navigation(url: &Url) -> bool {
+    url.scheme() == LOCAL_ORIGIN.0
+        && url.host_str() == Some(LOCAL_ORIGIN.1)
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/tray-popover.html"
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct WorkspaceCheckpointEntry {
+    id: String,
+    relative: String,
+    note: String,
+    created_at: u64,
+    bytes: usize,
+    content: String,
+}
+
+fn checkpoints_file_path(app: &AppHandle, root: &Path) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "无法定位本机检查点目录。".to_string())?
+        .join("checkpoints");
+    fs::create_dir_all(&dir).map_err(|_| "无法创建本机检查点目录。".to_string())?;
+    let mut hasher = Sha256::new();
+    hasher.update(root.to_string_lossy().as_bytes());
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(dir.join(format!("{digest}.json")))
+}
+
+fn normalize_workspace_relative(raw: &str) -> Result<String, String> {
+    let clean = raw.trim().replace('\\', "/");
+    if clean.is_empty() || clean.starts_with('/') || clean.contains('\0') {
+        return Err("文件路径无效。".into());
+    }
+    let path = Path::new(&clean);
+    let mut parts = Vec::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.is_empty() {
+                    return Err("文件路径无效。".into());
+                }
+                parts.push(s.into_owned());
+            }
+            _ => return Err("文件路径不能包含父级或绝对路径。".into()),
+        }
+    }
+    if parts.is_empty() {
+        return Err("文件路径无效。".into());
+    }
+    Ok(parts.join("/"))
+}
+
+fn load_checkpoints_for(path: &Path) -> Vec<WorkspaceCheckpointEntry> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<WorkspaceCheckpointEntry>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_checkpoints_atomic(path: &Path, items: &[WorkspaceCheckpointEntry]) -> Result<(), String> {
+    let encoded = serde_json::to_vec(items).map_err(|_| "无法序列化检查点。".to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, encoded).map_err(|_| "保存检查点失败。".to_string())?;
+    fs::rename(&tmp, path).map_err(|_| "写入检查点失败。".to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn workspace_checkpoint_save(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: String,
+    content: String,
+    note: Option<String>,
+) -> Result<serde_json::Value, String> {
+    require_code_workspace(&window)?;
+    if content.len() > 512 * 1024 {
+        return Err("检查点内容超过 512 KB 上限。".into());
+    }
+    let rel = normalize_workspace_relative(&relative)?;
+    let (_, active) = state.current()?;
+    let store_path = checkpoints_file_path(window.app_handle(), active.root_path())?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let id = Uuid::new_v4().to_string();
+    let clean_note: String = note
+        .unwrap_or_else(|| "手动快照".into())
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    let bytes = content.len();
+    let entry = WorkspaceCheckpointEntry {
+        id: id.clone(),
+        relative: rel.clone(),
+        note: if clean_note.trim().is_empty() { "代码快照".into() } else { clean_note.trim().into() },
+        created_at: now,
+        bytes,
+        content,
+    };
+    let mut list = load_checkpoints_for(&store_path);
+    list.insert(0, entry.clone());
+    list.truncate(30);
+    save_checkpoints_atomic(&store_path, &list)?;
+    Ok(serde_json::json!({
+        "id": entry.id,
+        "relative": entry.relative,
+        "note": entry.note,
+        "created_at": entry.created_at,
+        "bytes": entry.bytes,
+    }))
+}
+
+#[tauri::command]
+async fn workspace_checkpoint_list(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    relative: Option<String>,
+) -> Result<serde_json::Value, String> {
+    require_code_workspace(&window)?;
+    let filter_rel = match relative {
+        Some(raw) if !raw.trim().is_empty() => Some(normalize_workspace_relative(&raw)?),
+        _ => None,
+    };
+    let (_, active) = state.current()?;
+    let store_path = checkpoints_file_path(window.app_handle(), active.root_path())?;
+    let list = load_checkpoints_for(&store_path);
+    let items: Vec<serde_json::Value> = list
+        .into_iter()
+        .filter(|item| filter_rel.as_ref().is_none_or(|f| &item.relative == f))
+        .map(|item| {
+            serde_json::json!({
+                "id": item.id,
+                "relative": item.relative,
+                "note": item.note,
+                "created_at": item.created_at,
+                "bytes": item.bytes,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({ "items": items }))
+}
+
+#[tauri::command]
+async fn workspace_checkpoint_restore(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    checkpoint_id: String,
+) -> Result<serde_json::Value, String> {
+    require_code_workspace(&window)?;
+    let clean_id = checkpoint_id.trim();
+    if clean_id.is_empty() {
+        return Err("缺少检查点编号。".into());
+    }
+    let (_, active) = state.current()?;
+    let store_path = checkpoints_file_path(window.app_handle(), active.root_path())?;
+    let list = load_checkpoints_for(&store_path);
+    let entry = list
+        .into_iter()
+        .find(|item| item.id == clean_id)
+        .ok_or_else(|| "未找到对应的检查点。".to_string())?;
+    let rel = normalize_workspace_relative(&entry.relative)?;
+    let root_canon = active
+        .root_path()
+        .canonicalize()
+        .map_err(|_| "无法定位当前工作区目录。".to_string())?;
+    let target = root_canon.join(&rel);
+    if let Some(parent) = target.parent() {
+        if parent.exists() {
+            let parent_canon = parent.canonicalize().map_err(|_| "目标目录不可访问。".to_string())?;
+            if !parent_canon.starts_with(&root_canon) {
+                return Err("检查点路径越界，已拒绝恢复。".into());
+            }
+        } else {
+            fs::create_dir_all(parent).map_err(|_| "创建目标目录失败。".to_string())?;
+        }
+    }
+    if target.exists() {
+        let target_canon = target.canonicalize().map_err(|_| "目标文件不可访问。".to_string())?;
+        if !target_canon.starts_with(&root_canon) {
+            return Err("检查点路径越界，已拒绝恢复。".into());
+        }
+    }
+    fs::write(&target, entry.content.as_bytes()).map_err(|_| "写入恢复文件失败。".to_string())?;
+    Ok(serde_json::json!({
+        "id": entry.id,
+        "relative": rel,
+        "restored": true,
+        "content": entry.content,
+    }))
+}
+
+#[tauri::command]
+async fn workspace_butler_council(
+    window: Webview,
+    account: State<'_, DesktopAccount>,
+    scope: String,
+    action: String,
+    payload: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let body = payload.unwrap_or_else(|| serde_json::json!({}));
+    let unwrap_data = |val: serde_json::Value| val.get("data").cloned().unwrap_or(val);
+    match action.as_str() {
+        "overview" => {
+            let mut api_path = "/api/butler-council/overview".to_string();
+            if let Some(limit) = body.get("limit").and_then(|v| v.as_i64()) {
+                let bounded = limit.clamp(1, 200);
+                api_path = format!("{api_path}?limit={bounded}");
+            }
+            account
+                .authorized::<serde_json::Value>(&scope, reqwest::Method::GET, &api_path, None, 512 * 1024)
+                .await
+                .map(unwrap_data)
+        }
+        "send_message" => {
+            account
+                .authorized::<serde_json::Value>(
+                    &scope,
+                    reqwest::Method::POST,
+                    "/api/butler-council/messages",
+                    Some(body),
+                    512 * 1024,
+                )
+                .await
+                .map(unwrap_data)
+        }
+        "nudge_pending" => {
+            account
+                .authorized::<serde_json::Value>(
+                    &scope,
+                    reqwest::Method::POST,
+                    "/api/butler-council/nudge-pending",
+                    None,
+                    512 * 1024,
+                )
+                .await
+                .map(unwrap_data)
+        }
+        "decide" => {
+            let approval_id = body
+                .get("approval_id")
+                .and_then(|v| v.as_i64())
+                .filter(|&id| id > 0)
+                .ok_or_else(|| "审批编号无效。".to_string())?;
+            let api_path = format!("/api/butler-council/approvals/{approval_id}/decide");
+            let approve = body.get("approve").and_then(|v| v.as_bool()).unwrap_or_else(|| {
+                body.get("decision")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s == "approve")
+            });
+            let note = body
+                .get("note")
+                .or_else(|| body.get("comment"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let decision_body = serde_json::json!({
+                "approve": approve,
+                "note": note,
+            });
+            account
+                .authorized::<serde_json::Value>(
+                    &scope,
+                    reqwest::Method::POST,
+                    &api_path,
+                    Some(decision_body),
+                    512 * 1024,
+                )
+                .await
+                .map(unwrap_data)
+        }
+        _ => Err("不支持的协同群操作。".into()),
+    }
+}
+
+#[tauri::command]
+async fn workspace_dynamic_ops(
+    window: Webview,
+    account: State<'_, DesktopAccount>,
+    scope: String,
+    action: String,
+    payload: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let unwrap_data = |val: serde_json::Value| val.get("data").cloned().unwrap_or(val);
+    match action.as_str() {
+        "summary" => {
+            account
+                .authorized::<serde_json::Value>(
+                    &scope,
+                    reqwest::Method::GET,
+                    "/api/butler-council/ops/summary",
+                    None,
+                    512 * 1024,
+                )
+                .await
+                .map(unwrap_data)
+        }
+        "execute" => {
+            account
+                .authorized::<serde_json::Value>(
+                    &scope,
+                    reqwest::Method::POST,
+                    "/api/butler-council/ops/execute",
+                    Some(payload.unwrap_or_else(|| serde_json::json!({}))),
+                    512 * 1024,
+                )
+                .await
+                .map(unwrap_data)
+        }
+        _ => Err("不支持的动态运维操作。".into()),
+    }
+}
+
+#[tauri::command]
+async fn workspace_tray_action(window: Webview, action: String) -> Result<serde_json::Value, String> {
+    let from_popover = window.label() == TRAY_POPOVER_LABEL
+        && window.url().is_ok_and(|url| tray_popover_navigation(&url));
+    if !from_popover {
+        require_workspace(&window)?;
+    }
+    let app = window.app_handle().clone();
+    if let Some(pop) = app.get_webview_window(TRAY_POPOVER_LABEL) {
+        let _ = pop.hide();
+    }
+    let trimmed = action.trim();
+    if trimmed == "quit" {
+        app.exit(0);
+        return Ok(serde_json::json!({ "ok": true, "action": "quit" }));
+    }
+    let allowed = matches!(
+        trimmed,
+        "open_main" | "new_review" | "open_council" | "open_butler" | "check_update"
+    ) || (trimmed.starts_with("open_recent:") && trimmed.len() <= 80);
+    if !allowed {
+        return Err("不支持的托盘快捷动作。".into());
+    }
+    open_or_focus(&app).map_err(|_| "无法激活 Prism 主窗口。".to_string())?;
+    if trimmed != "open_main" {
+        let _ = app.emit_to(WINDOW_LABEL, "prism:tray-action", trimmed.to_string());
+    }
+    Ok(serde_json::json!({ "ok": true, "action": trimmed }))
+}
+
 fn validate_official_external_url(raw: &str) -> Result<Url, String> {
     let parsed = Url::parse(raw.trim()).map_err(|_| "链接格式无效。".to_string())?;
     if parsed.scheme() != "https"
@@ -2849,6 +3208,12 @@ pub(crate) fn open_or_focus(app: &AppHandle) -> tauri::Result<()> {
         .min_inner_size(560.0, 400.0)
         .on_navigation(local_navigation)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
     if let (Some(x), Some(y)) = (geo.x, geo.y) {
         if position_visible_on_monitors(app, x, y, geo.width, geo.height) {
             builder = builder.position(f64::from(x), f64::from(y));
@@ -2920,6 +3285,65 @@ fn build_tray_menu(
     }
 }
 
+fn toggle_tray_popover(
+    app: &AppHandle,
+    position: Option<tauri::PhysicalPosition<f64>>,
+) -> tauri::Result<()> {
+    let width = 360.0;
+    let height = 440.0;
+    if let Some(pop) = app.get_webview_window(TRAY_POPOVER_LABEL) {
+        if pop.is_visible().unwrap_or(false) {
+            let _ = pop.hide();
+            return Ok(());
+        }
+        if let Some(pos) = position {
+            let scale = pop.scale_factor().unwrap_or(1.0).max(0.5);
+            let lx = (pos.x / scale - width / 2.0).max(8.0);
+            let ly = (pos.y / scale + 8.0).max(28.0);
+            let _ = pop.set_position(tauri::LogicalPosition::new(lx, ly));
+        }
+        pop.show()?;
+        let _ = pop.set_focus();
+        return Ok(());
+    }
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        TRAY_POPOVER_LABEL,
+        WebviewUrl::App("tray-popover.html".into()),
+    )
+    .title("Prism 菜单栏")
+    .inner_size(width, height)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .visible(false)
+    .on_navigation(tray_popover_navigation)
+    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    if let Some(pos) = position {
+        let scale = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map(|m| m.scale_factor())
+            .unwrap_or(1.0)
+            .max(0.5);
+        let lx = (pos.x / scale - width / 2.0).max(8.0);
+        let ly = (pos.y / scale + 8.0).max(28.0);
+        builder = builder.position(lx, ly);
+    }
+    let created = builder.build()?;
+    let win_ref = created.clone();
+    created.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            let _ = win_ref.hide();
+        }
+    });
+    created.show()?;
+    let _ = created.set_focus();
+    Ok(())
+}
+
 pub(crate) fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = build_tray_menu(app, 0, 0)?;
     TrayIconBuilder::with_id(TRAY_ID)
@@ -2942,10 +3366,11 @@ pub(crate) fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
+                position,
                 ..
             } = event
             {
-                let _ = open_or_focus(tray.app_handle());
+                let _ = toggle_tray_popover(tray.app_handle(), Some(position));
             }
         })
         .build(app)?;
@@ -3235,6 +3660,12 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             workspace_confirm_dialog,
             workspace_open_secondary_window,
             workspace_popout_payload,
+            workspace_checkpoint_save,
+            workspace_checkpoint_list,
+            workspace_checkpoint_restore,
+            workspace_butler_council,
+            workspace_dynamic_ops,
+            workspace_tray_action,
         ])
 }
 

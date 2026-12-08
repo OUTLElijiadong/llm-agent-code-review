@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-butler-council"
+description = "Enables the workspace_butler_council command without any pre-configured scope."
+commands.allow = ["workspace_butler_council"]
+
+[[permission]]
+identifier = "deny-workspace-butler-council"
+description = "Denies the workspace_butler_council command without any pre-configured scope."
+commands.deny = ["workspace_butler_council"]

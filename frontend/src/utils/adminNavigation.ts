@@ -3,8 +3,8 @@ export const ADMIN_NAVIGATION_GROUPS = [
     key: 'platform',
     title: '平台治理',
     paths: [
-      '/admin/governance', '/admin/operations', '/admin/security-center', '/admin/access',
-      '/admin/platform', '/admin/enterprise-asset-publications',
+      '/butler-council', '/admin/governance', '/admin/operations', '/admin/security-center',
+      '/admin/access', '/admin/platform', '/admin/enterprise-asset-publications',
     ],
   },
   {

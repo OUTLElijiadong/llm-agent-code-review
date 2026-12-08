@@ -37,6 +37,7 @@
     const isAdmin = rights?.overview === true || rights?.role === 'admin' || rights?.role === 'super_admin';
     const specs = isAdmin
       ? [
+          { key: 'butler-council', label: '小菱协同指挥台', onOpen: () => window.prismCouncil?.openStage?.() },
           { key: 'admin-panorama', label: '全景大屏', onOpen: b => window.prismDashboards?.openAdminCommandCenter?.(b) },
           { key: 'rbac-users', label: '用户权限', onOpen: b => window.prismRbacCenter?.open?.(b, 'users') },
           { key: 'ops-approvals', label: '治理审批', onOpen: b => window.prismParityOps?.open?.(b, 'approvals') },
@@ -294,6 +295,8 @@
     const oldLabel = oldFocus?.getAttribute('aria-label') || oldFocus?.textContent;
     rail.replaceChildren();
     if (!currentRights) {
+      document.body.classList.remove('prism-role-admin', 'prism-role-member');
+      window.prismCouncil?.hideStage?.();
       syncVisibility();
       return;
     }
@@ -303,6 +306,17 @@
     const isAdmin = r.overview === true;
     // 管理员账号只保留管理面；代码/审查入口在原生导航中同样隔离。
     const platformAdmin = isAdmin || r.role === 'admin' || r.role === 'super_admin';
+    document.body.classList.toggle('prism-role-admin', platformAdmin);
+    document.body.classList.toggle('prism-role-member', !platformAdmin);
+    try {
+      const prevSnap = JSON.parse(localStorage.getItem('prism.tray.snapshot') || '{}');
+      localStorage.setItem('prism.tray.snapshot', JSON.stringify({
+        ...prevSnap,
+        role: r.role || prevSnap.role || 'user',
+        displayName: window.prismAccount?.identity?.()?.display_name || prevSnap.displayName || '',
+        updatedAt: Date.now(),
+      }));
+    } catch { /* ignore */ }
     const platformOwner = r.finance === true;
     const hasPerm = (code) => isAdmin || perms.has(code);
     const space = window.prismUX?.getSpace?.() || 'personal';
@@ -364,6 +378,9 @@
         companyLink('企业公告栏', 'report', 'announcement', 'ent-announcement'),
         companyLink('企业内部论坛', 'chat', 'forum', 'ent-forum'),
         companyLink('企业协作会话', 'sparkles', 'chat', 'ent-chat'),
+        ...(['owner', 'admin'].includes(selected?.role)
+          ? [navItem('企业小菱协同群', 'chat', () => window.prismCouncil?.openStage?.(), { navKey: 'butler-council', stayOnStage: false })]
+          : []),
         navItem('企业与小组用量', 'wallet', b => window.prismDashboards?.openTokenUsage?.(b, { preferEnterprise: true }), { navKey: 'token-usage' }),
       ];
       const g = navGroup('企业空间导航', entItems);
@@ -442,6 +459,7 @@
     // 3. Admin Navigation Groups (1:1 with Web ADMIN_NAVIGATION_GROUPS)
     if (isAdmin) {
       const adminItems = [
+        navItem('小菱协同指挥台', 'chat', () => window.prismCouncil?.openStage?.(), { navKey: 'butler-council', stayOnStage: false }),
         navItem('系统全景大屏', 'grid', b => window.prismDashboards?.openAdminCommandCenter?.(b), { navKey: 'admin-panorama' }),
         navItem('用户与权限中心', 'shield', b =>
           window.prismRbacCenter ? window.prismRbacCenter.open(b, 'users') : window.prismSections?.open?.(b, '/admin/access?section=users'),
@@ -485,6 +503,9 @@
     syncVisibility();
     buildTopTabs(currentRights);
     syncActiveNav();
+    if (platformAdmin && !document.body.classList.contains('prism-page-active')) {
+      window.prismCouncil?.openStage?.();
+    }
     if (oldFocus) {
       const equivalent = [...rail.querySelectorAll('button:not(:disabled)')].find(b =>
         (b.getAttribute('aria-label') || b.textContent) === oldLabel);
@@ -554,7 +575,12 @@
     cloudSwitchBtn.hidden = !(currentRights && sections.has('projects'));
   }
 
-  window.addEventListener('prism:page-changed', syncActiveNav);
+  window.addEventListener('prism:page-changed', () => {
+    if (document.body.classList.contains('prism-page-active')) {
+      window.prismCouncil?.hideStage?.();
+    }
+    syncActiveNav();
+  });
 
   new MutationObserver(() => {
     syncActiveNav();
@@ -637,7 +663,7 @@
         renderUpdateBanner(info);
         if (statusEl && manual) statusEl.textContent = `发现新版本 v${info.latest}，顶部已显示下载引导条。`;
       } else if (manual) {
-        const msg = `当前 v${info?.current || '0.27.21'} 已是最新版本。`;
+        const msg = `当前 v${info?.current || '0.27.22'} 已是最新版本。`;
         if (statusEl) statusEl.textContent = msg;
         window.prismUX?.toast?.(msg);
       }
@@ -844,13 +870,18 @@
   });
 
   function dispatchTrayAction(action) {
-    if (action === 'check-update') {
+    if (action === 'check-update' || action === 'check_update') {
       void checkForUpdate(true);
+    } else if (action === 'open_council') {
+      window.prismCouncil?.openStage?.();
+    } else if (action === 'open_butler') {
+      const panel = document.getElementById('assistant-chat-panel');
+      if (panel?.hidden) document.getElementById('workspace-chat')?.click();
     } else if (action === 'reports') {
       window.prismLibrary?.openContent?.('reports', document.body);
     } else if (action === 'tasks') {
       window.prismDashboards?.openTasksProgress?.(document.body);
-    } else if (action === 'new-review') {
+    } else if (action === 'new-review' || action === 'new_review') {
       if (window.prismQualityReview?.open) window.prismQualityReview.open(document.body);
       else window.prismParityOps?.open?.(document.body, 'start-review');
     } else if (action === 'open-folder') {
@@ -869,8 +900,9 @@
       window.prismLocalWorkspace?.adjustCodeZoom?.(-1);
     } else if (action === 'zoom-reset') {
       window.prismLocalWorkspace?.adjustCodeZoom?.(0);
-    } else if (action.startsWith('open-recent:')) {
-      void window.prismLocalWorkspace?.openRecent?.(action.slice('open-recent:'.length));
+    } else if (action.startsWith('open-recent:') || action.startsWith('open_recent:')) {
+      const id = action.slice(action.indexOf(':') + 1);
+      void window.prismLocalWorkspace?.openRecent?.(id);
     } else if (action === 'close-tab') {
       window.prismLocalWorkspace?.closeActiveTab?.();
     } else if (action === 'toggle-sidebar') {
@@ -907,6 +939,10 @@
     dispatchTrayAction(String(event?.payload || ''));
   });
   window.__TAURI__?.event?.listen?.('prism:deep-link', (event) => handleDeepLink(event?.payload));
+
+  document.getElementById('role-home-link')?.addEventListener('click', () => {
+    window.prismCouncil?.hideStage?.();
+  });
 
   window.prismShellUpdate = Object.freeze({ checkForUpdate, handleDeepLink, openShortcutsModal, dispatchTrayAction });
 

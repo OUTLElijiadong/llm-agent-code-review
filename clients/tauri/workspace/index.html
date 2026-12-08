@@ -84,6 +84,10 @@
   <script src="prism-shell.js" defer></script>
   <script src="prism-components-ux.js" defer></script>
   <script src="prism-interactions.js" defer></script>
+  <link rel="stylesheet" href="prism-native-v2.css">
+  <script src="prism-editor.js" defer></script>
+  <script src="prism-omnibar.js" defer></script>
+  <script src="prism-council.js" defer></script>
 </head>
 <body>
   <svg id="prism-icon-sprite" class="prism-svg-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -124,8 +128,8 @@
     <symbol id="prism-glyph-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18L12 4zm0 5.5v4.5m0 3h.01" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="prism-glyph-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2m-7.5 0 .8 13h8.4l.8-13" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </svg>
-  <header class="bar">
-    <div class="app-identity">
+  <header class="bar" data-tauri-drag-region>
+    <div class="app-identity" data-tauri-drag-region>
       <span class="app-mark" aria-hidden="true"></span>
       <h1>Prism</h1>
       <button id="role-home-link" type="button" aria-label="返回账号首页" title="返回我的首页">首页</button>
@@ -177,6 +181,7 @@
       <div id="rail-resizer" class="prism-sash" role="separator" aria-orientation="vertical" aria-label="调整文件树宽度"></div>
     </aside>
     <main class="editor-canvas">
+      <section id="prism-admin-stage" class="prism-admin-stage" aria-label="管理员全景与小菱协同指挥台" hidden></section>
       <section id="role-home" aria-labelledby="role-home-title" hidden>
         <div class="role-header">
           <div><h2 id="role-home-title" tabindex="-1">我的工作台</h2>
@@ -365,7 +370,7 @@
       </div>
       <p id="checkpoint-storage-policy" class="status" hidden>在此 Mac 保存文件列表、当前源码和待应用草稿。</p>
       <div class="prism-pref-row prism-version-row">
-        <span class="prism-pref-label">当前版本 · <strong id="prism-client-version">0.27.21</strong></span>
+        <span class="prism-pref-label">当前版本 · <strong id="prism-client-version">0.27.22</strong></span>
         <button id="manual-check-update" type="button">检查客户端更新</button>
       </div>
       <p id="workspace-resume-status" class="status" role="status"></p>

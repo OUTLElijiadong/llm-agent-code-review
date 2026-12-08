@@ -1,0 +1,693 @@
+/* Prism Native Desktop v0.27.22 — Unified macOS Experience, Role-Isolated Stage & Row-Aligned Code Engine */
+
+:root {
+  --prism-hairline: color-mix(in srgb, var(--ink, #0f172a) 11%, transparent);
+  --prism-hairline-strong: color-mix(in srgb, var(--ink, #0f172a) 20%, transparent);
+  --prism-surface-canvas: var(--paper, #f7f9fc);
+  --prism-surface-elevated: var(--panel, #ffffff);
+  --prism-surface-subtle: color-mix(in srgb, var(--ink, #0f172a) 4%, transparent);
+  --prism-accent: #2563eb;
+  --prism-accent-soft: rgba(37, 99, 235, 0.12);
+  --prism-success: #059669;
+  --prism-warn: #d97706;
+  --prism-danger: #dc2626;
+  --prism-titlebar-h: 38px;
+}
+
+:root[data-theme="dark"] {
+  --prism-hairline: rgba(255, 255, 255, 0.1);
+  --prism-hairline-strong: rgba(255, 255, 255, 0.18);
+  --prism-surface-canvas: #0f172a;
+  --prism-surface-elevated: #162033;
+  --prism-surface-subtle: rgba(255, 255, 255, 0.05);
+  --prism-accent: #60a5fa;
+  --prism-accent-soft: rgba(96, 165, 250, 0.16);
+}
+
+/* 1. Integrated macOS 38px Overlay Titlebar */
+header.bar {
+  height: var(--prism-titlebar-h);
+  min-height: var(--prism-titlebar-h);
+  padding: 0 12px 0 78px;
+  gap: 8px;
+  border-bottom: 1px solid var(--prism-hairline);
+  background: color-mix(in srgb, var(--prism-surface-elevated) 88%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-app-region: drag;
+  box-shadow: none;
+}
+
+header.bar button,
+header.bar input,
+header.bar select,
+header.bar .prism-top-tabs,
+header.bar .actions,
+header.bar [role="button"] {
+  -webkit-app-region: no-drag;
+}
+
+header.bar .app-identity {
+  gap: 6px;
+}
+
+header.bar .app-identity h1 {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+header.bar button {
+  min-height: 26px;
+  padding: 3px 9px;
+  font-size: 12px;
+  border-radius: 7px;
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+
+header.bar button:hover:not(:disabled) {
+  background: var(--prism-surface-subtle);
+  border-color: var(--prism-hairline);
+}
+
+header.bar button.primary {
+  background: var(--prism-accent);
+  color: #fff;
+  border-color: transparent;
+}
+
+header.bar .bar-divider {
+  height: 16px;
+  width: 1px;
+  background: var(--prism-hairline);
+}
+
+.prism-role-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent);
+}
+
+/* 2. Role-Isolated Workbench Chrome */
+body.prism-role-admin #tree-toggle,
+body.prism-role-admin #choose,
+body.prism-role-admin #workspace-source,
+body.prism-role-admin #project-rail,
+body.prism-role-admin #workspace,
+body.prism-role-admin #workspace-chat,
+body.prism-role-admin .surface-switch > #workspace-source {
+  display: none !important;
+}
+
+body.prism-role-admin .editor-canvas {
+  padding: 12px 16px;
+  overflow: auto;
+}
+
+body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
+  display: none !important;
+}
+
+/* Project switcher bar inside member file tree */
+.prism-local-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+/* 3. Docked Right Xiaoling Inspector on Desktop */
+@media (min-width: 980px) {
+  .workbench-grid:has(> #assistant-chat-panel:not([hidden])) {
+    grid-template-columns: auto minmax(0, 1fr) 360px !important;
+  }
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden])):not(:has(> #project-rail:not([hidden]))) {
+    grid-template-columns: 224px minmax(0, 1fr) 360px !important;
+  }
+  body.has-prism-sidebar.prism-sidebar-collapsed .workbench-grid:has(> #assistant-chat-panel:not([hidden])):not(:has(> #project-rail:not([hidden]))) {
+    grid-template-columns: minmax(0, 1fr) 360px !important;
+  }
+  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden])) {
+    grid-template-columns: 224px 248px minmax(0, 1fr) 360px !important;
+  }
+  #assistant-chat-panel.assistant-chat-sheet:not([hidden]) {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    width: 360px;
+    max-width: 360px;
+    height: calc(100vh - var(--prism-titlebar-h));
+    border-left: 1px solid var(--prism-hairline);
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--prism-surface-elevated);
+  }
+}
+
+/* 4. Row-Aligned Code & Diff Engine (#prism-editor-host) */
+#code-paper.is-v2-engine {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: auto;
+  background: var(--prism-surface-elevated);
+  border: 1px solid var(--prism-hairline);
+  border-radius: 10px;
+}
+
+#code-paper.is-v2-engine.is-view-mode #code-lines,
+#code-paper.is-v2-engine.is-view-mode #code-ink,
+#code-paper.is-v2-engine.is-view-mode #preview {
+  display: none !important;
+}
+
+#code-paper.is-v2-engine.is-edit-mode #prism-editor-host {
+  display: none !important;
+}
+
+#code-paper.is-v2-engine.is-edit-mode #preview {
+  display: block !important;
+  min-height: 460px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--code-font-size, 13px);
+  line-height: 1.6;
+}
+
+.prism-editor-toolbar-extras {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prism-ed-root {
+  display: flex;
+  flex-direction: column;
+  min-width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--code-font-size, 13px);
+  line-height: 1.58;
+  padding: 8px 0;
+}
+
+.prism-ed-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  align-items: start;
+  padding: 0 12px 0 0;
+}
+
+.prism-ed-row:hover {
+  background: var(--prism-surface-subtle);
+}
+
+.prism-ed-row.is-active-line {
+  background: var(--prism-accent-soft);
+}
+
+.prism-ed-row.is-has-finding {
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.prism-ed-gutter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 0 8px 0 6px;
+  color: color-mix(in srgb, var(--ink, #475569) 48%, transparent);
+  user-select: none;
+  font-size: 11.5px;
+  border-right: 1px solid var(--prism-hairline);
+}
+
+.prism-ed-code {
+  margin: 0;
+  padding: 0 10px;
+  white-space: pre;
+  overflow-x: visible;
+  tab-size: 4;
+}
+
+#code-paper.is-wrapped .prism-ed-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.prism-ed-finding-btn {
+  width: 9px;
+  height: 9px;
+  min-height: 9px;
+  padding: 0;
+  border-radius: 50%;
+  border: 0;
+  background: var(--prism-warn);
+  cursor: pointer;
+}
+
+.prism-ed-finding-btn.is-high {
+  background: var(--prism-danger);
+}
+
+.prism-ed-finding-card {
+  grid-column: 2;
+  margin: 4px 12px 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--prism-warn) 35%, var(--prism-hairline));
+  background: color-mix(in srgb, var(--prism-warn) 8%, var(--prism-surface-elevated));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-size: 12.5px;
+}
+
+.prism-ed-finding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prism-ed-finding-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* Syntax Token Palette */
+.tok-kw { color: #9333ea; font-weight: 600; }
+.tok-str { color: #059669; }
+.tok-cmt { color: #64748b; font-style: italic; }
+.tok-num { color: #d97706; }
+.tok-fn { color: #2563eb; }
+.tok-type { color: #0284c7; }
+.tok-op { color: #475569; }
+
+:root[data-theme="dark"] .tok-kw { color: #c084fc; }
+:root[data-theme="dark"] .tok-str { color: #34d399; }
+:root[data-theme="dark"] .tok-cmt { color: #94a3b8; }
+:root[data-theme="dark"] .tok-num { color: #fbbf24; }
+:root[data-theme="dark"] .tok-fn { color: #60a5fa; }
+:root[data-theme="dark"] .tok-type { color: #38bdf8; }
+:root[data-theme="dark"] .tok-op { color: #cbd5e1; }
+
+/* Inline Butler Diff & Hunk Cards */
+.prism-inline-butler {
+  margin: 8px 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--prism-accent) 36%, var(--prism-hairline));
+  background: color-mix(in srgb, var(--prism-accent-soft) 50%, var(--prism-surface-elevated));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prism-inline-butler-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.prism-inline-butler-input {
+  flex: 1;
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--prism-hairline-strong);
+  background: var(--prism-surface-elevated);
+  font-size: 13px;
+}
+
+.prism-hunk-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.prism-hunk {
+  border: 1px solid var(--prism-hairline-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--prism-surface-elevated);
+}
+
+.prism-hunk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: var(--prism-surface-subtle);
+  border-bottom: 1px solid var(--prism-hairline);
+  font-size: 12px;
+}
+
+.prism-hunk-lines {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+}
+
+.prism-hunk-line {
+  padding: 1px 10px;
+  white-space: pre;
+}
+
+.prism-hunk-line.is-add { background: rgba(16, 185, 129, 0.14); color: #065f46; }
+.prism-hunk-line.is-del { background: rgba(239, 68, 68, 0.14); color: #991b1b; }
+:root[data-theme="dark"] .prism-hunk-line.is-add { color: #6ee7b7; }
+:root[data-theme="dark"] .prism-hunk-line.is-del { color: #fca5a5; }
+
+.prism-checkpoint-menu {
+  margin: 6px 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--prism-hairline-strong);
+  background: var(--prism-surface-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prism-checkpoint-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--prism-hairline);
+  font-size: 12px;
+}
+
+/* 5. Centered ⌘K Omnibar */
+.prism-omnibar-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10080;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 14vh;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(8px);
+}
+
+.prism-omnibar-backdrop[hidden] {
+  display: none !important;
+}
+
+.prism-omnibar-panel {
+  width: min(640px, calc(100vw - 32px));
+  border-radius: 14px;
+  border: 1px solid var(--prism-hairline-strong);
+  background: var(--prism-surface-elevated);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.prism-omnibar-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--prism-hairline);
+}
+
+.prism-omnibar-mode {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent);
+  white-space: nowrap;
+}
+
+.prism-omnibar-input {
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 14px;
+  min-height: 28px;
+}
+
+.prism-omnibar-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.prism-omnibar-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.prism-omnibar-item.is-selected,
+.prism-omnibar-item:hover {
+  background: var(--prism-accent-soft);
+}
+
+.prism-omnibar-foot {
+  display: flex;
+  justify-content: space-between;
+  padding: 7px 14px;
+  font-size: 11px;
+  color: var(--prism-muted, #64748b);
+  border-top: 1px solid var(--prism-hairline);
+}
+
+/* 6. Visual Xiaoling Council Stage & Dynamic Ops (#prism-admin-stage) */
+.prism-admin-stage[hidden] {
+  display: none !important;
+}
+
+.prism-admin-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+}
+
+.prism-stage-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-surface-elevated);
+}
+
+.prism-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.prism-kpi-card {
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-surface-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prism-kpi-label {
+  font-size: 12px;
+  color: var(--prism-muted, #64748b);
+}
+
+.prism-kpi-value {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.prism-council-split {
+  display: grid;
+  grid-template-columns: minmax(280px, 1.05fr) minmax(320px, 1.35fr);
+  gap: 14px;
+}
+
+@media (max-width: 1080px) {
+  .prism-council-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.prism-panel-card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-surface-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prism-council-topology-wrap {
+  position: relative;
+  border-radius: 10px;
+  border: 1px solid var(--prism-hairline);
+  background: radial-gradient(circle at 50% 45%, var(--prism-accent-soft), transparent 72%);
+  padding: 8px;
+}
+
+.prism-council-svg {
+  width: 100%;
+  height: 220px;
+  display: block;
+}
+
+.prism-council-arc {
+  stroke: var(--prism-accent);
+  stroke-width: 1.8;
+  stroke-dasharray: 5 4;
+  fill: none;
+  opacity: 0.72;
+}
+
+.prism-roster-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prism-roster-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-hairline-strong);
+  background: var(--prism-surface-subtle);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.prism-roster-chip.is-super {
+  border-color: var(--prism-accent);
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent);
+  font-weight: 600;
+}
+
+.prism-council-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.prism-council-msg {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-surface-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.prism-council-msg.is-auto {
+  border-color: color-mix(in srgb, var(--prism-success) 38%, var(--prism-hairline));
+}
+
+.prism-council-msg.is-nudge {
+  border-color: color-mix(in srgb, var(--prism-warn) 42%, var(--prism-hairline));
+}
+
+.prism-council-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.prism-council-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent);
+}
+
+.prism-council-badge.is-auto {
+  background: rgba(5, 150, 105, 0.14);
+  color: var(--prism-success);
+}
+
+.prism-council-composer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.prism-council-composer input {
+  flex: 1;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-hairline-strong);
+  background: var(--prism-surface-canvas);
+}
+
+.prism-ops-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.prism-ops-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-surface-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prism-ops-output {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-surface-canvas);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+}

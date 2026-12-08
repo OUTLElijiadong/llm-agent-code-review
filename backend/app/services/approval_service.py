@@ -617,15 +617,25 @@ def create_or_auto_decide(
         copilot_request_id=copilot_request_id or None,
     )
     needs_human = requires_super_admin(db, item)
+    super_admin_auto = (
+        actor is not None
+        and is_unique_super_admin(db, actor)
+        and decision in {"allow", "escalate"}
+        and (action or "").strip().lower() != "responses.change_own_password"
+    )
     auto_approved = (
         settings.approval_auto_approve_enabled
-        and not needs_human
+        and (not needs_human or super_admin_auto)
         and decision in {"allow", "escalate"}
     )
     if auto_approved:
         item.status = "auto_approved"
         item.decision = "allow"
-        item.decision_reason = "小菱自动审批：非核心生产数据删除/修改事项"
+        item.decision_reason = (
+            "最高管理员审批自动通过（已记录审计账本）"
+            if super_admin_auto
+            else "小菱自动审批：非核心生产数据删除/修改事项"
+        )
         item.decided_by = actor.id if actor else None
         item.decided_at = _utcnow()
         try:
@@ -643,7 +653,7 @@ def create_or_auto_decide(
     review_message_id = ""
     # 除「删除核心生产数据 / 修改数据」两类由最高管理员确认外，其余自动通过
     # 事项一律再派审查子 Agent 复核，避免自动化成为无人复核的黑盒。
-    if auto_approved:
+    if auto_approved and not super_admin_auto:
         review_message_id = _dispatch_auto_review(db, item, actor)
         if review_message_id and not item.decision_reason.endswith("已派审查子 Agent 复核"):
             item.decision_reason += "；已派审查子 Agent 复核"
@@ -657,6 +667,12 @@ def create_or_auto_decide(
         target_id=item.id,
         detail=f"审批状态: {item.status}；自动复核消息={review_message_id or '无'}",
     )
+    from app.services import butler_council_service
+
+    if auto_approved and super_admin_auto:
+        butler_council_service.notify_approval_event(db, item, actor=actor, event_kind="auto_approved")
+    elif not auto_approved:
+        butler_council_service.notify_approval_event(db, item, actor=actor, event_kind="approval_created")
     return item
 
 
@@ -848,6 +864,9 @@ def decide_item(
         target_id=item.id,
         detail=f"审批状态: {item.status}",
     )
+    from app.services import butler_council_service
+
+    butler_council_service.notify_approval_event(db, item, actor=admin, event_kind="approval_decided")
     return item
 
 

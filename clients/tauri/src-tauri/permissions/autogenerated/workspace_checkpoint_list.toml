@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-checkpoint-list"
+description = "Enables the workspace_checkpoint_list command without any pre-configured scope."
+commands.allow = ["workspace_checkpoint_list"]
+
+[[permission]]
+identifier = "deny-workspace-checkpoint-list"
+description = "Denies the workspace_checkpoint_list command without any pre-configured scope."
+commands.deny = ["workspace_checkpoint_list"]

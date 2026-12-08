@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-checkpoint-save"
+description = "Enables the workspace_checkpoint_save command without any pre-configured scope."
+commands.allow = ["workspace_checkpoint_save"]
+
+[[permission]]
+identifier = "deny-workspace-checkpoint-save"
+description = "Denies the workspace_checkpoint_save command without any pre-configured scope."
+commands.deny = ["workspace_checkpoint_save"]

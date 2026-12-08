@@ -20,6 +20,7 @@ _MODEL_MODULES = (
     "billing_wallet_subscription",
     "platform_model_cost_attempt",
     "beta_invite_code",
+    "butler_council",
     "code_file",
     "device_memory",
     "code_version",

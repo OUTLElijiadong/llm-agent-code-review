@@ -33,7 +33,7 @@
     const resolved = pref === 'system' ? (sysDark.matches ? 'dark' : 'light') : pref;
     document.documentElement.dataset.theme = resolved;
     document.documentElement.dataset.themePref = pref;
-    document.documentElement.dataset.particles = readStorage(PARTICLE_KEY, 'vivid');
+    document.documentElement.dataset.particles = readStorage(PARTICLE_KEY, 'off');
     document.documentElement.dataset.density = getDensity();
   }
   applyTheme();
@@ -434,13 +434,13 @@
       exportBtn.addEventListener('click', async () => {
         const statusEl = document.getElementById('workspace-resume-status');
         const payload = {
-          app_version: '0.27.21',
+          app_version: '0.27.22',
           exported_at: new Date().toISOString(),
           account_scope: window.prismAccount?.scope?.() || null,
           role: window.prismRoleRights?.role || 'guest',
           workspace_space: window.prismUX?.getSpace?.() || 'personal',
           theme: window.prismUX?.getTheme?.() || 'system',
-          particles: window.prismUX?.getParticles?.() || 'vivid',
+          particles: window.prismUX?.getParticles?.() || 'off',
           cache_stats: window.prismCache?.stats?.() || null,
           autoloop_major_count: Number(document.getElementById('prism-super-alert-bell')?.querySelector('.prism-super-alert-count')?.textContent || 0),
           viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 },

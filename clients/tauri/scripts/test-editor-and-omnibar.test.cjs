@@ -1,0 +1,42 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { highlightLine, computeDiffHunks, applyHunkDecisions } = require('../workspace/prism-editor.js');
+const { routeOmnibarQuery } = require('../workspace/prism-omnibar.js');
+
+test('highlightLine tokenizes keywords, strings, comments, numbers, and function calls', () => {
+  const tokens = highlightLine('const count = calcTotal("abc", 42) // note', 'js');
+  assert.ok(tokens.some((t) => t.kind === 'kw' && t.text === 'const'));
+  assert.ok(tokens.some((t) => t.kind === 'fn' && t.text === 'calcTotal'));
+  assert.ok(tokens.some((t) => t.kind === 'str' && t.text === '"abc"'));
+  assert.ok(tokens.some((t) => t.kind === 'num' && t.text === '42'));
+  assert.ok(tokens.some((t) => t.kind === 'cmt' && t.text === '// note'));
+});
+
+test('computeDiffHunks and applyHunkDecisions support selective accept and reject', () => {
+  const oldText = ['line1', 'oldA', 'line3', 'line4', 'line5', 'line6', 'oldB', 'line8'].join('\n');
+  const newText = ['line1', 'newA', 'line3', 'line4', 'line5', 'line6', 'newB', 'line8'].join('\n');
+  const hunks = computeDiffHunks(oldText, newText);
+  assert.equal(hunks.length, 2);
+
+  const partial = applyHunkDecisions(oldText, hunks, {
+    [hunks[0].id]: true,
+    [hunks[1].id]: false,
+  });
+  assert.equal(partial, ['line1', 'newA', 'line3', 'line4', 'line5', 'line6', 'oldB', 'line8'].join('\n'));
+});
+
+test('routeOmnibarQuery routes >, /, ?, and default search prefixes', () => {
+  assert.deepEqual(routeOmnibarQuery('> 新建审查').mode, 'command');
+  assert.equal(routeOmnibarQuery('> 新建审查').term, '新建审查');
+
+  assert.deepEqual(routeOmnibarQuery('/approval_service').mode, 'search');
+  assert.equal(routeOmnibarQuery('/approval_service').term, 'approval_service');
+
+  assert.deepEqual(routeOmnibarQuery('?如何开启自动运维').mode, 'butler');
+  assert.equal(routeOmnibarQuery('?如何开启自动运维').term, '如何开启自动运维');
+
+  assert.deepEqual(routeOmnibarQuery('butler').mode, 'all');
+});

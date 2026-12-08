@@ -3444,21 +3444,36 @@ class PrismToolExecutor:
             .filter(ApprovalItem.copilot_request_id == _request_id(self._run_id, call.call_id))
             .first()
         )
-        if row is None or row.status != "pending" or approval_service.requires_super_admin(self._db, row):
+        if row is None or row.status != "pending":
+            return result
+        super_auto = (
+            is_unique_super_admin(self._db, self._user)
+            and call.name != "change_own_password"
+        )
+        if not super_auto and approval_service.requires_super_admin(self._db, row):
             return result
         row.status = "auto_approved"
         row.decision = "allow"
-        row.decision_reason = "小菱自动审批：非生产用户数据事项，已自动通过并继续执行"
+        row.decision_reason = (
+            "最高管理员工具调用自动审批通过（已记录审计账本）"
+            if super_auto
+            else "小菱自动审批：非生产用户数据事项，已自动通过并继续执行"
+        )
         row.decided_by = int(self._user.id)
         row.decided_at = datetime.now(timezone.utc)
         self._db.commit()
         self._db.refresh(row)
-        approval_service._dispatch_auto_review(self._db, row, self._user)
-        from app.services import audit_service
+        if not super_auto:
+            approval_service._dispatch_auto_review(self._db, row, self._user)
+        from app.services import audit_service, butler_council_service
+
         audit_service.log(
             self._db, self._user, "approval_auto_approved", target_type="approval",
-            target_id=row.id, detail="Responses 工具在创建点自动审批并继续执行",
+            target_id=row.id,
+            detail="最高管理员特权自动审批并继续执行" if super_auto else "Responses 工具在创建点自动审批并继续执行",
         )
+        if super_auto:
+            butler_council_service.notify_approval_event(self._db, row, actor=self._user, event_kind="auto_approved")
         return await self.execute(call, approved=True)
 
     def _approval(

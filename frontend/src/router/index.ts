@@ -267,6 +267,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '意见反馈' },
       },
       {
+        path: 'butler-council',
+        name: 'ButlerCouncil',
+        component: () => import('@/views/governance/ButlerCouncilView.vue'),
+        meta: { title: '小菱协同群', requiresAuth: true },
+      },
+      {
         path: 'profile',
         name: 'ProfileCenter',
         component: () => import('@/views/profile/ProfileCenter.vue'),

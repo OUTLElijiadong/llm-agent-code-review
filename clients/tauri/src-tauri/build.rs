@@ -95,6 +95,12 @@ fn main() {
             "workspace_confirm_dialog",
             "workspace_open_secondary_window",
             "workspace_popout_payload",
+            "workspace_checkpoint_save",
+            "workspace_checkpoint_list",
+            "workspace_checkpoint_restore",
+            "workspace_butler_council",
+            "workspace_dynamic_ops",
+            "workspace_tray_action",
         ])),
     )
     .expect("failed to generate Prism build context");

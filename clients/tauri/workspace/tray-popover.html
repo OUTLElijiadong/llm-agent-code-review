@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prism 菜单栏概览</title>
+  <link rel="stylesheet" href="tray-popover.css">
+  <script src="tray-popover.js" defer></script>
+</head>
+<body>
+  <main class="tray-shell">
+    <header class="tray-head">
+      <div>
+        <strong class="tray-title">Prism · 棱镜</strong>
+        <p id="tray-account" class="tray-sub">本地桌面端 v0.27.22</p>
+      </div>
+      <span id="tray-role-pill" class="tray-pill">就绪</span>
+    </header>
+
+    <section class="tray-metrics" aria-label="实时状态">
+      <div class="tray-metric">
+        <span class="tray-metric-label">待办审批</span>
+        <strong id="tray-pending" class="tray-metric-value">0</strong>
+      </div>
+      <div class="tray-metric">
+        <span class="tray-metric-label">在线小菱</span>
+        <strong id="tray-butlers" class="tray-metric-value">0</strong>
+      </div>
+      <div class="tray-metric">
+        <span class="tray-metric-label">超管自动通过</span>
+        <strong id="tray-auto" class="tray-metric-value">0</strong>
+      </div>
+    </section>
+
+    <section class="tray-actions" aria-label="快捷入口">
+      <button type="button" class="tray-btn is-primary" data-action="open_main">打开 Prism 主窗口</button>
+      <button type="button" class="tray-btn" data-action="open_butler">唤醒我的小菱管家</button>
+      <button type="button" class="tray-btn" data-action="open_council" id="tray-council-btn">打开小菱协同群</button>
+      <button type="button" class="tray-btn" data-action="new_review" id="tray-review-btn">发起云端审查</button>
+      <button type="button" class="tray-btn" data-action="check_update">检查客户端更新</button>
+    </section>
+
+    <section class="tray-recent" id="tray-recent-box" aria-label="最近动态" hidden>
+      <h2 class="tray-sec-title">协同动态与最近项目</h2>
+      <ul id="tray-list" class="tray-list"></ul>
+    </section>
+
+    <footer class="tray-foot">
+      <button type="button" class="tray-link" data-action="quit">退出 Prism</button>
+    </footer>
+  </main>
+</body>
+</html>

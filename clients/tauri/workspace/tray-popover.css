@@ -1,0 +1,165 @@
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+@media (prefers-color-scheme: dark) {
+  html, body {
+    background: #0f172a;
+    color: #f1f5f9;
+  }
+}
+
+.tray-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  height: 100%;
+}
+
+.tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tray-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.tray-sub {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  opacity: 0.72;
+}
+
+.tray-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(37, 99, 235, 0.14);
+  color: #2563eb;
+}
+
+.tray-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.tray-metric {
+  padding: 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(255, 255, 255, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .tray-metric {
+    background: rgba(30, 41, 59, 0.75);
+  }
+}
+
+.tray-metric-label {
+  font-size: 10.5px;
+  opacity: 0.72;
+}
+
+.tray-metric-value {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.tray-actions {
+  display: grid;
+  gap: 6px;
+}
+
+.tray-btn {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tray-btn:hover {
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.tray-btn.is-primary {
+  background: #2563eb;
+  border-color: transparent;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.tray-recent {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.tray-sec-title {
+  margin: 0 0 6px;
+  font-size: 11px;
+  text-transform: uppercase;
+  opacity: 0.65;
+}
+
+.tray-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 5px;
+}
+
+.tray-list li button {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tray-foot {
+  margin-top: auto;
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.tray-link {
+  border: 0;
+  background: transparent;
+  color: #dc2626;
+  font-size: 12px;
+  cursor: pointer;
+}

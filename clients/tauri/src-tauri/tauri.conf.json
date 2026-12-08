@@ -124,7 +124,33 @@
             "allow-workspace-batch-review",
             "allow-workspace-recent-workspaces",
             "allow-workspace-open-recent",
-            "allow-workspace-update-tray-menu"
+            "allow-workspace-update-tray-menu",
+            "allow-workspace-checkpoint-save",
+            "allow-workspace-checkpoint-list",
+            "allow-workspace-checkpoint-restore",
+            "allow-workspace-butler-council",
+            "allow-workspace-dynamic-ops",
+            "allow-workspace-tray-action",
+            "core:window:allow-start-dragging"
+          ]
+        },
+        {
+          "identifier": "prism-tray-popover",
+          "local": true,
+          "platforms": [
+            "linux",
+            "macOS",
+            "windows"
+          ],
+          "windows": [
+            "tray-popover"
+          ],
+          "permissions": [
+            "core:default",
+            "allow-workspace-tray-action",
+            "allow-workspace-butler-council",
+            "allow-workspace-recent-workspaces",
+            "allow-workspace-account"
           ]
         },
         {

@@ -93,6 +93,7 @@ const searchItems = computed<SearchItem[]>(() => {
     { title: '下载 macOS 客户端', description: '下载或更新 Prism 原生桌面客户端', path: '/download' },
     { title: '修改密码', description: '更新当前账号登录密码', path: '/profile/password', roles: ['admin', 'user', 'reviewer'] },
     { title: '个人中心', description: '维护个人资料和账号设置', path: '/profile', roles: ['admin', 'user', 'reviewer'] },
+    { title: '小菱协同群', description: '跨管理员与企业管理员的小菱可视化协同与运维指挥台', path: '/butler-council' },
     { title: '小菱助手', description: '打开小菱，咨询代码审查问题或安排 Agent 任务', action: 'agent' },
     { title: '切换外观模式', description: '在浅色 / 深色 / 跟随系统之间循环切换', action: 'theme' },
     { title: '查看快捷键速查', description: '查看全局导航、审查流和编辑器快捷键 (?)', action: 'shortcuts' },

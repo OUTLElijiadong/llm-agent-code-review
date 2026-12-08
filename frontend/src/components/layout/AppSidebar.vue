@@ -92,12 +92,14 @@ const menuItems: MenuItem[] = [
   { path: '/usage',     title: '我的 Token 用量', icon: DataBoard,     roles: ['admin', 'user', 'reviewer'] },
   { path: '/billing',   title: '我的钱包', icon: CreditCard, roles: ['admin', 'user', 'reviewer'] },
   { path: '/enterprise', title: '企业空间', icon: ChatLineSquare,      roles: ['admin', 'user', 'reviewer'] },
+  { path: '/butler-council', title: '小菱协同群', icon: ChatLineSquare, roles: ['admin', 'user', 'reviewer'] },
   { path: '/agent-assets', title: '共享 Agent 与 Skill', icon: Cpu, roles: ['admin', 'user', 'reviewer'] },
   { path: '/support',      title: '支持中心', icon: Tools,             roles: ['admin', 'user', 'reviewer'] },
   { path: '/profile',   title: '个人中心',   icon: Avatar,           roles: ['admin', 'user', 'reviewer'] },
 ]
 
 const adminItems: MenuItem[] = [
+  { path: '/butler-council', title: '小菱协同群', icon: ChatLineSquare, admin: true },
   { path: '/admin/governance', title: 'Agent 治理', icon: Cpu, admin: true },
   { path: '/admin/operations', title: '运行与审计', icon: Operation, admin: true },
   { path: '/admin/security-center', title: '安全中心', icon: Lock, admin: true, superAdmin: true },
@@ -141,6 +143,7 @@ watch(
 
 function isVisibleInWorkspace(path: string): boolean {
   if (path === '/forum' && workspaceStore.hasEnterpriseMembership !== false) return false
+  if (path === '/butler-council' && !isAdmin.value && workspaceStore.activeSpace !== 'enterprise') return false
   const target = router.resolve({ path })
   return target.meta.workspace !== 'personal' || workspaceStore.activeSpace === 'personal'
 }

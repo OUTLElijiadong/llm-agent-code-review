@@ -64,6 +64,7 @@ REVIEWED_MODULE_PROFILES = {
     'api/__init__.py': {
         EXPECTED_MODULES['api/__init__.py'],
         '1eef56e083ab7fa1bc180d6e409832a8e440d69e6204fb9871be2c6e72594001',
+        'a0ba0082e2ea95886f3c6d1bdd09b8c3b565c95ee0d90917965f268327a9207c',
     },
     'core/dependencies.py': {
         EXPECTED_MODULES['core/dependencies.py'],
@@ -311,6 +312,11 @@ REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE = {
     'api/v1/billing.py': '4363e46710861c020f3a6bfae59d255abc4273faf598d9a7452756c867ca55ef',
     'services/billing_rate_catalog_service.py': '30ea598228e95a407c7ab66f2f5baf981015b5a0adcf52e6a57b010fbe37075e',
 }
+# 4.10.37 registers butler_council in the explicit model registry; billing readers are unchanged.
+REVIEWED_BUTLER_COUNCIL_PROFILE = {
+    **REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE,
+    'models/__init__.py': '3f9fe39ef83fc9f3b00cd6b36cec2b4a498908ed99da2b93f8fc0a5fe91271dd',
+}
 REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
     REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
     REVIEWED_ENTERPRISE_HISTORY_PROFILE,
@@ -326,6 +332,7 @@ REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
     REVIEWED_STATIC_VERIFIER_PROFILE,
     REVIEWED_GENERIC_VERIFIER_PROFILE,
     REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE,
+    REVIEWED_BUTLER_COUNCIL_PROFILE,
 )
 
 
