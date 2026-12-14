@@ -618,5 +618,65 @@ def test_escalate_permission_to_council_routes_by_tenant_and_dedupes():
         ov_b = butler_council_service.get_overview(db, actors["ent_b"])
         assert any("legacy-demo" in m["content"] or "project:delete" in m["content"] for m in ov_a["messages"])
         assert all("project:delete" not in m["content"] for m in ov_b["messages"])
+
+        # 5. Enterprise A admin resolves enterprise escalation; foreign ent_b admin gets 403
+        esc_id = esc_data["message"]["id"]
+        ent_a_token = create_access_token(actors["ent_a"].id, role="user")
+        ent_b_token = create_access_token(actors["ent_b"].id, role="user")
+        platform_token = create_access_token(actors["platform_admin"].id, role="admin")
+        super_token = create_access_token(actors["super"].id, role="super_admin")
+
+        r_cross_resolve = client.post(
+            f"/api/butler-council/escalations/{esc_id}/resolve",
+            headers={"Authorization": f"Bearer {ent_b_token}"},
+            json={"resolution": "resolved", "note": "越权尝试"},
+        )
+        assert r_cross_resolve.status_code == 403
+
+        r_ok_resolve = client.post(
+            f"/api/butler-council/escalations/{esc_id}/resolve",
+            headers={"Authorization": f"Bearer {ent_a_token}"},
+            json={"resolution": "resolved", "note": "已清理演示仓库归档"},
+        )
+        assert r_ok_resolve.status_code == 200
+        resolved_payload = r_ok_resolve.json()["data"]
+        assert resolved_payload["message"]["meta"]["status"] == "resolved"
+        assert resolved_payload["receipt"]["message_kind"] == "approval_decided"
+
+        # Double-resolve is rejected with 400
+        r_dup_resolve = client.post(
+            f"/api/butler-council/escalations/{esc_id}/resolve",
+            headers={"Authorization": f"Bearer {ent_a_token}"},
+            json={"resolution": "rejected", "note": "重复处置"},
+        )
+        assert r_dup_resolve.status_code == 400
+
+        # server_ops escalation can only be resolved by super_admin (not platform_admin)
+        ops_esc_id = r_ops_esc.json()["data"]["message"]["id"]
+        r_plat_ops = client.post(
+            f"/api/butler-council/escalations/{ops_esc_id}/resolve",
+            headers={"Authorization": f"Bearer {platform_token}"},
+            json={"resolution": "resolved"},
+        )
+        assert r_plat_ops.status_code == 403
+
+        r_super_ops = client.post(
+            f"/api/butler-council/escalations/{ops_esc_id}/resolve",
+            headers={"Authorization": f"Bearer {super_token}"},
+            json={"resolution": "rejected", "note": "请在运维时段提交具体目标服务"},
+        )
+        assert r_super_ops.status_code == 200
+        assert r_super_ops.json()["data"]["message"]["meta"]["status"] == "rejected"
+
+        # GET /escalations/mine returns requester's own tickets with resolved statuses & notes
+        r_mine = client.get(
+            "/api/butler-council/escalations/mine",
+            headers={"Authorization": f"Bearer {member_a_token}"},
+        )
+        assert r_mine.status_code == 200
+        mine_items = {row["id"]: row for row in r_mine.json()["data"]}
+        assert esc_id in mine_items and mine_items[esc_id]["status"] == "resolved"
+        assert ops_esc_id in mine_items and mine_items[ops_esc_id]["status"] == "rejected"
+        assert "已清理演示仓库归档" in mine_items[esc_id]["resolution_note"]
     finally:
         app.dependency_overrides.clear()

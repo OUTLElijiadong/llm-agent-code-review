@@ -34,6 +34,7 @@ import {
   Present,
 } from '@element-plus/icons-vue'
 import { usePendingRemoteApprovals } from '@/composables/usePendingRemoteApprovals'
+import { connectCouncilStream, fetchCouncilAccess } from '@/api/butlerCouncil'
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { APP_BUILD_TIME_DISPLAY, APP_DISPLAY_VERSION, APP_RELEASE_SHA } from '@/constants/buildInfo'
@@ -179,6 +180,72 @@ const sidebarCounts = ref<{ runningTasks: number; severeIssues: number }>({
   runningTasks: 0,
   severeIssues: 0,
 })
+const councilUnreadCount = ref(0)
+const councilPendingCount = ref(0)
+let stopCouncilStream: (() => void) | undefined
+let councilEpoch = 0
+
+function teardownCouncilStream(): void {
+  stopCouncilStream?.()
+  stopCouncilStream = undefined
+}
+
+async function syncCouncilLiveBadge(): Promise<void> {
+  const myEpoch = ++councilEpoch
+  teardownCouncilStream()
+  const eligible = (isAdmin.value || workspaceStore.activeSpace === 'enterprise')
+    && Boolean(userStore.profile?.id && userStore.token)
+  if (!eligible) {
+    councilUnreadCount.value = 0
+    councilPendingCount.value = 0
+    return
+  }
+  try {
+    const access = await fetchCouncilAccess()
+    if (myEpoch !== councilEpoch) return
+    if (!access?.accessible) {
+      councilUnreadCount.value = 0
+      councilPendingCount.value = 0
+      return
+    }
+    councilPendingCount.value = Number(access.pending_count || 0)
+    const cleanup = connectCouncilStream({
+      onUpdate: () => {
+        if (route.path !== '/butler-council') {
+          councilUnreadCount.value += 1
+        }
+      },
+    })
+    if (myEpoch !== councilEpoch) {
+      cleanup?.()
+      return
+    }
+    stopCouncilStream = cleanup
+  } catch {
+    // 协同群未授权或临时断网时不阻塞侧栏渲染
+  }
+}
+
+watch(
+  () => [isAdmin.value, workspaceStore.activeSpace, userStore.profile?.id ?? null, userStore.token] as const,
+  () => {
+    void syncCouncilLiveBadge()
+  },
+  { immediate: true },
+)
+
+watch(
+  () => route.path,
+  (path, prevPath) => {
+    if (path === '/butler-council') {
+      councilUnreadCount.value = 0
+    } else if (prevPath === '/butler-council') {
+      void fetchCouncilAccess().then((access) => {
+        if (access?.accessible) councilPendingCount.value = Number(access.pending_count || 0)
+      }).catch(() => {})
+    }
+  },
+)
 
 function onSidebarCounts(event: Event): void {
   const detail = (event as CustomEvent<{ runningTasks?: number; severeIssues?: number }>).detail
@@ -188,7 +255,11 @@ function onSidebarCounts(event: Event): void {
 }
 
 onMounted(() => window.addEventListener('prism:sidebar-counts', onSidebarCounts))
-onBeforeUnmount(() => window.removeEventListener('prism:sidebar-counts', onSidebarCounts))
+onBeforeUnmount(() => {
+  window.removeEventListener('prism:sidebar-counts', onSidebarCounts)
+  councilEpoch += 1
+  teardownCouncilStream()
+})
 
 function formatBadgeCount(value: number): string {
   if (value <= 0) return ''
@@ -199,6 +270,10 @@ function badgeText(item: MenuItem): string {
   if (item.path === REMOTE_PENTEST_PATH) return formatBadgeCount(pendingRemoteApprovals.value)
   if (item.path === '/reviews') return formatBadgeCount(sidebarCounts.value.runningTasks)
   if (item.path === '/issues') return formatBadgeCount(sidebarCounts.value.severeIssues)
+  if (item.path === '/butler-council') {
+    if (route.path === '/butler-council') return ''
+    return formatBadgeCount(councilUnreadCount.value > 0 ? councilUnreadCount.value : councilPendingCount.value)
+  }
   return ''
 }
 
@@ -207,6 +282,11 @@ function itemTooltip(item: MenuItem): string {
   if (!badge) return item.title
   if (item.path === '/reviews') return `${item.title} · ${badge} 个进行中`
   if (item.path === '/issues') return `${item.title} · ${badge} 个严重问题`
+  if (item.path === '/butler-council') {
+    return councilUnreadCount.value > 0
+      ? `${item.title} · ${badge} 条新协同消息`
+      : `${item.title} · ${badge} 项待审批`
+  }
   return `${item.title} · ${badge} 个待审批`
 }
 

@@ -117,6 +117,20 @@ pub struct WorkspaceGitStatusReply {
     pub modified: Vec<GitChangedFile>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceVerifyReply {
+    pub runner: String,
+    pub cwd_rel: String,
+    pub exit_code: Option<i32>,
+    pub passed: bool,
+    pub timed_out: bool,
+    pub duration_ms: u64,
+    pub stdout: String,
+    pub stderr: String,
+    pub detected_runners: Vec<String>,
+}
+
 fn fuzzy_path_score(query: &str, path: &str) -> Option<i32> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -618,6 +632,208 @@ impl Workspace {
             commit_short,
             modified,
         }
+    }
+
+    pub fn detect_verify_runners(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let has = |rel: &str| self.root_path.join(rel).exists();
+        if has("backend/pyproject.toml") || has("pyproject.toml") || has("pytest.ini") {
+            out.push("pytest".to_owned());
+        }
+        if has("frontend/package.json") || has("package.json") {
+            out.push("npm_test".to_owned());
+        }
+        if has("clients/tauri/src-tauri/Cargo.toml") || has("Cargo.toml") {
+            out.push("cargo_test".to_owned());
+        }
+        if has("clients/tauri/scripts") {
+            out.push("node_test".to_owned());
+        }
+        if has("go.mod") {
+            out.push("go_test".to_owned());
+        }
+        out
+    }
+
+    pub fn run_verify(
+        &self,
+        runner: &str,
+        subdir: Option<&str>,
+        filter: Option<&str>,
+    ) -> Result<WorkspaceVerifyReply, String> {
+        let clean_runner = runner.trim();
+        let detected = self.detect_verify_runners();
+        let clean_subdir = subdir.map(str::trim).unwrap_or("");
+        if !clean_subdir.is_empty() {
+            let _ = checked_relative_path(clean_subdir)?;
+        }
+        let work_dir = if clean_subdir.is_empty() {
+            self.root_path.clone()
+        } else {
+            self.root_path.join(clean_subdir)
+        };
+        if !work_dir.is_dir() {
+            return Err("指定的验证子目录不存在。".into());
+        }
+        if clean_runner == "detect" {
+            return Ok(WorkspaceVerifyReply {
+                runner: "detect".to_owned(),
+                cwd_rel: clean_subdir.to_owned(),
+                exit_code: Some(0),
+                passed: true,
+                timed_out: false,
+                duration_ms: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                detected_runners: detected,
+            });
+        }
+        let clean_filter = filter.map(str::trim).unwrap_or("");
+        if clean_filter.len() > 80 {
+            return Err("验证过滤参数过长（上限 80 字符）。".into());
+        }
+        if !clean_filter.is_empty()
+            && (!clean_filter
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b':'))
+                || clean_filter.contains(".."))
+        {
+            return Err("验证过滤参数仅允许安全路径或测试标识符字符。".into());
+        }
+
+        let (program, args): (&str, Vec<String>) = match clean_runner {
+            "pytest" => {
+                let py_bin = if work_dir.join(".venv/bin/python").is_file() {
+                    work_dir.join(".venv/bin/python").to_string_lossy().into_owned()
+                } else {
+                    "python3".to_owned()
+                };
+                let mut a = vec!["-m".into(), "pytest".into(), "--no-cov".into(), "-q".into()];
+                if !clean_filter.is_empty() {
+                    if clean_filter.ends_with(".py") {
+                        a.push(clean_filter.to_owned());
+                    } else {
+                        a.push("-k".into());
+                        a.push(clean_filter.to_owned());
+                    }
+                }
+                return Self::spawn_verify_process(
+                    clean_runner,
+                    clean_subdir,
+                    &work_dir,
+                    &py_bin,
+                    &a,
+                    detected,
+                );
+            }
+            "npm_test" => {
+                let mut a = vec!["test".to_owned(), "--".to_owned(), "--run".to_owned()];
+                if !clean_filter.is_empty() {
+                    a.push(clean_filter.to_owned());
+                }
+                ("npm", a)
+            }
+            "cargo_test" => {
+                let mut a = vec!["test".to_owned()];
+                if !clean_filter.is_empty() {
+                    a.push(clean_filter.to_owned());
+                }
+                ("cargo", a)
+            }
+            "node_test" => {
+                let mut a = vec!["--test".to_owned()];
+                if !clean_filter.is_empty() {
+                    a.push(clean_filter.to_owned());
+                } else {
+                    a.push(".".to_owned());
+                }
+                ("node", a)
+            }
+            "go_test" => {
+                let mut a = vec!["test".to_owned()];
+                if !clean_filter.is_empty() {
+                    a.push("-run".to_owned());
+                    a.push(clean_filter.to_owned());
+                }
+                a.push("./...".to_owned());
+                ("go", a)
+            }
+            _ => return Err("仅支持 pytest / npm_test / cargo_test / node_test / go_test 白名单验证器。".into()),
+        };
+
+        Self::spawn_verify_process(clean_runner, clean_subdir, &work_dir, program, &args, detected)
+    }
+
+    fn spawn_verify_process(
+        runner: &str,
+        cwd_rel: &str,
+        work_dir: &Path,
+        program: &str,
+        args: &[String],
+        detected_runners: Vec<String>,
+    ) -> Result<WorkspaceVerifyReply, String> {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let started = Instant::now();
+        let mut child = Command::new(program)
+            .args(args)
+            .current_dir(work_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| format!("启动验证工具 `{program}` 失败：{err}"))?;
+
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let stdout_reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stdout_pipe {
+                let _ = pipe.take(12_288).read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let stderr_reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stderr_pipe {
+                let _ = pipe.take(12_288).read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+
+        let timeout = Duration::from_secs(45);
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) => {
+                    if started.elapsed() >= timeout {
+                        let _ = child.kill();
+                        timed_out = true;
+                        break child.wait().ok();
+                    }
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                Err(_) => break None,
+            }
+        };
+
+        let stdout = stdout_reader.join().unwrap_or_default();
+        let stderr = stderr_reader.join().unwrap_or_default();
+        let exit_code = status.and_then(|s| s.code());
+        let passed = !timed_out && status.is_some_and(|s| s.success());
+        Ok(WorkspaceVerifyReply {
+            runner: runner.to_owned(),
+            cwd_rel: cwd_rel.to_owned(),
+            exit_code,
+            passed,
+            timed_out,
+            duration_ms: started.elapsed().as_millis() as u64,
+            stdout,
+            stderr,
+            detected_runners,
+        })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2005,6 +2221,21 @@ mod tests {
         assert_eq!(workspace.read("file.txt").unwrap(), "selected workspace");
         assert!(workspace.reveal_path("").is_err());
         assert!(workspace.reveal_path("file.txt").is_err());
+    }
+
+    #[test]
+    fn run_verify_rejects_unlisted_runners_paths_and_shell_filters() {
+        let fixture = Fixture::new();
+        fixture.write("package.json", "{\"name\":\"demo\"}\n");
+        let workspace = fixture.open();
+
+        assert!(workspace.run_verify("bash", None, None).is_err());
+        assert!(workspace.run_verify("pytest", Some("../escape"), None).is_err());
+        assert!(workspace.run_verify("pytest", None, Some("a; rm -rf /")).is_err());
+
+        let detected = workspace.run_verify("detect", None, None).unwrap();
+        assert!(detected.passed);
+        assert!(detected.detected_runners.contains(&"npm_test".to_owned()));
     }
 }
 

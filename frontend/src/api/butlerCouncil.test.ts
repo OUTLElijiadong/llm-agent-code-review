@@ -17,10 +17,12 @@ import {
   fetchCouncilAccess,
   fetchCouncilOverview,
   fetchDynamicOpsSummary,
+  fetchMyEscalations,
   fetchOpsExecutionStatus,
   nudgePendingApprovals,
   postCouncilHeartbeat,
   requestDynamicOps,
+  resolvePermissionEscalation,
   sendCouncilMessage,
 } from './butlerCouncil'
 
@@ -166,6 +168,25 @@ describe('butlerCouncil API client', () => {
         enterprise_id: 9,
       },
       undefined,
+      undefined,
+      false,
+      { silentErrorToast: true },
+    )
+
+    await resolvePermissionEscalation(42, { resolution: 'resolved', note: '已协同办理' })
+    expect(mocks.post).toHaveBeenCalledWith(
+      '/butler-council/escalations/42/resolve',
+      { resolution: 'resolved', note: '已协同办理' },
+      undefined,
+      undefined,
+      false,
+      { silentErrorToast: true },
+    )
+
+    await fetchMyEscalations(5)
+    expect(mocks.get).toHaveBeenCalledWith(
+      '/butler-council/escalations/mine',
+      { limit: 5 },
       undefined,
       false,
       { silentErrorToast: true },

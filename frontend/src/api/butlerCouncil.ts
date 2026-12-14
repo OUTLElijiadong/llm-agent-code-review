@@ -332,6 +332,43 @@ export function escalatePermissionToCouncil(payload: {
   )
 }
 
+export function resolvePermissionEscalation(
+  messageId: number,
+  payload: { resolution: 'resolved' | 'rejected'; note?: string },
+) {
+  return post<{ message: CouncilMessage; receipt: CouncilMessage }>(
+    `/butler-council/escalations/${messageId}/resolve`,
+    {
+      resolution: payload.resolution,
+      note: payload.note ?? '',
+    },
+    undefined,
+    undefined,
+    false,
+    { silentErrorToast: true },
+  )
+}
+
+export function fetchMyEscalations(limit = 10) {
+  return get<Array<{
+    id: number
+    permission: string
+    status: string
+    channel_scope: string
+    enterprise_id: number | null
+    resolved_by_name?: string | null
+    resolution_note?: string
+    resolved_at?: string | null
+    create_time: string
+  }>>(
+    '/butler-council/escalations/mine',
+    { limit },
+    undefined,
+    false,
+    { silentErrorToast: true },
+  )
+}
+
 export function connectCouncilStream(options: {
   onUpdate: (payload: Record<string, unknown>) => void
   onStateChange?: (connected: boolean) => void

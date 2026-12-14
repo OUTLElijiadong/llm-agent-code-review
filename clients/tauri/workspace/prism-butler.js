@@ -519,6 +519,94 @@
     };
   }
 
+  function parseVerifyCommand(argRaw) {
+    const tokens = String(argRaw || '').trim().split(/\s+/).filter(Boolean);
+    const knownRunners = new Set(['pytest', 'npm_test', 'cargo_test', 'node_test', 'go_test', 'detect']);
+    let runner = '';
+    const rest = [];
+    for (const tok of tokens) {
+      if (!runner && knownRunners.has(tok.toLowerCase())) {
+        runner = tok.toLowerCase();
+      } else {
+        rest.push(tok);
+      }
+    }
+    let subdir = '';
+    let filter = '';
+    if (rest.length === 1) {
+      if (['backend', 'frontend', 'deploy', 'clients/tauri'].includes(rest[0])) subdir = rest[0];
+      else filter = rest[0];
+    } else if (rest.length >= 2) {
+      subdir = rest[0];
+      filter = rest[1];
+    }
+    return { runner, subdir, filter };
+  }
+
+  async function runVerifyCommand(argRaw) {
+    const parsed = parseVerifyCommand(argRaw);
+    let runner = parsed.runner;
+    let subdir = parsed.subdir;
+    if (!runner) {
+      const probe = await invokeIpc('workspace_run_verify', { runner: 'detect', subdir: subdir || null, filter: null });
+      const list = Array.isArray(probe?.detected_runners) ? probe.detected_runners : [];
+      if (!list.length) {
+        return {
+          handled: true,
+          timeline: [{ title: '探测本地测试器', status: 'failed', detail: '未识别到 pytest / npm / cargo / node / go 测试入口' }],
+          answer: '当前工作区根目录未检测到可自动执行的白名单测试套件，请指定具体参数（如 `/verify pytest backend tests/test_butler_denial_recovery.py`）。',
+        };
+      }
+      runner = list[0];
+      if (!subdir) {
+        if (runner === 'pytest') subdir = 'backend';
+        else if (runner === 'npm_test') subdir = 'frontend';
+        else if (runner === 'node_test') subdir = 'clients/tauri/scripts';
+        else if (runner === 'cargo_test') subdir = 'clients/tauri';
+      }
+    }
+
+    const ok = await invokeIpc('workspace_confirm_dialog', {
+      title: '确认执行本地受控验证',
+      message: `即将在工作区 ${subdir || '根目录'} 运行白名单验证命令 \`${runner}\`${parsed.filter ? `（过滤：${parsed.filter}）` : ''}。超时上限 45 秒。确认继续？`,
+    });
+    if (!ok) {
+      return {
+        handled: true,
+        timeline: [{ title: `等待确认 ${runner}`, status: 'failed', detail: '用户取消执行' }],
+        answer: '已取消本次本地验证命令执行。',
+      };
+    }
+
+    const res = await invokeIpc('workspace_run_verify', {
+      runner,
+      subdir: subdir || null,
+      filter: parsed.filter || null,
+    });
+    const stepDetail = `${res.runner} (${res.cwd_rel || '.'}) · ${res.duration_ms || 0}ms${res.timed_out ? ' · 超时' : ''}`;
+    const timeline = [{
+      title: `运行本地验证 ${res.runner}`,
+      status: res.passed ? 'completed' : 'failed',
+      detail: stepDetail,
+    }];
+    const logOut = [res.stdout, res.stderr].filter(Boolean).join('\n').trim();
+    if (res.passed) {
+      return {
+        handled: true,
+        timeline,
+        answer: `本地验证 \`${res.runner}\` 通过（目录 \`${res.cwd_rel || '.'}\`，耗时 ${res.duration_ms || 0}ms）。\n\n\`\`\`\n${clipPromptUtf8(logOut || 'ALL PASSED', 1600)}\n\`\`\``,
+      };
+    }
+    const header = `本地验证 \`${res.runner}\` 未通过（exit=${res.exit_code ?? 'timeout'}，目录 \`${res.cwd_rel || '.'}\`）。请分析以下真实失败输出并给出定位与可直接应用的最小修复代码：\n\n\`\`\`\n`;
+    const footer = '\n```';
+    const budget = Math.max(400, 3400 - (typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(header + footer).byteLength : header.length + footer.length));
+    return {
+      handled: false,
+      timeline,
+      rewrittenPrompt: header + clipPromptUtf8(logOut || '验证失败但未输出日志', budget) + footer,
+    };
+  }
+
   async function interceptSlash(text) {
     const trimmed = String(text || '').trim();
     if (!trimmed.startsWith('/')) return null;
@@ -527,6 +615,7 @@
     const arg = rest.join(' ').trim();
     try {
       if (cmd === '/codex' || cmd === '/inspect') return await runCodexLoop(arg);
+      if (cmd === '/verify') return await runVerifyCommand(arg);
       if (cmd === '/audit-changes') return await runAuditChanges();
       if (cmd === '/scan-project') return await runScanProject(arg);
       if (cmd === '/find') return await runFindCommand(arg);
@@ -538,6 +627,7 @@
           answer: [
             '**小菱原生端快捷命令与 Codex 本地工作流：**',
             '- `/codex <问题或目标>`：多步检索 Git 改动、跨文件引用与源码上下文并交给小菱深度排查',
+            '- `/verify [pytest|npm_test|cargo_test|node_test|go_test] [子目录] [过滤词]`：经确认后运行本地白名单测试并自动分析失败日志',
             '- `/audit-changes`：批量检查当前 Git 未提交改动中的静态安全隐患',
             '- `/scan-project [关键词]`：递归抽检工作区核心文件',
             '- `/find <关键词>`：工作区全文精确检索',
@@ -700,6 +790,7 @@
     renderButlerTimeline,
     renderDenialRecoveryCard,
     extractSearchKeywords,
+    parseVerifyCommand,
     interceptSlash,
     mountButlerControls,
   });

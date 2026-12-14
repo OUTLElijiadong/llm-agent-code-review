@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-run-verify"
+description = "Enables the workspace_run_verify command without any pre-configured scope."
+commands.allow = ["workspace_run_verify"]
+
+[[permission]]
+identifier = "deny-workspace-run-verify"
+description = "Denies the workspace_run_verify command without any pre-configured scope."
+commands.deny = ["workspace_run_verify"]

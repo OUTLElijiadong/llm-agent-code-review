@@ -68,7 +68,7 @@ def check_workspace_gates(commands: list[str]) -> None:
         "workspace_choose", "workspace_resume_hint",
         "workspace_review_file", "workspace_model_review", "workspace_apply_edit",
         "workspace_undo_edit", "workspace_sample_memory", "workspace_local_assistant",
-        "workspace_local_assistant_proposal",
+        "workspace_local_assistant_proposal", "workspace_run_verify",
     ]
     missing = [name for name in code_commands if "require_code_workspace" not in command_body(source, name)]
     if missing:

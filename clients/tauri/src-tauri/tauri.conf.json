@@ -122,6 +122,7 @@
             "allow-workspace-read-range",
             "allow-workspace-git-status",
             "allow-workspace-batch-review",
+            "allow-workspace-run-verify",
             "allow-workspace-recent-workspaces",
             "allow-workspace-open-recent",
             "allow-workspace-update-tray-menu",

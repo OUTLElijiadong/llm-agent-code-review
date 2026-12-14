@@ -11,6 +11,7 @@ import {
   nudgePendingApprovals,
   postCouncilHeartbeat,
   requestDynamicOps,
+  resolvePermissionEscalation,
   sendCouncilMessage,
   type CouncilApprovalItem,
   type CouncilMessage,
@@ -42,6 +43,7 @@ const targetEnterpriseId = ref<number | undefined>(undefined)
 const sending = ref(false)
 const nudging = ref(false)
 const decidingId = ref<number | null>(null)
+const resolvingEscalationId = ref<number | null>(null)
 const executingAction = ref('')
 const opsOutput = ref('')
 const lastSyncLabel = ref('')
@@ -506,6 +508,59 @@ async function approveOpsRequestMsg(msg: CouncilMessage): Promise<void> {
   await confirmAndExecuteOps(cap, req.params || {}, msg.id)
 }
 
+function getPermissionEscalation(msg: CouncilMessage): {
+  permission: string
+  status: string
+  note?: string
+  resolvedBy?: string
+} | null {
+  const m = msg.meta
+  if (!m || typeof m !== 'object' || m.type !== 'permission_escalation') return null
+  return {
+    permission: String(m.permission || ''),
+    status: String(m.status || 'pending'),
+    note: typeof m.resolution_note === 'string' ? m.resolution_note : '',
+    resolvedBy: typeof m.resolved_by_name === 'string' ? m.resolved_by_name : '',
+  }
+}
+
+function canResolveEscalation(msg: CouncilMessage): boolean {
+  const esc = getPermissionEscalation(msg)
+  const me = overview.value?.me
+  if (!esc || esc.status !== 'pending' || !me) return false
+  if (esc.permission.startsWith('server_ops')) return me.role_kind === 'super_admin'
+  return me.role_kind === 'super_admin' || me.role_kind === 'platform_admin' || me.role_kind === 'enterprise_admin'
+}
+
+async function handleResolveEscalation(msg: CouncilMessage, resolution: 'resolved' | 'rejected'): Promise<void> {
+  const esc = getPermissionEscalation(msg)
+  if (!esc) return
+  let note = ''
+  if (resolution === 'rejected') {
+    try {
+      const promptRes = await ElMessageBox.prompt('可填写暂不放行的说明或替代指引（可选）：', '暂不放行该协助请求', {
+        confirmButtonText: '确认提交',
+        cancelButtonText: '取消',
+        inputPlaceholder: '例如：请先完成安全评审或由项目负责人补充审批单',
+      })
+      note = String(promptRes.value || '').trim()
+    } catch {
+      return
+    }
+  }
+  resolvingEscalationId.value = msg.id
+  try {
+    await resolvePermissionEscalation(msg.id, { resolution, note })
+    ElMessage.success(resolution === 'resolved' ? '已标记为已协助处理并回告协同群' : '已标记为暂不放行并发送说明')
+    await loadOverview(true)
+  } catch (err: unknown) {
+    const msgText = typeof err === 'object' && err !== null && 'message' in err ? String((err as { message?: unknown }).message) : '工单处置失败'
+    ElMessage.error(msgText)
+  } finally {
+    resolvingEscalationId.value = null
+  }
+}
+
 async function copyOpsOutput(): Promise<void> {
   if (!opsOutput.value) return
   try {
@@ -802,6 +857,32 @@ onBeforeUnmount(() => {
                     :loading="executingAction === getPendingOpsRequest(msg)?.action"
                     @click="approveOpsRequestMsg(msg)"
                   >批准并执行此运维工单</el-button>
+                </div>
+                <div v-if="getPermissionEscalation(msg)" class="msg-ops-action">
+                  <template v-if="canResolveEscalation(msg)">
+                    <el-button
+                      size="small"
+                      type="success"
+                      :loading="resolvingEscalationId === msg.id"
+                      @click="handleResolveEscalation(msg, 'resolved')"
+                    >标记已协助处理</el-button>
+                    <el-button
+                      size="small"
+                      type="warning"
+                      plain
+                      :loading="resolvingEscalationId === msg.id"
+                      @click="handleResolveEscalation(msg, 'rejected')"
+                    >暂不放行</el-button>
+                  </template>
+                  <el-tag
+                    v-else-if="getPermissionEscalation(msg)?.status !== 'pending'"
+                    size="small"
+                    :type="getPermissionEscalation(msg)?.status === 'resolved' ? 'success' : 'info'"
+                    effect="light"
+                  >
+                    {{ getPermissionEscalation(msg)?.status === 'resolved' ? '已协助处理' : '暂不放行' }}
+                    <template v-if="getPermissionEscalation(msg)?.resolvedBy"> · {{ getPermissionEscalation(msg)?.resolvedBy }}</template>
+                  </el-tag>
                 </div>
               </div>
             </div>

@@ -15,6 +15,7 @@ fn main() {
             "workspace_read_range",
             "workspace_git_status",
             "workspace_batch_review",
+            "workspace_run_verify",
             "workspace_recent_workspaces",
             "workspace_open_recent",
             "workspace_update_tray_menu",

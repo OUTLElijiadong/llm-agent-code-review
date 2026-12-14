@@ -1600,3 +1600,140 @@ def escalate_permission_request(
         "enterprise_id": target_enterprise_id,
         "message": _serialize_message(row, ent_names),
     }
+
+
+def resolve_permission_escalation(
+    db: Session,
+    user: User,
+    *,
+    message_id: int,
+    resolution: str,
+    note: str = "",
+) -> dict[str, Any]:
+    """管理员或最高管理员在协同群内处置成员转交的权限协助单并回写标准回执。"""
+    identity = require_council_identity(db, user)
+    touch_presence(identity.user_id)
+    if not _council_table_exists(db):
+        raise ValidationError("协同群数据表尚未初始化")
+
+    verdict = (resolution or "").strip()
+    if verdict not in {"resolved", "rejected"}:
+        raise ValidationError("无效的工单处置状态")
+    clean_note = (note or "").strip()[:400]
+
+    row = db.query(ButlerCouncilMessage).filter(ButlerCouncilMessage.id == int(message_id)).first()
+    if row is None:
+        raise NotFoundError("转交工单消息不存在", code=40400)
+
+    meta = _safe_json_load(row.meta_json, {})
+    if not isinstance(meta, dict) or meta.get("type") != "permission_escalation":
+        raise ValidationError("该消息不是权限协助转交工单")
+
+    ent_id = int(row.enterprise_id) if row.enterprise_id is not None else None
+    perm = str(meta.get("permission") or "")
+    if ent_id is not None:
+        if identity.role_kind == "enterprise_admin" and ent_id not in identity.enterprise_ids:
+            raise ForbiddenError("无权处置非所属企业的转交工单", code=40300)
+    else:
+        if identity.role_kind == "enterprise_admin":
+            raise ForbiddenError("企业管理员无权处置平台内部转交工单", code=40300)
+        if perm.startswith("server_ops") and identity.role_kind != "super_admin":
+            raise ForbiddenError("服务器运维类权限转交仅限唯一超级管理员处置", code=40300)
+
+    if meta.get("status") != "pending":
+        raise ValidationError("该权限协助转交工单已处置，无需重复操作")
+
+    now_iso = iso_utc(datetime.now(timezone.utc))
+    meta["status"] = verdict
+    meta["resolved_by_user_id"] = identity.user_id
+    meta["resolved_by_name"] = identity.owner_name
+    meta["resolved_by_butler"] = identity.butler_name
+    meta["resolution_note"] = clean_note
+    meta["resolved_at"] = now_iso
+    row.meta_json = json.dumps(meta, ensure_ascii=False, default=str)
+
+    requester_name = str(meta.get("requester_name") or meta.get("requester_username") or "成员")
+    verdict_text = "已协助处理/放行" if verdict == "resolved" else "暂不放行"
+    receipt_text = (
+        f"{'✅' if verdict == 'resolved' else '⛔'} 权限协助回执 · {identity.butler_name} 对 "
+        f"{requester_name} 提交的 `{perm}` 转交单标记为「{verdict_text}」"
+        + (f"（说明：{clean_note}）" if clean_note else "")
+    )
+    receipt_row = ButlerCouncilMessage(
+        sender_user_id=identity.user_id,
+        sender_butler_key=identity.butler_key,
+        sender_butler_name=identity.butler_name,
+        sender_role_kind=identity.role_kind,
+        enterprise_id=ent_id,
+        message_kind="approval_decided",
+        content=receipt_text[:1900],
+        mentions_json="[]",
+        approval_id=None,
+        meta_json=json.dumps(
+            {
+                "type": "permission_escalation_receipt",
+                "source_message_id": int(row.id),
+                "requester_id": meta.get("requester_id"),
+                "permission": perm,
+                "resolution": verdict,
+                "note": clean_note,
+            },
+            ensure_ascii=False,
+        ),
+    )
+    db.add(receipt_row)
+    db.commit()
+    db.refresh(row)
+    db.refresh(receipt_row)
+    _publish_council_event(row)
+    _publish_council_event(receipt_row)
+
+    ent_names = _resolve_enterprise_names(db, {ent_id} if ent_id is not None else set())
+    return {
+        "message": _serialize_message(row, ent_names),
+        "receipt": _serialize_message(receipt_row, ent_names),
+    }
+
+
+def list_my_escalation_requests(
+    db: Session,
+    user: User,
+    *,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """安全查询当前账号本人发起过的权限转交进度，严格不暴露任何协同群内部会话。"""
+    if user is None or user.status != 1:
+        raise ForbiddenError("账号不可用", code=40300)
+    if not _council_table_exists(db):
+        return []
+    cap = max(1, min(int(limit), 50))
+    rows = (
+        db.query(ButlerCouncilMessage)
+        .filter(
+            ButlerCouncilMessage.sender_user_id == int(user.id),
+            ButlerCouncilMessage.message_kind == "approval_remind",
+        )
+        .order_by(ButlerCouncilMessage.id.desc())
+        .limit(cap * 3)
+        .all()
+    )
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        meta = _safe_json_load(row.meta_json, {})
+        if not isinstance(meta, dict) or meta.get("type") != "permission_escalation":
+            continue
+        ent_id = int(row.enterprise_id) if row.enterprise_id is not None else None
+        out.append({
+            "id": int(row.id),
+            "permission": str(meta.get("permission") or ""),
+            "status": str(meta.get("status") or "pending"),
+            "channel_scope": f"enterprise:{ent_id}" if ent_id is not None else "platform_internal",
+            "enterprise_id": ent_id,
+            "resolved_by_name": meta.get("resolved_by_name"),
+            "resolution_note": str(meta.get("resolution_note") or ""),
+            "resolved_at": meta.get("resolved_at"),
+            "create_time": iso_utc(row.create_time),
+        })
+        if len(out) >= cap:
+            break
+    return out

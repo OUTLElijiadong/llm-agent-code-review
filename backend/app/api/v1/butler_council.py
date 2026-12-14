@@ -59,6 +59,11 @@ class CouncilEscalateIn(StrictCouncilInput):
     enterprise_id: Optional[int] = Field(default=None, ge=1)
 
 
+class CouncilEscalationResolveIn(StrictCouncilInput):
+    resolution: str = Field(pattern="^(resolved|rejected)$")
+    note: str = Field(default="", max_length=400)
+
+
 @router.get("/access", response_model=Resp[dict])
 def get_council_access(
     db: Session = Depends(get_db),
@@ -298,4 +303,33 @@ def escalate_permission_to_council(
         handoff_template=payload.handoff_template,
         enterprise_id=payload.enterprise_id,
     )
+    return Resp(data=data)
+
+
+@router.post("/escalations/{message_id}/resolve", response_model=Resp[dict])
+def resolve_council_escalation(
+    message_id: int,
+    payload: CouncilEscalationResolveIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """管理员在协同群内处置成员转交的权限协助单，并向协同频道播报处理回执。"""
+    data = butler_council_service.resolve_permission_escalation(
+        db,
+        current_user,
+        message_id=message_id,
+        resolution=payload.resolution,
+        note=payload.note,
+    )
+    return Resp(data=data)
+
+
+@router.get("/escalations/mine", response_model=Resp[list[dict]])
+def list_my_council_escalations(
+    limit: int = Query(default=10, ge=1, le=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """查询当前用户本人提交的权限协助转交工单及处置进度。"""
+    data = butler_council_service.list_my_escalation_requests(db, current_user, limit=limit)
     return Resp(data=data)

@@ -15,7 +15,7 @@ use super::{
     },
     local_workspace::{
         DirectoryView, Workspace, WorkspaceFileListReply, WorkspaceGitStatusReply,
-        WorkspaceLineRangeReply, WorkspaceSearchReply,
+        WorkspaceLineRangeReply, WorkspaceSearchReply, WorkspaceVerifyReply,
     },
     local_workspace_snapshot::{
         RestoredWorkspaceView, ReviewDraftState, WorkspaceResumeHint, WorkspaceSnapshotStore,
@@ -687,6 +687,21 @@ async fn workspace_batch_review(
             total_findings,
             items,
         })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_run_verify(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    runner: String,
+    subdir: Option<String>,
+    filter: Option<String>,
+) -> Result<WorkspaceVerifyReply, String> {
+    require_code_workspace(&window)?;
+    read_workspace(&window, state.inner(), move |directory| {
+        directory.run_verify(&runner, subdir.as_deref(), filter.as_deref())
     })
     .await
 }
@@ -2846,6 +2861,41 @@ async fn workspace_butler_council(
                 .await
                 .map(unwrap_data)
         }
+        "resolve_escalation" => {
+            let msg_id = body
+                .get("message_id")
+                .and_then(|v| v.as_i64())
+                .filter(|&id| id > 0)
+                .ok_or_else(|| "转交工单消息编号无效。".to_string())?;
+            let api_path = format!("/api/butler-council/escalations/{msg_id}/resolve");
+            let resolution = body
+                .get("resolution")
+                .and_then(|v| v.as_str())
+                .unwrap_or("resolved");
+            let note = body.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            account
+                .authorized::<serde_json::Value>(
+                    &scope,
+                    reqwest::Method::POST,
+                    &api_path,
+                    Some(serde_json::json!({ "resolution": resolution, "note": note })),
+                    64 * 1024,
+                )
+                .await
+                .map(unwrap_data)
+        }
+        "my_escalations" => {
+            account
+                .authorized::<serde_json::Value>(
+                    &scope,
+                    reqwest::Method::GET,
+                    "/api/butler-council/escalations/mine",
+                    None,
+                    64 * 1024,
+                )
+                .await
+                .map(unwrap_data)
+        }
         "stream_stop" => {
             COUNCIL_STREAM_GEN.fetch_add(1, Ordering::SeqCst);
             Ok(serde_json::json!({"stopped": true}))
@@ -3726,6 +3776,7 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             workspace_read_range,
             workspace_git_status,
             workspace_batch_review,
+            workspace_run_verify,
             workspace_recent_workspaces,
             workspace_open_recent,
             workspace_update_tray_menu,

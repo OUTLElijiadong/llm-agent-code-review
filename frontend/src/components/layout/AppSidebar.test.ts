@@ -16,9 +16,19 @@ const harness = vi.hoisted(() => ({
   activateEnterprise: vi.fn(() => { harness.activeSpace = 'enterprise' }),
   refreshEnterpriseMembership: vi.fn(async () => harness.enterpriseMember),
   route: { path: '/dashboard' },
+  councilAccess: vi.fn(),
+  councilStreamStop: vi.fn(),
+  councilStreamCb: null as null | ((payload: Record<string, unknown>) => void),
 }))
 
 vi.mock('@/api/remotePentest', () => ({ getPendingRemoteApprovalSnapshot: harness.pending }))
+vi.mock('@/api/butlerCouncil', () => ({
+  fetchCouncilAccess: harness.councilAccess,
+  connectCouncilStream: (opts: { onUpdate: (payload: Record<string, unknown>) => void }) => {
+    harness.councilStreamCb = opts.onUpdate
+    return harness.councilStreamStop
+  },
+}))
 
 vi.mock('vue-router', () => ({
   useRoute: () => harness.route,
@@ -88,6 +98,10 @@ describe('AppSidebar ordinary member navigation', () => {
     harness.refreshEnterpriseMembership.mockClear()
     harness.pending.mockReset()
     harness.pending.mockResolvedValue({ total: 0, items: [] })
+    harness.councilAccess.mockReset()
+    harness.councilAccess.mockResolvedValue({ accessible: false, role_kind: null, butler_name: null, can_ops: false, can_execute_ops: false, pending_count: 0 })
+    harness.councilStreamStop.mockReset()
+    harness.councilStreamCb = null
   })
 
   function mountSidebar(mobileOpen = false) {
@@ -355,5 +369,32 @@ describe('AppSidebar ordinary member navigation', () => {
 
     await wrapper.get('button[aria-label="关闭侧边栏"]').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('在管理员侧栏实时显示小菱协同群 SSE 未读计数并在进入后清零', async () => {
+    harness.role = 'admin'
+    harness.councilAccess.mockResolvedValue({
+      accessible: true,
+      role_kind: 'platform_admin',
+      butler_name: '平台管理员小菱',
+      can_ops: true,
+      can_execute_ops: false,
+      pending_count: 2,
+    })
+    const wrapper = mountSidebar()
+    await flushPromises()
+    const item = wrapper.find('[data-route="/butler-council"]')
+    expect(item.exists()).toBe(true)
+    expect(item.text()).toContain('2')
+
+    harness.councilStreamCb?.({ message_id: 901 })
+    await nextTick()
+    expect(item.text()).toContain('1')
+
+    harness.route.path = '/butler-council'
+    await nextTick()
+    expect(item.find('.nav-badge').exists()).toBe(false)
+    wrapper.unmount()
+    expect(harness.councilStreamStop).toHaveBeenCalled()
   })
 })

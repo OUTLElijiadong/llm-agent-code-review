@@ -76,3 +76,21 @@ test('parseNaturalUiPlan breaks multi-step UI command into click and fill steps'
   assert.deepEqual(plan[2], { action: 'click', target: '任务进度中心', stepLabel: '任务进度中心' });
   assert.deepEqual(virtualCursor.parseNaturalUiPlan('这段代码有什么安全隐患？', []), []);
 });
+
+test('parseVerifyCommand splits runner, optional subdir, and filter cleanly', () => {
+  assert.deepEqual(butler.parseVerifyCommand('pytest backend test_ops'), {
+    runner: 'pytest',
+    subdir: 'backend',
+    filter: 'test_ops',
+  });
+  assert.deepEqual(butler.parseVerifyCommand('cargo_test desktop'), {
+    runner: 'cargo_test',
+    subdir: '',
+    filter: 'desktop',
+  });
+  assert.deepEqual(butler.parseVerifyCommand(''), {
+    runner: '',
+    subdir: '',
+    filter: '',
+  });
+});

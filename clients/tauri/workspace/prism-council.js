@@ -559,6 +559,38 @@
         reqRow.append(approveOps);
         box.append(reqRow);
       }
+      if (msg.meta?.type === 'permission_escalation') {
+        const escStatus = String(msg.meta?.status || 'pending');
+        const perm = String(msg.meta?.permission || '');
+        const canResolve = escStatus === 'pending' && (
+          perm.startsWith('server_ops')
+            ? overview.me?.role_kind === 'super_admin'
+            : ['super_admin', 'platform_admin', 'enterprise_admin'].includes(overview.me?.role_kind)
+        );
+        const escRow = document.createElement('div');
+        escRow.className = 'prism-ed-finding-actions';
+        if (canResolve) {
+          const okBtn = document.createElement('button');
+          okBtn.type = 'button';
+          okBtn.className = 'primary';
+          okBtn.textContent = decidingId === msg.id ? '处理中…' : '标记已协助处理';
+          okBtn.disabled = decidingId === msg.id;
+          okBtn.addEventListener('click', () => void resolveEscalation(msg.id, 'resolved'));
+          const rejBtn = document.createElement('button');
+          rejBtn.type = 'button';
+          rejBtn.textContent = '暂不放行';
+          rejBtn.disabled = decidingId === msg.id;
+          rejBtn.addEventListener('click', () => void resolveEscalation(msg.id, 'rejected'));
+          escRow.append(okBtn, rejBtn);
+        } else if (escStatus !== 'pending') {
+          const tag = document.createElement('span');
+          tag.className = `prism-council-badge${escStatus === 'resolved' ? ' is-auto' : ''}`;
+          const resolver = msg.meta?.resolved_by_name ? ` · ${msg.meta.resolved_by_name}` : '';
+          tag.textContent = `${escStatus === 'resolved' ? '已协助处理' : '暂不放行'}${resolver}`;
+          escRow.append(tag);
+        }
+        if (escRow.childElementCount > 0) box.append(escRow);
+      }
       feed.append(box);
     }
 
@@ -918,6 +950,27 @@
       await refresh(true);
     } catch (err) {
       root.prismUX?.toast?.(typeof err === 'string' ? err : '批复失败', 'warn');
+    } finally {
+      decidingId = null;
+      render();
+    }
+  }
+
+  async function resolveEscalation(messageId, resolution) {
+    const scope = scopeNow();
+    if (!scope || !invokeTauri) return;
+    decidingId = messageId;
+    render();
+    try {
+      await invokeTauri('workspace_butler_council', {
+        scope,
+        action: 'resolve_escalation',
+        payload: { message_id: messageId, resolution, note: '' },
+      });
+      root.prismUX?.hud?.('check', resolution === 'resolved' ? '已标记为已协助处理' : '已标记为暂不放行');
+      await refresh(true);
+    } catch (err) {
+      root.prismUX?.toast?.(typeof err === 'string' ? err : '工单处置失败', 'warn');
     } finally {
       decidingId = null;
       render();
