@@ -5,7 +5,10 @@
         <h4>全局与导航</h4>
         <dl>
           <div><dt><kbd>⌘ / Ctrl + K</kbd></dt><dd>功能导航、直达任务/报告与快捷动作</dd></div>
+          <div><dt><kbd>⌘ / Ctrl + J</kbd></dt><dd>唤醒 / 收起专属小菱管家</dd></div>
+          <div><dt><kbd>⌘ / Ctrl + \</kbd></dt><dd>展开或收起主导航侧栏</dd></div>
           <div><dt><kbd>?</kbd> 或 <kbd>⌘ / Ctrl + /</kbd></dt><dd>打开本快捷键速查面板</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>关闭弹窗或停止小菱回答</dd></div>
         </dl>
       </section>
       <section class="shortcut-group">
@@ -73,6 +76,12 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+}
+
+@media (max-width: 640px) {
+  .shortcuts-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .shortcut-group h4 {

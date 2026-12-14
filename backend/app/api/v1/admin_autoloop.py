@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import require_super_admin
+from app.models.billing_ledger import BillingCreditBatch, BillingWallet
 from app.models.user import User
 from app.schemas.common import Resp
 from app.services import autoloop_service, wechat_bind_service, wechat_push_service
@@ -140,3 +142,48 @@ def update_program(
         return Resp(data=autoloop_service.upsert_program(db, payload.model_dump(), program_id=program_id))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/wallet-balance", response_model=Resp[dict])
+def get_target_wallet_balance(
+    owner_type: Literal["user", "enterprise"] = Query(...),
+    owner_id: int = Query(..., ge=1),
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_super_admin),
+):
+    """为桌面端钱包管理员直充面板只读查询目标用户或企业的积分余额摘要。"""
+    wallet = (
+        db.query(BillingWallet)
+        .filter(BillingWallet.owner_type == owner_type, BillingWallet.owner_id == int(owner_id))
+        .first()
+    )
+    if wallet is None:
+        return Resp(data={
+            "exists": False,
+            "owner_type": owner_type,
+            "owner_id": int(owner_id),
+            "available_milli": 0,
+            "frozen_milli": 0,
+            "balance_milli": 0,
+        })
+    now = datetime.utcnow()
+    batches = (
+        db.query(BillingCreditBatch)
+        .filter(BillingCreditBatch.wallet_id == int(wallet.id))
+        .all()
+    )
+    active = [b for b in batches if b.expires_at is None or b.expires_at > now]
+    frozen_milli = sum(max(0, int(b.reserved_milli or 0) + int(b.refund_reserved_milli or 0)) for b in active)
+    available_milli = sum(
+        max(0, int(b.remaining_milli or 0) - int(b.reserved_milli or 0) - int(b.refund_reserved_milli or 0))
+        for b in active
+    )
+    balance_milli = sum(max(0, int(b.remaining_milli or 0)) for b in active)
+    return Resp(data={
+        "exists": True,
+        "owner_type": owner_type,
+        "owner_id": int(owner_id),
+        "available_milli": available_milli,
+        "frozen_milli": frozen_milli,
+        "balance_milli": balance_milli,
+    })

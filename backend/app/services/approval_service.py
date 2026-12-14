@@ -779,6 +779,7 @@ def decide_item(
     note: str = "",
     *,
     expected_action: Optional[str] = None,
+    notify_council: bool = True,
 ) -> ApprovalItem:
     """人工审批或拒绝一个审批事项。
 
@@ -864,9 +865,10 @@ def decide_item(
         target_id=item.id,
         detail=f"审批状态: {item.status}",
     )
-    from app.services import butler_council_service
+    if notify_council:
+        from app.services import butler_council_service
 
-    butler_council_service.notify_approval_event(db, item, actor=admin, event_kind="approval_decided")
+        butler_council_service.notify_approval_event(db, item, actor=admin, event_kind="approval_decided")
     return item
 
 

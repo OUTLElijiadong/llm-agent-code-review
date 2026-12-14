@@ -45,10 +45,15 @@ export interface CouncilApprovalItem {
 
 export interface OpsCapability {
   action: string
+  label?: string
+  description?: string
+  category?: 'health' | 'audit' | 'maintenance' | 'recovery' | string
   risk_level: string
   read_only: boolean
   auto_allowed: boolean
   super_admin_only: boolean
+  param_keys?: string[]
+  param_hints?: Record<string, string>
 }
 
 export interface OpsExecutionRecord {
@@ -69,6 +74,15 @@ export interface CouncilOpsSummary {
   capabilities: OpsCapability[]
 }
 
+export interface CouncilAccessState {
+  accessible: boolean
+  role_kind: 'super_admin' | 'platform_admin' | 'enterprise_admin' | null
+  butler_name: string | null
+  can_ops: boolean
+  can_execute_ops: boolean
+  pending_count: number
+}
+
 export interface CouncilOverview {
   me: {
     user_id: number
@@ -79,17 +93,31 @@ export interface CouncilOverview {
     auto_approve_privilege: boolean
     can_ops: boolean
     can_decide_protected: boolean
-    enterprises: Array<{ enterprise_id: number; name: string; role: string }>
+    enterprises: Array<{ id: number; name: string; role: string }>
   }
   participants: CouncilParticipant[]
   messages: CouncilMessage[]
   pending_approvals: CouncilApprovalItem[]
   recent_auto_approved: CouncilApprovalItem[]
   ops_summary: CouncilOpsSummary
+  server_time?: string
+  latest_message_id?: number
 }
 
-export function fetchCouncilOverview(limit = 80) {
-  return get<CouncilOverview>('/butler-council/overview', { params: { limit } })
+export function fetchCouncilAccess() {
+  return get<CouncilAccessState>('/butler-council/access', undefined, undefined, false, {
+    silentErrorToast: true,
+  })
+}
+
+export function fetchCouncilOverview(limit = 80, kind?: string) {
+  return get<CouncilOverview>(
+    '/butler-council/overview',
+    kind ? { limit, kind } : { limit },
+    [40300],
+    false,
+    { silentErrorToast: true },
+  )
 }
 
 export function sendCouncilMessage(payload: {
@@ -99,27 +127,52 @@ export function sendCouncilMessage(payload: {
   approval_id?: number
   enterprise_id?: number
 }) {
-  return post<CouncilMessage>('/butler-council/messages', payload)
+  return post<CouncilMessage>('/butler-council/messages', payload, undefined, undefined, false, {
+    silentErrorToast: true,
+  })
 }
 
 export function nudgePendingApprovals() {
-  return post<{ nudged: number; message: CouncilMessage }>('/butler-council/nudge-pending', {})
+  return post<{ pending_count: number; message: CouncilMessage }>(
+    '/butler-council/nudge-pending',
+    {},
+    undefined,
+    undefined,
+    false,
+    { silentErrorToast: true },
+  )
 }
 
 export function decideCouncilApproval(approvalId: number, payload: { approve: boolean; note?: string }) {
-  return post<Record<string, unknown>>(`/butler-council/approvals/${approvalId}/decide`, {
-    approve: payload.approve,
-    note: payload.note ?? '',
-  })
+  return post<Record<string, unknown>>(
+    `/butler-council/approvals/${approvalId}/decide`,
+    {
+      approve: payload.approve,
+      note: payload.note ?? '',
+    },
+    undefined,
+    undefined,
+    false,
+    { silentErrorToast: true },
+  )
 }
 
 export function fetchDynamicOpsSummary() {
-  return get<CouncilOpsSummary>('/butler-council/ops/summary')
+  return get<CouncilOpsSummary>('/butler-council/ops/summary', undefined, undefined, false, {
+    silentErrorToast: true,
+  })
 }
 
 export function executeDynamicOps(payload: { action: string; params?: Record<string, unknown> }) {
-  return post<Record<string, unknown>>('/butler-council/ops/execute', {
-    action: payload.action,
-    params: payload.params ?? {},
-  })
+  return post<Record<string, unknown>>(
+    '/butler-council/ops/execute',
+    {
+      action: payload.action,
+      params: payload.params ?? {},
+    },
+    undefined,
+    undefined,
+    false,
+    { silentErrorToast: true },
+  )
 }

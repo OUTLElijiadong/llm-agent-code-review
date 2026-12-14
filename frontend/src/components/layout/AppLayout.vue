@@ -1,12 +1,28 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
 import NetworkStatusBanner from '@/components/common/NetworkStatusBanner.vue'
+import TopProgressBar from '@/components/common/TopProgressBar.vue'
 import ShortcutsModal from '@/components/common/ShortcutsModal.vue'
 import ProactivePageGuide from '@/components/ai/ProactivePageGuide.vue'
 import XiaolingGreeter from '@/components/ai/XiaolingGreeter.vue'
+import { useUserStore } from '@/stores/user'
+
+const userStore = useUserStore()
 const sidebarVisible = ref(false)
+const mainRef = ref<HTMLElement | null>(null)
+const showBackToTop = ref(false)
+const guideSurface = computed<'admin' | 'user'>(() => (userStore.isAdmin() ? 'admin' : 'user'))
+
+function onMainScroll(): void {
+  const el = mainRef.value
+  showBackToTop.value = Boolean(el && el.scrollTop > 480)
+}
+
+function scrollMainToTop(): void {
+  mainRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
+}
 
 /**
  * 打开或关闭移动端侧边导航
@@ -35,20 +51,31 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeSidebarOnEscape
 
 <template>
   <div class="app-layout">
+    <a href="#main-content" class="skip-to-main">跳到主内容</a>
     <AppSidebar :mobile-open="sidebarVisible" @close="closeSidebar" />
     <transition name="sidebar-mask-fade">
       <button v-if="sidebarVisible" type="button" class="sidebar-mask" aria-label="关闭导航菜单" @click="closeSidebar"></button>
     </transition>
     <div class="app-layout-right">
+      <TopProgressBar />
       <AppHeader @toggle-sidebar="toggleSidebar" />
       <NetworkStatusBanner />
-      <main class="app-layout-main">
-        <ProactivePageGuide surface="user" />
+      <main id="main-content" ref="mainRef" class="app-layout-main" tabindex="-1" @scroll.passive="onMainScroll">
+        <ProactivePageGuide :surface="guideSurface" />
         <router-view v-slot="{ Component, route }">
           <transition name="content-route" mode="out-in">
             <component :is="Component" :key="route.path" />
           </transition>
         </router-view>
+        <button
+          v-if="showBackToTop"
+          type="button"
+          class="back-to-top-pill"
+          aria-label="返回页面顶部"
+          @click="scrollMainToTop"
+        >
+          ↑ 返回顶部
+        </button>
       </main>
     </div>
     <XiaolingGreeter />
@@ -198,5 +225,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeSidebarOnEscape
   .content-route-leave-to {
     transform: none;
   }
+}
+
+.back-to-top-pill {
+  position: fixed;
+  right: 24px;
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  z-index: 90;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border-base, rgba(148, 163, 184, 0.35));
+  background: var(--color-bg-overlay, rgba(255, 255, 255, 0.92));
+  color: var(--color-text-primary, #0f172a);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+  backdrop-filter: blur(10px);
+  cursor: pointer;
 }
 </style>

@@ -744,3 +744,31 @@ html[data-density="comfortable"] {
   padding: 2px 4px;
   &:hover { color: #dc2626; }
 }
+
+.skip-to-main {
+  position: fixed;
+  left: -9999px;
+  top: 8px;
+  z-index: 9999;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--el-color-primary, #2563eb);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  &:focus {
+    left: 12px;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--el-color-primary, #2563eb);
+  outline-offset: 2px;
+}
+
+@media (max-width: 768px) {
+  .el-button:not(.el-button--small):not(.is-circle) {
+    min-height: 40px;
+  }
+}

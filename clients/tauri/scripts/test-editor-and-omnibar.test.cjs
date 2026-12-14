@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { highlightLine, computeDiffHunks, applyHunkDecisions } = require('../workspace/prism-editor.js');
-const { routeOmnibarQuery } = require('../workspace/prism-omnibar.js');
+const { routeOmnibarQuery, normalizeSearchHit, normalizeFileEntry } = require('../workspace/prism-omnibar.js');
 
 test('highlightLine tokenizes keywords, strings, comments, numbers, and function calls', () => {
   const tokens = highlightLine('const count = calcTotal("abc", 42) // note', 'js');
@@ -15,7 +15,7 @@ test('highlightLine tokenizes keywords, strings, comments, numbers, and function
   assert.ok(tokens.some((t) => t.kind === 'cmt' && t.text === '// note'));
 });
 
-test('computeDiffHunks and applyHunkDecisions support selective accept and reject', () => {
+test('computeDiffHunks and applyHunkDecisions support selective accept, reject, and identical inputs', () => {
   const oldText = ['line1', 'oldA', 'line3', 'line4', 'line5', 'line6', 'oldB', 'line8'].join('\n');
   const newText = ['line1', 'newA', 'line3', 'line4', 'line5', 'line6', 'newB', 'line8'].join('\n');
   const hunks = computeDiffHunks(oldText, newText);
@@ -26,9 +26,10 @@ test('computeDiffHunks and applyHunkDecisions support selective accept and rejec
     [hunks[1].id]: false,
   });
   assert.equal(partial, ['line1', 'newA', 'line3', 'line4', 'line5', 'line6', 'oldB', 'line8'].join('\n'));
+  assert.equal(computeDiffHunks(oldText, oldText).length, 0);
 });
 
-test('routeOmnibarQuery routes >, /, ?, and default search prefixes', () => {
+test('routeOmnibarQuery and Rust WorkspaceSearchMatch / WorkspaceFileEntry normalizers match contracts', () => {
   assert.deepEqual(routeOmnibarQuery('> 新建审查').mode, 'command');
   assert.equal(routeOmnibarQuery('> 新建审查').term, '新建审查');
 
@@ -39,4 +40,12 @@ test('routeOmnibarQuery routes >, /, ?, and default search prefixes', () => {
   assert.equal(routeOmnibarQuery('?如何开启自动运维').term, '如何开启自动运维');
 
   assert.deepEqual(routeOmnibarQuery('butler').mode, 'all');
+
+  assert.deepEqual(
+    normalizeSearchHit({ path: 'backend/app/main.py', line: 42, preview: 'app.include_router(api_router)' }),
+    { path: 'backend/app/main.py', line: 42, preview: 'app.include_router(api_router)' },
+  );
+  assert.equal(normalizeSearchHit({}), null);
+  assert.equal(normalizeFileEntry({ path: 'frontend/src/App.vue', name: 'App.vue' }), 'frontend/src/App.vue');
+  assert.equal(normalizeFileEntry('README.md'), 'README.md');
 });

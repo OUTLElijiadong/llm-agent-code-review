@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_admin, require_super_admin
+from app.core.exceptions import ValidationError
 from app.models.user import User
 from app.schemas.common import Resp
 from app.services import butler_council_service, ops_service
@@ -38,14 +39,24 @@ class DynamicOpsExecuteIn(StrictCouncilInput):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+@router.get("/access", response_model=Resp[dict])
+def get_council_access(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """查询当前登录账号是否接入小菱协同群及权限摘要。"""
+    return Resp(data=butler_council_service.get_access_state(db, current_user))
+
+
 @router.get("/overview", response_model=Resp[dict])
 def get_council_overview(
     limit: int = Query(default=80, ge=1, le=200),
+    kind: Optional[str] = Query(default=None, max_length=24),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """获取小菱协同群全貌（节点拓扑、对话流、审批卡片、自动通过审计与运维状态）。"""
-    return Resp(data=butler_council_service.get_overview(db, current_user, limit=limit))
+    return Resp(data=butler_council_service.get_overview(db, current_user, limit=limit, kind=kind))
 
 
 @router.post("/messages", response_model=Resp[dict])
@@ -104,6 +115,17 @@ def get_dynamic_ops_summary(
     return Resp(data=butler_council_service._ops_summary(db, identity))
 
 
+_REQUIRED_OPS_PARAMS: dict[str, tuple[str, ...]] = {
+    "restart_service": ("service",),
+    "read_text_file": ("path",),
+    "ip_attribution": ("ip",),
+    "verify_backup": ("file",),
+    "restore_database": ("file",),
+    "update_config": ("key", "value"),
+    "rollback_application": ("target",),
+}
+
+
 @router.post("/ops/execute", response_model=Resp[dict])
 def execute_dynamic_ops(
     payload: DynamicOpsExecuteIn,
@@ -111,12 +133,17 @@ def execute_dynamic_ops(
     super_admin: User = Depends(require_super_admin),
 ):
     """仅唯一超级管理员通过白名单执行宿主机动态运维动作，并广播回执到小菱协同群。"""
+    action = payload.action.strip()
+    params = dict(payload.params or {})
+    missing = [k for k in _REQUIRED_OPS_PARAMS.get(action, ()) if not str(params.get(k) or "").strip()]
+    if missing:
+        raise ValidationError(f"运维动作 {action} 缺少必填参数：{', '.join(missing)}")
     req_id = f"ops_{uuid.uuid4().hex}"
     data = ops_service.execute(
         db,
         super_admin,
-        action=payload.action.strip(),
-        params=dict(payload.params or {}),
+        action=action,
+        params=params,
         request_id=req_id,
         source="butler_council_ops",
     )

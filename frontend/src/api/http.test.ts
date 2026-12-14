@@ -177,7 +177,7 @@ describe('http interceptors', () => {
 
     const network = { message: 'Network Error' }
     await expect(harness.state.responseRejected!(network)).rejects.toBe(network)
-    expect(harness.messageError).toHaveBeenLastCalledWith('Network Error')
+    expect(harness.messageError).toHaveBeenLastCalledWith('网络连接异常或已断开，请检查网络后重试')
   })
 
   it('keeps background transport failures local while still reporting server failures', async () => {
@@ -364,7 +364,7 @@ describe('退出或换账号后的迟到401', () => {
     const data = { code: 40100, message: '缺少token', data: null }
     await expect(harness.state.responseRejected!({ config, response: { status: 401, data } })).rejects.toBe(data)
     expect(harness.clearToken).not.toHaveBeenCalled()
-    expect(dispatch).not.toHaveBeenCalled()
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'prism:auth-expired' }))
     expect(harness.messageError).not.toHaveBeenCalled()
     expect(harness.routerReplace).not.toHaveBeenCalled()
     expect(window.__prismAuthExpiredHandled).not.toBe(true)

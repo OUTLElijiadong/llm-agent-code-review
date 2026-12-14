@@ -2,6 +2,7 @@
   'use strict';
 
   const SIDEBAR_KEY = 'prism.ux.sidebarCollapsed';
+  document.body.classList.toggle('is-macos', /mac/i.test(navigator.platform || navigator.userAgent));
   const grid = document.querySelector('.workbench-grid');
   const appIdentity = document.querySelector('.bar .app-identity');
   if (!grid || !appIdentity) return;
@@ -310,13 +311,25 @@
     document.body.classList.toggle('prism-role-member', !platformAdmin);
     try {
       const prevSnap = JSON.parse(localStorage.getItem('prism.tray.snapshot') || '{}');
-      localStorage.setItem('prism.tray.snapshot', JSON.stringify({
+        localStorage.setItem('prism.tray.snapshot', JSON.stringify({
         ...prevSnap,
         role: r.role || prevSnap.role || 'user',
         displayName: window.prismAccount?.identity?.()?.display_name || prevSnap.displayName || '',
         updatedAt: Date.now(),
       }));
     } catch { /* ignore */ }
+    if (!platformAdmin && window.__TAURI__?.core?.invoke) {
+      void window.__TAURI__.core.invoke('workspace_recent_workspaces').then((items) => {
+        if (!Array.isArray(items)) return;
+        try {
+          const prevSnap = JSON.parse(localStorage.getItem('prism.tray.snapshot') || '{}');
+          localStorage.setItem('prism.tray.snapshot', JSON.stringify({
+            ...prevSnap,
+            recentWorkspaces: items.slice(0, 6),
+          }));
+        } catch { /* ignore */ }
+      }).catch(() => {});
+    }
     const platformOwner = r.finance === true;
     const hasPerm = (code) => isAdmin || perms.has(code);
     const space = window.prismUX?.getSpace?.() || 'personal';
@@ -663,7 +676,7 @@
         renderUpdateBanner(info);
         if (statusEl && manual) statusEl.textContent = `发现新版本 v${info.latest}，顶部已显示下载引导条。`;
       } else if (manual) {
-        const msg = `当前 v${info?.current || '0.27.22'} 已是最新版本。`;
+        const msg = `当前 v${info?.current || '0.27.23'} 已是最新版本。`;
         if (statusEl) statusEl.textContent = msg;
         window.prismUX?.toast?.(msg);
       }

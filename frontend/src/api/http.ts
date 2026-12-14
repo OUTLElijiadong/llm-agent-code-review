@@ -122,6 +122,39 @@ const http = axios.create({
   timeout: 600_000,
 })
 
+const trackedConfigs = new WeakSet<object>()
+let pendingRequests = 0
+
+function emitHttpActivity(): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+  window.dispatchEvent(new CustomEvent('prism:http-activity', { detail: { pending: pendingRequests } }))
+}
+
+function trackStart(config: AxiosRequestConfig | undefined): void {
+  if (!config || config.silentTransportError) return
+  if (!trackedConfigs.has(config)) {
+    trackedConfigs.add(config)
+    pendingRequests += 1
+    emitHttpActivity()
+  }
+}
+
+function trackEnd(config: AxiosRequestConfig | undefined): void {
+  if (!config || !trackedConfigs.has(config)) return
+  trackedConfigs.delete(config)
+  pendingRequests = Math.max(0, pendingRequests - 1)
+  emitHttpActivity()
+}
+
+function formatTransportMessage(err: AxiosError<Resp | Blob>): string {
+  const raw = String(err.message || '').trim()
+  if (!err.response) {
+    if (/timeout/i.test(raw)) return '请求超时，服务器处理耗时较长，请稍后重试'
+    if (raw === 'Network Error' || /network/i.test(raw)) return '网络连接异常或已断开，请检查网络后重试'
+  }
+  return raw || '网络请求失败，请稍后重试'
+}
+
 http.interceptors.request.use((config) => {
   const token = getToken()
   if (config.authTokenSnapshot !== undefined && config.authTokenSnapshot !== token) {
@@ -130,11 +163,13 @@ http.interceptors.request.use((config) => {
   if (token) config.headers.Authorization = `Bearer ${token}`
   const deviceToken = typeof window !== 'undefined' ? window.__PRISM_DEVICE_TOKEN__ : undefined
   if (deviceToken) config.headers['X-Prism-Device'] = deviceToken
+  trackStart(config)
   return config
 })
 
 http.interceptors.response.use(
   (resp: AxiosResponse<Resp | Blob>) => {
+    trackEnd(resp.config)
     if (resp.config.responseType === 'blob') return resp
     if (resp.status === 204) return resp
     const { data } = resp
@@ -150,6 +185,7 @@ http.interceptors.response.use(
     return Promise.reject(data)
   },
   async (err: AxiosError<Resp | Blob>) => {
+    trackEnd(err.config)
     // 主动取消属于正常交互，不弹全局错误，也不触发鉴权跳转。
     if (axios.isCancel(err)) return Promise.reject(err)
     const status = err.response?.status
@@ -158,9 +194,10 @@ http.interceptors.response.use(
     const retryAfter = retryAfterSeconds(err.response?.headers, data?.retry_after_seconds)
     const loginRequest = isLoginRequest(err.config)
     if (status === 429 || (status === 503 && retryAfter !== undefined)) {
+      const waitHint = retryAfter !== undefined ? `请求暂时受限，请等待 ${retryAfter} 秒后重试` : '请求暂时受限，请等待后重试'
       data = {
         code: status === 429 ? 42900 : 50301,
-        message: loginRequest ? '登录请求过于频繁，请等待后重试' : '请求暂时受限，请等待后重试',
+        message: loginRequest ? '登录请求过于频繁，请等待后重试' : waitHint,
         data: null,
         retryable: true,
         ...data,
@@ -188,7 +225,7 @@ http.interceptors.response.use(
     }
     if (!err.config?.silentErrorToast && !loginRequest && !isSilent(err.config, data) && !isSilentStatus(err.config, status)
       && !(err.config?.silentTransportError && !err.response)) {
-      const message = data?.message || err.message || '网络错误'
+      const message = data?.message || formatTransportMessage(err)
       ElMessage.error(message)
     }
     return Promise.reject(data || err)
@@ -215,7 +252,7 @@ function cleanParams(params?: object): object | undefined {
 }
 
 interface ScopedRequestOptions {
-  authTokenSnapshot: string | null
+  authTokenSnapshot?: string | null
   timeout?: number
   signal?: AbortSignal
   silentErrorToast?: boolean
@@ -247,7 +284,7 @@ export async function put<T>(url: string, body?: object, requestOptions?: Scoped
   return r.data.data as T
 }
 
-export async function del<T>(url: string, requestOptions?: { authTokenSnapshot: string | null }): Promise<T> {
+export async function del<T>(url: string, requestOptions?: ScopedRequestOptions): Promise<T> {
   const r = requestOptions ? await http.delete<Resp<T>>(url, requestOptions) : await http.delete<Resp<T>>(url)
   return r.data.data as T
 }

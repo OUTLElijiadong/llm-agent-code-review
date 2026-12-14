@@ -12,10 +12,27 @@
     if (q.startsWith('?')) {
       return { mode: 'butler', term: q.slice(1).trim(), label: '直接问小菱 (?)' };
     }
-    return { mode: 'all', term: q, label: '全能搜索 · 支持 >动作 /全文 ?问小菱' };
+    return { mode: 'all', term: q, label: '全能搜索' };
   }
 
-  const exportedApi = { routeOmnibarQuery };
+  function normalizeSearchHit(hit) {
+    if (!hit || typeof hit !== 'object') return null;
+    const path = String(hit.path || hit.relative || '').trim();
+    if (!path) return null;
+    const line = Math.max(1, Number(hit.line) || 1);
+    const preview = String(hit.preview || hit.line_text || path).trim();
+    return { path, line, preview };
+  }
+
+  function normalizeFileEntry(entry) {
+    if (typeof entry === 'string') return entry.trim();
+    if (entry && typeof entry === 'object') {
+      return String(entry.path || entry.relative || entry.name || '').trim();
+    }
+    return '';
+  }
+
+  const exportedApi = { routeOmnibarQuery, normalizeSearchHit, normalizeFileEntry };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = exportedApi;
   }
@@ -44,6 +61,31 @@
   input.spellcheck = false;
   head.append(modeBadge, input);
 
+  const modeBar = document.createElement('div');
+  modeBar.className = 'prism-omnibar-modes';
+  const MODE_SWITCHES = [
+    { id: 'all', label: '全部', prefix: '' },
+    { id: 'command', label: '> 命令', prefix: '> ' },
+    { id: 'search', label: '/ 全文', prefix: '/ ' },
+    { id: 'butler', label: '? 问小菱', prefix: '? ' },
+  ];
+  const modeBtns = new Map();
+  for (const spec of MODE_SWITCHES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'prism-omnibar-mode-btn';
+    b.dataset.mode = spec.id;
+    b.textContent = spec.label;
+    b.addEventListener('click', () => {
+      const current = routeOmnibarQuery(input.value).term;
+      input.value = `${spec.prefix}${current}`;
+      void updateResults();
+      input.focus();
+    });
+    modeBtns.set(spec.id, b);
+    modeBar.append(b);
+  }
+
   const list = document.createElement('ul');
   list.className = 'prism-omnibar-list';
 
@@ -55,28 +97,44 @@
   hintRight.textContent = '⌘K 随时呼出';
   foot.append(hintLeft, hintRight);
 
-  panel.append(head, list, foot);
+  panel.append(head, modeBar, list, foot);
   backdrop.append(panel);
   document.body.append(backdrop);
 
   let items = [];
   let selectedIdx = 0;
   let searchTimer = 0;
+  let searchSeq = 0;
 
   function isAdminRole() {
     return document.body.classList.contains('prism-role-admin')
       || ['admin', 'super_admin'].includes(root.prismRoleRights?.role);
   }
 
+  function matchesQuery(text, term) {
+    if (!term) return true;
+    const raw = String(text || '');
+    if (raw.toLowerCase().includes(term.toLowerCase())) return true;
+    if (typeof root.prismPinyin?.match === 'function') {
+      try {
+        return Boolean(root.prismPinyin.match(raw, term));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   function close() {
     backdrop.hidden = true;
     input.value = '';
     items = [];
+    window.clearTimeout(searchTimer);
+    searchSeq++;
   }
 
   function buildStaticItems(term) {
     const out = [];
-    const low = term.toLowerCase();
     const isAdmin = isAdminRole();
     const commands = [
       { id: 'cmd-council', group: '协同与指令', title: '打开小菱协同群与审批流', run: () => root.prismCouncil?.openStage?.() },
@@ -95,7 +153,7 @@
     }
 
     for (const c of commands) {
-      if (!low || c.title.toLowerCase().includes(low) || c.group.toLowerCase().includes(low)) {
+      if (matchesQuery(c.title, term) || matchesQuery(c.group, term)) {
         out.push(c);
       }
     }
@@ -103,7 +161,7 @@
     for (const nav of document.querySelectorAll('#prism-nav-rail .prism-nav-item')) {
       const label = nav.textContent?.trim();
       if (!label) continue;
-      if (!low || label.toLowerCase().includes(low)) {
+      if (matchesQuery(label, term)) {
         out.push({
           id: `nav-${nav.dataset.navKey || label}`,
           group: '导航',
@@ -117,7 +175,7 @@
       const tabs = root.prismLocalWorkspace?.getOpenTabs?.() || [];
       for (const tab of tabs) {
         if (!tab?.path) continue;
-        if (!low || tab.path.toLowerCase().includes(low)) {
+        if (matchesQuery(tab.path, term)) {
           out.push({
             id: `tab-${tab.path}`,
             group: '已打开文件',
@@ -130,22 +188,27 @@
     return out.slice(0, 14);
   }
 
-  function renderList() {
+  function renderList(emptyHint = '') {
     list.replaceChildren();
     if (!items.length) {
       const empty = document.createElement('li');
-      empty.className = 'prism-omnibar-item';
-      empty.textContent = '未找到匹配结果 — 可输入 ?内容 直接问小菱';
+      empty.className = 'prism-omnibar-empty';
+      empty.textContent = emptyHint || '未找到匹配结果 — 可输入 ?内容 直接问小菱';
       list.append(empty);
       return;
     }
+    let selectedEl = null;
     items.forEach((item, idx) => {
       const li = document.createElement('li');
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'prism-omnibar-item';
-      if (idx === selectedIdx) btn.classList.add('is-selected');
+      if (idx === selectedIdx) {
+        btn.classList.add('is-selected');
+        selectedEl = btn;
+      }
       const title = document.createElement('span');
+      title.className = 'prism-omnibar-item-title';
       title.textContent = item.title;
       const meta = document.createElement('span');
       meta.className = 'prism-omnibar-mode';
@@ -158,11 +221,17 @@
       li.append(btn);
       list.append(li);
     });
+    if (selectedEl && typeof selectedEl.scrollIntoView === 'function') {
+      selectedEl.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   async function updateResults() {
     const routed = routeOmnibarQuery(input.value);
     modeBadge.textContent = routed.label;
+    for (const [id, btn] of modeBtns.entries()) {
+      btn.setAttribute('aria-pressed', String(id === routed.mode));
+    }
     selectedIdx = 0;
 
     if (routed.mode === 'butler') {
@@ -182,27 +251,43 @@
       return;
     }
 
-    if (routed.mode === 'search' && !isAdminRole()) {
-      items = buildStaticItems(routed.term);
-      if (routed.term.length >= 2 && root.__TAURI__?.core?.invoke) {
+    if (routed.mode === 'search') {
+      if (isAdminRole()) {
+        items = [];
+        renderList('管理员工作台仅面向协同管理与运维，不包含本地源码全文检索。');
+        return;
+      }
+      if (routed.term.length < 2) {
+        items = [];
+        renderList('请输入至少 2 个字符开始工作区全文搜索…');
+        return;
+      }
+      if (root.__TAURI__?.core?.invoke) {
+        const mySeq = ++searchSeq;
+        items = [];
+        renderList('正在工作区检索源码内容…');
         window.clearTimeout(searchTimer);
         searchTimer = window.setTimeout(async () => {
           try {
             const res = await root.__TAURI__.core.invoke('workspace_search_text', {
               query: routed.term,
-              maxResults: 12,
+              maxResults: 16,
             });
-            const hits = Array.isArray(res?.matches) ? res.matches : [];
+            if (mySeq !== searchSeq || backdrop.hidden) return;
+            const rawHits = Array.isArray(res?.matches) ? res.matches : [];
+            const hits = rawHits.map(normalizeSearchHit).filter(Boolean);
             items = hits.map((h, i) => ({
               id: `hit-${i}`,
-              group: `${h.relative}:${h.line}`,
-              title: String(h.preview || h.line_text || h.relative).trim().slice(0, 90),
-              run: () => root.prismLocalWorkspace?.openFileAtLine?.(h.relative, h.line || 1),
+              group: `${h.path}:${h.line}`,
+              title: h.preview.slice(0, 96),
+              run: () => root.prismLocalWorkspace?.openFileAtLine?.(h.path, h.line),
             }));
             selectedIdx = 0;
-            renderList();
+            renderList('未找到包含该关键词的源码行。');
           } catch {
-            renderList();
+            if (mySeq !== searchSeq || backdrop.hidden) return;
+            items = [];
+            renderList('请先打开一个本地项目文件夹再执行全文检索。');
           }
         }, 160);
       } else {
@@ -213,18 +298,24 @@
 
     items = buildStaticItems(routed.term);
     if (routed.mode === 'all' && !isAdminRole() && routed.term.length >= 2 && root.__TAURI__?.core?.invoke) {
+      const mySeq = ++searchSeq;
       try {
         const res = await root.__TAURI__.core.invoke('workspace_list_files', {
           query: routed.term,
           limit: 8,
         });
+        if (mySeq !== searchSeq || backdrop.hidden) return;
         const files = Array.isArray(res?.files) ? res.files : [];
-        for (const f of files) {
+        const seen = new Set(items.map((x) => x.title));
+        for (const rawEntry of files) {
+          const fpath = normalizeFileEntry(rawEntry);
+          if (!fpath || seen.has(fpath)) continue;
+          seen.add(fpath);
           items.push({
-            id: `file-${f}`,
+            id: `file-${fpath}`,
             group: '项目文件',
-            title: f,
-            run: () => root.prismLocalWorkspace?.openFileAtLine?.(f, 1),
+            title: fpath,
+            run: () => root.prismLocalWorkspace?.openFileAtLine?.(fpath, 1),
           });
         }
       } catch { /* ignore when no project selected */ }

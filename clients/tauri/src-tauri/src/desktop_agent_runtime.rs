@@ -810,7 +810,7 @@ impl AgentRuntimeRequest {
         match self {
             Self::ListCatalog {} => {
                 let catalog = optional_get(account, scope, "/api/agent-catalog").await?;
-                let personal = optional_get(account, scope, "/api/personal-agents").await?;
+                let personal = optional_get(account, scope, "/api/me/agents").await?;
                 let governance = if is_admin {
                     optional_get(account, scope, "/api/admin/governance/agents").await?
                 } else {

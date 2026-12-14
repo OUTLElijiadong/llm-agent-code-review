@@ -178,6 +178,34 @@ def test_butler_council_rbac_enterprise_isolation_nudge_and_decision():
     assert decided["approval"]["status"] == "approved"
     assert "已批准" in decided["message"]["content"]
 
+    # Deciding through council must produce only ONE approval_decided message (no duplicate broadcast).
+    decided_msgs = [
+        m for m in butler_council_service.get_overview(db, actors["super"])["messages"]
+        if m["approval_id"] == pending.id and m["message_kind"] == "approval_decided"
+    ]
+    assert len(decided_msgs) == 1
+
+    # Ops notice and platform approval_created must NEVER leak to enterprise admins.
+    butler_council_service.notify_ops_event(
+        db,
+        actor=actors["super"],
+        action="status",
+        status="succeeded",
+        summary="内部集群指标正常",
+    )
+    ov_b_after = butler_council_service.get_overview(db, actors["ent_b"])
+    assert not any(m["message_kind"] in ("ops_notice", "approval_created", "auto_approved") for m in ov_b_after["messages"])
+
+    # Enterprise admin can also nudge pending approvals within their enterprise scope.
+    nudge_ent = butler_council_service.nudge_pending_approvals(db, actors["ent_a"])
+    assert nudge_ent["message"]["enterprise_id"] == actors["enterprise_a"].id
+    assert "企业" in nudge_ent["message"]["content"]
+
+    # Double-click dedupe within 3 seconds returns the exact same message row.
+    m1 = butler_council_service.send_message(db, actors["super"], content="防抖重复消息测试")
+    m2 = butler_council_service.send_message(db, actors["super"], content="防抖重复消息测试")
+    assert m1["id"] == m2["id"]
+
 
 def test_butler_council_http_endpoints_enforce_auth():
     db = _make_db()
@@ -195,6 +223,21 @@ def test_butler_council_http_endpoints_enforce_auth():
         normal_token = create_access_token(actors["normal"].id, role="user")
         super_token = create_access_token(actors["super"].id, role="super_admin")
 
+        r_access_user = client.get(
+            "/api/butler-council/access",
+            headers={"Authorization": f"Bearer {normal_token}"},
+        )
+        assert r_access_user.status_code == 200
+        assert r_access_user.json()["data"]["accessible"] is False
+
+        r_access_super = client.get(
+            "/api/butler-council/access",
+            headers={"Authorization": f"Bearer {super_token}"},
+        )
+        assert r_access_super.status_code == 200
+        assert r_access_super.json()["data"]["accessible"] is True
+        assert r_access_super.json()["data"]["can_execute_ops"] is True
+
         r_forbidden = client.get(
             "/api/butler-council/overview",
             headers={"Authorization": f"Bearer {normal_token}"},
@@ -210,5 +253,32 @@ def test_butler_council_http_endpoints_enforce_auth():
         assert body["me"]["role_kind"] == "super_admin"
         assert body["ops_summary"]["available"] is True
         assert body["ops_summary"]["can_execute_ops"] is True
+        assert "server_time" in body
+        caps = {c["action"]: c for c in body["ops_summary"]["capabilities"]}
+        assert caps["status"]["label"]
+        assert "ip" in caps["ip_attribution"]["param_keys"]
+
+        # Parameterized ops action rejects missing required parameters clearly.
+        r_missing_param = client.post(
+            "/api/butler-council/ops/execute",
+            headers={"Authorization": f"Bearer {super_token}"},
+            json={"action": "restart_service", "params": {}},
+        )
+        assert r_missing_param.status_code in (400, 422)
+
+        # Native wallet balance lookup enforces super_admin and returns read-only balance.
+        r_wb_user = client.get(
+            f"/api/admin/autoloop/wallet-balance?owner_type=user&owner_id={actors['normal'].id}",
+            headers={"Authorization": f"Bearer {normal_token}"},
+        )
+        assert r_wb_user.status_code == 403
+
+        r_wb_super = client.get(
+            f"/api/admin/autoloop/wallet-balance?owner_type=user&owner_id={actors['normal'].id}",
+            headers={"Authorization": f"Bearer {super_token}"},
+        )
+        assert r_wb_super.status_code == 200
+        assert r_wb_super.json()["data"]["exists"] is False
+        assert r_wb_super.json()["data"]["balance_milli"] == 0
     finally:
         app.dependency_overrides.clear()
