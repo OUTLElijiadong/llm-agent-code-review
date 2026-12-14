@@ -3167,7 +3167,10 @@ class PrismToolExecutor:
             recovery.formatted_guidance,
             failure_kind=strategy_learning_service.classify_failure(raw_error),
         )
-        setattr(rejection, "_denial_recovery", recovery.to_dict())
+        setattr_dict = getattr(self, "_denial_recoveries", None)
+        if not isinstance(setattr_dict, dict):
+            self._denial_recoveries: dict[str, dict[str, Any]] = {}
+        self._denial_recoveries[call.call_id] = recovery.to_dict()
         return await self._execute_once(
             call,
             lambda: rejection,
@@ -3241,7 +3244,7 @@ class PrismToolExecutor:
             )
             return
         extra_fail: dict[str, Any] = {}
-        denial_payload = getattr(result, "_denial_recovery", None)
+        denial_payload = getattr(self, "_denial_recoveries", {}).pop(call.call_id, None)
         if isinstance(denial_payload, Mapping):
             extra_fail["denial_recovery"] = dict(denial_payload)
         await self._emit_tool_event(
@@ -3446,9 +3449,17 @@ class PrismToolExecutor:
         )
         if row is None or row.status != "pending":
             return result
+        from app.core.super_admin import is_unique_super_admin
+        from app.services import approval_service
+
+        is_external_mcp = (
+            isinstance(result.preview, Mapping)
+            and result.preview.get("classification") == "external_mcp"
+        )
         super_auto = (
             is_unique_super_admin(self._db, self._user)
             and call.name != "change_own_password"
+            and not is_external_mcp
         )
         if not super_auto and approval_service.requires_super_admin(self._db, row):
             return result

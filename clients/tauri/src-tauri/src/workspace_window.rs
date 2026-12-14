@@ -2759,11 +2759,38 @@ async fn workspace_butler_council(
     let unwrap_data = |val: serde_json::Value| val.get("data").cloned().unwrap_or(val);
     match action.as_str() {
         "overview" => {
-            let mut api_path = "/api/butler-council/overview".to_string();
+            let mut query_parts: Vec<String> = Vec::new();
             if let Some(limit) = body.get("limit").and_then(|v| v.as_i64()) {
                 let bounded = limit.clamp(1, 200);
-                api_path = format!("{api_path}?limit={bounded}");
+                query_parts.push(format!("limit={bounded}"));
             }
+            if let Some(kind) = body
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+            {
+                query_parts.push(format!("kind={kind}"));
+            }
+            if let Some(channel) = body
+                .get("channel")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b':'))
+            {
+                query_parts.push(format!("channel={channel}"));
+            }
+            if let Some(ent_id) = body.get("enterprise_id").and_then(|v| v.as_i64()).filter(|&id| id > 0) {
+                query_parts.push(format!("enterprise_id={ent_id}"));
+            }
+            if let Some(after_id) = body.get("after_id").and_then(|v| v.as_i64()).filter(|&id| id > 0) {
+                query_parts.push(format!("after_id={after_id}"));
+            }
+            let api_path = if query_parts.is_empty() {
+                "/api/butler-council/overview".to_string()
+            } else {
+                format!("/api/butler-council/overview?{}", query_parts.join("&"))
+            };
             account
                 .authorized::<serde_json::Value>(&scope, reqwest::Method::GET, &api_path, None, 512 * 1024)
                 .await
@@ -2793,6 +2820,18 @@ async fn workspace_butler_council(
                 .await
                 .map(unwrap_data)
         }
+        "heartbeat" => {
+            account
+                .authorized::<serde_json::Value>(
+                    &scope,
+                    reqwest::Method::POST,
+                    "/api/butler-council/heartbeat",
+                    None,
+                    64 * 1024,
+                )
+                .await
+                .map(unwrap_data)
+        }
         "decide" => {
             let approval_id = body
                 .get("approval_id")
@@ -2811,10 +2850,20 @@ async fn workspace_butler_council(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim();
-            let decision_body = serde_json::json!({
+            let approval_domain = body
+                .get("approval_domain")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("platform");
+            let mut decision_body = serde_json::json!({
                 "approve": approve,
                 "note": note,
+                "approval_domain": approval_domain,
             });
+            if let Some(ent_id) = body.get("enterprise_id").and_then(|v| v.as_i64()).filter(|&id| id > 0) {
+                decision_body["enterprise_id"] = serde_json::json!(ent_id);
+            }
             account
                 .authorized::<serde_json::Value>(
                     &scope,
@@ -2862,6 +2911,32 @@ async fn workspace_dynamic_ops(
                     Some(payload.unwrap_or_else(|| serde_json::json!({}))),
                     512 * 1024,
                 )
+                .await
+                .map(unwrap_data)
+        }
+        "request" => {
+            account
+                .authorized::<serde_json::Value>(
+                    &scope,
+                    reqwest::Method::POST,
+                    "/api/butler-council/ops/request",
+                    Some(payload.unwrap_or_else(|| serde_json::json!({}))),
+                    512 * 1024,
+                )
+                .await
+                .map(unwrap_data)
+        }
+        "execution_status" => {
+            let body = payload.unwrap_or_else(|| serde_json::json!({}));
+            let req_id = body
+                .get("request_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 120 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+                .ok_or_else(|| "运维请求编号无效。".to_string())?;
+            let api_path = format!("/api/butler-council/ops/executions/{req_id}");
+            account
+                .authorized::<serde_json::Value>(&scope, reqwest::Method::GET, &api_path, None, 512 * 1024)
                 .await
                 .map(unwrap_data)
         }

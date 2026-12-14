@@ -16,7 +16,10 @@ import {
   fetchCouncilAccess,
   fetchCouncilOverview,
   fetchDynamicOpsSummary,
+  fetchOpsExecutionStatus,
   nudgePendingApprovals,
+  postCouncilHeartbeat,
+  requestDynamicOps,
   sendCouncilMessage,
 } from './butlerCouncil'
 
@@ -41,6 +44,15 @@ describe('butlerCouncil API client', () => {
     expect(mocks.get).toHaveBeenCalledWith(
       '/butler-council/overview',
       { limit: 60 },
+      [40300],
+      false,
+      { silentErrorToast: true },
+    )
+
+    await fetchCouncilOverview(40, 'approvals', 'enterprise:9', undefined, 55)
+    expect(mocks.get).toHaveBeenCalledWith(
+      '/butler-council/overview',
+      { limit: 40, kind: 'approvals', channel: 'enterprise:9', after_id: 55 },
       [40300],
       false,
       { silentErrorToast: true },
@@ -89,10 +101,49 @@ describe('butlerCouncil API client', () => {
       { silentErrorToast: true },
     )
 
-    await executeDynamicOps({ action: 'service_health', params: {} })
+    await decideCouncilApproval(18, { approve: true, note: '企业批复', approval_domain: 'enterprise_remote', enterprise_id: 5 })
+    expect(mocks.post).toHaveBeenCalledWith(
+      '/butler-council/approvals/18/decide',
+      { approve: true, note: '企业批复', approval_domain: 'enterprise_remote', enterprise_id: 5 },
+      undefined,
+      undefined,
+      false,
+      { silentErrorToast: true },
+    )
+
+    await executeDynamicOps({ action: 'service_health', params: {}, request_message_id: 77 })
     expect(mocks.post).toHaveBeenCalledWith(
       '/butler-council/ops/execute',
-      { action: 'service_health', params: {} },
+      { action: 'service_health', params: {}, request_message_id: 77 },
+      undefined,
+      undefined,
+      false,
+      { silentErrorToast: true },
+    )
+
+    await postCouncilHeartbeat()
+    expect(mocks.post).toHaveBeenCalledWith(
+      '/butler-council/heartbeat',
+      {},
+      undefined,
+      undefined,
+      false,
+      { silentErrorToast: true },
+    )
+
+    await requestDynamicOps({ action: 'restart_service', params: { service: 'backend' }, reason: '响应变慢' })
+    expect(mocks.post).toHaveBeenCalledWith(
+      '/butler-council/ops/request',
+      { action: 'restart_service', params: { service: 'backend' }, reason: '响应变慢' },
+      undefined,
+      undefined,
+      false,
+      { silentErrorToast: true },
+    )
+
+    await fetchOpsExecutionStatus('ops_req_01')
+    expect(mocks.get).toHaveBeenCalledWith(
+      '/butler-council/ops/executions/ops_req_01',
       undefined,
       undefined,
       false,

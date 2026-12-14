@@ -10,11 +10,12 @@ from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401
 from app.core.database import Base, get_db
-from app.core.exceptions import ForbiddenError
+from app.core.exceptions import ForbiddenError, ValidationError
 from app.core.security import create_access_token
 from app.main import app
 from app.models.agent_governance import ApprovalItem
-from app.models.enterprise_org import Enterprise, EnterpriseMember
+from app.models.enterprise_org import Enterprise, EnterpriseGroup, EnterpriseMember
+from app.models.enterprise_remote_approval import EnterpriseRemoteApproval
 from app.models.rbac import Role, UserRole
 from app.models.user import User
 from app.services import approval_service, butler_council_service
@@ -154,8 +155,28 @@ def test_butler_council_rbac_enterprise_isolation_nudge_and_decision():
             content="越权发往 AlphaCorp",
             enterprise_id=actors["enterprise_a"].id,
         )
+    with pytest.raises(ForbiddenError):
+        butler_council_service.get_overview(db, actors["ent_a"], channel="platform")
 
+    # Super admin sends a platform-internal chat message (enterprise_id=None); neither enterprise admin can see it.
+    butler_council_service.send_message(
+        db,
+        actors["super"],
+        content="平台内部治理敏感讨论",
+    )
+    # Super admin sends a targeted enterprise message to AlphaCorp; AlphaCorp sees it, BetaCorp does not.
+    butler_council_service.send_message(
+        db,
+        actors["super"],
+        content="超管定向指导 AlphaCorp",
+        enterprise_id=actors["enterprise_a"].id,
+    )
+
+    ov_a = butler_council_service.get_overview(db, actors["ent_a"])
     ov_b = butler_council_service.get_overview(db, actors["ent_b"])
+    assert any("超管定向指导 AlphaCorp" in m["content"] for m in ov_a["messages"])
+    assert all(m["enterprise_id"] is not None for m in ov_a["messages"])
+    assert all("平台内部治理敏感讨论" not in m["content"] for m in ov_a["messages"])
     assert all(m["enterprise_id"] != actors["enterprise_a"].id for m in ov_b["messages"])
     assert all(p["enterprise_id"] != actors["enterprise_a"].id for p in ov_b["participants"])
 
@@ -163,10 +184,16 @@ def test_butler_council_rbac_enterprise_isolation_nudge_and_decision():
     assert ov_super["me"]["auto_approve_privilege"] is True
     assert any(p["role_kind"] == "super_admin" and p["auto_approve_privilege"] for p in ov_super["participants"])
     assert any("AlphaCorp 需要加急审批" in m["content"] for m in ov_super["messages"])
+    assert any(ch["key"] == "platform" for ch in ov_super["channels"])
 
     nudge_super = butler_council_service.nudge_pending_approvals(db, actors["super"])
     assert nudge_super["pending_count"] >= 1
     assert "审批提醒" in nudge_super["message"]["content"]
+
+    # Super admin nudge (enterprise_id=None) must NOT leak platform approval titles to enterprise admins!
+    ov_b_nudge = butler_council_service.get_overview(db, actors["ent_b"])
+    assert all("删除异常测试账号" not in m["content"] for m in ov_b_nudge["messages"])
+    assert all(m["enterprise_id"] is not None for m in ov_b_nudge["messages"])
 
     decided = butler_council_service.decide_council_approval(
         db,
@@ -257,14 +284,32 @@ def test_butler_council_http_endpoints_enforce_auth():
         caps = {c["action"]: c for c in body["ops_summary"]["capabilities"]}
         assert caps["status"]["label"]
         assert "ip" in caps["ip_attribution"]["param_keys"]
+        assert "backend" in caps["restart_service"]["param_schema"]["properties"]["service"]["enum"]
 
-        # Parameterized ops action rejects missing required parameters clearly.
+        # Parameterized ops action rejects missing required parameters and invalid enums/ints with 400 (not 500).
         r_missing_param = client.post(
             "/api/butler-council/ops/execute",
             headers={"Authorization": f"Bearer {super_token}"},
             json={"action": "restart_service", "params": {}},
         )
         assert r_missing_param.status_code in (400, 422)
+
+        r_bad_enum = client.post(
+            "/api/butler-council/ops/execute",
+            headers={"Authorization": f"Bearer {super_token}"},
+            json={"action": "restart_service", "params": {"service": "nginx"}},
+        )
+        assert r_bad_enum.status_code == 400
+
+        r_bad_int = client.post(
+            "/api/butler-council/ops/execute",
+            headers={"Authorization": f"Bearer {super_token}"},
+            json={"action": "ssh_login_events", "params": {"since_hours": "abc"}},
+        )
+        assert r_bad_int.status_code == 400
+
+        coerced = butler_council_service.coerce_ops_params("ssh_login_events", {"since_hours": "24", "limit": "50", "focus": "failed"})
+        assert coerced == {"since_hours": 24, "limit": 50, "focus": "failed"}
 
         # Native wallet balance lookup enforces super_admin and returns read-only balance.
         r_wb_user = client.get(
@@ -280,5 +325,215 @@ def test_butler_council_http_endpoints_enforce_auth():
         assert r_wb_super.status_code == 200
         assert r_wb_super.json()["data"]["exists"] is False
         assert r_wb_super.json()["data"]["balance_milli"] == 0
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_enterprise_admin_can_decide_enterprise_remote_approval_in_council():
+    db = _make_db()
+    actors = _setup_users(db)
+    ent_a = actors["enterprise_a"]
+
+    group_a = EnterpriseGroup(
+        enterprise_id=ent_a.id,
+        name="安全组",
+        status="active",
+    )
+    db.add(group_a)
+    db.flush()
+
+    from app.services.enterprise_remote_approval_service import SCOPE_VERSION, _digest
+
+    remote_req = EnterpriseRemoteApproval(
+        enterprise_id=ent_a.id,
+        group_id=group_a.id,
+        project_id=999,
+        owner_id=actors["ent_a"].id,
+        target_url="https://example.org/",
+        target_host="example.org",
+        authorization_basis="已获得企业负责人正式书面授权说明",
+        scope_notes="仅限根路径健康核验",
+        requested_window_hours=4,
+        scope_version=SCOPE_VERSION,
+        scope_digest="pending",
+        status="pending",
+    )
+    remote_req.scope_digest = _digest(remote_req)
+    db.add(remote_req)
+    db.commit()
+    db.refresh(remote_req)
+
+    ov_ent_a = butler_council_service.get_overview(db, actors["ent_a"])
+    ent_cards = [a for a in ov_ent_a["pending_approvals"] if a.get("approval_domain") == "enterprise_remote"]
+    assert len(ent_cards) == 1
+    assert ent_cards[0]["can_decide"] is True
+    assert ent_cards[0]["enterprise_id"] == ent_a.id
+
+    with pytest.raises(ForbiddenError):
+        butler_council_service.decide_council_approval(
+            db,
+            actors["ent_b"],
+            approval_id=remote_req.id,
+            approve=False,
+            note="越权尝试",
+            approval_domain="enterprise_remote",
+            enterprise_id=ent_a.id,
+        )
+
+    res = butler_council_service.decide_council_approval(
+        db,
+        actors["ent_a"],
+        approval_id=remote_req.id,
+        approve=False,
+        note="目标窗口未确认，暂缓放行",
+        approval_domain="enterprise_remote",
+        enterprise_id=ent_a.id,
+    )
+    assert res["approval"]["status"] == "rejected"
+    assert res["message"]["enterprise_id"] == ent_a.id
+    ov_b = butler_council_service.get_overview(db, actors["ent_b"])
+    assert all(m["enterprise_id"] != ent_a.id for m in ov_b["messages"])
+
+
+def test_presence_auto_butler_reply_ops_request_and_async_202(monkeypatch):
+    import threading
+    from app.models.admin_chat import OpsExecution
+    from app.services import ops_service
+
+    db = _make_db()
+    actors = _setup_users(db)
+
+    # Create a pending platform approval to verify @小菱 platform summary
+    approval_service.create_or_auto_decide(
+        db,
+        title="待复核生产配置变更",
+        action="production_config.update",
+        resource="production_config",
+        risk_level="high",
+        decision="escalate",
+        reason="待超管确认",
+        actor=actors["platform_admin"],
+    )
+
+    def _override_db():
+        try:
+            yield db
+        finally:
+            pass
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        client = TestClient(app)
+        super_token = create_access_token(actors["super"].id, role="super_admin")
+        admin_token = create_access_token(actors["platform_admin"].id, role="admin")
+        ent_a_token = create_access_token(actors["ent_a"].id, role="user")
+
+        # Heartbeat records online status cleanly
+        r_hb = client.post("/api/butler-council/heartbeat", headers={"Authorization": f"Bearer {admin_token}"})
+        assert r_hb.status_code == 200
+        assert r_hb.json()["data"]["online_count"] >= 1
+
+        # @小菱 auto-reply in platform_internal channel respects actor RBAC:
+        # platform_admin gets summary without leaking super-admin-only titles; super_admin gets full pending titles.
+        r_chat = client.post(
+            "/api/butler-council/messages",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"content": "@小菱 汇报当前审批和运维状态", "mentions": [f"butler:super:{actors['super'].id}"]},
+        )
+        assert r_chat.status_code == 200
+        ov_platform = butler_council_service.get_overview(db, actors["super"], channel="platform")
+        auto_replies_admin = [m for m in ov_platform["messages"] if m.get("meta", {}).get("auto_reply")]
+        assert any("平台协同中枢 · 小菱自动播报" in m["content"] for m in auto_replies_admin)
+        assert all("待复核生产配置变更" not in m["content"] for m in auto_replies_admin)
+
+        r_super_chat = client.post(
+            "/api/butler-council/messages",
+            headers={"Authorization": f"Bearer {super_token}"},
+            json={"content": "@小菱 再核对一下当前审批队列", "mentions": [f"butler:super:{actors['super'].id}"]},
+        )
+        assert r_super_chat.status_code == 200
+        ov_platform_super = butler_council_service.get_overview(db, actors["super"], channel="platform")
+        auto_replies_super = [m for m in ov_platform_super["messages"] if m.get("meta", {}).get("auto_reply")]
+        assert any(
+            "平台协同中枢 · 小菱自动播报" in m["content"] and "待复核生产配置变更" in m["content"]
+            for m in auto_replies_super
+        )
+
+        # @小菱 auto-reply inside enterprise_a stays strictly isolated in enterprise_a
+        r_ent_chat = client.post(
+            "/api/butler-council/messages",
+            headers={"Authorization": f"Bearer {ent_a_token}"},
+            json={"content": "@小菱 汇总当前企业审批状态"},
+        )
+        assert r_ent_chat.status_code == 200
+        ov_a = butler_council_service.get_overview(db, actors["ent_a"])
+        ov_b = butler_council_service.get_overview(db, actors["ent_b"])
+        assert any(
+            m["sender_butler_name"] == "企业协同管家 · 小菱" and "小菱协同播报" in m["content"]
+            for m in ov_a["messages"]
+        )
+        assert all("待复核生产配置变更" not in m["content"] for m in ov_a["messages"])
+        assert all("小菱协同播报" not in m["content"] for m in ov_b["messages"])
+
+        # Platform admin submits structured ops request (validated by SSOT, invisible to enterprises)
+        r_bad_req = client.post(
+            "/api/butler-council/ops/request",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"action": "restart_service", "params": {"service": "nginx"}, "reason": "bad enum"},
+        )
+        assert r_bad_req.status_code == 400
+
+        r_ops_req = client.post(
+            "/api/butler-council/ops/request",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"action": "restart_service", "params": {"service": "backend"}, "reason": "CPU 持续偏高"},
+        )
+        assert r_ops_req.status_code == 200
+        req_msg = r_ops_req.json()["data"]
+        assert req_msg["meta"]["ops_request"]["action"] == "restart_service"
+        assert req_msg["meta"]["ops_request"]["status"] == "pending"
+
+        ov_ent_a_after = butler_council_service.get_overview(db, actors["ent_a"])
+        assert all("CPU 持续偏高" not in m["content"] for m in ov_ent_a_after["messages"])
+
+        # Long-running action returns 202 async_mode and writes status queryable via /ops/executions/{request_id}
+        done = threading.Event()
+
+        def _fake_execute(worker_db, actor, *, action, params=None, request_id="", source=""):
+            row = OpsExecution(
+                request_id=request_id,
+                actor_id=actor.id if actor else None,
+                action=action,
+                risk_level="medium",
+                status="success",
+                params_json="{}",
+                result_json='{"ok": true}',
+                duration_ms=42,
+                started_at=datetime.now(timezone.utc),
+                finished_at=datetime.now(timezone.utc),
+            )
+            worker_db.add(row)
+            worker_db.commit()
+            done.set()
+            return {"request_id": request_id, "action": action, "status": "success"}
+
+        monkeypatch.setattr(ops_service, "execute", _fake_execute)
+        r_async = client.post(
+            "/api/butler-council/ops/execute",
+            headers={"Authorization": f"Bearer {super_token}"},
+            json={"action": "backup_database", "params": {}},
+        )
+        assert r_async.status_code == 202
+        accepted = r_async.json()["data"]
+        assert accepted["async_mode"] is True
+        assert accepted["status"] == "running"
+        assert done.wait(timeout=3.0)
+
+        r_exec = client.get(
+            f"/api/butler-council/ops/executions/{accepted['request_id']}",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert r_exec.status_code == 200
+        assert r_exec.json()["data"]["status"] == "success"
     finally:
         app.dependency_overrides.clear()

@@ -3,10 +3,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  connectCouncilStream,
   decideCouncilApproval,
   executeDynamicOps,
   fetchCouncilOverview,
+  fetchOpsExecutionStatus,
   nudgePendingApprovals,
+  postCouncilHeartbeat,
+  requestDynamicOps,
   sendCouncilMessage,
   type CouncilApprovalItem,
   type CouncilMessage,
@@ -44,6 +48,7 @@ const lastSyncLabel = ref('')
 const autoSync = ref(true)
 
 const msgCategory = ref<'all' | 'approvals' | 'ops' | 'chat'>('all')
+const channelFilter = ref<string>('all')
 const msgSearch = ref('')
 const opsCategory = ref<'all' | 'health' | 'audit' | 'maintenance' | 'recovery'>('all')
 const mobileTab = ref<'chat' | 'approvals' | 'ops'>('chat')
@@ -55,10 +60,17 @@ let prevLatestMsgId = 0
 
 // Structured ops parameter modal state
 const paramModalVisible = ref(false)
+const paramDialogMode = ref<'execute' | 'request'>('execute')
 const pendingOpsCap = ref<OpsCapability | null>(null)
-const opsParamForm = ref<Record<string, string>>({})
+const opsParamForm = ref<Record<string, string | number | undefined>>({})
+const opsRequestReason = ref('')
+const sseConnected = ref(false)
+const onlineCount = computed(() => (overview.value?.participants || []).filter((p) => p.online).length)
 
 let pollTimer: number | undefined
+let heartbeatTimer: number | undefined
+let asyncPollTimer: number | undefined
+let stopStream: (() => void) | undefined
 
 try {
   draftMessage.value = window.sessionStorage.getItem(DRAFT_STORAGE_KEY) || ''
@@ -173,10 +185,16 @@ async function loadOverview(silent = false): Promise<void> {
   else if (!silent) refreshing.value = true
   if (!silent) errorText.value = ''
   try {
-    const data = await fetchCouncilOverview(100)
+    const activeChannel = channelFilter.value !== 'all' ? channelFilter.value : undefined
+    const data = await fetchCouncilOverview(100, undefined, activeChannel)
     noAccess.value = false
     overview.value = data
-    if (!targetEnterpriseId.value && data.me?.enterprises?.length) {
+    if (activeChannel?.startsWith('enterprise:')) {
+      const parsedEnt = Number(activeChannel.split(':')[1])
+      if (Number.isInteger(parsedEnt) && parsedEnt > 0) targetEnterpriseId.value = parsedEnt
+    } else if (activeChannel === 'platform') {
+      targetEnterpriseId.value = undefined
+    } else if (!targetEnterpriseId.value && data.me?.enterprises?.length) {
       targetEnterpriseId.value = data.me.enterprises[0].id
     }
     const now = new Date()
@@ -255,7 +273,15 @@ async function handleNudge(): Promise<void> {
   }
 }
 
-async function handleDecide(approvalId: number, approve: boolean): Promise<void> {
+function selectChannel(key: string): void {
+  if (channelFilter.value === key) return
+  channelFilter.value = key
+  prevLatestMsgId = 0
+  unreadCount.value = 0
+  void loadOverview(false)
+}
+
+async function handleDecide(item: CouncilApprovalItem, approve: boolean): Promise<void> {
   if (decidingId.value !== null) return
   let note = approve ? '协同群批复通过' : '协同群驳回'
   if (!approve) {
@@ -270,9 +296,14 @@ async function handleDecide(approvalId: number, approve: boolean): Promise<void>
       return
     }
   }
-  decidingId.value = approvalId
+  decidingId.value = item.id
   try {
-    await decideCouncilApproval(approvalId, { approve, note })
+    await decideCouncilApproval(item.id, {
+      approve,
+      note,
+      approval_domain: item.approval_domain,
+      enterprise_id: item.enterprise_id ?? undefined,
+    })
     ElMessage.success(approve ? '已批复通过并记录群回执' : '已驳回申请并记录群回执')
     await loadOverview(true)
   } catch (err: unknown) {
@@ -283,12 +314,27 @@ async function handleDecide(approvalId: number, approve: boolean): Promise<void>
   }
 }
 
-function triggerOpsCapability(cap: OpsCapability): void {
+function isParamRequired(cap: OpsCapability | null | undefined, key: string): boolean {
+  if (!cap) return false
+  if (cap.required_params?.includes(key)) return true
+  return Boolean(cap.param_schema?.required?.includes(key))
+}
+
+function paramSchemaProp(cap: OpsCapability | null | undefined, key: string) {
+  return cap?.param_schema?.properties?.[key] || {}
+}
+
+function triggerOpsCapability(cap: OpsCapability, mode: 'execute' | 'request' = 'execute'): void {
   const keys = cap.param_keys || []
-  if (keys.length > 0) {
+  if (keys.length > 0 || mode === 'request') {
+    paramDialogMode.value = mode
     pendingOpsCap.value = cap
-    const init: Record<string, string> = {}
-    keys.forEach((k) => { init[k] = '' })
+    opsRequestReason.value = ''
+    const init: Record<string, string | number | undefined> = {}
+    keys.forEach((k) => {
+      const prop = paramSchemaProp(cap, k)
+      init[k] = prop.type === 'integer' ? undefined : ''
+    })
     opsParamForm.value = init
     paramModalVisible.value = true
     return
@@ -296,8 +342,106 @@ function triggerOpsCapability(cap: OpsCapability): void {
   void confirmAndExecuteOps(cap, {})
 }
 
-async function confirmAndExecuteOps(cap: OpsCapability, params: Record<string, unknown>): Promise<void> {
-  if (!cap.read_only) {
+function collectTypedParams(cap: OpsCapability, params: Record<string, unknown>): Record<string, string | number> | null {
+  const missing = (cap.param_keys || []).filter((k) => {
+    if (!isParamRequired(cap, k)) return false
+    const raw = params[k]
+    return raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())
+  })
+  if (missing.length > 0) {
+    ElMessage.warning(`请先填写必填参数：${missing.join('、')}`)
+    return null
+  }
+  const cleaned: Record<string, string | number> = {}
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null) continue
+    const prop = paramSchemaProp(cap, k)
+    if (prop.type === 'integer') {
+      const n = typeof v === 'number' ? v : Number(String(v).trim())
+      if (!Number.isInteger(n)) {
+        ElMessage.warning(`参数 ${k} 必须是整数`)
+        return null
+      }
+      cleaned[k] = n
+    } else {
+      const s = String(v).trim()
+      if (s) cleaned[k] = s
+    }
+  }
+  return cleaned
+}
+
+function startAsyncOpsPolling(requestId: string, label: string): void {
+  if (asyncPollTimer !== undefined) window.clearInterval(asyncPollTimer)
+  let attempts = 0
+  asyncPollTimer = window.setInterval(async () => {
+    attempts += 1
+    if (attempts > 45) {
+      if (asyncPollTimer !== undefined) window.clearInterval(asyncPollTimer)
+      asyncPollTimer = undefined
+      return
+    }
+    try {
+      const detail = await fetchOpsExecutionStatus(requestId)
+      opsOutput.value = JSON.stringify(detail, null, 2)
+      if (detail.status && detail.status !== 'running') {
+        if (asyncPollTimer !== undefined) window.clearInterval(asyncPollTimer)
+        asyncPollTimer = undefined
+        ElMessage[detail.status === 'success' ? 'success' : 'warning'](
+          `异步运维「${label}」已结束（${detail.status}）`,
+        )
+        void loadOverview(true)
+      }
+    } catch {
+      // record may still be initializing
+    }
+  }, 4000)
+}
+
+async function confirmAndExecuteOps(
+  cap: OpsCapability,
+  params: Record<string, unknown>,
+  requestMessageId?: number,
+): Promise<void> {
+  const cleaned = collectTypedParams(cap, params)
+  if (cleaned === null) return
+
+  if (paramDialogMode.value === 'request') {
+    executingAction.value = cap.action
+    try {
+      await requestDynamicOps({
+        action: cap.action,
+        params: cleaned,
+        reason: opsRequestReason.value.trim(),
+      })
+      paramModalVisible.value = false
+      ElMessage.success(`已向最高管理员提交「${cap.label || cap.action}」运维申请`)
+      await loadOverview(true)
+    } catch (err: unknown) {
+      const msg = typeof err === 'object' && err !== null && 'message' in err ? String((err as { message?: unknown }).message) : '运维申请提交失败'
+      ElMessage.error(msg)
+    } finally {
+      executingAction.value = ''
+    }
+    return
+  }
+
+  if (cap.risk_level === 'critical') {
+    try {
+      await ElMessageBox.prompt(
+        `「${cap.label || cap.action}」属于极高风险不可逆变更，请输入动作编码 \`${cap.action}\` 以确认执行：`,
+        '高危运维双重确认',
+        {
+          confirmButtonText: '确认执行',
+          cancelButtonText: '取消',
+          inputPlaceholder: cap.action,
+          inputValidator: (val) => (String(val || '').trim() === cap.action ? true : `请准确输入 ${cap.action}`),
+        },
+      )
+    } catch {
+      return
+    }
+  } else if (!cap.read_only) {
     try {
       await ElMessageBox.confirm(
         `即将在宿主机白名单执行「${cap.label || cap.action}」，结果会自动广播到小菱协同群。确认执行？`,
@@ -310,15 +454,19 @@ async function confirmAndExecuteOps(cap: OpsCapability, params: Record<string, u
   }
   executingAction.value = cap.action
   try {
-    const cleaned: Record<string, string> = {}
-    Object.entries(params).forEach(([k, v]) => {
-      const s = String(v ?? '').trim()
-      if (s) cleaned[k] = s
+    const res = await executeDynamicOps({
+      action: cap.action,
+      params: cleaned,
+      ...(requestMessageId ? { request_message_id: requestMessageId } : {}),
     })
-    const res = await executeDynamicOps({ action: cap.action, params: cleaned })
     opsOutput.value = JSON.stringify(res, null, 2)
     paramModalVisible.value = false
-    ElMessage.success(`运维动作「${cap.label || cap.action}」执行完成`)
+    if (res.async_mode && res.request_id) {
+      ElMessage.info(res.message || `运维动作「${cap.label || cap.action}」已进入后台异步执行`)
+      startAsyncOpsPolling(res.request_id, cap.label || cap.action)
+    } else {
+      ElMessage.success(`运维动作「${cap.label || cap.action}」执行完成`)
+    }
     await loadOverview(true)
   } catch (err: unknown) {
     const msg = typeof err === 'object' && err !== null && 'message' in err ? String((err as { message?: unknown }).message) : '动态运维执行失败'
@@ -326,6 +474,36 @@ async function confirmAndExecuteOps(cap: OpsCapability, params: Record<string, u
   } finally {
     executingAction.value = ''
   }
+}
+
+function getPendingOpsRequest(msg: CouncilMessage): { action: string; params: Record<string, unknown>; label?: string; status?: string } | null {
+  const raw = msg.meta?.ops_request
+  if (!raw || typeof raw !== 'object') return null
+  const req = raw as Record<string, unknown>
+  if (req.status !== 'pending' || typeof req.action !== 'string') return null
+  return {
+    action: req.action,
+    params: (req.params && typeof req.params === 'object' ? req.params : {}) as Record<string, unknown>,
+    label: typeof req.label === 'string' ? req.label : req.action,
+    status: String(req.status),
+  }
+}
+
+async function approveOpsRequestMsg(msg: CouncilMessage): Promise<void> {
+  const req = getPendingOpsRequest(msg)
+  if (!req) return
+  const matched = (overview.value?.ops_summary?.capabilities || []).find((c) => c.action === req.action)
+  const cap: OpsCapability = matched || {
+    action: req.action,
+    label: req.label || req.action,
+    risk_level: 'high',
+    read_only: false,
+    auto_allowed: false,
+    super_admin_only: true,
+    param_keys: Object.keys(req.params || {}),
+  }
+  paramDialogMode.value = 'execute'
+  await confirmAndExecuteOps(cap, req.params || {}, msg.id)
 }
 
 async function copyOpsOutput(): Promise<void> {
@@ -339,29 +517,69 @@ async function copyOpsOutput(): Promise<void> {
 }
 
 function canDecideItem(item: CouncilApprovalItem): boolean {
+  if (typeof item.can_decide === 'boolean') return item.can_decide
   const me = overview.value?.me
   if (!me) return false
   if (me.role_kind === 'super_admin') return true
   return me.role_kind === 'platform_admin' && !item.requires_super_admin
 }
 
+function ensureRealtimeStream(): void {
+  stopStream?.()
+  stopStream = undefined
+  if (!autoSync.value || noAccess.value) {
+    sseConnected.value = false
+    return
+  }
+  stopStream = connectCouncilStream({
+    onUpdate: () => {
+      if (document.visibilityState === 'visible') {
+        void loadOverview(true)
+      }
+    },
+    onStateChange: (connected) => {
+      sseConnected.value = connected
+    },
+  })
+}
+
+watch(autoSync, (enabled) => {
+  if (enabled) ensureRealtimeStream()
+  else {
+    stopStream?.()
+    stopStream = undefined
+    sseConnected.value = false
+  }
+})
+
 function handleReconnect(): void {
   void loadOverview(true)
+  ensureRealtimeStream()
 }
 
 onMounted(() => {
-  void loadOverview(false)
+  void loadOverview(false).then(() => {
+    if (!noAccess.value && autoSync.value) ensureRealtimeStream()
+  })
   window.addEventListener('prism:network-reconnected', handleReconnect)
   pollTimer = window.setInterval(() => {
     if (autoSync.value && !noAccess.value && document.visibilityState === 'visible') {
-      void loadOverview(true)
+      if (!sseConnected.value) void loadOverview(true)
     }
-  }, 15_000)
+  }, 25_000)
+  heartbeatTimer = window.setInterval(() => {
+    if (!noAccess.value && document.visibilityState === 'visible') {
+      void postCouncilHeartbeat().catch(() => {})
+    }
+  }, 60_000)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('prism:network-reconnected', handleReconnect)
+  stopStream?.()
   if (pollTimer !== undefined) window.clearInterval(pollTimer)
+  if (heartbeatTimer !== undefined) window.clearInterval(heartbeatTimer)
+  if (asyncPollTimer !== undefined) window.clearInterval(asyncPollTimer)
 })
 </script>
 
@@ -378,6 +596,8 @@ onBeforeUnmount(() => {
           <el-tag v-else type="info" size="small" effect="light">
             {{ overview.me.role_kind === 'platform_admin' ? '平台管理员协同视角' : '企业范围隔离视角' }}
           </el-tag>
+          <el-tag v-if="sseConnected" type="success" size="small" effect="plain">SSE 实时同步</el-tag>
+          <el-tag v-else-if="autoSync" type="info" size="small" effect="plain">轮询备援同步</el-tag>
           <span v-if="lastSyncLabel" class="sync-stamp">最后同步 {{ lastSyncLabel }}</span>
         </p>
       </div>
@@ -409,7 +629,7 @@ onBeforeUnmount(() => {
       <section class="council-kpis">
         <el-card shadow="never">
           <span class="kpi-label">在线协同小菱</span>
-          <strong class="kpi-val">{{ overview.participants.length }}</strong>
+          <strong class="kpi-val">{{ onlineCount }} / {{ overview.participants.length }}</strong>
         </el-card>
         <el-card shadow="never">
           <span class="kpi-label">待批复事项</span>
@@ -461,6 +681,7 @@ onBeforeUnmount(() => {
               :plain="!selectedMentions.includes(p.butler_key)"
               @click="toggleMention(p)"
             >
+              <span class="online-dot" :class="{ 'is-online': p.online }" aria-hidden="true" />
               {{ selectedMentions.includes(p.butler_key) ? `✓ ${p.butler_name}` : p.butler_name }}
             </el-button>
           </div>
@@ -481,16 +702,23 @@ onBeforeUnmount(() => {
                   type="primary"
                   :loading="decidingId === item.id"
                   :disabled="decidingId !== null"
-                  @click="handleDecide(item.id, true)"
+                  @click="handleDecide(item, true)"
                 >通过</el-button>
                 <el-button
                   size="small"
                   type="danger"
                   plain
                   :disabled="decidingId !== null"
-                  @click="handleDecide(item.id, false)"
+                  @click="handleDecide(item, false)"
                 >驳回</el-button>
               </div>
+              <el-button
+                v-else-if="item.approval_domain?.startsWith('enterprise_')"
+                size="small"
+                type="info"
+                plain
+                @click="router.push(item.route || '/enterprise')"
+              >前往企业空间处理</el-button>
               <el-tag v-else size="small" type="warning">待最高管理员批复</el-tag>
             </div>
           </div>
@@ -522,6 +750,19 @@ onBeforeUnmount(() => {
             </div>
           </template>
 
+          <div v-if="(overview.channels?.length || 0) > 1" class="channel-bar" role="group" aria-label="协同频道筛选">
+            <el-button
+              v-for="ch in overview.channels"
+              :key="ch.key"
+              size="small"
+              :type="channelFilter === ch.key ? 'primary' : 'default'"
+              :plain="channelFilter !== ch.key"
+              @click="selectChannel(ch.key)"
+            >
+              {{ ch.label }}
+            </el-button>
+          </div>
+
           <el-input
             v-model="msgSearch"
             placeholder="筛选协同消息内容或发送者…"
@@ -544,11 +785,24 @@ onBeforeUnmount(() => {
                     <strong>{{ msg.sender_butler_name }}</strong>
                     <span class="chat-time">{{ formatClock(msg.create_time) }}</span>
                   </div>
-                  <el-tag size="small" :type="kindBadge(msg.message_kind).tagType" effect="light">
-                    {{ kindBadge(msg.message_kind).label }}
-                  </el-tag>
+                  <div class="chat-badges">
+                    <el-tag v-if="msg.channel_label" size="small" type="info" effect="plain">
+                      {{ msg.channel_label }}
+                    </el-tag>
+                    <el-tag size="small" :type="kindBadge(msg.message_kind).tagType" effect="light">
+                      {{ kindBadge(msg.message_kind).label }}
+                    </el-tag>
+                  </div>
                 </div>
                 <p class="chat-body">{{ msg.content }}</p>
+                <div v-if="canExecuteOps && getPendingOpsRequest(msg)" class="msg-ops-action">
+                  <el-button
+                    size="small"
+                    type="primary"
+                    :loading="executingAction === getPendingOpsRequest(msg)?.action"
+                    @click="approveOpsRequestMsg(msg)"
+                  >批准并执行此运维工单</el-button>
+                </div>
               </div>
             </div>
             <button v-if="unreadCount > 0" type="button" class="jump-unread-pill" @click="scrollFeedToBottom(true)">
@@ -597,6 +851,14 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
+        <div v-if="overview.ops_summary.health_snapshot?.length" class="ops-health-strip">
+          <div v-for="hs in overview.ops_summary.health_snapshot" :key="hs.action" class="ops-health-chip">
+            <span class="online-dot" :class="{ 'is-online': hs.status === 'success' }" />
+            <strong>{{ hs.label }}</strong>
+            <small>{{ hs.status }}{{ hs.duration_ms != null ? ` · ${hs.duration_ms}ms` : '' }}</small>
+          </div>
+        </div>
+
         <div class="ops-grid">
           <div v-for="cap in filteredOpsCapabilities" :key="cap.action" class="ops-item">
             <div class="ops-info">
@@ -607,16 +869,25 @@ onBeforeUnmount(() => {
                 </el-tag>
               </div>
               <small>{{ cap.description || cap.action }}</small>
-              <code class="ops-code">{{ cap.action }}</code>
+              <code class="ops-code">{{ cap.action }}{{ cap.async_execution ? ' · 异步 202' : '' }}</code>
             </div>
             <el-button
               v-if="canExecuteOps"
               size="small"
               :type="cap.read_only ? 'default' : 'primary'"
               :loading="executingAction === cap.action"
-              @click="triggerOpsCapability(cap)"
+              @click="triggerOpsCapability(cap, 'execute')"
             >
               {{ (cap.param_keys?.length || 0) > 0 ? '配置参数并执行' : (cap.read_only ? '执行检查' : '执行运维') }}
+            </el-button>
+            <el-button
+              v-else-if="overview.ops_summary.can_request_ops"
+              size="small"
+              plain
+              :loading="executingAction === cap.action"
+              @click="triggerOpsCapability(cap, 'request')"
+            >
+              向超管申请执行
             </el-button>
           </div>
         </div>
@@ -647,14 +918,53 @@ onBeforeUnmount(() => {
     </template>
 
     <!-- Structured Ops Parameter Dialog -->
-    <el-dialog v-model="paramModalVisible" :title="`配置运维参数 · ${pendingOpsCap?.label || pendingOpsCap?.action || ''}`" width="460px">
+    <el-dialog
+      v-model="paramModalVisible"
+      :title="`${paramDialogMode === 'request' ? '向超管申请运维' : '配置运维参数'} · ${pendingOpsCap?.label || pendingOpsCap?.action || ''}`"
+      width="460px"
+    >
       <p v-if="pendingOpsCap?.description" class="param-desc">{{ pendingOpsCap.description }}</p>
       <el-form label-position="top">
-        <el-form-item v-for="key in pendingOpsCap?.param_keys || []" :key="key" :label="key">
-          <el-input
+        <el-form-item
+          v-for="key in pendingOpsCap?.param_keys || []"
+          :key="key"
+          :label="`${key}${isParamRequired(pendingOpsCap, key) ? '（必填）' : '（可选）'}`"
+          :required="isParamRequired(pendingOpsCap, key)"
+        >
+          <el-select
+            v-if="paramSchemaProp(pendingOpsCap, key).enum?.length"
             v-model="opsParamForm[key]"
+            :clearable="!isParamRequired(pendingOpsCap, key)"
+            :placeholder="pendingOpsCap?.param_hints?.[key] || `请选择 ${key}`"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="opt in paramSchemaProp(pendingOpsCap, key).enum"
+              :key="opt"
+              :label="opt"
+              :value="opt"
+            />
+          </el-select>
+          <el-input-number
+            v-else-if="paramSchemaProp(pendingOpsCap, key).type === 'integer'"
+            v-model="opsParamForm[key]"
+            :min="paramSchemaProp(pendingOpsCap, key).minimum ?? 1"
+            :max="paramSchemaProp(pendingOpsCap, key).maximum ?? 1000000"
+            :step="1"
+            step-strictly
+            controls-position="right"
+            style="width: 100%"
+            :placeholder="pendingOpsCap?.param_hints?.[key] || `请输入整数 ${key}`"
+          />
+          <el-input
+            v-else
+            v-model="opsParamForm[key]"
+            :maxlength="paramSchemaProp(pendingOpsCap, key).maxLength"
             :placeholder="pendingOpsCap?.param_hints?.[key] || `请输入 ${key}`"
           />
+        </el-form-item>
+        <el-form-item v-if="paramDialogMode === 'request'" label="申请原因 / 工单说明（可选）">
+          <el-input v-model="opsRequestReason" maxlength="400" placeholder="例如：发现响应延迟升高，申请最高管理员排查状态或重启服务" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -664,7 +974,7 @@ onBeforeUnmount(() => {
           :loading="Boolean(executingAction)"
           @click="pendingOpsCap && confirmAndExecuteOps(pendingOpsCap, opsParamForm)"
         >
-          执行运维动作
+          {{ paramDialogMode === 'request' ? '提交运维申请' : '执行运维动作' }}
         </el-button>
       </template>
     </el-dialog>
@@ -701,7 +1011,21 @@ onBeforeUnmount(() => {
 .approval-meta small { color: var(--el-text-color-secondary); word-break: break-all; }
 .approval-btns { display: flex; gap: 6px; flex-shrink: 0; }
 .stream-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.channel-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .msg-filter-input { margin-bottom: 10px; }
+.chat-badges { display: flex; align-items: center; gap: 6px; }
+.online-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--el-border-color-darker, #94a3b8); margin-right: 5px;
+}
+.online-dot.is-online { background: var(--el-color-success, #10b981); }
+.msg-ops-action { margin-top: 8px; }
+.ops-health-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.ops-health-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border-radius: 8px; border: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-light); font-size: 12px;
+}
 .chat-stream-wrap { position: relative; }
 .chat-stream { display: flex; flex-direction: column; gap: 8px; max-height: 430px; min-height: 200px; overflow-y: auto; margin-bottom: 12px; padding-right: 4px; }
 .chat-msg { padding: 10px 12px; border-radius: 9px; border: 1px solid var(--el-border-color-lighter); background: var(--el-fill-color-blank); }

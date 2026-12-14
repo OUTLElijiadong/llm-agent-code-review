@@ -212,15 +212,22 @@ describe('AppSidebar ordinary member navigation', () => {
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
-  it('企业空间隐藏个人论坛、知识和用量入口，并提供可访问的空间切换按钮', () => {
+  it('企业空间隐藏个人论坛、知识和用量入口，并提供可访问的空间切换按钮，同时显示小菱协同群', () => {
     harness.activeSpace = 'enterprise'
     const wrapper = mountSidebar()
 
     expect(wrapper.find('[data-route="/forum"]').exists()).toBe(false)
     expect(wrapper.find('[data-route="/knowledge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-route="/butler-council"]').exists()).toBe(true)
     expect(wrapper.find('[data-route="/usage"]').exists()).toBe(false)
     expect(wrapper.find('[data-route="/enterprise"]').exists()).toBe(true)
     expect(wrapper.get('.workspace-switcher').attributes('aria-label')).toContain('切换到个人空间')
+    wrapper.unmount()
+
+    harness.activeSpace = 'personal'
+    const personalWrapper = mountSidebar()
+    expect(personalWrapper.find('[data-route="/butler-council"]').exists()).toBe(false)
+    personalWrapper.unmount()
   })
 
   it('企业成员即使切回个人空间也不显示公开论坛入口', () => {

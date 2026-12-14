@@ -25,11 +25,17 @@
   let decidingId = null;
   let executingAction = '';
   let paramCap = null;
+  let paramMode = 'execute';
   let paramValues = {};
+  let paramReason = '';
+  let asyncPollTimer = 0;
+  let lastHeartbeatAt = 0;
 
   // Persistent UI states preserved across re-renders & refreshes
   const selectedMentions = new Set();
   let kindFilter = 'all';
+  let channelFilter = 'all';
+  let targetEnterpriseId = null;
   let searchTerm = '';
   let opsCategory = 'all';
   let isNearBottom = true;
@@ -240,10 +246,11 @@
       return ra - rb;
     });
 
+    const onlineCount = (overview.participants || []).filter((p) => p.online).length;
     const kpiGrid = document.createElement('div');
     kpiGrid.className = 'prism-kpi-grid';
     const kpis = [
-      { label: '在线协同小菱', value: String(overview.participants?.length || 0) },
+      { label: '在线协同小菱', value: `${onlineCount} / ${overview.participants?.length || 0}` },
       { label: '待处理审批单', value: String(pendingSorted.length) },
       { label: '超管自动通过记录', value: String(overview.recent_auto_approved?.length || 0) },
       { label: '动态运维能力', value: overview.ops_summary?.available ? `${overview.ops_summary.capabilities?.length || 0} 项` : '企业隔离' },
@@ -282,7 +289,11 @@
       if (p.role_kind === 'super_admin') chip.classList.add('is-super');
       const isSelected = selectedMentions.has(p.butler_key);
       chip.setAttribute('aria-pressed', String(isSelected));
-      chip.textContent = isSelected ? `✓ ${p.butler_name}` : p.butler_name;
+      const dot = document.createElement('span');
+      dot.className = `prism-online-dot${p.online ? ' is-online' : ''}`;
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = isSelected ? `✓ ${p.butler_name}` : p.butler_name;
+      chip.append(dot, labelSpan);
       chip.addEventListener('click', () => {
         const inp = stage.querySelector('#council-msg-input');
         const tag = `@${p.owner_name}`;
@@ -330,7 +341,10 @@
         resText.textContent = `${item.action} · ${item.resource}`;
         card.append(top, resText);
 
-        if (overview.me?.role_kind === 'super_admin' || (overview.me?.role_kind === 'platform_admin' && !item.requires_super_admin)) {
+        const canDecide = typeof item.can_decide === 'boolean'
+          ? item.can_decide
+          : (overview.me?.role_kind === 'super_admin' || (overview.me?.role_kind === 'platform_admin' && !item.requires_super_admin));
+        if (canDecide) {
           const btns = document.createElement('div');
           btns.className = 'prism-ed-finding-actions';
           const busy = decidingId === item.id;
@@ -339,13 +353,24 @@
           okBtn.className = 'primary';
           okBtn.textContent = busy ? '处理中…' : '批复通过';
           okBtn.disabled = decidingId !== null;
-          okBtn.addEventListener('click', () => void decideItem(item.id, true));
+          okBtn.addEventListener('click', () => void decideItem(item, true));
           const noBtn = document.createElement('button');
           noBtn.type = 'button';
           noBtn.textContent = '驳回';
           noBtn.disabled = decidingId !== null;
-          noBtn.addEventListener('click', () => void decideItem(item.id, false));
+          noBtn.addEventListener('click', () => void decideItem(item, false));
           btns.append(okBtn, noBtn);
+          card.append(btns);
+        } else if (String(item.approval_domain || '').startsWith('enterprise_')) {
+          const btns = document.createElement('div');
+          btns.className = 'prism-ed-finding-actions';
+          const openEnt = document.createElement('button');
+          openEnt.type = 'button';
+          openEnt.textContent = '前往企业空间处理';
+          openEnt.addEventListener('click', () => {
+            root.prismDashboards?.openRolePage?.(item.route || '/enterprise', openEnt);
+          });
+          btns.append(openEnt);
           card.append(btns);
         }
         leftCard.append(card);
@@ -401,6 +426,27 @@
     }
     chatHead.append(chatTitle, filterRow);
 
+    let channelBar = null;
+    if (Array.isArray(overview.channels) && overview.channels.length > 1) {
+      channelBar = document.createElement('div');
+      channelBar.className = 'prism-council-channel-bar';
+      for (const ch of overview.channels) {
+        const cb = document.createElement('button');
+        cb.type = 'button';
+        cb.className = 'prism-omnibar-mode-btn';
+        cb.setAttribute('aria-pressed', String(channelFilter === ch.key));
+        cb.textContent = ch.label;
+        cb.addEventListener('click', () => {
+          if (channelFilter === ch.key) return;
+          channelFilter = ch.key;
+          prevLatestMsgId = 0;
+          unreadCount = 0;
+          void refresh(false);
+        });
+        channelBar.append(cb);
+      }
+    }
+
     const searchInp = document.createElement('input');
     searchInp.type = 'search';
     searchInp.className = 'prism-council-filter-input';
@@ -446,14 +492,41 @@
       mHead.className = 'prism-council-msg-head';
       const who = document.createElement('strong');
       who.textContent = `${msg.sender_butler_name} ${formatClock(msg.create_time)}`;
+      const badgeGroup = document.createElement('div');
+      badgeGroup.className = 'prism-council-badge-group';
+      if (msg.channel_label) {
+        const chBadge = document.createElement('span');
+        chBadge.className = 'prism-council-badge is-channel';
+        chBadge.textContent = msg.channel_label;
+        badgeGroup.append(chBadge);
+      }
       const badge = document.createElement('span');
       badge.className = 'prism-council-badge';
       if (msg.message_kind === 'auto_approved') badge.classList.add('is-auto');
       badge.textContent = KIND_LABELS[msg.message_kind] || msg.message_kind;
-      mHead.append(who, badge);
+      badgeGroup.append(badge);
+      mHead.append(who, badgeGroup);
       const body = document.createElement('p');
       body.textContent = msg.content;
       box.append(mHead, body);
+      const opsReq = msg.meta?.ops_request;
+      if (overview.ops_summary?.can_execute_ops && opsReq && opsReq.status === 'pending' && opsReq.action) {
+        const reqRow = document.createElement('div');
+        reqRow.className = 'prism-ed-finding-actions';
+        const approveOps = document.createElement('button');
+        approveOps.type = 'button';
+        approveOps.className = 'primary';
+        approveOps.textContent = executingAction === opsReq.action ? '执行中…' : '批准并执行此运维工单';
+        approveOps.disabled = Boolean(executingAction);
+        approveOps.addEventListener('click', () => {
+          void executeOps(opsReq.action, false, opsReq.params || {}, {
+            riskLevel: opsReq.risk_level || 'high',
+            requestMessageId: msg.id,
+          });
+        });
+        reqRow.append(approveOps);
+        box.append(reqRow);
+      }
       feed.append(box);
     }
 
@@ -502,7 +575,11 @@
         await invokeTauri('workspace_butler_council', {
           scope: scopeNow(),
           action: 'send_message',
-          payload: { content: text, mentions: [...selectedMentions] },
+          payload: {
+            content: text,
+            mentions: [...selectedMentions],
+            ...(targetEnterpriseId ? { enterprise_id: targetEnterpriseId } : {}),
+          },
         });
         msgInput.value = '';
         writeDraft('');
@@ -516,7 +593,8 @@
       }
     });
 
-    rightCard.append(chatHead, searchInp, feedWrap, composer);
+    if (channelBar) rightCard.append(chatHead, channelBar, searchInp, feedWrap, composer);
+    else rightCard.append(chatHead, searchInp, feedWrap, composer);
     split.append(leftCard, rightCard);
     stage.append(split);
 
@@ -572,29 +650,88 @@
       opsHead.append(opsTitle, opsTools);
       opsCard.append(opsHead);
 
+      if (Array.isArray(ops.health_snapshot) && ops.health_snapshot.length) {
+        const hStrip = document.createElement('div');
+        hStrip.className = 'prism-ops-health-strip';
+        for (const hs of ops.health_snapshot) {
+          const hChip = document.createElement('div');
+          hChip.className = 'prism-ops-health-chip';
+          const hDot = document.createElement('span');
+          hDot.className = `prism-online-dot${hs.status === 'success' ? ' is-online' : ''}`;
+          const hName = document.createElement('strong');
+          hName.textContent = hs.label || hs.action;
+          const hMeta = document.createElement('small');
+          hMeta.textContent = `${hs.status}${hs.duration_ms != null ? ` · ${hs.duration_ms}ms` : ''}`;
+          hChip.append(hDot, hName, hMeta);
+          hStrip.append(hChip);
+        }
+        opsCard.append(hStrip);
+      }
+
       if (paramCap) {
         const formBox = document.createElement('form');
         formBox.className = 'prism-ops-param-form';
         const fTitle = document.createElement('strong');
-        fTitle.textContent = `配置参数并执行：${paramCap.label || paramCap.action}`;
+        fTitle.textContent = `${paramMode === 'request' ? '向超管申请运维' : '配置参数并执行'}：${paramCap.label || paramCap.action}`;
         formBox.append(fTitle);
+        const schemaProps = paramCap.param_schema?.properties || {};
+        const reqSet = new Set(paramCap.required_params || paramCap.param_schema?.required || []);
         for (const k of (paramCap.param_keys || [])) {
+          const prop = schemaProps[k] || {};
+          const isReq = reqSet.has(k);
           const lbl = document.createElement('label');
-          lbl.textContent = k;
-          const inp = document.createElement('input');
-          inp.type = 'text';
-          inp.className = 'prism-ops-param-input';
-          inp.placeholder = paramCap.param_hints?.[k] || `请输入 ${k}`;
-          inp.value = paramValues[k] || '';
-          inp.addEventListener('input', () => { paramValues[k] = inp.value; });
-          formBox.append(lbl, inp);
+          lbl.textContent = `${k}${isReq ? ' *（必填）' : '（可选）'}`;
+          let fieldEl;
+          if (Array.isArray(prop.enum) && prop.enum.length) {
+            fieldEl = document.createElement('select');
+            fieldEl.className = 'prism-ops-param-input';
+            const blank = document.createElement('option');
+            blank.value = '';
+            blank.textContent = isReq ? `请选择 ${k}` : `不指定（默认）`;
+            fieldEl.append(blank);
+            for (const optVal of prop.enum) {
+              const opt = document.createElement('option');
+              opt.value = String(optVal);
+              opt.textContent = String(optVal);
+              fieldEl.append(opt);
+            }
+            fieldEl.value = String(paramValues[k] ?? '');
+            fieldEl.addEventListener('change', () => { paramValues[k] = fieldEl.value; });
+          } else {
+            fieldEl = document.createElement('input');
+            fieldEl.type = prop.type === 'integer' ? 'number' : 'text';
+            if (prop.type === 'integer') {
+              fieldEl.step = '1';
+              if (prop.minimum !== undefined) fieldEl.min = String(prop.minimum);
+              if (prop.maximum !== undefined) fieldEl.max = String(prop.maximum);
+            } else if (prop.maxLength !== undefined) {
+              fieldEl.maxLength = Number(prop.maxLength);
+            }
+            fieldEl.className = 'prism-ops-param-input';
+            fieldEl.placeholder = paramCap.param_hints?.[k] || `请输入 ${k}`;
+            fieldEl.value = String(paramValues[k] ?? '');
+            fieldEl.addEventListener('input', () => { paramValues[k] = fieldEl.value; });
+          }
+          formBox.append(lbl, fieldEl);
+        }
+        if (paramMode === 'request') {
+          const rLbl = document.createElement('label');
+          rLbl.textContent = '申请原因 / 工单说明（可选）';
+          const rInp = document.createElement('input');
+          rInp.type = 'text';
+          rInp.maxLength = 400;
+          rInp.className = 'prism-ops-param-input';
+          rInp.placeholder = '例如：发现响应变慢，申请最高管理员协助排查或重启';
+          rInp.value = paramReason;
+          rInp.addEventListener('input', () => { paramReason = rInp.value; });
+          formBox.append(rLbl, rInp);
         }
         const fActions = document.createElement('div');
         fActions.className = 'prism-ed-finding-actions';
         const runP = document.createElement('button');
         runP.type = 'submit';
         runP.className = 'primary';
-        runP.textContent = executingAction ? '执行中…' : '确认执行';
+        runP.textContent = executingAction ? '提交中…' : (paramMode === 'request' ? '提交运维申请' : '确认执行');
         runP.disabled = Boolean(executingAction);
         const cancelP = document.createElement('button');
         cancelP.type = 'button';
@@ -608,11 +745,32 @@
         formBox.addEventListener('submit', (e) => {
           e.preventDefault();
           const cap = paramCap;
-          const cleaned = {};
-          for (const [k, v] of Object.entries(paramValues)) {
-            if (String(v || '').trim()) cleaned[k] = String(v).trim();
+          const capProps = cap.param_schema?.properties || {};
+          const capReq = new Set(cap.required_params || cap.param_schema?.required || []);
+          const missing = (cap.param_keys || []).filter((key) => capReq.has(key) && !String(paramValues[key] ?? '').trim());
+          if (missing.length) {
+            root.prismUX?.toast?.(`请填写必填参数：${missing.join('、')}`, 'warn');
+            return;
           }
-          void executeOps(cap.action, cap.read_only, cleaned);
+          const cleaned = {};
+          for (const [k, raw] of Object.entries(paramValues)) {
+            const s = String(raw ?? '').trim();
+            if (!s) continue;
+            if (capProps[k]?.type === 'integer') {
+              if (!/^[+-]?\d+$/.test(s)) {
+                root.prismUX?.toast?.(`参数 ${k} 必须是整数`, 'warn');
+                return;
+              }
+              cleaned[k] = Number.parseInt(s, 10);
+            } else {
+              cleaned[k] = s;
+            }
+          }
+          if (paramMode === 'request') {
+            void requestOps(cap.action, cleaned, paramReason);
+          } else {
+            void executeOps(cap.action, cap.read_only, cleaned, { riskLevel: cap.risk_level });
+          }
         });
         opsCard.append(formBox);
       }
@@ -626,7 +784,7 @@
         const nm = document.createElement('strong');
         nm.textContent = cap.label || cap.action;
         const meta = document.createElement('small');
-        meta.textContent = `${cap.description || cap.action} · 风险 ${cap.risk_level}`;
+        meta.textContent = `${cap.description || cap.action} · 风险 ${cap.risk_level}${cap.async_execution ? ' · 异步' : ''}`;
         item.append(nm, meta);
         if (ops.can_execute_ops) {
           const hasParams = Array.isArray(cap.param_keys) && cap.param_keys.length > 0;
@@ -640,13 +798,27 @@
           runBtn.addEventListener('click', () => {
             if (hasParams) {
               paramCap = cap;
+              paramMode = 'execute';
               paramValues = {};
               render();
             } else {
-              void executeOps(cap.action, cap.read_only, {});
+              void executeOps(cap.action, cap.read_only, {}, { riskLevel: cap.risk_level });
             }
           });
           item.append(runBtn);
+        } else if (ops.can_request_ops) {
+          const reqBtn = document.createElement('button');
+          reqBtn.type = 'button';
+          reqBtn.disabled = Boolean(executingAction);
+          reqBtn.textContent = '向超管申请执行';
+          reqBtn.addEventListener('click', () => {
+            paramCap = cap;
+            paramMode = 'request';
+            paramValues = {};
+            paramReason = '';
+            render();
+          });
+          item.append(reqBtn);
         }
         opsGrid.append(item);
       }
@@ -692,7 +864,8 @@
     }
   }
 
-  async function decideItem(approvalId, approve) {
+  async function decideItem(item, approve) {
+    const approvalId = typeof item === 'object' && item !== null ? item.id : item;
     const scope = scopeNow();
     if (!scope || decidingId !== null) return;
     decidingId = approvalId;
@@ -701,7 +874,13 @@
       await invokeTauri('workspace_butler_council', {
         scope,
         action: 'decide',
-        payload: { approval_id: approvalId, approve, note: approve ? '协同群批复通过' : '协同群驳回' },
+        payload: {
+          approval_id: approvalId,
+          approve,
+          note: approve ? '协同群批复通过' : '协同群驳回',
+          ...(item?.approval_domain ? { approval_domain: item.approval_domain } : {}),
+          ...(item?.enterprise_id ? { enterprise_id: item.enterprise_id } : {}),
+        },
       });
       root.prismUX?.hud?.('check', approve ? '已批复通过并记录审计' : '已驳回申请');
       await refresh(true);
@@ -713,14 +892,71 @@
     }
   }
 
-  async function executeOps(action, readOnly, params = {}) {
+  function startAsyncStatusPoll(requestId, action) {
+    if (asyncPollTimer) root.clearInterval(asyncPollTimer);
+    let attempts = 0;
+    asyncPollTimer = root.setInterval(async () => {
+      attempts += 1;
+      if (attempts > 45) {
+        root.clearInterval(asyncPollTimer);
+        asyncPollTimer = 0;
+        return;
+      }
+      const scope = scopeNow();
+      if (!scope || !invokeTauri) return;
+      try {
+        const detail = await invokeTauri('workspace_dynamic_ops', {
+          scope,
+          action: 'execution_status',
+          payload: { request_id: requestId },
+        });
+        lastExecOutput = JSON.stringify(detail, null, 2);
+        render();
+        if (detail?.status && detail.status !== 'running') {
+          root.clearInterval(asyncPollTimer);
+          asyncPollTimer = 0;
+          root.prismUX?.hud?.('terminal', `异步运维 ${action} 已完成（${detail.status}）`);
+          await refresh(true);
+        }
+      } catch {
+        // still queued/running
+      }
+    }, 4000);
+  }
+
+  async function requestOps(action, params = {}, reason = '') {
+    const scope = scopeNow();
+    if (!scope || !invokeTauri) return;
+    executingAction = action;
+    render();
+    try {
+      await invokeTauri('workspace_dynamic_ops', {
+        scope,
+        action: 'request',
+        payload: { action, params, reason: String(reason || '').trim() },
+      });
+      paramCap = null;
+      root.prismUX?.hud?.('sparkles', `已向最高管理员提交 ${action} 申请`);
+      await refresh(true);
+    } catch (err) {
+      root.prismUX?.toast?.(typeof err === 'string' ? err : '运维申请提交失败', 'warn');
+    } finally {
+      executingAction = '';
+      render();
+    }
+  }
+
+  async function executeOps(action, readOnly, params = {}, opts = {}) {
     const scope = scopeNow();
     if (!scope) return;
-    if (!readOnly && invokeTauri) {
+    const isCritical = opts?.riskLevel === 'critical';
+    if ((!readOnly || isCritical) && invokeTauri) {
       const ok = await invokeTauri('workspace_confirm_dialog', {
-        title: '确认执行动态运维指令',
-        message: `即将在宿主机白名单执行运维动作 ${action}，执行回执会自动同步到小菱协同群。确认继续？`,
-        okLabel: '执行',
+        title: isCritical ? '极高风险不可逆运维二次确认' : '确认执行动态运维指令',
+        message: isCritical
+          ? `动作「${action}」属于高危不可逆操作！执行结果会自动同步至协同群审计。确认立即执行？`
+          : `即将在宿主机白名单执行运维动作 ${action}，执行回执会自动同步到小菱协同群。确认继续？`,
+        okLabel: isCritical ? '确认高危执行' : '执行',
         cancelLabel: '取消',
         destructive: true,
       });
@@ -732,11 +968,20 @@
       const res = await invokeTauri('workspace_dynamic_ops', {
         scope,
         action: 'execute',
-        payload: { action, params },
+        payload: {
+          action,
+          params,
+          ...(opts?.requestMessageId ? { request_message_id: opts.requestMessageId } : {}),
+        },
       });
       lastExecOutput = JSON.stringify(res, null, 2);
       paramCap = null;
-      root.prismUX?.hud?.('terminal', `运维动作 ${action} 执行完成`);
+      if (res?.async_mode && res?.request_id) {
+        root.prismUX?.hud?.('terminal', `异步运维 ${action} 已受理`);
+        startAsyncStatusPoll(res.request_id, action);
+      } else {
+        root.prismUX?.hud?.('terminal', `运维动作 ${action} 执行完成`);
+      }
       await refresh(true);
     } catch (err) {
       lastExecOutput = typeof err === 'string' ? err : '运维执行失败';
@@ -760,8 +1005,19 @@
       const data = await invokeTauri('workspace_butler_council', {
         scope,
         action: 'overview',
-        payload: { limit: 100 },
+        payload: {
+          limit: 100,
+          ...(channelFilter !== 'all' ? { channel: channelFilter } : {}),
+        },
       });
+      if (channelFilter.startsWith('enterprise:')) {
+        const eid = Number(channelFilter.split(':')[1]);
+        targetEnterpriseId = Number.isInteger(eid) && eid > 0 ? eid : null;
+      } else if (channelFilter === 'platform') {
+        targetEnterpriseId = null;
+      } else {
+        targetEnterpriseId = data?.me?.enterprises?.[0]?.id ?? null;
+      }
       const newestId = data?.latest_message_id ?? (data?.messages?.length ? data.messages[data.messages.length - 1].id : 0);
       if (prevLatestMsgId > 0 && newestId > prevLatestMsgId && !isNearBottom) {
         unreadCount += (data.messages || []).filter((m) => m.id > prevLatestMsgId).length;
@@ -795,6 +1051,15 @@
       if (autoSync && !stage.hidden && document.visibilityState === 'visible' && scopeNow()) {
         void refresh(true);
       }
+      const now = Date.now();
+      if (!stage.hidden && document.visibilityState === 'visible' && scopeNow() && now - lastHeartbeatAt >= 45000) {
+        lastHeartbeatAt = now;
+        void invokeTauri?.('workspace_butler_council', {
+          scope: scopeNow(),
+          action: 'heartbeat',
+          payload: null,
+        })?.catch?.(() => {});
+      }
     }, 15000);
   }
 
@@ -802,6 +1067,10 @@
     if (pollTimer) {
       root.clearInterval(pollTimer);
       pollTimer = 0;
+    }
+    if (asyncPollTimer) {
+      root.clearInterval(asyncPollTimer);
+      asyncPollTimer = 0;
     }
   }
 

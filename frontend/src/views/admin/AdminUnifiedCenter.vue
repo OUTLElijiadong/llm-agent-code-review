@@ -137,6 +137,16 @@ function reloadPage(): void {
         {{ activeTab.label }}
         <span aria-hidden="true" class="section-chevron" />
       </button>
+      <nav class="unified-quick-tabs" aria-label="快捷分区">
+        <button
+          v-for="tab in visibleTabs"
+          :key="`quick-${tab.name}`"
+          type="button"
+          class="quick-tab"
+          :aria-pressed="tab.name === activeName"
+          @click="router.push(sectionLocation(tab.name))"
+        >{{ tab.label }}</button>
+      </nav>
     </header>
     <PrismOptionsDialog v-model="sectionDialogVisible" title="切换管理分区">
       <nav class="section-links" aria-label="管理分区">
@@ -172,7 +182,47 @@ function reloadPage(): void {
 
 <style scoped>
 .unified-center { min-width: 0; }
-.unified-head { margin-bottom: 16px; }
+.unified-head {
+  margin-bottom: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.unified-quick-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  max-width: 100%;
+  padding-bottom: 2px;
+}
+.quick-tab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--el-border-color-lighter);
+  background: var(--el-bg-color);
+  color: var(--el-text-color-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.quick-tab:hover { color: var(--el-color-primary); border-color: var(--el-color-primary-light-5); }
+.quick-tab[aria-pressed='true'] {
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-5);
+  color: var(--el-color-primary-dark-2);
+  font-weight: 600;
+}
+@media (max-width: 640px) {
+  .unified-quick-tabs { display: none; }
+}
 .unified-content { min-height: 16rem; }
 .section-trigger {
   display: inline-flex;

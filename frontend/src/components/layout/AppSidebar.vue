@@ -212,6 +212,7 @@ function itemTooltip(item: MenuItem): string {
 
 const COLLAPSED_KEY = 'prism.sidebar.collapsed'
 const GROUPS_KEY = 'prism.sidebar.groups'
+const adminNavFilter = ref('')
 const isCollapsed = ref(
   typeof window !== 'undefined' && window.localStorage.getItem(COLLAPSED_KEY) === '1',
 )
@@ -233,18 +234,20 @@ const userGroupDefinitions = [
     paths: ['/reviews', '/pentests', REMOTE_PENTEST_PATH, '/issues', '/reports', '/audit'],
   },
   { key: 'agents', title: 'Agent 与安全', paths: ['/agents', '/my-agents', '/agent-assets', '/sandboxes', '/security'] },
-  { key: 'community', title: '社区与支持', paths: ['/forum', '/enterprise', '/support'] },
+  { key: 'community', title: '社区与支持', paths: ['/forum', '/enterprise', '/butler-council', '/support'] },
   { key: 'personal', title: '个人空间', paths: ['/knowledge', '/usage', '/billing', '/profile/personalization', '/profile'] },
 ]
 
 const navigationGroups = computed<MenuGroup[]>(() => {
   if (isAdmin.value) {
+    const q = adminNavFilter.value.trim().toLowerCase()
     return ADMIN_NAVIGATION_GROUPS.map((group) => ({
       key: group.key,
       title: group.title,
       items: group.paths
         .map((path) => visibleAdminItems.value.find((item) => item.path === path))
-        .filter((item): item is MenuItem => Boolean(item)),
+        .filter((item): item is MenuItem => Boolean(item))
+        .filter((item) => !q || item.title.toLowerCase().includes(q) || item.path.toLowerCase().includes(q)),
     })).filter((group) => group.items.length > 0)
   }
   return userGroupDefinitions
@@ -267,6 +270,7 @@ watch(expandedGroups, (value) => {
 }, { deep: true })
 
 function isGroupExpanded(key: string): boolean {
+  if (isAdmin.value && adminNavFilter.value.trim() !== '') return true
   if (Object.prototype.hasOwnProperty.call(expandedGroups.value, key)) return expandedGroups.value[key] === true
   const group = navigationGroups.value.find((item) => item.key === key)
   return Boolean(group?.items.some((item) => isActive(item.path)))
@@ -367,6 +371,16 @@ function toggleWorkspace(): void {
       </span>
     </button>
 
+    <div v-if="isAdmin && !isCollapsed" class="admin-nav-filter">
+      <input
+        v-model="adminNavFilter"
+        type="search"
+        class="admin-nav-filter-input"
+        placeholder="筛选管理入口…"
+        aria-label="筛选管理入口"
+      />
+    </div>
+
     <nav class="sidebar-nav" aria-label="主导航">
       <section v-for="group in navigationGroups" :key="group.key" class="nav-group">
         <button
@@ -375,7 +389,7 @@ function toggleWorkspace(): void {
           :aria-expanded="isGroupExpanded(group.key)"
           @click="toggleGroup(group.key)"
         >
-          <span>{{ group.title }}</span>
+          <span>{{ group.title }} <small v-if="isAdmin" class="nav-group-count">({{ group.items.length }})</small></span>
           <el-icon :class="{ 'is-folded': !isGroupExpanded(group.key) }"><ArrowDown /></el-icon>
         </button>
         <div v-if="isCollapsed" class="nav-group-divider" aria-hidden="true"></div>
@@ -690,6 +704,31 @@ function toggleWorkspace(): void {
 .nav-icon {
   font-size: 17px;
   flex-shrink: 0;
+}
+
+.admin-nav-filter {
+  padding: 6px 12px 2px;
+}
+
+.admin-nav-filter-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--side-border);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--side-text, #d7e1f2);
+  font-size: 12px;
+}
+
+.admin-nav-filter-input::placeholder {
+  color: var(--side-text-dim);
+}
+
+.nav-group-count {
+  font-size: 10px;
+  opacity: 0.7;
 }
 
 .nav-text {

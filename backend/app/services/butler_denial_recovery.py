@@ -184,7 +184,7 @@ _CATALOG: dict[str, tuple[str, str, tuple[AlternativeOption, ...], str]] = {
         "你好，因安全验收需要申请查看项目渗透测试授权范围与合规结论，请安全管理员评估审批。",
     ),
     PermissionCode.AGENT_CONFIGURE: (
-        "触发 Agent 进化或修改全局配置需要「agent:configure」权限，当前账号不能直接调整配置。",
+        "触发 Agent 进化或修改全局配置需要 Agent 配置权限（agent:configure），当前账号不能直接调整配置。",
         "平台管理员",
         (
             AlternativeOption(

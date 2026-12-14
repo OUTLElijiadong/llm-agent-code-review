@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import re
+import threading
+import time
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import and_, inspect, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import inspect, or_
+from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.exceptions import ForbiddenError, ValidationError
+from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
 from app.core.server_time import iso_utc
 from app.core.super_admin import SUPER_ADMIN_ROLE, SUPER_ADMIN_USERNAME, is_unique_super_admin
 from app.models.agent_governance import ApprovalItem
@@ -28,6 +33,80 @@ _VALID_MESSAGE_KINDS = frozenset({
     "auto_approved",
     "ops_notice",
 })
+
+LONG_RUNNING_OPS_ACTIONS = frozenset({
+    "backup_database",
+    "verify_backup",
+    "database_maintenance",
+    "cleanup",
+    "rollback_application",
+    "restore_database",
+})
+
+_HEALTH_SNAPSHOT_ACTIONS = ("status", "certificate_status", "db_health", "host_inventory")
+_AUTO_REPLY_KW_RE = re.compile(r"(审批|待审|催办|状态|巡检|健康|总结|概况|风险|运维)")
+
+_PRESENCE_LOCK = threading.Lock()
+_PRESENCE_TTL_SECONDS = 180.0
+_PRESENCE_HEARTBEATS: dict[int, float] = {}
+_PRESENCE_TIMESTAMPS: dict[int, datetime] = {}
+
+
+def touch_presence(user_id: Optional[int]) -> None:
+    if user_id is None or int(user_id) <= 0:
+        return
+    uid = int(user_id)
+    now_mono = time.monotonic()
+    now_utc = datetime.now(timezone.utc)
+    with _PRESENCE_LOCK:
+        _PRESENCE_HEARTBEATS[uid] = now_mono
+        _PRESENCE_TIMESTAMPS[uid] = now_utc
+
+
+def is_user_online(
+    user_id: Optional[int],
+    *,
+    viewer_user_id: Optional[int] = None,
+) -> tuple[bool, Optional[str]]:
+    if user_id is None or int(user_id) <= 0:
+        return False, None
+    uid = int(user_id)
+    now_mono = time.monotonic()
+    with _PRESENCE_LOCK:
+        ts = _PRESENCE_HEARTBEATS.get(uid)
+        dt = _PRESENCE_TIMESTAMPS.get(uid)
+    last_seen = iso_utc(dt) if dt is not None else None
+    if viewer_user_id is not None and int(viewer_user_id) == uid:
+        return True, last_seen or iso_utc(datetime.now(timezone.utc))
+    if ts is not None and (now_mono - ts) <= _PRESENCE_TTL_SECONDS:
+        return True, last_seen
+    return False, last_seen
+
+
+def _publish_council_event(row: ButlerCouncilMessage) -> None:
+    try:
+        from app.agents.event_bus import AgentEventBus
+        from app.agents.events import AgentEvent, AgentEventType
+
+        ent_id = int(row.enterprise_id) if row.enterprise_id is not None else None
+        AgentEventBus.instance().publish(
+            AgentEvent(
+                type=AgentEventType.PROGRESS,
+                agent="butler_council",
+                trace_id=f"council_{int(row.id)}",
+                message=str(row.message_kind or "chat"),
+                payload={
+                    "message_id": int(row.id),
+                    "enterprise_id": ent_id,
+                    "channel_scope": f"enterprise:{ent_id}" if ent_id is not None else "platform_internal",
+                    "message_kind": str(row.message_kind or "chat"),
+                    "approval_id": int(row.approval_id) if row.approval_id is not None else None,
+                },
+                user_id=None,
+            )
+        )
+    except Exception:
+        pass
 
 
 @dataclass
@@ -57,12 +136,23 @@ def _safe_json_load(raw: Optional[str], fallback: Any) -> Any:
         return fallback
 
 
+_HAS_COUNCIL_TABLE_CACHE: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
+
+
 def _council_table_exists(db: Session) -> bool:
     try:
         bind = db.get_bind()
         if bind is None:
             return False
-        return bool(inspect(bind).has_table("butler_council_message"))
+        if _HAS_COUNCIL_TABLE_CACHE.get(bind) is True:
+            return True
+        exists = bool(inspect(bind).has_table("butler_council_message"))
+        if exists:
+            try:
+                _HAS_COUNCIL_TABLE_CACHE[bind] = True
+            except TypeError:
+                pass
+        return exists
     except Exception:
         return False
 
@@ -147,6 +237,7 @@ def list_council_roster(db: Session, identity: CouncilIdentity) -> list[dict[str
     if super_user is not None:
         key = f"butler:super:{int(super_user.id)}"
         seen_keys.add(key)
+        online, last_seen = is_user_online(int(super_user.id), viewer_user_id=identity.user_id)
         nodes.append({
             "butler_key": key,
             "butler_name": "最高管理员 · 小菱",
@@ -155,7 +246,8 @@ def list_council_roster(db: Session, identity: CouncilIdentity) -> list[dict[str
             "enterprise_id": None,
             "enterprise_name": None,
             "auto_approve_privilege": True,
-            "online": True,
+            "online": online,
+            "last_seen_at": last_seen,
         })
 
     # 平台管理员小菱
@@ -180,6 +272,7 @@ def list_council_roster(db: Session, identity: CouncilIdentity) -> list[dict[str
             continue
         seen_keys.add(key)
         owner = _display_name(u)
+        online, last_seen = is_user_online(int(u.id), viewer_user_id=identity.user_id)
         nodes.append({
             "butler_key": key,
             "butler_name": f"平台管理员 · {owner}的小菱",
@@ -188,7 +281,8 @@ def list_council_roster(db: Session, identity: CouncilIdentity) -> list[dict[str
             "enterprise_id": None,
             "enterprise_name": None,
             "auto_approve_privilege": False,
-            "online": True,
+            "online": online,
+            "last_seen_at": last_seen,
         })
 
     # 企业管理员/所有者小菱（企业管理员仅见本人所属企业及平台节点）
@@ -214,6 +308,7 @@ def list_council_roster(db: Session, identity: CouncilIdentity) -> list[dict[str
         if key in seen_keys:
             continue
         seen_keys.add(key)
+        online, last_seen = is_user_online(int(u.id), viewer_user_id=identity.user_id)
         nodes.append({
             "butler_key": key,
             "butler_name": f"企业管理员 · {ent.name}的小菱",
@@ -223,20 +318,36 @@ def list_council_roster(db: Session, identity: CouncilIdentity) -> list[dict[str
             "enterprise_name": ent.name,
             "member_role": member.role,
             "auto_approve_privilege": False,
-            "online": True,
+            "online": online,
+            "last_seen_at": last_seen,
         })
 
     return nodes
 
 
-def _serialize_message(row: ButlerCouncilMessage) -> dict[str, Any]:
+def _resolve_enterprise_names(db: Session, enterprise_ids: set[int]) -> dict[int, str]:
+    clean_ids = [int(eid) for eid in enterprise_ids if eid is not None and int(eid) > 0]
+    if not clean_ids:
+        return {}
+    rows = db.query(Enterprise.id, Enterprise.name).filter(Enterprise.id.in_(clean_ids)).all()
+    return {int(eid): str(name or f"企业 #{eid}") for eid, name in rows}
+
+
+def _serialize_message(
+    row: ButlerCouncilMessage,
+    enterprise_names: Optional[dict[int, str]] = None,
+) -> dict[str, Any]:
+    ent_id = int(row.enterprise_id) if row.enterprise_id is not None else None
+    ent_name = (enterprise_names or {}).get(ent_id) if ent_id is not None else None
     return {
         "id": int(row.id),
         "sender_user_id": int(row.sender_user_id) if row.sender_user_id is not None else None,
         "sender_butler_key": row.sender_butler_key,
         "sender_butler_name": row.sender_butler_name,
         "sender_role_kind": row.sender_role_kind,
-        "enterprise_id": int(row.enterprise_id) if row.enterprise_id is not None else None,
+        "enterprise_id": ent_id,
+        "channel_scope": f"enterprise:{ent_id}" if ent_id is not None else "platform_internal",
+        "channel_label": f"企业 · {ent_name}" if ent_name else (f"企业 #{ent_id}" if ent_id is not None else "平台内部治理"),
         "message_kind": row.message_kind,
         "content": row.content,
         "mentions": _safe_json_load(row.mentions_json, []),
@@ -246,7 +357,22 @@ def _serialize_message(row: ButlerCouncilMessage) -> dict[str, Any]:
     }
 
 
-def _serialize_approval(db: Session, actor: User, item: ApprovalItem) -> dict[str, Any]:
+def _serialize_approval(
+    db: Session,
+    actor: User,
+    item: ApprovalItem,
+    identity: Optional[CouncilIdentity] = None,
+) -> dict[str, Any]:
+    req_super = approval_service.requires_super_admin(db, item)
+    if identity is None:
+        identity = resolve_council_identity(db, actor)
+    can_decide = bool(
+        identity
+        and (
+            identity.role_kind == "super_admin"
+            or (identity.role_kind == "platform_admin" and not req_super)
+        )
+    )
     return {
         "id": int(item.id),
         "title": item.title,
@@ -258,7 +384,11 @@ def _serialize_approval(db: Session, actor: User, item: ApprovalItem) -> dict[st
         "decision": item.decision,
         "decision_reason": item.decision_reason or "",
         "group": approval_service.approval_group(db, actor, item),
-        "requires_super_admin": approval_service.requires_super_admin(db, item),
+        "requires_super_admin": req_super,
+        "approval_domain": "platform",
+        "enterprise_id": None,
+        "can_decide": can_decide,
+        "route": "/admin/governance",
         "create_time": iso_utc(item.create_time),
         "decided_at": iso_utc(item.decided_at) if item.decided_at else None,
     }
@@ -291,46 +421,129 @@ _OPS_ACTION_META: dict[str, tuple[str, str, str]] = {
 }
 
 _OPS_PARAM_HINTS: dict[str, str] = {
-    "service": "服务名，如 backend / frontend / nginx",
+    "service": "选择服务：backend / frontend / mysql / redis / clamav",
     "unit": "systemd 单元名，如 prism-backup.service",
-    "since": "起始时间，如 1 hour ago",
-    "lines": "返回行数，如 100",
-    "path": "白名单内文件或目录相对路径",
-    "max_bytes": "最大读取字节数，如 16384",
+    "since": "起始时间（可选），如 1 hour ago",
+    "lines": "返回日志行数（1–500），如 100",
+    "path": "宿主机白名单绝对路径，如 /opt/code-review/deploy",
+    "max_bytes": "最大读取字节数（1–262144），如 16384",
     "file": "备份文件名，如 code_review_latest.sql.gz",
-    "key": "配置键名",
+    "key": "允许动态更新的配置键名",
     "value": "新配置值",
-    "target": "目标版本或 SHA",
-    "ip": "IPv4 / IPv6 地址，如 1.2.3.4",
-    "since_hours": "回溯小时数，如 24",
+    "target": "回滚范围（可选）：all / backend / frontend",
+    "ip": "单个 IPv4 / IPv6 地址，如 1.2.3.4",
+    "since_hours": "回溯小时数（1–720），如 24",
     "limit": "最大返回条数，如 50",
-    "failure_threshold": "失败次数阈值，如 10",
-    "focus": "聚焦筛选关键词（可选）",
+    "failure_threshold": "失败次数阈值（1–5000），如 10",
+    "focus": "登录焦点（可选）：all / accepted / failed",
 }
+
+
+def coerce_ops_params(action: str, raw_params: Any) -> dict[str, Any]:
+    """根据 ops_service 白名单 Schema 校验并强转动态运维参数类型。"""
+    from app.services import ops_service
+
+    clean_action = (action or "").strip()
+    if clean_action not in ops_service.ACTION_RISKS or clean_action in ops_service.INTERNAL_SECURITY_ACTIONS:
+        raise ValidationError(f"不支持的动态运维动作：{clean_action}")
+    if raw_params is None:
+        raw_params = {}
+    if not isinstance(raw_params, dict):
+        raise ValidationError("运维参数 params 必须是对象")
+
+    allowed = ops_service.ACTION_PARAM_KEYS.get(clean_action, set())
+    extra = set(raw_params) - allowed
+    if extra:
+        raise ValidationError(f"动作 {clean_action} 包含未允许参数：{', '.join(sorted(extra))}")
+
+    schema = ops_service.ACTION_PARAM_SCHEMAS.get(clean_action, {})
+    props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+    required = set(ops_service.ACTION_REQUIRED_PARAMS.get(clean_action, set()))
+
+    coerced: dict[str, Any] = {}
+    for key, val in raw_params.items():
+        if val is None:
+            continue
+        if isinstance(val, str) and not val.strip():
+            continue
+        expected = ops_service.ACTION_PARAM_TYPES.get(key)
+        prop_meta = props.get(key, {}) if isinstance(props, dict) else {}
+        if expected is int:
+            if isinstance(val, bool):
+                raise ValidationError(f"参数 {key} 必须是整数，不能为布尔值")
+            if isinstance(val, int):
+                parsed = val
+            elif isinstance(val, str) and re.fullmatch(r"[+-]?\d+", val.strip()):
+                parsed = int(val.strip())
+            else:
+                raise ValidationError(f"参数 {key} 必须是有效整数")
+            min_v = prop_meta.get("minimum")
+            max_v = prop_meta.get("maximum")
+            if min_v is not None and parsed < int(min_v):
+                raise ValidationError(f"参数 {key} 不能小于 {min_v}")
+            if max_v is not None and parsed > int(max_v):
+                raise ValidationError(f"参数 {key} 不能大于 {max_v}")
+            coerced[key] = parsed
+        elif expected is str:
+            text = str(val).strip()
+            enum_vals = prop_meta.get("enum")
+            if isinstance(enum_vals, list) and text not in enum_vals:
+                raise ValidationError(f"参数 {key} 必须为可选值之一：{', '.join(map(str, enum_vals))}")
+            max_len = prop_meta.get("maxLength")
+            if max_len is not None and len(text) > int(max_len):
+                raise ValidationError(f"参数 {key} 长度不能超过 {max_len}")
+            coerced[key] = text
+        else:
+            coerced[key] = val
+
+    missing = [k for k in sorted(required) if k not in coerced]
+    if missing:
+        raise ValidationError(f"运维动作 {clean_action} 缺少必填参数：{', '.join(missing)}")
+
+    try:
+        return ops_service.validate_action_params(clean_action, coerced)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
 
 
 def _ops_summary(db: Session, identity: CouncilIdentity) -> dict[str, Any]:
     if identity.role_kind not in {"super_admin", "platform_admin"}:
-        return {"available": False, "recent_executions": [], "capabilities": []}
+        return {"available": False, "recent_executions": [], "capabilities": [], "health_snapshot": []}
     from app.models.admin_chat import OpsExecution
     from app.services import ops_service
 
     executions = []
+    health_by_action: dict[str, dict[str, Any]] = {}
     try:
-        rows = db.query(OpsExecution).order_by(OpsExecution.id.desc()).limit(15).all()
+        rows = db.query(OpsExecution).order_by(OpsExecution.id.desc()).limit(40).all()
         for row in rows:
-            executions.append({
-                "id": int(row.id),
-                "request_id": row.request_id,
-                "action": row.action,
-                "risk_level": row.risk_level,
-                "status": row.status,
-                "duration_ms": row.duration_ms,
-                "error": row.error or "",
-                "started_at": iso_utc(row.started_at),
-            })
+            if len(executions) < 15:
+                executions.append({
+                    "id": int(row.id),
+                    "request_id": row.request_id,
+                    "action": row.action,
+                    "risk_level": row.risk_level,
+                    "status": row.status,
+                    "duration_ms": row.duration_ms,
+                    "error": row.error or "",
+                    "started_at": iso_utc(row.started_at),
+                    "finished_at": iso_utc(row.finished_at) if row.finished_at else None,
+                })
+            if row.action in _HEALTH_SNAPSHOT_ACTIONS and row.action not in health_by_action:
+                label = _OPS_ACTION_META.get(row.action, (row.action,))[0]
+                health_by_action[row.action] = {
+                    "action": row.action,
+                    "label": label,
+                    "status": row.status,
+                    "duration_ms": row.duration_ms,
+                    "error": row.error or "",
+                    "started_at": iso_utc(row.started_at),
+                    "finished_at": iso_utc(row.finished_at) if row.finished_at else None,
+                }
     except Exception:
         executions = []
+
+    health_snapshot = [health_by_action[act] for act in _HEALTH_SNAPSHOT_ACTIONS if act in health_by_action]
 
     capabilities = []
     for action, risk in ops_service.ACTION_RISKS.items():
@@ -341,6 +554,13 @@ def _ops_summary(db: Session, identity: CouncilIdentity) -> dict[str, Any]:
             (action, f"宿主机白名单动作：{action}", "audit" if action in ops_service.READ_ONLY_ACTIONS else "maintenance"),
         )
         param_keys = sorted(ops_service.ACTION_PARAM_KEYS.get(action, set()))
+        required_params = sorted(ops_service.ACTION_REQUIRED_PARAMS.get(action, set()))
+        param_schema = copy.deepcopy(
+            ops_service.ACTION_PARAM_SCHEMAS.get(
+                action,
+                {"type": "object", "properties": {}, "required": required_params, "additionalProperties": False},
+            )
+        )
         capabilities.append({
             "action": action,
             "label": label,
@@ -350,13 +570,18 @@ def _ops_summary(db: Session, identity: CouncilIdentity) -> dict[str, Any]:
             "read_only": action in ops_service.READ_ONLY_ACTIONS,
             "auto_allowed": action in ops_service.AUTO_ACTIONS,
             "super_admin_only": action not in ops_service.AUTO_ACTIONS,
+            "async_execution": action in LONG_RUNNING_OPS_ACTIONS,
             "param_keys": param_keys,
+            "required_params": required_params,
             "param_hints": {k: _OPS_PARAM_HINTS.get(k, f"输入 {k}") for k in param_keys},
+            "param_schema": param_schema,
         })
     return {
         "available": True,
         "can_execute_ops": identity.role_kind == "super_admin",
+        "can_request_ops": identity.role_kind in {"super_admin", "platform_admin"},
         "recent_executions": executions,
+        "health_snapshot": health_snapshot,
         "capabilities": capabilities,
     }
 
@@ -364,10 +589,11 @@ def _ops_summary(db: Session, identity: CouncilIdentity) -> dict[str, Any]:
 def _count_enterprise_pending(db: Session, identity: CouncilIdentity) -> int:
     if not identity.enterprise_ids:
         return 0
+    total = 0
     try:
         from app.models.enterprise_remote_approval import EnterpriseRemoteApproval
 
-        return int(
+        total += int(
             db.query(EnterpriseRemoteApproval)
             .filter(
                 EnterpriseRemoteApproval.enterprise_id.in_(identity.enterprise_ids),
@@ -376,7 +602,34 @@ def _count_enterprise_pending(db: Session, identity: CouncilIdentity) -> int:
             .count()
         )
     except Exception:
-        return 0
+        pass
+    try:
+        from app.models.enterprise_assistant_runtime import EnterpriseAssistantApproval
+
+        total += int(
+            db.query(EnterpriseAssistantApproval)
+            .filter(
+                EnterpriseAssistantApproval.enterprise_id.in_(identity.enterprise_ids),
+                EnterpriseAssistantApproval.status == "pending",
+            )
+            .count()
+        )
+    except Exception:
+        pass
+    try:
+        from app.models.enterprise_agent_team import EnterpriseAgentTeamApproval
+
+        total += int(
+            db.query(EnterpriseAgentTeamApproval)
+            .filter(
+                EnterpriseAgentTeamApproval.enterprise_id.in_(identity.enterprise_ids),
+                EnterpriseAgentTeamApproval.status == "pending",
+            )
+            .count()
+        )
+    except Exception:
+        pass
+    return total
 
 
 def get_access_state(db: Session, user: Optional[User]) -> dict[str, Any]:
@@ -391,6 +644,7 @@ def get_access_state(db: Session, user: Optional[User]) -> dict[str, Any]:
             "can_execute_ops": False,
             "pending_count": 0,
         }
+    touch_presence(identity.user_id)
     if identity.role_kind in {"super_admin", "platform_admin"}:
         pending_count = len(approval_service.list_items(db, status="pending", limit=40, actor=user))
     else:
@@ -405,40 +659,82 @@ def get_access_state(db: Session, user: Optional[User]) -> dict[str, Any]:
     }
 
 
+def record_heartbeat(db: Session, user: User) -> dict[str, Any]:
+    """记录成员实时在线心跳并返回协同在线统计。"""
+    identity = require_council_identity(db, user)
+    touch_presence(identity.user_id)
+    nodes = list_council_roster(db, identity)
+    return {
+        "ok": True,
+        "butler_key": identity.butler_key,
+        "online_count": sum(1 for node in nodes if node.get("online")),
+        "total_count": len(nodes),
+        "server_time": iso_utc(datetime.now(timezone.utc)),
+    }
+
+
+def _parse_channel_filter(
+    identity: CouncilIdentity,
+    channel: Optional[str],
+    enterprise_id: Optional[int],
+) -> tuple[str, Optional[int]]:
+    clean_channel = (channel or "").strip() or "all"
+    parsed_ent: Optional[int] = int(enterprise_id) if enterprise_id is not None else None
+    if clean_channel.startswith("enterprise:"):
+        raw_id = clean_channel.split(":", 1)[1].strip()
+        if not raw_id.isdigit() or int(raw_id) <= 0:
+            raise ValidationError("企业协同频道编号无效")
+        ent_from_channel = int(raw_id)
+        if parsed_ent is not None and parsed_ent != ent_from_channel:
+            raise ValidationError("协同频道与企业编号参数冲突")
+        parsed_ent = ent_from_channel
+        clean_channel = "enterprise"
+    elif clean_channel not in {"all", "platform"}:
+        raise ValidationError(f"不支持的协同频道过滤值：{clean_channel}")
+
+    if identity.role_kind == "enterprise_admin":
+        if clean_channel == "platform":
+            raise ForbiddenError("企业管理员无权访问平台内部治理频道", code=40300)
+        if parsed_ent is not None and parsed_ent not in identity.enterprise_ids:
+            raise ForbiddenError("无权访问其他企业的协同频道", code=40300)
+        return ("enterprise" if parsed_ent is not None else "all"), parsed_ent
+
+    return clean_channel, parsed_ent
+
+
 def get_overview(
     db: Session,
     user: User,
     *,
     limit: int = 80,
     kind: Optional[str] = None,
+    channel: Optional[str] = None,
+    enterprise_id: Optional[int] = None,
+    after_id: Optional[int] = None,
 ) -> dict[str, Any]:
-    """返回小菱协同群总览（在线小菱节点、聊天流、可见审批、自动通过记录及动态运维状态）。"""
+    """返回小菱协同群总览（在线小菱节点、严格分频道对话流、可见审批、自动通过记录及动态运维状态）。"""
     identity = require_council_identity(db, user)
+    touch_presence(identity.user_id)
+    channel_mode, target_ent_id = _parse_channel_filter(identity, channel, enterprise_id)
     participants = list_council_roster(db, identity)
 
     messages: list[dict[str, Any]] = []
     if _council_table_exists(db):
         msg_q = db.query(ButlerCouncilMessage)
         if identity.role_kind == "enterprise_admin":
-            # 企业管理员仅能看到自己企业范围内的协同动态，或明确的协同群聊天/催办，不泄露全站运维或平台审批审计。
-            shared_kinds = ("chat", "approval_remind")
-            if identity.enterprise_ids:
-                msg_q = msg_q.filter(
-                    or_(
-                        ButlerCouncilMessage.enterprise_id.in_(identity.enterprise_ids),
-                        and_(
-                            ButlerCouncilMessage.enterprise_id.is_(None),
-                            ButlerCouncilMessage.message_kind.in_(shared_kinds),
-                        ),
-                    )
-                )
+            # 严格租户频道隔离：企业管理员绝不可见 enterprise_id IS NULL 的平台内部广播/催办/对话。
+            if target_ent_id is not None:
+                msg_q = msg_q.filter(ButlerCouncilMessage.enterprise_id == target_ent_id)
+            elif identity.enterprise_ids:
+                msg_q = msg_q.filter(ButlerCouncilMessage.enterprise_id.in_(identity.enterprise_ids))
             else:
-                msg_q = msg_q.filter(
-                    and_(
-                        ButlerCouncilMessage.enterprise_id.is_(None),
-                        ButlerCouncilMessage.message_kind.in_(shared_kinds),
-                    )
-                )
+                msg_q = msg_q.filter(ButlerCouncilMessage.enterprise_id == -1)
+        else:
+            if channel_mode == "platform":
+                msg_q = msg_q.filter(ButlerCouncilMessage.enterprise_id.is_(None))
+            elif target_ent_id is not None:
+                msg_q = msg_q.filter(ButlerCouncilMessage.enterprise_id == target_ent_id)
+
         if kind == "approvals":
             msg_q = msg_q.filter(
                 ButlerCouncilMessage.message_kind.in_(("approval_remind", "approval_created", "approval_decided", "auto_approved"))
@@ -448,21 +744,51 @@ def get_overview(
         elif kind == "chat":
             msg_q = msg_q.filter(ButlerCouncilMessage.message_kind == "chat")
 
+        if after_id is not None and int(after_id) > 0:
+            msg_q = msg_q.filter(ButlerCouncilMessage.id > int(after_id))
+
         rows = msg_q.order_by(ButlerCouncilMessage.id.desc()).limit(max(1, min(int(limit), 200))).all()
-        messages = [_serialize_message(r) for r in reversed(rows)]
+        ent_ids_in_rows = {int(r.enterprise_id) for r in rows if r.enterprise_id is not None}
+        ent_names = _resolve_enterprise_names(db, ent_ids_in_rows)
+        messages = [_serialize_message(r, ent_names) for r in reversed(rows)]
+
+    channels: list[dict[str, Any]] = []
+    if identity.role_kind in {"super_admin", "platform_admin"}:
+        channels.append({"key": "all", "label": "全部频道", "enterprise_id": None})
+        channels.append({"key": "platform", "label": "平台内部治理", "enterprise_id": None})
+        seen_ent_channels: set[int] = set()
+        for node in participants:
+            eid = node.get("enterprise_id")
+            if eid is not None and int(eid) not in seen_ent_channels:
+                seen_ent_channels.add(int(eid))
+                channels.append({
+                    "key": f"enterprise:{int(eid)}",
+                    "label": f"企业 · {node.get('enterprise_name') or eid}",
+                    "enterprise_id": int(eid),
+                })
+    else:
+        if len(identity.enterprises) > 1:
+            channels.append({"key": "all", "label": "全部所属企业", "enterprise_id": None})
+        for ent in identity.enterprises:
+            channels.append({
+                "key": f"enterprise:{ent['id']}",
+                "label": f"企业 · {ent['name']}",
+                "enterprise_id": int(ent["id"]),
+            })
 
     pending_approvals: list[dict[str, Any]] = []
     recent_auto_approved: list[dict[str, Any]] = []
     if identity.role_kind in {"super_admin", "platform_admin"}:
         pending_items = approval_service.list_items(db, status="pending", limit=40, actor=user)
-        pending_approvals = [_serialize_approval(db, user, row) for row in pending_items]
+        pending_approvals = [_serialize_approval(db, user, row, identity) for row in pending_items]
         auto_items = approval_service.list_items(db, status="auto_approved", limit=15, actor=user)
-        recent_auto_approved = [_serialize_approval(db, user, row) for row in auto_items]
+        recent_auto_approved = [_serialize_approval(db, user, row, identity) for row in auto_items]
     else:
-        # 企业管理员展示其名下可见的企业远程审批
-        from app.models.enterprise_remote_approval import EnterpriseRemoteApproval
-        try:
-            if identity.enterprise_ids:
+        # 企业管理员展示其名下全部待批复企业域审批（远测、企业助手、企业团队）
+        if identity.enterprise_ids:
+            try:
+                from app.models.enterprise_remote_approval import EnterpriseRemoteApproval
+
                 ent_approvals = (
                     db.query(EnterpriseRemoteApproval)
                     .filter(
@@ -476,9 +802,44 @@ def get_overview(
                 for row in ent_approvals:
                     pending_approvals.append({
                         "id": int(row.id),
-                        "title": getattr(row, "title", None) or f"企业审批 #{row.id}",
+                        "title": f"企业远测审批 #{row.id} · {getattr(row, 'target_host', None) or row.target_url}",
+                        "agent_code": "enterprise_remote_pentest",
+                        "action": "enterprise.remote_pentest",
+                        "resource": str(getattr(row, "target_url", None) or f"enterprise:{row.enterprise_id}"),
+                        "risk_level": "high",
+                        "status": row.status,
+                        "decision": None,
+                        "decision_reason": "",
+                        "group": "enterprise_scoped",
+                        "requires_super_admin": False,
+                        "approval_domain": "enterprise_remote",
+                        "enterprise_id": int(row.enterprise_id),
+                        "can_decide": True,
+                        "route": "/enterprise",
+                        "create_time": iso_utc(row.create_time),
+                        "decided_at": None,
+                    })
+            except Exception:
+                pass
+            try:
+                from app.models.enterprise_assistant_runtime import EnterpriseAssistantApproval
+
+                ast_rows = (
+                    db.query(EnterpriseAssistantApproval)
+                    .filter(
+                        EnterpriseAssistantApproval.enterprise_id.in_(identity.enterprise_ids),
+                        EnterpriseAssistantApproval.status == "pending",
+                    )
+                    .order_by(EnterpriseAssistantApproval.id.desc())
+                    .limit(15)
+                    .all()
+                )
+                for row in ast_rows:
+                    pending_approvals.append({
+                        "id": int(row.id),
+                        "title": f"企业小菱审批 #{row.id} · {row.tool_name}",
                         "agent_code": "enterprise_assistant",
-                        "action": getattr(row, "action", "enterprise.approval"),
+                        "action": row.tool_name,
                         "resource": f"enterprise:{row.enterprise_id}",
                         "risk_level": "medium",
                         "status": row.status,
@@ -486,11 +847,50 @@ def get_overview(
                         "decision_reason": "",
                         "group": "enterprise_scoped",
                         "requires_super_admin": False,
+                        "approval_domain": "enterprise_assistant",
+                        "enterprise_id": int(row.enterprise_id),
+                        "can_decide": False,
+                        "route": "/enterprise",
                         "create_time": iso_utc(row.create_time),
                         "decided_at": None,
                     })
-        except Exception:
-            pending_approvals = []
+            except Exception:
+                pass
+            try:
+                from app.models.enterprise_agent_team import EnterpriseAgentTeamApproval
+
+                team_rows = (
+                    db.query(EnterpriseAgentTeamApproval)
+                    .filter(
+                        EnterpriseAgentTeamApproval.enterprise_id.in_(identity.enterprise_ids),
+                        EnterpriseAgentTeamApproval.status == "pending",
+                    )
+                    .order_by(EnterpriseAgentTeamApproval.id.desc())
+                    .limit(15)
+                    .all()
+                )
+                for row in team_rows:
+                    pending_approvals.append({
+                        "id": int(row.id),
+                        "title": f"企业团队审批 #{row.id} · {row.required_permission_code}",
+                        "agent_code": "enterprise_agent_team",
+                        "action": row.required_permission_code,
+                        "resource": f"enterprise:{row.enterprise_id}",
+                        "risk_level": "medium",
+                        "status": row.status,
+                        "decision": None,
+                        "decision_reason": "",
+                        "group": "enterprise_scoped",
+                        "requires_super_admin": False,
+                        "approval_domain": "enterprise_agent_team",
+                        "enterprise_id": int(row.enterprise_id),
+                        "can_decide": False,
+                        "route": "/enterprise",
+                        "create_time": iso_utc(row.create_time),
+                        "decided_at": None,
+                    })
+            except Exception:
+                pass
 
     return {
         "me": {
@@ -504,6 +904,7 @@ def get_overview(
             "can_decide_protected": identity.can_decide_protected,
             "enterprises": identity.enterprises,
         },
+        "channels": channels,
         "participants": participants,
         "messages": messages,
         "pending_approvals": pending_approvals,
@@ -512,6 +913,89 @@ def get_overview(
         "server_time": iso_utc(datetime.now(timezone.utc)),
         "latest_message_id": int(messages[-1]["id"]) if messages else 0,
     }
+
+
+def _maybe_auto_butler_reply(
+    db: Session,
+    user: User,
+    identity: CouncilIdentity,
+    trigger_row: ButlerCouncilMessage,
+    clean_mentions: list[str],
+    clean_text: str,
+    ent_names: dict[int, str],
+) -> Optional[dict[str, Any]]:
+    """当成员 @小菱 / @协同节点 询问审批或运维态势时，生成严格按频道隔离的结构化自动回应。"""
+    has_butler_call = bool(clean_mentions) or ("@小菱" in clean_text) or ("@最高管理员" in clean_text)
+    if not has_butler_call or not _AUTO_REPLY_KW_RE.search(clean_text):
+        return None
+    try:
+        ent_id = int(trigger_row.enterprise_id) if trigger_row.enterprise_id is not None else None
+        if ent_id is not None:
+            scoped_identity = CouncilIdentity(
+                user_id=identity.user_id,
+                role_kind="enterprise_admin",
+                butler_key=identity.butler_key,
+                butler_name=identity.butler_name,
+                owner_name=identity.owner_name,
+                enterprise_ids=[ent_id],
+            )
+            pending_count = _count_enterprise_pending(db, scoped_identity)
+            ent_label = ent_names.get(ent_id, f"企业 #{ent_id}")
+            reply_text = (
+                f"【{ent_label} · 小菱协同播报】当前所属企业待批复事项共 {pending_count} 项。"
+                + ("可通过左侧审批队列直接处理企业远测审批或前往企业空间确认。" if pending_count > 0 else "审批队列已清空，暂无积压事项。")
+            )
+            sender_key = f"butler:ent-assistant:{ent_id}"
+            sender_name = "企业协同管家 · 小菱"
+            sender_role = "enterprise_admin"
+        else:
+            if identity.role_kind not in {"super_admin", "platform_admin"}:
+                return None
+            pending_items = approval_service.list_items(db, status="pending", limit=20, actor=user)
+            if pending_items:
+                top_titles = "；".join(f"#{item.id} {item.title[:30]}" for item in pending_items[:3])
+                appr_summary = f"平台待审批 {len(pending_items)} 项（{top_titles}）"
+            else:
+                appr_summary = "平台待审批队列已清空"
+            from app.models.admin_chat import OpsExecution
+
+            latest_ops = db.query(OpsExecution).order_by(OpsExecution.id.desc()).first()
+            if latest_ops is not None:
+                dur = f"{latest_ops.duration_ms}ms" if latest_ops.duration_ms is not None else "运行中"
+                ops_summary = f"最近运维 `{latest_ops.action}`：{latest_ops.status}（{dur}）"
+            else:
+                ops_summary = "近期暂无宿主机运维执行记录"
+            reply_text = f"【平台协同中枢 · 小菱自动播报】{appr_summary}；{ops_summary}。"
+            sender_key = "butler:hub"
+            sender_name = "最高管理员中枢 · 小菱"
+            sender_role = "super_admin"
+
+        reply_row = ButlerCouncilMessage(
+            sender_user_id=None,
+            sender_butler_key=sender_key,
+            sender_butler_name=sender_name,
+            sender_role_kind=sender_role,
+            enterprise_id=ent_id,
+            message_kind="chat",
+            content=reply_text[:1900],
+            mentions_json="[]",
+            approval_id=trigger_row.approval_id,
+            meta_json=json.dumps(
+                {"auto_reply": True, "reply_to": int(trigger_row.id)},
+                ensure_ascii=False,
+            ),
+        )
+        db.add(reply_row)
+        db.commit()
+        db.refresh(reply_row)
+        _publish_council_event(reply_row)
+        return _serialize_message(reply_row, ent_names)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return None
 
 
 def send_message(
@@ -527,6 +1011,7 @@ def send_message(
 ) -> dict[str, Any]:
     """在协同群中发言或发起审批提醒。"""
     identity = require_council_identity(db, user)
+    touch_presence(identity.user_id)
     clean_text = (content or "").strip()
     if not clean_text or len(clean_text) > 2000:
         raise ValidationError("消息内容不能为空且不超过 2000 字")
@@ -535,12 +1020,18 @@ def send_message(
     if enterprise_id is not None:
         if identity.role_kind == "enterprise_admin" and int(enterprise_id) not in identity.enterprise_ids:
             raise ForbiddenError("无权向其他企业发送协同消息", code=40300)
+        target_ent = db.query(Enterprise).filter(Enterprise.id == int(enterprise_id), Enterprise.status == "active").first()
+        if target_ent is None:
+            raise ValidationError("目标企业不存在或未激活")
         scoped_enterprise = int(enterprise_id)
-    elif identity.role_kind == "enterprise_admin" and identity.enterprise_ids:
+    elif identity.role_kind == "enterprise_admin":
+        if not identity.enterprise_ids:
+            raise ForbiddenError("当前账号无有效归属企业，无法发送协同消息", code=40300)
         scoped_enterprise = identity.enterprise_ids[0]
 
     clean_mentions = [str(m).strip()[:80] for m in (mentions or []) if str(m).strip()][:12]
-    # 3 秒内同账号、同范围、同内容的重复双击防抖
+    ent_names = _resolve_enterprise_names(db, {scoped_enterprise} if scoped_enterprise is not None else set())
+    # 3 秒内同账号、同范围、同内容的重复双击防抖（统一 UTC 朴素时间戳对比）
     recent = (
         db.query(ButlerCouncilMessage)
         .filter(
@@ -553,10 +1044,14 @@ def send_message(
         .first()
     )
     if recent is not None and recent.create_time is not None:
-        cutoff = datetime.utcnow() - timedelta(seconds=3)
-        created = recent.create_time.replace(tzinfo=None) if recent.create_time.tzinfo else recent.create_time
-        if created >= cutoff:
-            return _serialize_message(recent)
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        created = (
+            recent.create_time.astimezone(timezone.utc).replace(tzinfo=None)
+            if recent.create_time.tzinfo
+            else recent.create_time
+        )
+        if 0 <= (now_naive - created).total_seconds() <= 3:
+            return _serialize_message(recent, ent_names)
 
     row = ButlerCouncilMessage(
         sender_user_id=identity.user_id,
@@ -573,7 +1068,185 @@ def send_message(
     db.add(row)
     db.commit()
     db.refresh(row)
-    return _serialize_message(row)
+    _publish_council_event(row)
+    if kind == "chat" and not (meta or {}).get("auto_reply"):
+        _maybe_auto_butler_reply(db, user, identity, row, clean_mentions, clean_text, ent_names)
+    return _serialize_message(row, ent_names)
+
+
+def submit_async_ops_execution(
+    db: Session,
+    super_admin: User,
+    *,
+    action: str,
+    params: dict[str, Any],
+    request_id: str,
+) -> dict[str, Any]:
+    """针对备份/校验/维护等长耗时运维动作启动后台异步执行，立即返回 202 受理状态。"""
+    from app.services import ops_service
+
+    coerced = coerce_ops_params(action, params)
+    if not is_unique_super_admin(db, super_admin):
+        raise ForbiddenError("仅唯一超级管理员可执行动态运维动作", code=40300)
+    touch_presence(super_admin.id)
+
+    risk = ops_service.ACTION_RISKS[action]
+    label = _OPS_ACTION_META.get(action, (action,))[0]
+    notify_ops_event(
+        db,
+        actor=super_admin,
+        action=action,
+        status="running",
+        summary=f"已受理「{label}」后台异步执行（请求号 {request_id[:12]}）",
+    )
+
+    actor_id = int(super_admin.id)
+    target_bind = db.get_bind()
+    session_factory = sessionmaker(autocommit=False, autoflush=False, expire_on_commit=False, bind=target_bind)
+
+    def _worker() -> None:
+        worker_db = session_factory()
+        try:
+            actor_row = worker_db.query(User).filter(User.id == actor_id).first()
+            ops_service.execute(
+                worker_db,
+                actor_row,
+                action=action,
+                params=coerced,
+                request_id=request_id,
+                source="butler_council_ops",
+            )
+        except Exception as exc:  # noqa: BLE001 - ensure async receipt never dies silently
+            notify_ops_event(
+                worker_db,
+                actor=None,
+                action=action,
+                status="failed",
+                summary=f"后台异步执行失败（{request_id[:12]}）：{str(exc)[:300]}",
+            )
+        finally:
+            worker_db.close()
+
+    thread = threading.Thread(target=_worker, name=f"ops-async-{request_id[:10]}", daemon=True)
+    thread.start()
+    return {
+        "request_id": request_id,
+        "action": action,
+        "label": label,
+        "risk_level": risk,
+        "status": "running",
+        "async_mode": True,
+        "message": f"「{label}」已进入后台异步执行，完成后将自动向协同群投递回执。",
+    }
+
+
+def get_ops_execution_status(db: Session, user: User, request_id: str) -> dict[str, Any]:
+    """查询指定运维请求编号的当前执行状态与结构化回执。"""
+    identity = require_council_identity(db, user)
+    if identity.role_kind not in {"super_admin", "platform_admin"}:
+        raise ForbiddenError("仅平台管理员或超级管理员可查看运维执行轨迹", code=40300)
+    clean_req = (request_id or "").strip()
+    if not clean_req or len(clean_req) > 120:
+        raise ValidationError("运维请求编号无效")
+
+    from app.models.admin_chat import OpsExecution
+    from app.services import ops_service
+
+    row = db.query(OpsExecution).filter(OpsExecution.request_id == clean_req).first()
+    if row is None:
+        raise NotFoundError("运维执行记录尚未落盘或不存在", code=40400)
+    data = ops_service._execution_dict(row, duplicate=False)
+    data["started_at"] = iso_utc(row.started_at)
+    data["finished_at"] = iso_utc(row.finished_at) if row.finished_at else None
+    return data
+
+
+def request_ops_action(
+    db: Session,
+    user: User,
+    *,
+    action: str,
+    params: Optional[dict[str, Any]] = None,
+    reason: str = "",
+) -> dict[str, Any]:
+    """允许平台管理员在协同群内向最高管理员提交带参数校验的结构化运维执行申请单。"""
+    identity = require_council_identity(db, user)
+    if identity.role_kind not in {"super_admin", "platform_admin"}:
+        raise ForbiddenError("仅平台管理员或超级管理员可提交服务器运维申请", code=40300)
+    touch_presence(identity.user_id)
+
+    clean_action = (action or "").strip()
+    coerced = coerce_ops_params(clean_action, dict(params or {}))
+    from app.services import ops_service
+
+    risk = ops_service.ACTION_RISKS[clean_action]
+    label = _OPS_ACTION_META.get(clean_action, (clean_action,))[0]
+    clean_reason = (reason or "").strip()[:400]
+
+    super_user = (
+        db.query(User)
+        .filter(User.username == SUPER_ADMIN_USERNAME, User.role == SUPER_ADMIN_ROLE, User.status == 1)
+        .first()
+    )
+    mentions = [f"butler:super:{int(super_user.id)}"] if super_user is not None else []
+    param_preview = json.dumps(coerced, ensure_ascii=False) if coerced else "无额外参数"
+    text = (
+        f"📋 运维执行申请 · {identity.owner_name} 请求由最高管理员执行「{label}」（`{clean_action}`，风险 {risk}；参数：{param_preview}）"
+        + (f"；说明：{clean_reason}" if clean_reason else "")
+    )
+    msg = send_message(
+        db,
+        user,
+        content=text,
+        message_kind="ops_notice",
+        mentions=mentions,
+        enterprise_id=None,
+        meta={
+            "ops_request": {
+                "action": clean_action,
+                "params": coerced,
+                "label": label,
+                "risk_level": risk,
+                "reason": clean_reason,
+                "requester": identity.owner_name,
+                "requester_user_id": identity.user_id,
+                "status": "pending",
+            }
+        },
+    )
+    return msg
+
+
+def mark_ops_request_status(
+    db: Session,
+    *,
+    message_id: Optional[int],
+    status: str,
+    request_id: str,
+) -> None:
+    """将群内运维申请消息标记为已受理或已执行，防止重复触发。"""
+    if message_id is None or int(message_id) <= 0:
+        return
+    try:
+        row = db.query(ButlerCouncilMessage).filter(ButlerCouncilMessage.id == int(message_id)).first()
+        if row is None:
+            return
+        meta = _safe_json_load(row.meta_json, {})
+        req_meta = meta.get("ops_request")
+        if not isinstance(req_meta, dict):
+            return
+        req_meta["status"] = status
+        req_meta["execution_request_id"] = request_id
+        meta["ops_request"] = req_meta
+        row.meta_json = json.dumps(meta, ensure_ascii=False, default=str)
+        db.commit()
+        db.refresh(row)
+        _publish_council_event(row)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
 
 
 def nudge_pending_approvals(db: Session, user: User) -> dict[str, Any]:
@@ -627,9 +1300,61 @@ def decide_council_approval(
     approval_id: int,
     approve: bool,
     note: str = "",
+    approval_domain: str = "platform",
+    enterprise_id: Optional[int] = None,
 ) -> dict[str, Any]:
-    """在协同群内直接批复审批单（严格复用 approval_service.decide_item 的全部校验）。"""
+    """在协同群内直接批复平台或企业协同审批单（严格复用各自域服务校验）。"""
     identity = require_council_identity(db, user)
+    clean_domain = (approval_domain or "platform").strip() or "platform"
+    clean_note = (note or "").strip()
+
+    if clean_domain == "enterprise_remote":
+        if enterprise_id is None or int(enterprise_id) <= 0:
+            raise ValidationError("批复企业远测审批缺少有效的企业编号")
+        ent_id = int(enterprise_id)
+        if identity.role_kind == "enterprise_admin" and ent_id not in identity.enterprise_ids:
+            raise ForbiddenError("无权批复其他企业的远程审批单", code=40300)
+        from app.services import enterprise_remote_approval_service
+
+        decided_row = enterprise_remote_approval_service.decide_request(
+            db,
+            ent_id,
+            int(approval_id),
+            int(user.id),
+            decision="approved" if approve else "rejected",
+            reason=clean_note or ("协同群批复通过" if approve else "协同群驳回"),
+        )
+        receipt = send_message(
+            db,
+            user,
+            content=(
+                f"已{'批准' if approve else '驳回'}企业远测审批 #{decided_row.id}「{decided_row.target_host}」"
+                + (f"（说明：{clean_note}）" if clean_note else "")
+            ),
+            message_kind="approval_decided",
+            approval_id=int(decided_row.id),
+            enterprise_id=ent_id,
+            meta={"approval_domain": "enterprise_remote", "status": decided_row.status},
+        )
+        return {
+            "approval": {
+                "id": int(decided_row.id),
+                "title": f"企业远测审批 #{decided_row.id} · {decided_row.target_host}",
+                "status": decided_row.status,
+                "decision": "allow" if approve else "deny",
+                "decision_reason": decided_row.decision_reason or "",
+                "approval_domain": "enterprise_remote",
+                "enterprise_id": ent_id,
+            },
+            "message": receipt,
+        }
+
+    if clean_domain in {"enterprise_assistant", "enterprise_agent_team"}:
+        raise ValidationError("该企业协作审批需前往对应企业会话上下文内处理")
+
+    if clean_domain != "platform":
+        raise ValidationError(f"不支持的审批域：{clean_domain}")
+
     if identity.role_kind not in {"super_admin", "platform_admin"}:
         raise ForbiddenError("仅平台管理员可处置平台审批单", code=40300)
     decided = approval_service.decide_item(
@@ -637,7 +1362,7 @@ def decide_council_approval(
         user,
         int(approval_id),
         approve=approve,
-        note=note,
+        note=clean_note,
         notify_council=False,
     )
     receipt = send_message(
@@ -645,14 +1370,14 @@ def decide_council_approval(
         user,
         content=(
             f"已{'批准' if approve else '驳回'}审批 #{decided.id}「{decided.title}」"
-            + (f"（说明：{note.strip()}）" if note and note.strip() else "")
+            + (f"（说明：{clean_note}）" if clean_note else "")
         ),
         message_kind="approval_decided",
         approval_id=int(decided.id),
-        meta={"status": decided.status, "decision": decided.decision},
+        meta={"approval_domain": "platform", "status": decided.status, "decision": decided.decision},
     )
     return {
-        "approval": _serialize_approval(db, user, decided),
+        "approval": _serialize_approval(db, user, decided, identity),
         "message": receipt,
     }
 
@@ -697,6 +1422,8 @@ def notify_approval_event(
         )
         db.add(row)
         db.commit()
+        db.refresh(row)
+        _publish_council_event(row)
     except Exception:
         try:
             db.rollback()
@@ -731,6 +1458,8 @@ def notify_ops_event(
         )
         db.add(row)
         db.commit()
+        db.refresh(row)
+        _publish_council_event(row)
     except Exception:
         try:
             db.rollback()
