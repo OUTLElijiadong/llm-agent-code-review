@@ -72,3 +72,20 @@ def test_butler_prefs_prompt_renders_safely_and_strips_controls():
     assert "<|" not in prompt
     assert "\x07" not in prompt
     assert build_butler_prefs_prompt(None) == ""
+
+
+def test_denial_recovery_to_dict_emits_frontend_contract_and_escalation():
+    rec = build_denial_recovery(
+        PermissionCode.PROJECT_DELETE,
+        user_permissions={PermissionCode.PROJECT_VIEW},
+    )
+    payload = rec.to_dict()
+    assert payload["title"]
+    assert payload["butler_message"] == rec.reason_plain
+    assert payload["message"] == rec.reason_plain
+    alts = payload["alternatives"]
+    assert any(a["action_kind"] == "navigate" and a["target"] == "/projects" for a in alts)
+    assert any(a["action_kind"] == "copy_command" and a["target"] == rec.handoff_template for a in alts)
+    assert any(a["action_kind"] == "escalate_council" and a["target"] == PermissionCode.PROJECT_DELETE for a in alts)
+    # Original frozen tuple remains untouched
+    assert all(opt.action_kind != "escalate_council" for opt in rec.alternatives)

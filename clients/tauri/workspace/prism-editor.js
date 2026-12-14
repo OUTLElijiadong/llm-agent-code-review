@@ -188,7 +188,48 @@
     return out.join('\n');
   }
 
-  const exportedApi = { highlightLine, computeDiffHunks, applyHunkDecisions };
+  function extractReplacementBlock(text) {
+    const raw = String(text || '');
+    const m = raw.match(/```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)```/);
+    return m ? m[1] : raw;
+  }
+
+  function mergeLineRangeReplacement(fullText, startLine, endLine, replacementBlock) {
+    const lines = String(fullText ?? '').split(/\r?\n/);
+    const total = lines.length;
+    const s = Math.max(1, Math.min(total + 1, Number(startLine) || 1));
+    const e = Math.max(s - 1, Math.min(total, Number(endLine) || s));
+    const repLines = String(replacementBlock ?? '').replace(/\n$/, '').split(/\r?\n/);
+    const out = [
+      ...lines.slice(0, s - 1),
+      ...repLines,
+      ...lines.slice(e),
+    ];
+    return out.join('\n');
+  }
+
+  function clipUtf8Prompt(text, maxBytes = 3400) {
+    const raw = String(text ?? '');
+    if (typeof TextEncoder === 'undefined') return raw.slice(0, maxBytes);
+    const enc = new TextEncoder();
+    if (enc.encode(raw).byteLength <= maxBytes) return raw;
+    let lo = 0;
+    let hi = raw.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (enc.encode(raw.slice(0, mid)).byteLength <= maxBytes) lo = mid;
+      else hi = mid - 1;
+    }
+    return raw.slice(0, lo);
+  }
+
+  const exportedApi = {
+    highlightLine,
+    computeDiffHunks,
+    applyHunkDecisions,
+    extractReplacementBlock,
+    mergeLineRangeReplacement,
+  };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = exportedApi;
   }
@@ -226,6 +267,8 @@
 
   let currentText = '';
   let currentPath = '';
+  let renderedPath = '';
+  let renderLimit = 1200;
   let currentFindings = [];
   let expandedFindingLines = new Set();
   let editMode = false;
@@ -233,6 +276,7 @@
   let activeLineNumber = 0;
   let selAnchorLine = null;
   let selRange = null;
+  let activeInlineRequest = null;
 
   const toolbar = document.createElement('div');
   toolbar.className = 'prism-editor-toolbar-extras';
@@ -451,6 +495,10 @@
   function renderRows() {
     if (editMode) return;
     currentPath = root.prismLocalWorkspace?.activeFilePath?.() || document.getElementById('file')?.textContent || '';
+    if (currentPath !== renderedPath) {
+      renderedPath = currentPath;
+      renderLimit = 1200;
+    }
     currentText = typeof preview.value === 'string' ? preview.value : '';
     syncToolbarVisibility();
     renderSelectionBar();
@@ -463,7 +511,7 @@
     }
     const lang = detectLang(currentPath);
     const frag = document.createDocumentFragment();
-    const limit = Math.min(lines.length, 4000);
+    const limit = Math.min(lines.length, renderLimit);
     for (let i = 0; i < limit; i++) {
       const lineNum = i + 1;
       const row = document.createElement('div');
@@ -538,10 +586,26 @@
       frag.append(row);
     }
     if (lines.length > limit) {
-      const notice = document.createElement('div');
-      notice.className = 'prism-ed-row';
-      notice.textContent = `…… 文件共 ${lines.length} 行，已渲染前 ${limit} 行（切换 ⌘E 编辑模式可查看全文）`;
-      frag.append(notice);
+      const bar = document.createElement('div');
+      bar.className = 'prism-ed-more-bar';
+      const info = document.createElement('span');
+      info.textContent = `…… 文件共 ${lines.length} 行，已渲染前 ${limit} 行`;
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.textContent = `再展开 ${Math.min(1200, lines.length - limit)} 行`;
+      moreBtn.addEventListener('click', () => {
+        renderLimit = Math.min(lines.length, renderLimit + 1200);
+        renderRows();
+      });
+      const allBtn = document.createElement('button');
+      allBtn.type = 'button';
+      allBtn.textContent = `展开全部（${lines.length} 行）`;
+      allBtn.addEventListener('click', () => {
+        renderLimit = lines.length;
+        renderRows();
+      });
+      bar.append(info, moreBtn, allBtn);
+      frag.append(bar);
     }
     host.append(frag);
   }
@@ -550,6 +614,11 @@
     const ln = Math.max(1, Number(lineNum) || 1);
     activeLineNumber = ln;
     if (editMode) return;
+    const totalLines = currentText ? currentText.split(/\r\n|\r|\n/).length : 0;
+    if (ln > renderLimit && totalLines >= ln) {
+      renderLimit = Math.min(totalLines, Math.max(renderLimit, ln + 200));
+      renderRows();
+    }
     let target = host.querySelector(`.prism-ed-row[data-line="${ln}"]`);
     if (!target) {
       renderRows();
@@ -652,13 +721,7 @@
     return viewer;
   }
 
-  function extractReplacementBlock(text) {
-    const raw = String(text || '');
-    const m = raw.match(/```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)```/);
-    return m ? m[1] : raw;
-  }
-
-  function openInlineButler(prefill = '', seedProposal = '') {
+  function openInlineButler(prefill = '', seedProposal = '', options = {}) {
     if (!currentPath) {
       root.prismUX?.toast?.('请先在左侧选择或打开一个本地源码文件');
       return;
@@ -671,21 +734,13 @@
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'prism-inline-butler-input';
-    input.placeholder = `描述对 ${currentPath} 的改写目标，点击“问小菱生成”或在下方直接粘贴新版代码生成 Hunk Diff…`;
+    input.placeholder = `描述对 ${currentPath} 的改写目标，点击“问小菱生成”即自动拉取补丁并切出 Hunk Diff…`;
     input.value = prefill;
 
     const askBtn = document.createElement('button');
     askBtn.type = 'button';
     askBtn.className = 'primary';
     askBtn.textContent = '问小菱生成';
-    askBtn.addEventListener('click', () => {
-      const panel = document.getElementById('assistant-chat-panel');
-      if (panel?.hidden) document.getElementById('workspace-chat')?.click();
-      const rangeHint = selRange ? `（重点关注第 L${selRange.start}-L${selRange.end} 行）` : '';
-      const goal = input.value.trim() || '重构并修复潜在隐患';
-      const promptText = `请帮我修改文件 ${currentPath}${rangeHint}，需求：${goal}。\n请返回修改后的完整代码（用 \`\`\` 代码块包裹），我会用 Hunk Diff 逐块审阅并应用。`;
-      root.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: promptText } }));
-    });
 
     const pasteBtn = document.createElement('button');
     pasteBtn.type = 'button';
@@ -694,7 +749,10 @@
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.textContent = '收起';
-    closeBtn.addEventListener('click', () => { inlineButlerWrap.hidden = true; });
+    closeBtn.addEventListener('click', () => {
+      activeInlineRequest = null;
+      inlineButlerWrap.hidden = true;
+    });
     row.append(input, askBtn, pasteBtn, closeBtn);
 
     const proposalArea = document.createElement('textarea');
@@ -711,21 +769,85 @@
     buildDiffBtn.textContent = '生成 Hunk Diff';
     const statusLine = document.createElement('span');
     statusLine.className = 'status';
+    if (options.waitingExternal) {
+      activeInlineRequest = {
+        id: options.requestId || `inline-${Date.now()}`,
+        path: currentPath,
+        scopeStart: options.scopeStart || 1,
+        scopeEnd: options.scopeEnd || 0,
+        scoped: Boolean(options.scoped),
+      };
+      statusLine.textContent = '正在等待小菱流式返回补丁，完成后将自动渲染 Hunk Diff…';
+    }
     diffRow.append(buildDiffBtn, statusLine);
 
     function paintHunkDiff(rawProposed) {
-      const proposed = extractReplacementBlock(rawProposed);
+      const extracted = extractReplacementBlock(rawProposed);
+      const proposed = activeInlineRequest?.scoped
+        ? mergeLineRangeReplacement(currentText, activeInlineRequest.scopeStart, activeInlineRequest.scopeEnd, extracted)
+        : extracted;
+      proposalArea.value = proposed;
       statusLine.textContent = '请逐块勾选需要接受或忽略的差异 Hunk：';
       const oldViewer = inlineButlerWrap.querySelector('.prism-hunk-viewer');
       if (oldViewer) oldViewer.remove();
       inlineButlerWrap.append(renderInlineDiffHunks(currentText, proposed));
+      askBtn.disabled = false;
+      askBtn.textContent = '问小菱生成';
     }
+
+    inlineButlerWrap._paintHunkDiff = paintHunkDiff;
+
+    askBtn.addEventListener('click', () => {
+      const panel = document.getElementById('assistant-chat-panel');
+      if (panel?.hidden) document.getElementById('workspace-chat')?.click();
+      const lines = currentText ? currentText.split(/\r\n|\r|\n/) : [];
+      const range = selRange || (activeLineNumber > 0 ? { start: Math.max(1, activeLineNumber - 30), end: Math.min(lines.length, activeLineNumber + 30) } : null);
+      const isScoped = Boolean(range && lines.length > 90);
+      const scopeStart = isScoped ? Math.max(1, range.start - 10) : 1;
+      const scopeEnd = isScoped ? Math.min(lines.length, range.end + 10) : lines.length;
+      const snippet = lines.slice(scopeStart - 1, scopeEnd).join('\n');
+      const reqId = `inline-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+      activeInlineRequest = {
+        id: reqId,
+        path: currentPath,
+        scopeStart,
+        scopeEnd,
+        scoped: isScoped,
+      };
+      const goal = input.value.trim() || '重构并修复潜在隐患';
+      const rangeDesc = isScoped ? `第 L${scopeStart}-L${scopeEnd} 行片段` : `完整文件（共 ${lines.length} 行）`;
+      const header = `请直接改写本地文件 \`${currentPath}\` 的${rangeDesc}，目标：${goal}。\n请只返回修改后的该${isScoped ? '片段' : '文件'}完整代码（用 \`\`\` 代码块包裹），系统将自动渲染 Hunk Diff：\n\n\`\`\`\n`;
+      const footer = '\n```';
+      const allowedCodeBytes = Math.max(400, 3400 - new TextEncoder().encode(header + footer).byteLength);
+      const clippedCode = clipUtf8Prompt(snippet, allowedCodeBytes);
+      const promptText = header + clippedCode + footer;
+
+      askBtn.disabled = true;
+      askBtn.textContent = '小菱生成中…';
+      statusLine.textContent = '已直连小菱生成补丁中，回复完成后将自动渲染逐块 Hunk Diff…';
+      root.dispatchEvent(new CustomEvent('prism:open-report-question', {
+        detail: {
+          text: promptText,
+          autoSubmit: true,
+          replaceDraft: true,
+          inlineRequestId: reqId,
+        },
+      }));
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        askBtn.click();
+      }
+    });
 
     buildDiffBtn.addEventListener('click', () => {
       if (!proposalArea.value.trim()) {
         statusLine.textContent = '请先输入或粘贴修改后的代码内容';
         return;
       }
+      activeInlineRequest = null;
       paintHunkDiff(proposalArea.value);
     });
 
@@ -736,6 +858,7 @@
           statusLine.textContent = '剪贴板为空';
           return;
         }
+        activeInlineRequest = null;
         proposalArea.value = clip;
         paintHunkDiff(clip);
       } catch {
@@ -859,6 +982,20 @@
     expandedFindingLines.clear();
     if (currentFindings.length) expandedFindingLines.add(Number(currentFindings[0].line));
     renderRows();
+  });
+
+  root.addEventListener('prism:assistant-turn-completed', (e) => {
+    const detail = e?.detail || {};
+    if (!activeInlineRequest || inlineButlerWrap.hidden || activeInlineRequest.path !== currentPath) return;
+    const answer = String(detail.answer || '');
+    const idMatches = detail.inlineRequestId && detail.inlineRequestId === activeInlineRequest.id;
+    const hasFence = /```[\s\S]*?```/.test(answer);
+    if (!idMatches && !hasFence) return;
+    if (typeof inlineButlerWrap._paintHunkDiff === 'function') {
+      inlineButlerWrap._paintHunkDiff(answer);
+      activeInlineRequest = null;
+      root.prismUX?.hud?.('sparkles', '小菱补丁已就绪，请逐块勾选 Hunk');
+    }
   });
 
   root.addEventListener('prism:highlight-line', (e) => {

@@ -52,6 +52,13 @@ class DynamicOpsRequestIn(StrictCouncilInput):
     reason: str = Field(default="", max_length=400)
 
 
+class CouncilEscalateIn(StrictCouncilInput):
+    permission: str = Field(min_length=1, max_length=120)
+    reason: str = Field(default="", max_length=500)
+    handoff_template: str = Field(default="", max_length=1000)
+    enterprise_id: Optional[int] = Field(default=None, ge=1)
+
+
 @router.get("/access", response_model=Resp[dict])
 def get_council_access(
     db: Session = Depends(get_db),
@@ -272,5 +279,23 @@ def request_dynamic_ops_action(
         action=payload.action,
         params=payload.params,
         reason=payload.reason,
+    )
+    return Resp(data=data)
+
+
+@router.post("/escalate", response_model=Resp[dict])
+def escalate_permission_to_council(
+    payload: CouncilEscalateIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """任意登录用户遇到权限不足时，通过个人小菱将结构化协助请求安全转交管理员协同群。"""
+    data = butler_council_service.escalate_permission_request(
+        db,
+        current_user,
+        permission=payload.permission,
+        reason=payload.reason,
+        handoff_template=payload.handoff_template,
+        enterprise_id=payload.enterprise_id,
     )
     return Resp(data=data)

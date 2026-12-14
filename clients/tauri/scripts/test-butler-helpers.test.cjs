@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const butler = require('../workspace/prism-butler.js');
+const virtualCursor = require('../workspace/prism-virtual-cursor.js');
 
 test('sanitizePrefs clamps invalid values, strips control chars, and limits custom_note', () => {
   const longNote = 'line1\nline2\t' + 'x'.repeat(250);
@@ -55,4 +56,23 @@ test('formatTranscriptMarkdown formats user prompts, assistant replies, and tool
   assert.match(md, /## 我/);
   assert.match(md, /## 小菱/);
   assert.match(md, /workspace_git_status/);
+});
+
+test('extractSearchKeywords extracts paths, identifiers, and domain terms cleanly', () => {
+  const kws = butler.extractSearchKeywords('帮我排查 backend/app/main.py 中的 auth_token 校验问题');
+  assert.ok(kws.includes('backend/app/main.py'));
+  assert.ok(kws.includes('auth_token'));
+  assert.ok(kws.length <= 4);
+});
+
+test('parseNaturalUiPlan breaks multi-step UI command into click and fill steps', () => {
+  const plan = virtualCursor.parseNaturalUiPlan(
+    '打开全部分区然后搜索「approval_service」接着打开任务进度',
+    [['任务进度', '任务进度中心']],
+  );
+  assert.equal(plan.length, 3);
+  assert.deepEqual(plan[0], { action: 'click', target: '全部分区', stepLabel: '全部分区' });
+  assert.deepEqual(plan[1], { action: 'fill', target: '搜索', value: 'approval_service', stepLabel: '填入「approval_service」' });
+  assert.deepEqual(plan[2], { action: 'click', target: '任务进度中心', stepLabel: '任务进度中心' });
+  assert.deepEqual(virtualCursor.parseNaturalUiPlan('这段代码有什么安全隐患？', []), []);
 });

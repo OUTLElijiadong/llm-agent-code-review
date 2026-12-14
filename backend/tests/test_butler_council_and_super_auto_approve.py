@@ -537,3 +537,86 @@ def test_presence_auto_butler_reply_ops_request_and_async_202(monkeypatch):
         assert r_exec.json()["data"]["status"] == "success"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_escalate_permission_to_council_routes_by_tenant_and_dedupes():
+    db = _make_db()
+    actors = _setup_users(db)
+    ent_a = actors["enterprise_a"]
+    ent_b = actors["enterprise_b"]
+
+    member_a = User(
+        username="member_a",
+        password="x",
+        role="user",
+        nickname="企业A成员",
+        status=1,
+    )
+    db.add(member_a)
+    db.flush()
+    db.add(EnterpriseMember(enterprise_id=ent_a.id, user_id=member_a.id, role="member", status="active"))
+    db.commit()
+    db.refresh(member_a)
+
+    def _override_db():
+        try:
+            yield db
+        finally:
+            pass
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        client = TestClient(app)
+        member_a_token = create_access_token(member_a.id, role="user")
+
+        # 1. Member escalating a non-platform permission routes to their own enterprise channel
+        r_esc = client.post(
+            "/api/butler-council/escalate",
+            headers={"Authorization": f"Bearer {member_a_token}"},
+            json={
+                "permission": "project:delete",
+                "reason": "需要删除废弃演示仓库",
+                "handoff_template": "请协助评估删除 legacy-demo",
+            },
+        )
+        assert r_esc.status_code == 200
+        esc_data = r_esc.json()["data"]
+        assert esc_data["deduped"] is False
+        assert esc_data["enterprise_id"] == ent_a.id
+        assert esc_data["message"]["sender_role_kind"] == "member"
+        assert esc_data["message"]["meta"]["permission"] == "project:delete"
+
+        # 2. 30s dedupe prevents spam clicks
+        r_dup = client.post(
+            "/api/butler-council/escalate",
+            headers={"Authorization": f"Bearer {member_a_token}"},
+            json={"permission": "project:delete", "reason": "重复点击"},
+        )
+        assert r_dup.status_code == 200
+        assert r_dup.json()["data"]["deduped"] is True
+        assert r_dup.json()["data"]["message"]["id"] == esc_data["message"]["id"]
+
+        # 3. Foreign enterprise_id spoof is forbidden
+        r_foreign = client.post(
+            "/api/butler-council/escalate",
+            headers={"Authorization": f"Bearer {member_a_token}"},
+            json={"permission": "project:delete", "enterprise_id": ent_b.id},
+        )
+        assert r_foreign.status_code == 403
+
+        # 4. server_ops:* routes to platform_internal (enterprise_id=None) even for enterprise members
+        r_ops_esc = client.post(
+            "/api/butler-council/escalate",
+            headers={"Authorization": f"Bearer {member_a_token}"},
+            json={"permission": "server_ops:super_admin", "reason": "请求协助排查环境"},
+        )
+        assert r_ops_esc.status_code == 200
+        assert r_ops_esc.json()["data"]["enterprise_id"] is None
+        assert r_ops_esc.json()["data"]["channel_scope"] == "platform_internal"
+
+        ov_a = butler_council_service.get_overview(db, actors["ent_a"])
+        ov_b = butler_council_service.get_overview(db, actors["ent_b"])
+        assert any("legacy-demo" in m["content"] or "project:delete" in m["content"] for m in ov_a["messages"])
+        assert all("project:delete" not in m["content"] for m in ov_b["messages"])
+    finally:
+        app.dependency_overrides.clear()

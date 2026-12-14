@@ -3,7 +3,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { highlightLine, computeDiffHunks, applyHunkDecisions } = require('../workspace/prism-editor.js');
+const {
+  highlightLine,
+  computeDiffHunks,
+  applyHunkDecisions,
+  extractReplacementBlock,
+  mergeLineRangeReplacement,
+} = require('../workspace/prism-editor.js');
 const { routeOmnibarQuery, normalizeSearchHit, normalizeFileEntry } = require('../workspace/prism-omnibar.js');
 
 test('highlightLine tokenizes keywords, strings, comments, numbers, and function calls', () => {
@@ -48,4 +54,12 @@ test('routeOmnibarQuery and Rust WorkspaceSearchMatch / WorkspaceFileEntry norma
   assert.equal(normalizeSearchHit({}), null);
   assert.equal(normalizeFileEntry({ path: 'frontend/src/App.vue', name: 'App.vue' }), 'frontend/src/App.vue');
   assert.equal(normalizeFileEntry('README.md'), 'README.md');
+});
+
+test('extractReplacementBlock and mergeLineRangeReplacement preserve surrounding lines accurately', () => {
+  const fence = '说明文字：\n```ts\nconst x = 20;\nconst y = 30;\n```\n';
+  const block = extractReplacementBlock(fence);
+  assert.equal(block, 'const x = 20;\nconst y = 30;\n');
+  const full = ['L1', 'L2', 'L3', 'L4'].join('\n');
+  assert.equal(mergeLineRangeReplacement(full, 2, 3, block), ['L1', 'const x = 20;', 'const y = 30;', 'L4'].join('\n'));
 });

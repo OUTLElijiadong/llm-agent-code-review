@@ -12,6 +12,7 @@ vi.mock('./http', () => ({
 
 import {
   decideCouncilApproval,
+  escalatePermissionToCouncil,
   executeDynamicOps,
   fetchCouncilAccess,
   fetchCouncilOverview,
@@ -144,6 +145,26 @@ describe('butlerCouncil API client', () => {
     await fetchOpsExecutionStatus('ops_req_01')
     expect(mocks.get).toHaveBeenCalledWith(
       '/butler-council/ops/executions/ops_req_01',
+      undefined,
+      undefined,
+      false,
+      { silentErrorToast: true },
+    )
+
+    await escalatePermissionToCouncil({
+      permission: 'project:delete',
+      reason: '需要清理旧项目',
+      handoff_template: '请协助评估归档删除',
+      enterprise_id: 9,
+    })
+    expect(mocks.post).toHaveBeenCalledWith(
+      '/butler-council/escalate',
+      {
+        permission: 'project:delete',
+        reason: '需要清理旧项目',
+        handoff_template: '请协助评估归档删除',
+        enterprise_id: 9,
+      },
       undefined,
       undefined,
       false,

@@ -59,7 +59,9 @@ export interface ResponseOutputItemAddedEvent extends ResponseStreamEventBase {
 export interface ButlerAlternativeOption {
   label: string
   description?: string
-  action_kind?: 'navigate' | 'ask_butler' | 'copy_command' | string
+  tool?: string
+  route?: string
+  action_kind?: 'navigate' | 'ask_butler' | 'copy_command' | 'escalate_council' | string
   target?: string
 }
 
@@ -67,6 +69,10 @@ export interface ButlerDenialRecovery {
   title?: string
   butler_message?: string
   message?: string
+  permission?: string
+  reason_plain?: string
+  approver_role?: string
+  handoff_template?: string
   alternatives?: ButlerAlternativeOption[]
 }
 

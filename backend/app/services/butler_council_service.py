@@ -1465,3 +1465,138 @@ def notify_ops_event(
             db.rollback()
         except Exception:
             pass
+
+
+def escalate_permission_request(
+    db: Session,
+    user: User,
+    *,
+    permission: str,
+    reason: str = "",
+    handoff_template: str = "",
+    enterprise_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """普通成员或管理员在遇到权限边界时，通过个人小菱一键向有权限的管理协同频道发起合规转交。"""
+    if user is None or user.status != 1:
+        raise ForbiddenError("账号不可用，无法发起协同转交", code=40300)
+    if not _council_table_exists(db):
+        raise ValidationError("协同群数据表尚未初始化")
+
+    clean_perm = (permission or "").strip()[:120]
+    if not clean_perm:
+        raise ValidationError("缺少权限标识")
+    clean_reason = (reason or "").strip()[:500]
+    clean_tpl = (handoff_template or "").strip()[:1000]
+
+    is_platform_only = clean_perm.startswith("server_ops") or clean_perm == "admin_surface"
+    target_enterprise_id: Optional[int] = None
+    if not is_platform_only:
+        if enterprise_id is not None:
+            member = (
+                db.query(EnterpriseMember)
+                .join(Enterprise, Enterprise.id == EnterpriseMember.enterprise_id)
+                .filter(
+                    EnterpriseMember.user_id == int(user.id),
+                    EnterpriseMember.enterprise_id == int(enterprise_id),
+                    EnterpriseMember.status == "active",
+                    Enterprise.status == "active",
+                )
+                .first()
+            )
+            if member is None:
+                raise ForbiddenError("无权向非所属企业协同频道发起权限转交", code=40300)
+            target_enterprise_id = int(enterprise_id)
+        else:
+            member = (
+                db.query(EnterpriseMember)
+                .join(Enterprise, Enterprise.id == EnterpriseMember.enterprise_id)
+                .filter(
+                    EnterpriseMember.user_id == int(user.id),
+                    EnterpriseMember.status == "active",
+                    Enterprise.status == "active",
+                )
+                .order_by(EnterpriseMember.enterprise_id.asc())
+                .first()
+            )
+            if member is not None:
+                target_enterprise_id = int(member.enterprise_id)
+
+    ent_names = _resolve_enterprise_names(
+        db, {target_enterprise_id} if target_enterprise_id is not None else set()
+    )
+    # 30 秒防刷防重复：同账号同频道同权限转交只落一条
+    recent_rows = (
+        db.query(ButlerCouncilMessage)
+        .filter(
+            ButlerCouncilMessage.sender_user_id == int(user.id),
+            ButlerCouncilMessage.enterprise_id == target_enterprise_id,
+            ButlerCouncilMessage.message_kind == "approval_remind",
+        )
+        .order_by(ButlerCouncilMessage.id.desc())
+        .limit(5)
+        .all()
+    )
+    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    for recent in recent_rows:
+        if recent.create_time is None:
+            continue
+        created = (
+            recent.create_time.astimezone(timezone.utc).replace(tzinfo=None)
+            if recent.create_time.tzinfo
+            else recent.create_time
+        )
+        if 0 <= (now_naive - created).total_seconds() <= 30:
+            meta_obj = _safe_json_load(recent.meta_json, {})
+            if (
+                isinstance(meta_obj, dict)
+                and meta_obj.get("type") == "permission_escalation"
+                and meta_obj.get("permission") == clean_perm
+            ):
+                return {
+                    "deduped": True,
+                    "channel_scope": f"enterprise:{target_enterprise_id}" if target_enterprise_id is not None else "platform_internal",
+                    "enterprise_id": target_enterprise_id,
+                    "message": _serialize_message(recent, ent_names),
+                }
+
+    owner_name = _display_name(user)
+    summary_parts = [f"📩 权限协助转交 · {owner_name}（`{user.username}`）申请协同处理受限能力 `{clean_perm}`"]
+    if clean_reason:
+        summary_parts.append(f"原因：{clean_reason}")
+    if clean_tpl and clean_tpl != clean_reason:
+        summary_parts.append(f"说明：{clean_tpl}")
+    content = "；".join(summary_parts)[:1900]
+
+    row = ButlerCouncilMessage(
+        sender_user_id=int(user.id),
+        sender_butler_key=f"member:{int(user.id)}"[:80],
+        sender_butler_name=f"{owner_name} 的小菱（协助转交）"[:120],
+        sender_role_kind="member",
+        enterprise_id=target_enterprise_id,
+        message_kind="approval_remind",
+        content=content,
+        mentions_json="[]",
+        approval_id=None,
+        meta_json=json.dumps(
+            {
+                "type": "permission_escalation",
+                "permission": clean_perm,
+                "requester_id": int(user.id),
+                "requester_username": str(user.username),
+                "requester_name": owner_name,
+                "handoff_template": clean_tpl,
+                "status": "pending",
+            },
+            ensure_ascii=False,
+        ),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    _publish_council_event(row)
+    return {
+        "deduped": False,
+        "channel_scope": f"enterprise:{target_enterprise_id}" if target_enterprise_id is not None else "platform_internal",
+        "enterprise_id": target_enterprise_id,
+        "message": _serialize_message(row, ent_names),
+    }

@@ -911,6 +911,51 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
   font-size: 12px;
 }
 
+.prism-council-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-surface-subtle);
+  color: var(--prism-ink-muted);
+}
+
+.prism-council-live-pill.is-live {
+  border-color: rgba(5, 150, 105, 0.35);
+  background: rgba(5, 150, 105, 0.12);
+  color: var(--prism-success);
+}
+
+.prism-nav-unread-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: auto;
+  border-radius: 999px;
+  background: var(--prism-danger);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.prism-ed-more-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--prism-hairline);
+  background: var(--prism-surface-subtle);
+  font-size: 12px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .prism-ed-row.is-jump-flash {
     animation: none;

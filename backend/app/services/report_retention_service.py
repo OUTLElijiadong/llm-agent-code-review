@@ -165,10 +165,19 @@ def start_report_retention_sweeper() -> None:
         settings.report_success_retention_days, settings.report_failed_retention_days,
         settings.report_retention_batch_size,
     )
+    from app.services.ops_retention_service import start_ops_retention_sweeper
+
+    start_ops_retention_sweeper()
 
 
 def stop_report_retention_sweeper() -> None:
     global _scheduler
+    try:
+        from app.services.ops_retention_service import stop_ops_retention_sweeper
+
+        stop_ops_retention_sweeper()
+    except Exception:  # noqa: BLE001 - 关闭阶段兜底
+        pass
     if _scheduler is not None:
         _scheduler.shutdown(wait=False)
         _scheduler = None

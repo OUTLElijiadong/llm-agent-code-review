@@ -23,13 +23,21 @@ class AlternativeOption:
     tool: str = ""
     route: str = ""
     required_permission: Optional[str] = None
+    action_kind: str = ""
+    target: str = ""
 
     def to_dict(self) -> dict[str, str]:
+        kind = self.action_kind or ("navigate" if self.route else "ask_butler")
+        tgt = self.target or (
+            self.route if kind == "navigate" else (self.description or self.label)
+        )
         return {
             "label": self.label,
             "description": self.description,
             "tool": self.tool,
             "route": self.route,
+            "action_kind": kind,
+            "target": tgt,
         }
 
 
@@ -43,11 +51,32 @@ class DenialRecovery:
     formatted_guidance: str
 
     def to_dict(self) -> dict[str, Any]:
+        serialized_alts = [item.to_dict() for item in self.alternatives]
+        if self.handoff_template:
+            serialized_alts.append({
+                "label": "复制协作说明",
+                "description": "复制标准化申请说明，方便直接转发给对应负责人",
+                "tool": "",
+                "route": "",
+                "action_kind": "copy_command",
+                "target": self.handoff_template,
+            })
+        serialized_alts.append({
+            "label": "一键转交管理员小菱群",
+            "description": f"由小菱将本次协助申请直接投递至「{self.approver_role}」协同频道",
+            "tool": "",
+            "route": "",
+            "action_kind": "escalate_council",
+            "target": self.permission,
+        })
         return {
+            "title": f"需要「{self.approver_role}」协作",
+            "butler_message": self.reason_plain,
+            "message": self.reason_plain,
             "permission": self.permission,
             "reason_plain": self.reason_plain,
             "approver_role": self.approver_role,
-            "alternatives": [item.to_dict() for item in self.alternatives],
+            "alternatives": serialized_alts,
             "handoff_template": self.handoff_template,
             "formatted_guidance": self.formatted_guidance,
         }

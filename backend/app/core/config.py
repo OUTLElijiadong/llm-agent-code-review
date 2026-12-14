@@ -204,6 +204,9 @@ class Settings(BaseSettings):
     report_success_retention_days: int = Field(default=30, ge=0, le=3650)
     report_failed_retention_days: int = Field(default=7, ge=0, le=3650)
     report_retention_batch_size: int = Field(default=25, ge=1, le=100)
+    # 宿主机高频巡检/只读探测流水留存期(天)；高危与变更类运维记录永久保留，0=关闭自动清理
+    ops_routine_execution_retention_days: int = Field(default=14, ge=0, le=3650)
+    ops_execution_retention_batch_size: int = Field(default=500, ge=50, le=5000)
     agent_knowledge_fetch_timeout: int = 15
     agent_knowledge_fetch_max_bytes: int = 1024 * 1024
     agent_knowledge_allow_private_urls: bool = False

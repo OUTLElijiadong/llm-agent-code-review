@@ -47,6 +47,7 @@ import type { AgentEvent, ClarifyPayload, ClarifyQuestion } from '@/types/agentE
 import type { AgentStatus } from '@/types/agent'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { useRouter } from 'vue-router'
+import { escalatePermissionToCouncil } from '@/api/butlerCouncil'
 import {
   CUSTOM_PROJECT_OPTION_VALUE,
   resolveProjectClarifyOptions,
@@ -102,6 +103,7 @@ import {
 } from '@/utils/responsesTimeline'
 import type {
   ButlerAlternativeOption,
+  ButlerDenialRecovery,
   ResponseApprovalRequiredEvent,
   ResponseApprovalDecision,
   ResponseInputRequiredEvent,
@@ -325,16 +327,42 @@ function exportConversationMarkdown(): void {
   ElMessage.success('已导出 Markdown 对话记录')
 }
 
-function handleDenialAlternative(alt: ButlerAlternativeOption): void {
-  const kind = alt.action_kind || 'ask_butler'
-  const target = alt.target || ''
+const escalatingDenialKeys = reactive(new Set<string>())
+const escalatedDenialKeys = reactive(new Set<string>())
+
+async function handleDenialAlternative(alt: ButlerAlternativeOption, recovery?: ButlerDenialRecovery, denialKey = ''): Promise<void> {
+  const kind = alt.action_kind || (alt.route ? 'navigate' : 'ask_butler')
+  const target = alt.target || alt.route || ''
   if (kind === 'navigate' && target && isNavigationPathAllowed(router, target, userStore)) {
     void router.push(target)
     return
   }
   if (kind === 'copy_command' && target) {
     void navigator.clipboard?.writeText(target)
-    ElMessage.success('已复制建议指令到剪贴板')
+    ElMessage.success('已复制建议说明到剪贴板')
+    return
+  }
+  if (kind === 'escalate_council') {
+    const key = denialKey || `${recovery?.permission || target}`
+    if (escalatingDenialKeys.has(key) || escalatedDenialKeys.has(key)) return
+    escalatingDenialKeys.add(key)
+    try {
+      const pathMatch = router.currentRoute.value.path.match(/\/enterprises\/(\d+)/)
+      const enterpriseId = pathMatch ? Number(pathMatch[1]) : undefined
+      const res = await escalatePermissionToCouncil({
+        permission: recovery?.permission || target || 'restricted_action',
+        reason: recovery?.reason_plain || recovery?.butler_message || recovery?.message || '',
+        handoff_template: recovery?.handoff_template || '',
+        ...(enterpriseId ? { enterprise_id: enterpriseId } : {}),
+      })
+      escalatedDenialKeys.add(key)
+      ElMessage.success(res.deduped ? '30 秒内已投递过同类协同请求，管理员正在处理' : '已将协助请求投递至管理员小菱协同群')
+    } catch {
+      ElMessage.warning('暂未投递成功，已复制申请模板，可直接联系管理员')
+      if (recovery?.handoff_template) void navigator.clipboard?.writeText(recovery.handoff_template)
+    } finally {
+      escalatingDenialKeys.delete(key)
+    }
     return
   }
   inputText.value = target || alt.description || `请用我有权限的方式协助完成：${alt.label}`
@@ -3202,7 +3230,7 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
                         <strong>{{ tc.denialRecovery.title || '换个方式帮你推进' }}</strong>
                       </div>
                       <p class="butler-denial-msg">
-                        {{ tc.denialRecovery.butler_message || tc.denialRecovery.message }}
+                        {{ tc.denialRecovery.butler_message || tc.denialRecovery.reason_plain || tc.denialRecovery.message }}
                       </p>
                       <div v-if="tc.denialRecovery.alternatives?.length" class="butler-denial-actions">
                         <button
@@ -3211,9 +3239,14 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
                           type="button"
                           class="quick-chip"
                           :title="alt.description || alt.label"
-                          @click="handleDenialAlternative(alt)"
+                          :disabled="alt.action_kind === 'escalate_council' && (escalatingDenialKeys.has(`denial-${tc.key}`) || escalatedDenialKeys.has(`denial-${tc.key}`))"
+                          @click="handleDenialAlternative(alt, tc.denialRecovery, `denial-${tc.key}`)"
                         >
-                          {{ alt.label }}
+                          {{
+                            alt.action_kind === 'escalate_council'
+                              ? (escalatedDenialKeys.has(`denial-${tc.key}`) ? '已转交协同群' : escalatingDenialKeys.has(`denial-${tc.key}`) ? '转交中…' : alt.label)
+                              : alt.label
+                          }}
                         </button>
                       </div>
                     </div>

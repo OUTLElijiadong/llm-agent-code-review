@@ -1,5 +1,58 @@
-(() => {
+((root) => {
   'use strict';
+
+  function resolveAliasTarget(raw, aliases = []) {
+    const clean = String(raw || '').replace(/[。！!？?]+$/, '').trim();
+    if (!clean) return '';
+    const lower = clean.toLowerCase();
+    for (const entry of aliases || []) {
+      if (!Array.isArray(entry) || entry.length < 2) continue;
+      if (lower.includes(String(entry[0] || '').toLowerCase())) {
+        return String(entry[1] || clean);
+      }
+    }
+    return clean;
+  }
+
+  function parseNaturalUiPlan(text, aliases = []) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) return [];
+    const hasUiLead = /^(?:帮我|请)?(?:用鼠标)?(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|搜索|查找|筛选|在.+?(?:输入|搜索|填入))/.test(trimmed);
+    if (!hasUiLead) return [];
+
+    const chunks = trimmed
+      .replace(/^(?:帮我|请)?(?:用鼠标)?\s*/, '')
+      .split(/\s*(?:然后|接着|之后|并且|再|，|,)\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const steps = [];
+    for (const chunk of chunks) {
+      const fillMatch = chunk.match(/^(?:在\s*(.+?)\s*(?:里|中)?\s*)?(?:搜索|查找|输入|填入|筛选)(?:一下)?\s*[「"'`]?(.+?)[」"'`]?$/);
+      if (fillMatch) {
+        const target = fillMatch[1] ? resolveAliasTarget(fillMatch[1], aliases) : '搜索';
+        const val = String(fillMatch[2] || '').replace(/[。！!？?]+$/, '').trim();
+        if (val) {
+          steps.push({ action: 'fill', target, value: val, stepLabel: `填入「${val}」` });
+          continue;
+        }
+      }
+      const clickMatch = chunk.match(/^(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|查看|点)(?:一下|到)?\s*(.+)$/);
+      if (clickMatch) {
+        const target = resolveAliasTarget(clickMatch[1], aliases);
+        if (target) {
+          steps.push({ action: 'click', target, stepLabel: target });
+        }
+      }
+    }
+    return steps.slice(0, 6);
+  }
+
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    const nodeApi = Object.freeze({ parseNaturalUiPlan, resolveAliasTarget });
+    if (typeof module !== 'undefined' && module.exports) module.exports = nodeApi;
+    return;
+  }
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -92,7 +145,7 @@
     if (!(el instanceof HTMLElement)) return true;
     if (el instanceof HTMLInputElement && el.type === 'password') return true;
     const txt = `${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`.trim();
-    return /(删除|注销|清空|退出账户|退款通过|批准删除)/.test(txt);
+    return /(回滚|恢复|重启|停止服务|清理磁盘|注销|退出账户|删除|清空|退款通过|批准删除)/.test(txt);
   }
 
   function resolveCandidates() {
@@ -102,6 +155,7 @@
       '#prism-nav-rail button:not(:disabled)',
       '.bar button:not(:disabled)',
       '#prism-page-stage > dialog.prism-page-surface button:not(:disabled)',
+      '#prism-admin-stage button:not(:disabled)',
       '#role-home button:not(:disabled)',
       '#project-rail button:not(:disabled)',
     ];
@@ -263,31 +317,176 @@
     return { ok: true, label: candidate.label, navKey: candidate.navKey || '' };
   }
 
-  async function executePlan(steps) {
+  function resolveInputCandidates() {
+    const out = [];
+    const seen = new Set();
+    const selectors = [
+      '#prism-nav-rail input:not(:disabled), #prism-nav-rail select:not(:disabled)',
+      '#prism-page-stage input:not(:disabled), #prism-page-stage select:not(:disabled), #prism-page-stage textarea:not(:disabled)',
+      '#prism-admin-stage input:not(:disabled), #prism-admin-stage select:not(:disabled), #prism-admin-stage textarea:not(:disabled)',
+      '#role-home input:not(:disabled), #role-home select:not(:disabled)',
+      '.bar input:not(:disabled), .bar select:not(:disabled)',
+    ];
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (seen.has(el) || !isVisibleControl(el) || isSensitiveOrDestructive(el)) continue;
+        if (el instanceof HTMLInputElement && ['hidden', 'file', 'checkbox', 'radio'].includes(el.type)) continue;
+        seen.add(el);
+        const label = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || el.id || '').replace(/\s+/g, ' ').trim();
+        out.push({ el, label, id: el.id || '' });
+      }
+    }
+    return out;
+  }
+
+  function findInputTarget(hint) {
+    const query = String(hint || '').trim().toLowerCase();
+    const list = resolveInputCandidates();
+    if (!query) return list[0] || null;
+    return (
+      list.find((c) => c.id && c.id.toLowerCase() === query) ||
+      list.find((c) => c.label && c.label.toLowerCase() === query) ||
+      list.find((c) => c.label && (c.label.toLowerCase().includes(query) || query.includes(c.label.toLowerCase()))) ||
+      list[0] ||
+      null
+    );
+  }
+
+  async function focusAndAnimateTarget(el, stepLabel, opts = {}) {
+    const mode = opts.mode || getMode();
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (mode === 'silent') {
+      aborted = false;
+      running = true;
+      el.classList.add('prism-vc-target-flash');
+      window.prismUX?.hud?.('sparkles', `小菱已执行「${stepLabel}」`);
+      window.setTimeout(() => {
+        el.classList.remove('prism-vc-target-flash');
+        if (!opts.keepOpen) running = false;
+      }, 420);
+      return true;
+    }
+    ensureMounted();
+    aborted = false;
+    running = true;
+    bannerLabel.textContent = `小菱正在执行「${stepLabel}」…`;
+    banner.hidden = false;
+    svg.removeAttribute('hidden');
+    const rect = el.getBoundingClientRect();
+    const tx = rect.left + Math.min(rect.width * 0.5, Math.max(16, rect.width - 12));
+    const ty = rect.top + rect.height * 0.5;
+    halo.setAttribute('x', (rect.left - 4).toFixed(1));
+    halo.setAttribute('y', (rect.top - 4).toFixed(1));
+    halo.setAttribute('width', (rect.width + 8).toFixed(1));
+    halo.setAttribute('height', (rect.height + 8).toFixed(1));
+    const glided = await animateGlide(tx, ty, 280);
+    if (!glided || aborted) return false;
+    el.classList.add('prism-vc-target-flash');
+    await animateRipple(tx, ty);
+    window.setTimeout(() => el.classList.remove('prism-vc-target-flash'), 650);
+    return !aborted;
+  }
+
+  async function fillField(targetOrHint, value, opts = {}) {
+    const candidate = targetOrHint instanceof HTMLElement
+      ? { el: targetOrHint, label: targetOrHint.getAttribute('aria-label') || '输入框' }
+      : findInputTarget(targetOrHint);
+    if (!candidate || !isVisibleControl(candidate.el)) {
+      return { ok: false, reason: `未在当前界面找到可填写的「${targetOrHint || '输入框'}」` };
+    }
+    if (isSensitiveOrDestructive(candidate.el)) {
+      return { ok: false, reason: '涉及敏感输入控件，已交由用户本人输入' };
+    }
+    const label = opts.stepLabel || `填入 ${candidate.label || '表单字段'}`;
+    const ok = await focusAndAnimateTarget(candidate.el, label, opts);
+    if (!ok) return { ok: false, reason: '已由用户停止操作' };
+    candidate.el.focus();
+    candidate.el.value = String(value ?? '');
+    candidate.el.dispatchEvent(new Event('input', { bubbles: true }));
+    candidate.el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true, action: 'fill', label: candidate.label || '输入框', value: String(value ?? '') };
+  }
+
+  async function selectOption(targetOrHint, valueOrLabel, opts = {}) {
+    const candidate = targetOrHint instanceof HTMLElement
+      ? { el: targetOrHint, label: targetOrHint.getAttribute('aria-label') || '选择器' }
+      : findInputTarget(targetOrHint);
+    if (!candidate || !(candidate.el instanceof HTMLSelectElement) || !isVisibleControl(candidate.el)) {
+      return { ok: false, reason: `未在当前界面找到下拉选择框「${targetOrHint || '选择器'}」` };
+    }
+    const wanted = String(valueOrLabel ?? '').trim().toLowerCase();
+    const opt = Array.from(candidate.el.options).find(
+      (o) => o.value.toLowerCase() === wanted || o.text.trim().toLowerCase().includes(wanted),
+    );
+    if (!opt) {
+      return { ok: false, reason: `选项中未找到「${valueOrLabel}」` };
+    }
+    const ok = await focusAndAnimateTarget(candidate.el, opts.stepLabel || `选择「${opt.text}」`, opts);
+    if (!ok) return { ok: false, reason: '已由用户停止操作' };
+    candidate.el.focus();
+    candidate.el.value = opt.value;
+    candidate.el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true, action: 'select', label: candidate.label || '选择器', value: opt.text };
+  }
+
+  async function executePlan(steps, opts = {}) {
+    const autonomy = root.prismButler?.getPrefs?.()?.autonomy_level || 'L1';
+    if (autonomy === 'L0' && !opts.confirmed) {
+      return [{ ok: false, reason: '当前小菱自主档位为 L0（仅分析建议），请切至 L1/L2 后再允许界面代操作' }];
+    }
     const results = [];
     const list = Array.isArray(steps) ? steps.slice(0, 6) : [];
     for (let i = 0; i < list.length; i++) {
       if (aborted) break;
-      const step = list[i];
-      const res = await moveToAndClick(step.target || step.label || step, {
+      const step = typeof list[i] === 'string' ? { action: 'click', target: list[i] } : (list[i] || {});
+      const act = String(step.action || 'click').toLowerCase();
+      const stepOpts = {
         stepLabel: step.stepLabel || step.label,
         keepOpen: i < list.length - 1,
-      });
+      };
+      let res;
+      if (act === 'fill') {
+        res = await fillField(step.target || step.label, step.value ?? step.text ?? '', stepOpts);
+      } else if (act === 'select') {
+        res = await selectOption(step.target || step.label, step.value ?? step.label ?? '', stepOpts);
+      } else if (act === 'wait') {
+        const ms = Math.min(1200, Math.max(80, Number(step.ms) || 180));
+        await new Promise((r) => setTimeout(r, ms));
+        res = { ok: true, action: 'wait', label: `等待 ${ms}ms` };
+      } else {
+        res = await moveToAndClick(step.target || step.label || step, stepOpts);
+      }
       results.push(res);
       if (!res.ok) break;
-      await new Promise((r) => setTimeout(r, getMode() === 'silent' ? 70 : 160));
+      await new Promise((r) => setTimeout(r, getMode() === 'silent' ? 75 : 170));
     }
     stop();
     return results;
   }
 
-  window.prismVirtualCursor = Object.freeze({
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && running) {
+      stop();
+      window.prismUX?.hud?.('back', '已按 Esc 停止小菱界面接管');
+    }
+  });
+
+  const api = Object.freeze({
     observe: () => resolveCandidates().map(({ label, navKey, id }) => ({ label, navKey, id })),
+    observeInputs: () => resolveInputCandidates().map(({ label, id }) => ({ label, id })),
     moveToAndClick,
+    fillField,
+    selectOption,
     executePlan,
+    parseNaturalUiPlan,
     stop,
     isRunning: () => running,
     getMode,
     setMode,
   });
-})();
+
+  window.prismVirtualCursor = api;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -1979,12 +1979,36 @@
           return true;
         }
         if (butlerRes.rewrittenPrompt) {
-          return { rewrittenPrompt: butlerRes.rewrittenPrompt };
+          if (Array.isArray(butlerRes.timeline) && butlerRes.timeline.length) {
+            window.prismUX?.hud?.('sparkles', `已完成 ${butlerRes.timeline.length} 步本地代码采集，交由小菱深度推理`);
+          }
+          return { rewrittenPrompt: butlerRes.rewrittenPrompt, timeline: butlerRes.timeline || [] };
         }
       }
     }
 
-    // 1. Virtual Cursor Navigation / UI Operation
+    // 1. Structured Multi-Step Virtual Cursor Navigation / UI Operation
+    const uiPlan = window.prismVirtualCursor?.parseNaturalUiPlan?.(text, NAV_ALIASES) || [];
+    if (uiPlan.length && window.prismVirtualCursor?.executePlan) {
+      const results = await window.prismVirtualCursor.executePlan(uiPlan);
+      const okSteps = results.filter((r) => r?.ok);
+      const failed = results.find((r) => !r?.ok);
+      const summaryLines = results.map((r, idx) =>
+        `${idx + 1}. ${r?.ok ? `已执行「${r.label || uiPlan[idx]?.stepLabel || '界面操作'}」${r.value ? `（${r.value}）` : ''}` : `未完成：${r?.reason || '目标控件不可用'}`}`
+      );
+      appendSyntheticRichTurn(text, {
+        answer: failed && !okSteps.length
+          ? failed.reason
+          : `已协同完成 ${okSteps.length}/${results.length} 步界面操作（随时可按 Esc 停止接管）：\n${summaryLines.join('\n')}`,
+        tool_calls: results.map((r, idx) => ({
+          name: `virtual_cursor_${uiPlan[idx]?.action || 'click'}`,
+          label: uiPlan[idx]?.stepLabel || '界面协同操作',
+          status: r?.ok ? 'completed' : 'failed',
+          summary: r?.ok ? `命中「${r.label || uiPlan[idx]?.target || ''}」` : (r?.reason || '未完成'),
+        })),
+      });
+      return true;
+    }
     const navTarget = matchVirtualCursorTarget(text);
     if (navTarget && window.prismVirtualCursor) {
       const res = await window.prismVirtualCursor.moveToAndClick(navTarget, { stepLabel: navTarget });

@@ -306,6 +306,32 @@ export function requestDynamicOps(payload: {
   )
 }
 
+export function escalatePermissionToCouncil(payload: {
+  permission: string
+  reason?: string
+  handoff_template?: string
+  enterprise_id?: number | null
+}) {
+  return post<{
+    deduped: boolean
+    channel_scope: string
+    enterprise_id: number | null
+    message: CouncilMessage
+  }>(
+    '/butler-council/escalate',
+    {
+      permission: payload.permission,
+      reason: payload.reason ?? '',
+      handoff_template: payload.handoff_template ?? '',
+      ...(payload.enterprise_id ? { enterprise_id: payload.enterprise_id } : {}),
+    },
+    undefined,
+    undefined,
+    false,
+    { silentErrorToast: true },
+  )
+}
+
 export function connectCouncilStream(options: {
   onUpdate: (payload: Record<string, unknown>) => void
   onStateChange?: (connected: boolean) => void

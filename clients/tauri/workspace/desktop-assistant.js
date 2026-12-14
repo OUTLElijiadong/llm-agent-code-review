@@ -1358,7 +1358,7 @@
       panel.initializing = false;
       if (visible(panel) && panel.reportQuestion) {
         appendReportQuestion(panel, panel.reportQuestion);
-        panel.reportQuestion = '';
+        panel.reportQuestion = null;
       }
       present(panel);
     }
@@ -1474,7 +1474,7 @@
         if (handled) {
           persistDraft(panel.sessionId, '');
           if (typeof handled === 'object' && handled.rewrittenPrompt) {
-            input.value = handled.rewrittenPrompt.slice(0, input.maxLength);
+            input.value = input.maxLength > 0 ? handled.rewrittenPrompt.slice(0, input.maxLength) : handled.rewrittenPrompt;
           } else {
             present(current);
             return;
@@ -1612,9 +1612,27 @@
         rememberRuntimeTurnSnapshot(chat, attempt.sessionId, nextTurn);
         applyTurn(view, nextTurn);
 
+        if (nextTurn.status === 'completed' && typeof nextTurn.answer === 'string' && nextTurn.answer.trim()) {
+          const inlineId = chat.pendingInlineRequestId || '';
+          chat.pendingInlineRequestId = '';
+          window.dispatchEvent(new CustomEvent('prism:assistant-turn-completed', {
+            detail: {
+              turnId: nextTurn.id,
+              runId: nextTurn.run_id || '',
+              answer: nextTurn.answer,
+              userText: nextTurn.user_text || '',
+              inlineRequestId: inlineId,
+            },
+          }));
+        }
+
         if (Array.isArray(res?.browser_actions) && res.browser_actions.length && window.prismVirtualCursor) {
-          for (const act of res.browser_actions.slice(0, 3)) {
-            if (act?.label) void window.prismVirtualCursor.moveToAndClick(act.label, { stepLabel: act.label });
+          if (typeof window.prismVirtualCursor.executePlan === 'function') {
+            void window.prismVirtualCursor.executePlan(res.browser_actions.slice(0, 6));
+          } else {
+            for (const act of res.browser_actions.slice(0, 3)) {
+              if (act?.label) void window.prismVirtualCursor.moveToAndClick(act.label, { stepLabel: act.label });
+            }
           }
         }
 
@@ -2005,27 +2023,46 @@
     focusAssistant();
   }
 
-  function appendReportQuestion(panel, text) {
+  function appendReportQuestion(panel, payload) {
     if (!visible(panel) || panel.mode !== 'main' || !panel.chat) return;
-    const draft = [input.value.trimEnd(), text].filter(Boolean).join('\n\n');
+    const opts = typeof payload === 'string' ? { text: payload } : (payload || {});
+    const text = String(opts.text || '').trim();
+    if (!text) return;
+    const draft = opts.replaceDraft ? text : [input.value.trimEnd(), text].filter(Boolean).join('\n\n');
     if (!eligible(draft)) {
-      error('输入草稿过长，无法追加该条发现。');
+      error('输入草稿过长，无法追加该条发现（超过 4KB 限制）。');
       return;
+    }
+    if (opts.inlineRequestId) {
+      panel.chat.pendingInlineRequestId = String(opts.inlineRequestId);
     }
     input.value = draft;
     sessionDrafts(panel.chat).set(panel.sessionId, draft);
     present(panel);
     if (!input.disabled) input.focus();
+    if (opts.autoSubmit && !send.disabled && !pendingTurn(panel) && !attemptFor(panel)?.sending) {
+      window.setTimeout(() => {
+        if (visible(panel) && panel.mode === 'main' && !send.disabled) {
+          composeForm?.requestSubmit(send);
+        }
+      }, 20);
+    }
   }
 
   window.addEventListener('prism:open-report-question', event => {
     const text = String(event.detail?.text || '').trim();
     if (!window.prismAccount.scope() || !text) return;
+    const payload = {
+      text,
+      autoSubmit: Boolean(event.detail?.autoSubmit),
+      replaceDraft: Boolean(event.detail?.replaceDraft),
+      inlineRequestId: String(event.detail?.inlineRequestId || ''),
+    };
     openAssistant(launcher);
     if (!visible(current)) return;
     if (current.mode !== 'main') activateMode('main', launcher);
-    if (current.initializing) current.reportQuestion = text;
-    else appendReportQuestion(current, text);
+    if (current.initializing) current.reportQuestion = payload;
+    else appendReportQuestion(current, payload);
   });
 
   function canClearLocal(panel) {

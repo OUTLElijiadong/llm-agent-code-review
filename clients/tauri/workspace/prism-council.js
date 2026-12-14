@@ -40,8 +40,31 @@
   let opsCategory = 'all';
   let isNearBottom = true;
   let unreadCount = 0;
+  let bgUnreadCount = 0;
   let prevLatestMsgId = 0;
   let pollTimer = 0;
+  let sseConnected = false;
+  let streamActive = false;
+  let streamForbidden = false;
+  let streamRetryTimer = 0;
+  let streamRetryDelayMs = 2000;
+  let sseDebounceTimer = 0;
+
+  function syncNavUnreadBadge() {
+    for (const btn of document.querySelectorAll('button[data-nav-key="butler-council"]')) {
+      let badge = btn.querySelector('.prism-nav-unread-badge');
+      if (bgUnreadCount > 0) {
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'prism-nav-unread-badge';
+          btn.append(badge);
+        }
+        badge.textContent = bgUnreadCount > 99 ? '99+' : String(bgUnreadCount);
+      } else if (badge) {
+        badge.remove();
+      }
+    }
+  }
 
   function scopeNow() {
     return root.prismAccount?.scope?.() || '';
@@ -167,8 +190,17 @@
     const header = document.createElement('div');
     header.className = 'prism-stage-header';
     const titleBox = document.createElement('div');
+    const h2Wrap = document.createElement('div');
+    h2Wrap.style.display = 'flex';
+    h2Wrap.style.alignItems = 'center';
+    h2Wrap.style.gap = '8px';
+    h2Wrap.style.flexWrap = 'wrap';
     const h2 = document.createElement('h2');
     h2.textContent = isAdmin ? '管理数据全景 · 小菱协同与动态运维指挥台' : '企业小菱协同群';
+    const livePill = document.createElement('span');
+    livePill.className = `prism-council-live-pill${sseConnected ? ' is-live' : ''}`;
+    livePill.textContent = sseConnected ? '● 实时 SSE' : '○ 轮询同步';
+    h2Wrap.append(h2, livePill);
     const sub = document.createElement('p');
     sub.className = 'status';
     if (overview?.me) {
@@ -176,7 +208,7 @@
     } else {
       sub.textContent = loading ? '正在同步小菱协同群数据…' : '连接主站协同频道以查看在线节点与审批流';
     }
-    titleBox.append(h2, sub);
+    titleBox.append(h2Wrap, sub);
 
     const headBtns = document.createElement('div');
     headBtns.className = 'prism-ed-finding-actions';
@@ -1045,22 +1077,104 @@
     }
   }
 
+  function stopStream() {
+    streamActive = false;
+    sseConnected = false;
+    if (streamRetryTimer) {
+      root.clearTimeout(streamRetryTimer);
+      streamRetryTimer = 0;
+    }
+    if (sseDebounceTimer) {
+      root.clearTimeout(sseDebounceTimer);
+      sseDebounceTimer = 0;
+    }
+    const sc = scopeNow();
+    if (sc) {
+      void invokeTauri?.('workspace_butler_council', {
+        scope: sc,
+        action: 'stream_stop',
+        payload: null,
+      })?.catch?.(() => {});
+    }
+  }
+
+  function startStream() {
+    const ChannelCtor = root.__TAURI__?.core?.Channel;
+    const sc = scopeNow();
+    if (!ChannelCtor || !sc || streamActive || streamForbidden) return;
+    streamActive = true;
+    const ch = new ChannelCtor();
+    ch.onmessage = (msg) => {
+      if (!streamActive) return;
+      const ev = String(msg?.event || '');
+      const data = msg?.data || {};
+      if (ev === 'ready') {
+        sseConnected = true;
+        streamRetryDelayMs = 2000;
+        if (!stage.hidden) render();
+        return;
+      }
+      if (ev === 'council.update') {
+        sseConnected = true;
+        streamRetryDelayMs = 2000;
+        if (!stage.hidden) {
+          if (sseDebounceTimer) root.clearTimeout(sseDebounceTimer);
+          sseDebounceTimer = root.setTimeout(() => void refresh(true), 220);
+        } else {
+          bgUnreadCount += 1;
+          syncNavUnreadBadge();
+          const kind = String(data?.message_kind || '');
+          if (kind === 'approval_created' || kind === 'approval_remind') {
+            root.prismUX?.hud?.('sparkles', '小菱协同群有新的待批或协作转交');
+          }
+          if (sseDebounceTimer) root.clearTimeout(sseDebounceTimer);
+          sseDebounceTimer = root.setTimeout(() => void refresh(true), 450);
+        }
+      }
+    };
+
+    void invokeTauri('workspace_butler_council', {
+      scope: sc,
+      action: 'stream',
+      payload: null,
+      onEvent: ch,
+    })
+      .catch((err) => {
+        const msg = String(err || '');
+        if (/(403|401|权限|未授权)/.test(msg)) streamForbidden = true;
+      })
+      .finally(() => {
+        streamActive = false;
+        sseConnected = false;
+        if (!stage.hidden) render();
+        if (!streamForbidden && scopeNow()) {
+          const delay = streamRetryDelayMs;
+          streamRetryDelayMs = Math.min(15000, Math.round(streamRetryDelayMs * 1.8));
+          streamRetryTimer = root.setTimeout(() => {
+            if (!streamForbidden && scopeNow()) startStream();
+          }, delay);
+        }
+      });
+  }
+
   function startPolling() {
-    if (pollTimer) return;
-    pollTimer = root.setInterval(() => {
-      if (autoSync && !stage.hidden && document.visibilityState === 'visible' && scopeNow()) {
-        void refresh(true);
-      }
-      const now = Date.now();
-      if (!stage.hidden && document.visibilityState === 'visible' && scopeNow() && now - lastHeartbeatAt >= 45000) {
-        lastHeartbeatAt = now;
-        void invokeTauri?.('workspace_butler_council', {
-          scope: scopeNow(),
-          action: 'heartbeat',
-          payload: null,
-        })?.catch?.(() => {});
-      }
-    }, 15000);
+    if (!pollTimer) {
+      pollTimer = root.setInterval(() => {
+        if (autoSync && !stage.hidden && document.visibilityState === 'visible' && scopeNow() && !sseConnected) {
+          void refresh(true);
+        }
+        const now = Date.now();
+        if (!stage.hidden && document.visibilityState === 'visible' && scopeNow() && now - lastHeartbeatAt >= 45000) {
+          lastHeartbeatAt = now;
+          void invokeTauri?.('workspace_butler_council', {
+            scope: scopeNow(),
+            action: 'heartbeat',
+            payload: null,
+          })?.catch?.(() => {});
+        }
+      }, 15000);
+    }
+    startStream();
   }
 
   function stopPolling() {
@@ -1083,6 +1197,8 @@
     if (roleHome) roleHome.hidden = true;
     if (ws) ws.hidden = true;
     stage.hidden = false;
+    bgUnreadCount = 0;
+    syncNavUnreadBadge();
     startPolling();
     void refresh(false);
   }
@@ -1093,8 +1209,40 @@
   }
 
   root.addEventListener('prism:network-reconnected', () => {
+    if (scopeNow()) startStream();
     if (!stage.hidden && scopeNow()) void refresh(true);
   });
+
+  function handleCouncilRights(rights) {
+    streamForbidden = false;
+    const isEligible = Boolean(rights && (rights.overview === true || rights.role === 'admin' || rights.role === 'super_admin' || rights.enterprise_member === true));
+    if (isEligible && scopeNow()) {
+      startStream();
+      root.setTimeout(syncNavUnreadBadge, 0);
+    } else {
+      bgUnreadCount = 0;
+      syncNavUnreadBadge();
+      stopStream();
+    }
+  }
+
+  root.addEventListener('prism:role-rights', (e) => {
+    if (e.detail && e.detail.scope !== scopeNow()) return;
+    handleCouncilRights(e.detail);
+  });
+
+  root.addEventListener('prism:account-changed', () => {
+    streamForbidden = false;
+    if (!scopeNow()) {
+      bgUnreadCount = 0;
+      syncNavUnreadBadge();
+      stopStream();
+    }
+  });
+
+  if (root.prismRoleRights && root.prismRoleRights.scope === scopeNow()) {
+    handleCouncilRights(root.prismRoleRights);
+  }
 
   root.prismCouncil = Object.freeze({
     openStage,

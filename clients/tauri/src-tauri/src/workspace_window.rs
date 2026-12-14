@@ -58,6 +58,7 @@ const LOCAL_ORIGIN: (&str, &str) = ("http", "tauri.localhost");
 #[cfg(not(target_os = "windows"))]
 const LOCAL_ORIGIN: (&str, &str) = ("tauri", "localhost");
 const CLOSED_SCOPE: &str = "工作区已更改，请重试。";
+static COUNCIL_STREAM_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 struct WorkspaceSession {
@@ -2753,6 +2754,7 @@ async fn workspace_butler_council(
     scope: String,
     action: String,
     payload: Option<serde_json::Value>,
+    on_event: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<serde_json::Value, String> {
     require_workspace(&window)?;
     let body = payload.unwrap_or_else(|| serde_json::json!({}));
@@ -2831,6 +2833,75 @@ async fn workspace_butler_council(
                 )
                 .await
                 .map(unwrap_data)
+        }
+        "escalate" => {
+            account
+                .authorized::<serde_json::Value>(
+                    &scope,
+                    reqwest::Method::POST,
+                    "/api/butler-council/escalate",
+                    Some(body),
+                    64 * 1024,
+                )
+                .await
+                .map(unwrap_data)
+        }
+        "stream_stop" => {
+            COUNCIL_STREAM_GEN.fetch_add(1, Ordering::SeqCst);
+            Ok(serde_json::json!({"stopped": true}))
+        }
+        "stream" => {
+            let channel = on_event
+                .map(|id| id.channel_on(window.clone()))
+                .ok_or_else(|| "缺少实时事件通道。".to_string())?;
+            let my_gen = COUNCIL_STREAM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            let token = account.proof(&scope).await?;
+            let origin = account.api_origin();
+            let client = account.client()?;
+            let mut resp = client
+                .get(format!("{origin}/api/butler-council/stream"))
+                .header(reqwest::header::AUTHORIZATION, token)
+                .header(reqwest::header::ACCEPT, "text/event-stream")
+                .timeout(std::time::Duration::from_secs(90))
+                .send()
+                .await
+                .map_err(|err| format!("连接协同群实时流失败：{err}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("协同群实时流拒绝 ({})", resp.status().as_u16()));
+            }
+            let mut buffer = String::new();
+            let mut sent_count: u64 = 0;
+            while let Some(chunk) = resp.chunk().await.map_err(|err| format!("读取协同群事件失败：{err}"))? {
+                if COUNCIL_STREAM_GEN.load(Ordering::SeqCst) != my_gen {
+                    break;
+                }
+                buffer.push_str(&String::from_utf8_lossy(&chunk));
+                while let Some(pos) = buffer.find("\n\n") {
+                    let frame = buffer[..pos].to_string();
+                    buffer.drain(..pos + 2);
+                    let mut event_name = String::from("message");
+                    let mut data_lines: Vec<String> = Vec::new();
+                    for raw_line in frame.lines() {
+                        let line = raw_line.trim_end_matches('\r');
+                        if let Some(ev) = line.strip_prefix("event:") {
+                            event_name = ev.trim().to_string();
+                        } else if let Some(d) = line.strip_prefix("data:") {
+                            data_lines.push(d.trim().to_string());
+                        }
+                    }
+                    if !data_lines.is_empty() {
+                        let joined = data_lines.join("\n");
+                        let parsed = serde_json::from_str::<serde_json::Value>(&joined)
+                            .unwrap_or_else(|_| serde_json::Value::String(joined));
+                        let _ = channel.send(serde_json::json!({
+                            "event": event_name,
+                            "data": parsed,
+                        }));
+                        sent_count += 1;
+                    }
+                }
+            }
+            Ok(serde_json::json!({"ended": true, "events": sent_count}))
         }
         "decide" => {
             let approval_id = body
