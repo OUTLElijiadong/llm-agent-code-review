@@ -193,7 +193,8 @@
   }
 
   function isPlatformAdmin() {
-    const role = window.prismRoleRights?.role || session?.role;
+    const idRole = window.prismAccount?.identity?.()?.role;
+    const role = window.prismRoleRights?.role || session?.role || idRole;
     return role === 'admin' || role === 'super_admin' || window.prismRoleRights?.overview === true;
   }
 
@@ -629,7 +630,7 @@
   });
   window.addEventListener('prism:account-changed', () => {
     focusAfterLogin = false;
-    reset(null); void identity();
+    reset(null); applyHomeActions(); void identity();
   });
   void identity();
 })();

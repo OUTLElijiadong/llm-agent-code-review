@@ -75,6 +75,10 @@ describe('登录真实反馈', () => {
       '请输入账号', '请输入密码',
     ]))
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findAll('.el-form-item__error')).toHaveLength(0))
   })
 
   it.each(['user', 'super_admin'])('成功登录后保留 %s 的角色首页规则', async (role) => {

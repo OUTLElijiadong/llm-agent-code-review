@@ -25,7 +25,7 @@
     const role = String(snap.role || 'guest');
     const isAdmin = role === 'admin' || role === 'super_admin';
     if (accountEl) {
-      accountEl.textContent = snap.displayName ? `${snap.displayName} · v0.27.32` : 'Prism 桌面工作台 v0.27.32';
+      accountEl.textContent = snap.displayName ? `${snap.displayName} · v0.27.33` : 'Prism 桌面工作台 v0.27.33';
     }
     if (rolePill) {
       rolePill.textContent = role === 'super_admin' ? '超管' : role === 'admin' ? '管理员' : role === 'reviewer' ? '审查员' : role === 'user' ? '成员' : '未登录';

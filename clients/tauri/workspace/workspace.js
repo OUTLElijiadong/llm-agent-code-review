@@ -1794,6 +1794,12 @@ quickOpenInput?.addEventListener('input', () => {
 });
 quickOpenInput?.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    quickOpenDialog?.close();
+    return;
+  }
   if (e.key === 'ArrowDown' && quickOpenItems.length) {
     e.preventDefault();
     quickOpenActive = (quickOpenActive + 1) % quickOpenItems.length;
@@ -2380,6 +2386,12 @@ workspaceSearchInput?.addEventListener('input', () => {
   wsSearchTimer = window.setTimeout(() => void runWorkspaceSearch(), 200);
 });
 workspaceSearchInput?.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !e.isComposing) {
+    e.preventDefault();
+    e.stopPropagation();
+    workspaceSearchDialog?.close();
+    return;
+  }
   if (e.key === 'Enter' && !e.isComposing) {
     e.preventDefault();
     window.clearTimeout(wsSearchTimer);

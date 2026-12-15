@@ -80,7 +80,9 @@ function startCooldown(until: number): void {
 function onGlobalKeydown(event: KeyboardEvent): void {
   if (event.key === "Escape") {
     ElMessage.closeAll()
+    formRef.value?.clearValidate()
     if (loginError.value) loginError.value = ""
+    if (loginStatus.value) loginStatus.value = ""
   }
 }
 
@@ -360,11 +362,13 @@ async function handleLogin(): Promise<void> {
 }
 
 .prism-form {
-  :deep(.el-form-item) { margin-bottom: 22px; }
+  :deep(.el-form-item) { margin-bottom: 18px; }
 
   :deep(.el-form-item__error) {
-    padding-top: 4px;
-    line-height: 1.35;
+    position: static;
+    margin-top: 6px;
+    padding-top: 0;
+    line-height: 1.4;
   }
 
   :deep(.el-form-item__label) {
@@ -392,7 +396,7 @@ async function handleLogin(): Promise<void> {
   }
 }
 
-.login-action-slot { margin-top: 12px; }
+.login-action-slot { margin-top: 14px; }
 
 .btn-login {
   display: flex;

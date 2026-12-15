@@ -401,8 +401,10 @@
   checkpointMenu.className = 'prism-checkpoint-menu';
   checkpointMenu.hidden = true;
 
-  paper.classList.add('is-v2-engine', 'is-view-mode');
-  paper.prepend(selectionBar, inlineButlerWrap, checkpointMenu);
+  paper.classList.add('is-v2-engine', 'is-view-mode', 'is-empty-file');
+  paper.insertAdjacentElement('beforebegin', inlineButlerWrap);
+  paper.insertAdjacentElement('beforebegin', checkpointMenu);
+  paper.prepend(selectionBar);
   paper.append(host);
 
   const emptyGuide = document.createElement('div');
@@ -493,6 +495,7 @@
     const hasFile = Boolean(activePath) && preview.hidden === false;
     toolbar.hidden = !hasFile;
     emptyGuide.hidden = hasFile;
+    paper.classList.toggle('is-empty-file', !hasFile);
     const uniqueLines = Array.from(
       new Set(
         (currentFindings || [])
@@ -765,6 +768,8 @@
     if (currentPath !== renderedPath) {
       renderedPath = currentPath;
       renderLimit = 1200;
+      paper.scrollTop = 0;
+      paper.scrollLeft = 0;
     }
     currentText = typeof preview.value === 'string' ? preview.value : '';
     const lines = currentText ? currentText.split(/\r\n|\r|\n/) : [];
@@ -1461,14 +1466,14 @@
   function navigateFinding(direction) {
     const res = computeNextFindingLine(currentFindings, activeLineNumber, direction);
     if (!res.line) return;
+    expandedFindingLines.clear();
     expandedFindingLines.add(res.line);
+    host.querySelectorAll('.prism-ed-finding-card').forEach((card) => card.remove());
     activeLineNumber = res.line;
     const rowEl = host.querySelector(`.prism-ed-row[data-line="${res.line}"]`);
     const finding = currentFindings.find((item) => Number(item?.line) === res.line);
     if (rowEl && finding) {
-      if (!rowEl.querySelector('.prism-ed-finding-card')) {
-        rowEl.append(renderFindingCard(finding, res.line, rowEl));
-      }
+      rowEl.append(renderFindingCard(finding, res.line, rowEl));
       syncSelectionDom();
     } else {
       renderRows();
@@ -1484,6 +1489,8 @@
   btnEditMode.addEventListener('click', () => setEditMode(!editMode));
   btnSaveEdit.addEventListener('click', () => void saveInPlaceEdits());
   btnDiscardEdit.addEventListener('click', () => {
+    activeInlineRequest = null;
+    inlineButlerWrap.hidden = true;
     preview.value = currentText;
     setEditMode(false);
     root.prismUX?.hud?.('back', '已放弃未保存改动');
@@ -1545,7 +1552,15 @@
   root.addEventListener('prism:file-findings-updated', (e) => {
     currentFindings = Array.isArray(e?.detail?.items) ? e.detail.items : [];
     expandedFindingLines.clear();
-    if (currentFindings.length) expandedFindingLines.add(Number(currentFindings[0].line));
+    const sortedLines = Array.from(new Set(
+      currentFindings.map((item) => Number(item?.line)).filter((n) => Number.isInteger(n) && n > 0),
+    )).sort((a, b) => a - b);
+    if (sortedLines.length) {
+      expandedFindingLines.add(sortedLines[0]);
+      activeLineNumber = sortedLines[0];
+    } else {
+      activeLineNumber = 0;
+    }
     renderRows();
   });
 

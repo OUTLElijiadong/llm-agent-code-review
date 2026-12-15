@@ -713,11 +713,22 @@
       };
     }
 
-    const res = await invokeIpc('workspace_run_verify', {
-      runner,
-      subdir: subdir || null,
-      filter: parsed.filter || null,
-    });
+    let res;
+    try {
+      res = await invokeIpc('workspace_run_verify', {
+        runner,
+        subdir: subdir || null,
+        filter: parsed.filter || null,
+      });
+    } catch (err) {
+      root.dispatchEvent?.(new CustomEvent('prism:verify-finished', {
+        detail: { runner, passed: false, duration_ms: 0, error: String(err?.message || err || '运行失败') },
+      }));
+      throw err;
+    }
+    root.dispatchEvent?.(new CustomEvent('prism:verify-finished', {
+      detail: { runner: res.runner || runner, passed: Boolean(res.passed), duration_ms: res.duration_ms || 0 },
+    }));
     const stepDetail = `${res.runner} (${res.cwd_rel || '.'}) · ${res.duration_ms || 0}ms${res.timed_out ? ' · 超时' : ''}`;
     const timeline = [{
       title: `运行本地验证 ${res.runner}`,
@@ -1081,15 +1092,26 @@
     verifyLogPre.className = 'prism-verify-live-log';
     verifyDrawer.append(verifyHead, verifyLogPre);
 
+    let verifyAutoHideTimer = 0;
+    function finishVerifyDrawer(runnerName, passed, durationMs) {
+      if (verifyDrawer.hidden) return;
+      window.clearTimeout(verifyAutoHideTimer);
+      verifyTitle.textContent = `本地验证 ${runnerName || ''} ${passed ? '已通过' : '未通过'} (${durationMs || 0}ms)`;
+      verifyStopBtn.hidden = true;
+      verifyCloseBtn.hidden = false;
+      if (passed) {
+        verifyAutoHideTimer = window.setTimeout(() => { verifyDrawer.hidden = true; }, 1600);
+      }
+    }
+
     root.__TAURI__?.event?.listen?.('prism:verify-output', (event) => {
       const p = event?.payload || {};
       if (!p.runner || p.runner === 'detect') return;
       if (p.stream === 'done') {
-        verifyTitle.textContent = `本地验证 ${p.runner} ${p.passed ? '已通过' : '未通过'} (${p.duration_ms || 0}ms)`;
-        verifyStopBtn.hidden = true;
-        verifyCloseBtn.hidden = false;
+        finishVerifyDrawer(p.runner, p.passed, p.duration_ms);
         return;
       }
+      window.clearTimeout(verifyAutoHideTimer);
       if (verifyDrawer.hidden) {
         verifyLogPre.textContent = '';
         verifyTitle.textContent = `正在运行本地验证：${p.runner}…`;
@@ -1103,6 +1125,11 @@
         verifyLogPre.textContent = (verifyLogPre.textContent + String(p.chunk)).slice(-12000);
         verifyLogPre.scrollTop = verifyLogPre.scrollHeight;
       }
+    });
+
+    root.addEventListener?.('prism:verify-finished', (event) => {
+      const d = event?.detail || {};
+      finishVerifyDrawer(d.runner, Boolean(d.passed), d.duration_ms);
     });
 
     root.addEventListener?.('prism:multi-file-patches-ready', (e) => {

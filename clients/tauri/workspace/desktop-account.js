@@ -308,7 +308,13 @@
     if (mode !== view) show(view);
     name.focus({preventScroll:true});
   }
-  window.prismAccount = Object.freeze({current,open,showPublicForm,scope: () => identity?.scope ?? null});
+  window.prismAccount = Object.freeze({
+    current,
+    open,
+    showPublicForm,
+    scope: () => identity?.scope ?? null,
+    identity: () => (identity ? { ...identity } : null),
+  });
   window.addEventListener('prism:account-changed', () => {
     if (!identity && !dialog.open) placeInline();
     else if (identity && inlineActive()) placeDialog();

@@ -218,16 +218,26 @@ body:has(#workspace:not([hidden])) #code-paper.is-v2-engine.is-edit-mode > :is(.
   display: none !important;
 }
 
-#code-paper.is-v2-engine.is-edit-mode #code-lines {
+body:has(#workspace:not([hidden])) #code-paper.is-v2-engine.is-empty-file,
+#code-paper.is-v2-engine.is-empty-file {
+  display: none !important;
+}
+
+body:has(#workspace:not([hidden])) #code-paper.is-v2-engine.is-edit-mode #code-lines {
   display: block !important;
-  padding-inline: 6px 10px;
+  padding: 16px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--code-font-size, 13px);
+  line-height: 1.6;
   white-space: pre;
   overflow: visible;
 }
 
+body:has(#workspace:not([hidden])) #code-paper.is-v2-engine.is-edit-mode #preview,
 #code-paper.is-v2-engine.is-edit-mode #preview {
   display: block !important;
   min-height: 460px;
+  padding: 16px 14px;
   color: var(--prism-ink-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: var(--code-font-size, 13px);
@@ -405,7 +415,10 @@ body:has(#workspace:not([hidden])) #code-paper.is-v2-engine.is-edit-mode > :is(.
 
 /* Inline Butler Diff & Hunk Cards */
 .prism-inline-butler {
-  margin: 8px 10px;
+  flex: 0 0 auto;
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  margin: 0 0 8px;
   padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--prism-accent) 36%, var(--prism-hairline));
@@ -413,6 +426,10 @@ body:has(#workspace:not([hidden])) #code-paper.is-v2-engine.is-edit-mode > :is(.
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.prism-inline-butler[hidden],
+.prism-checkpoint-menu[hidden] {
+  display: none !important;
 }
 
 .prism-inline-butler-row {
