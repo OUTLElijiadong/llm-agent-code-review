@@ -117,6 +117,13 @@ pub struct WorkspaceGitStatusReply {
     pub modified: Vec<GitChangedFile>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetectedVerifyTarget {
+    pub runner: String,
+    pub subdir: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceVerifyReply {
@@ -129,6 +136,7 @@ pub struct WorkspaceVerifyReply {
     pub stdout: String,
     pub stderr: String,
     pub detected_runners: Vec<String>,
+    pub detected_targets: Vec<DetectedVerifyTarget>,
 }
 
 fn fuzzy_path_score(query: &str, path: &str) -> Option<i32> {
@@ -634,23 +642,41 @@ impl Workspace {
         }
     }
 
-    pub fn detect_verify_runners(&self) -> Vec<String> {
-        let mut out = Vec::new();
+    pub fn detect_verify_targets(&self) -> Vec<DetectedVerifyTarget> {
+        let mut out: Vec<DetectedVerifyTarget> = Vec::new();
         let has = |rel: &str| self.root_path.join(rel).exists();
-        if has("backend/pyproject.toml") || has("pyproject.toml") || has("pytest.ini") {
-            out.push("pytest".to_owned());
+        let mut push_target = |runner: &str, subdir: &str| {
+            if !out.iter().any(|t| t.runner == runner && t.subdir == subdir) {
+                out.push(DetectedVerifyTarget {
+                    runner: runner.to_owned(),
+                    subdir: subdir.to_owned(),
+                });
+            }
+        };
+
+        if has("pyproject.toml") || has("pytest.ini") {
+            push_target("pytest", "");
         }
-        if has("frontend/package.json") || has("package.json") {
-            out.push("npm_test".to_owned());
+        if has("backend/pyproject.toml") || has("backend/pytest.ini") {
+            push_target("pytest", "backend");
         }
-        if has("clients/tauri/src-tauri/Cargo.toml") || has("Cargo.toml") {
-            out.push("cargo_test".to_owned());
+        if has("package.json") {
+            push_target("npm_test", "");
         }
-        if has("clients/tauri/scripts") {
-            out.push("node_test".to_owned());
+        if has("frontend/package.json") {
+            push_target("npm_test", "frontend");
+        }
+        if has("Cargo.toml") {
+            push_target("cargo_test", "");
+        }
+        if has("clients/tauri/src-tauri/Cargo.toml") {
+            push_target("cargo_test", "clients/tauri/src-tauri");
+        }
+        if self.root_path.join("clients/tauri/scripts").is_dir() {
+            push_target("node_test", "clients/tauri/scripts");
         }
         if has("go.mod") {
-            out.push("go_test".to_owned());
+            push_target("go_test", "");
         }
         out
     }
@@ -662,7 +688,13 @@ impl Workspace {
         filter: Option<&str>,
     ) -> Result<WorkspaceVerifyReply, String> {
         let clean_runner = runner.trim();
-        let detected = self.detect_verify_runners();
+        let detected_targets = self.detect_verify_targets();
+        let mut detected = Vec::new();
+        for target in &detected_targets {
+            if !detected.contains(&target.runner) {
+                detected.push(target.runner.clone());
+            }
+        }
         let clean_subdir = subdir.map(str::trim).unwrap_or("");
         if !clean_subdir.is_empty() {
             let _ = checked_relative_path(clean_subdir)?;
@@ -686,6 +718,7 @@ impl Workspace {
                 stdout: String::new(),
                 stderr: String::new(),
                 detected_runners: detected,
+                detected_targets,
             });
         }
         let clean_filter = filter.map(str::trim).unwrap_or("");
@@ -724,6 +757,7 @@ impl Workspace {
                     &py_bin,
                     &a,
                     detected,
+                    detected_targets,
                 );
             }
             "npm_test" => {
@@ -761,7 +795,15 @@ impl Workspace {
             _ => return Err("仅支持 pytest / npm_test / cargo_test / node_test / go_test 白名单验证器。".into()),
         };
 
-        Self::spawn_verify_process(clean_runner, clean_subdir, &work_dir, program, &args, detected)
+        Self::spawn_verify_process(
+            clean_runner,
+            clean_subdir,
+            &work_dir,
+            program,
+            &args,
+            detected,
+            detected_targets,
+        )
     }
 
     fn spawn_verify_process(
@@ -771,6 +813,7 @@ impl Workspace {
         program: &str,
         args: &[String],
         detected_runners: Vec<String>,
+        detected_targets: Vec<DetectedVerifyTarget>,
     ) -> Result<WorkspaceVerifyReply, String> {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
@@ -789,14 +832,14 @@ impl Workspace {
         let stderr_pipe = child.stderr.take();
         let stdout_reader = std::thread::spawn(move || {
             let mut buf = Vec::new();
-            if let Some(mut pipe) = stdout_pipe {
+            if let Some(pipe) = stdout_pipe {
                 let _ = pipe.take(12_288).read_to_end(&mut buf);
             }
             String::from_utf8_lossy(&buf).into_owned()
         });
         let stderr_reader = std::thread::spawn(move || {
             let mut buf = Vec::new();
-            if let Some(mut pipe) = stderr_pipe {
+            if let Some(pipe) = stderr_pipe {
                 let _ = pipe.take(12_288).read_to_end(&mut buf);
             }
             String::from_utf8_lossy(&buf).into_owned()
@@ -833,6 +876,7 @@ impl Workspace {
             stdout,
             stderr,
             detected_runners,
+            detected_targets,
         })
     }
 
@@ -2236,6 +2280,18 @@ mod tests {
         let detected = workspace.run_verify("detect", None, None).unwrap();
         assert!(detected.passed);
         assert!(detected.detected_runners.contains(&"npm_test".to_owned()));
+        assert!(detected.detected_targets.contains(&DetectedVerifyTarget {
+            runner: "npm_test".to_owned(),
+            subdir: String::new(),
+        }));
+
+        fs::create_dir_all(fixture.0.join("clients/tauri/src-tauri")).unwrap();
+        fixture.write("clients/tauri/src-tauri/Cargo.toml", "[package]\nname = \"demo\"\n");
+        let detected_with_cargo = workspace.run_verify("detect", None, None).unwrap();
+        assert!(detected_with_cargo.detected_targets.contains(&DetectedVerifyTarget {
+            runner: "cargo_test".to_owned(),
+            subdir: "clients/tauri/src-tauri".to_owned(),
+        }));
     }
 }
 

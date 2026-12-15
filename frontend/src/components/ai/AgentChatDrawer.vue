@@ -47,7 +47,7 @@ import type { AgentEvent, ClarifyPayload, ClarifyQuestion } from '@/types/agentE
 import type { AgentStatus } from '@/types/agent'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { useRouter } from 'vue-router'
-import { escalatePermissionToCouncil } from '@/api/butlerCouncil'
+import { escalatePermissionToCouncil, fetchMyEscalations } from '@/api/butlerCouncil'
 import {
   CUSTOM_PROJECT_OPTION_VALUE,
   resolveProjectClarifyOptions,
@@ -330,6 +330,57 @@ function exportConversationMarkdown(): void {
 const escalatingDenialKeys = reactive(new Set<string>())
 const escalatedDenialKeys = reactive(new Set<string>())
 
+interface MyEscalationReceipt {
+  id: number
+  permission: string
+  status: string
+  channel_scope: string
+  enterprise_id: number | null
+  resolved_by_name?: string | null
+  resolution_note?: string
+  resolved_at?: string | null
+  create_time: string
+}
+
+const myEscalationsOpen = ref(false)
+const myEscalationsLoading = ref(false)
+const myEscalations = ref<MyEscalationReceipt[]>([])
+const myEscalationsError = ref('')
+
+function escalationStatusLabel(status: string): string {
+  if (status === 'resolved') return '已协助处理'
+  if (status === 'rejected') return '暂不放行'
+  return '待处理'
+}
+
+async function loadMyEscalations(): Promise<void> {
+  myEscalationsLoading.value = true
+  myEscalationsError.value = ''
+  try {
+    const items = await fetchMyEscalations(10)
+    myEscalations.value = Array.isArray(items) ? items : []
+  } catch {
+    myEscalationsError.value = '暂时无法获取转交回执，请稍后重试'
+  } finally {
+    myEscalationsLoading.value = false
+  }
+}
+
+function toggleMyEscalations(): void {
+  const next = !myEscalationsOpen.value
+  myEscalationsOpen.value = next
+  if (next) {
+    butlerPrefsOpen.value = false
+    void loadMyEscalations()
+  }
+}
+
+function toggleButlerPrefs(): void {
+  const next = !butlerPrefsOpen.value
+  butlerPrefsOpen.value = next
+  if (next) myEscalationsOpen.value = false
+}
+
 async function handleDenialAlternative(alt: ButlerAlternativeOption, recovery?: ButlerDenialRecovery, denialKey = ''): Promise<void> {
   const kind = alt.action_kind || (alt.route ? 'navigate' : 'ask_butler')
   const target = alt.target || alt.route || ''
@@ -357,6 +408,7 @@ async function handleDenialAlternative(alt: ButlerAlternativeOption, recovery?: 
       })
       escalatedDenialKeys.add(key)
       ElMessage.success(res.deduped ? '30 秒内已投递过同类协同请求，管理员正在处理' : '已将协助请求投递至管理员小菱协同群')
+      void loadMyEscalations()
     } catch {
       ElMessage.warning('暂未投递成功，已复制申请模板，可直接联系管理员')
       if (recovery?.handoff_template) void navigator.clipboard?.writeText(recovery.handoff_template)
@@ -3034,8 +3086,15 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
                 type="button"
                 title="设置小菱管家偏好"
                 :aria-expanded="butlerPrefsOpen"
-                @click="butlerPrefsOpen = !butlerPrefsOpen"
+                @click="toggleButlerPrefs"
               >偏好</button>
+              <button
+                class="header-mini-btn"
+                type="button"
+                title="查看我的权限转交回执"
+                :aria-expanded="myEscalationsOpen"
+                @click="toggleMyEscalations"
+              >回执</button>
               <button
                 class="header-mini-btn"
                 type="button"
@@ -3085,6 +3144,37 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
               <span>自定义嘱咐</span>
               <input v-model="butlerPrefs.custom_note" maxlength="200" placeholder="例如：发现越权时先给安全替代方案" >
             </label>
+          </div>
+
+          <div v-if="myEscalationsOpen" class="butler-escalations-popover" role="region" aria-label="权限转交回执">
+            <div class="butler-esc-head">
+              <strong>我的权限转交回执</strong>
+              <button
+                type="button"
+                class="header-mini-btn"
+                :disabled="myEscalationsLoading"
+                @click="loadMyEscalations()"
+              >{{ myEscalationsLoading ? '刷新中…' : '刷新' }}</button>
+            </div>
+            <p v-if="myEscalationsLoading && !myEscalations.length" class="butler-esc-empty">正在加载转交记录…</p>
+            <p v-else-if="myEscalationsError" class="butler-esc-error">{{ myEscalationsError }}</p>
+            <p v-else-if="!myEscalations.length" class="butler-esc-empty">近期暂无转交至协同群的协助请求。</p>
+            <ul v-else class="butler-esc-list">
+              <li v-for="item in myEscalations" :key="item.id" class="butler-esc-item">
+                <div class="butler-esc-row">
+                  <code class="butler-esc-perm">{{ item.permission }}</code>
+                  <span
+                    class="butler-esc-badge"
+                    :class="item.status === 'resolved' ? 'is-resolved' : item.status === 'rejected' ? 'is-rejected' : 'is-pending'"
+                  >{{ escalationStatusLabel(item.status) }}</span>
+                </div>
+                <div class="butler-esc-meta">
+                  <span>{{ dayjs(item.create_time).format('MM-DD HH:mm') }}</span>
+                  <span v-if="item.resolved_by_name"> · 处理人：{{ item.resolved_by_name }}</span>
+                </div>
+                <p v-if="item.resolution_note" class="butler-esc-note">说明：{{ item.resolution_note }}</p>
+              </li>
+            </ul>
           </div>
 
           <div class="chat-body-region">
@@ -5249,7 +5339,90 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
   flex-wrap: wrap;
   gap: 6px;
 }
-:global(html.dark) :is(.chat-panel, .chat-drawer, .chat-composer, .chat-input-box, .quick-chip, .slash-command-menu, .butler-prefs-popover, .butler-denial-card) {
+.butler-escalations-popover {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-border-light);
+  background: rgba(91, 88, 232, 0.04);
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.butler-esc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--color-text-primary);
+}
+.butler-esc-empty,
+.butler-esc-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.butler-esc-error {
+  color: var(--el-color-danger, #dc2626);
+}
+.butler-esc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.butler-esc-item {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border-light);
+  background: var(--el-bg-color, #fff);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.butler-esc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.butler-esc-perm {
+  font-size: 11.5px;
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+.butler-esc-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.butler-esc-badge.is-pending {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+.butler-esc-badge.is-resolved {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+.butler-esc-badge.is-rejected {
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+}
+.butler-esc-meta {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+.butler-esc-note {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--color-text-primary);
+}
+:global(html.dark) :is(.chat-panel, .chat-drawer, .chat-composer, .chat-input-box, .quick-chip, .slash-command-menu, .butler-prefs-popover, .butler-escalations-popover, .butler-esc-item, .butler-denial-card) {
   background: var(--color-bg-card);
   border-color: var(--color-border-light);
   color: var(--color-text-primary);

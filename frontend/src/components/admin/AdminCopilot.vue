@@ -75,6 +75,8 @@ import {
   type ResponseToolCallStatus,
 } from '@/utils/responsesTimeline'
 import type {
+  ButlerAlternativeOption,
+  ButlerDenialRecovery,
   ResponseApprovalRequiredEvent,
   ResponseApprovalDecision,
   ResponseInputRequiredEvent,
@@ -82,6 +84,7 @@ import type {
   ResponsesStreamHandle,
   ResponseStreamEvent,
 } from '@/types/responses'
+import { escalatePermissionToCouncil } from '@/api/butlerCouncil'
 import {
   agentResponseSessionPollInterval,
   isAgentResponseSessionActive,
@@ -182,6 +185,51 @@ const useAdminHeaderTrigger = computed(() => (
 const triggerTeleportTarget = computed(() => useAdminHeaderTrigger.value ? adminHeaderTriggerSlot.value! : 'body')
 const loading = ref(false)
 const showTyping = ref(false)
+const escalatingAdminDenialKeys = reactive(new Set<string>())
+const escalatedAdminDenialKeys = reactive(new Set<string>())
+
+function openButlerCouncil(): void {
+  void router.push('/butler-council')
+}
+
+async function handleAdminDenialAlternative(alt: ButlerAlternativeOption, recovery?: ButlerDenialRecovery, denialKey = ''): Promise<void> {
+  const kind = alt.action_kind || (alt.route ? 'navigate' : 'ask_butler')
+  const target = alt.target || alt.route || ''
+  if (kind === 'navigate' && target && isNavigationPathAllowed(router, target, userStore)) {
+    void router.push(target)
+    return
+  }
+  if (kind === 'copy_command' && target) {
+    void navigator.clipboard?.writeText(target)
+    ElMessage.success('已复制建议说明到剪贴板')
+    return
+  }
+  if (kind === 'escalate_council') {
+    const key = denialKey || `${recovery?.permission || target}`
+    if (escalatingAdminDenialKeys.has(key) || escalatedAdminDenialKeys.has(key)) return
+    escalatingAdminDenialKeys.add(key)
+    try {
+      const pathMatch = router.currentRoute.value.path.match(/\/enterprises\/(\d+)/)
+      const enterpriseId = pathMatch ? Number(pathMatch[1]) : undefined
+      const res = await escalatePermissionToCouncil({
+        permission: recovery?.permission || target || 'restricted_action',
+        reason: recovery?.reason_plain || recovery?.butler_message || recovery?.message || '',
+        handoff_template: recovery?.handoff_template || '',
+        ...(enterpriseId ? { enterprise_id: enterpriseId } : {}),
+      })
+      escalatedAdminDenialKeys.add(key)
+      ElMessage.success(res.deduped ? '30 秒内已投递过同类协同请求，管理员正在处理' : '已将协助请求投递至管理员小菱协同群')
+    } catch {
+      ElMessage.warning('暂未投递成功，已复制申请模板，可直接联系管理员')
+      if (recovery?.handoff_template) void navigator.clipboard?.writeText(recovery.handoff_template)
+    } finally {
+      escalatingAdminDenialKeys.delete(key)
+    }
+    return
+  }
+  inputText.value = target || alt.description || `请用我有权限的方式协助完成：${alt.label}`
+  void nextTick(() => chatInputRef.value?.focus())
+}
 /** 思考城市(想法可视化)展开态:默认收起，按需查看静态详情 */
 const thinkingCityOpen = ref(false)
 const inputText = ref('')
@@ -2394,6 +2442,12 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
           </div>
         </div>
         <div class="copilot-header-actions">
+          <button
+            class="header-mini-btn"
+            type="button"
+            title="进入管理员小菱协同群与动态运维"
+            @click="openButlerCouncil"
+          >协同群</button>
           <AssistantSurfaceSwitch current="admin" :admin-unread="unreadAlerts" @select="emit('switch-surface', $event)" />
           <div id="roundtable-admin-assistant-slot" class="roundtable-assistant-slot"></div>
           <button class="icon-button" type="button" aria-label="收起管理副驾驶" title="收起" @click="closePanel()">
@@ -2466,6 +2520,34 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
               :active="Boolean(entry.runId && entry.runId === sessionRun?.run_id && isAgentResponseSessionActive(sessionRun?.status))"
               :subject="MASCOT_NAME"
             />
+            <template v-for="tc in entry.toolCalls ?? []" :key="`denial-${tc.key}`">
+              <div v-if="tc.denialRecovery" class="butler-denial-card" role="note">
+                <div class="butler-denial-head">
+                  <span class="butler-denial-badge">小菱管家贴士</span>
+                  <strong>{{ tc.denialRecovery.title || '换个方式帮你推进' }}</strong>
+                </div>
+                <p class="butler-denial-msg">
+                  {{ tc.denialRecovery.butler_message || tc.denialRecovery.reason_plain || tc.denialRecovery.message }}
+                </p>
+                <div v-if="tc.denialRecovery.alternatives?.length" class="butler-denial-actions">
+                  <button
+                    v-for="(alt, altIdx) in tc.denialRecovery.alternatives"
+                    :key="altIdx"
+                    type="button"
+                    class="butler-denial-chip"
+                    :title="alt.description || alt.label"
+                    :disabled="alt.action_kind === 'escalate_council' && (escalatingAdminDenialKeys.has(`denial-${tc.key}`) || escalatedAdminDenialKeys.has(`denial-${tc.key}`))"
+                    @click="handleAdminDenialAlternative(alt, tc.denialRecovery, `denial-${tc.key}`)"
+                  >
+                    {{
+                      alt.action_kind === 'escalate_council'
+                        ? (escalatedAdminDenialKeys.has(`denial-${tc.key}`) ? '已转交协同群' : escalatingAdminDenialKeys.has(`denial-${tc.key}`) ? '转交中…' : alt.label)
+                        : alt.label
+                    }}
+                  </button>
+                </div>
+              </div>
+            </template>
             <div
               v-if="entry.payload.type === 'text' && entry.role === 'assistant' && (entry.payload.content || entry.images?.length)"
               class="message-bubble markdown-body"
@@ -3515,8 +3597,73 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .agent-team-meta { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #6b7280; }
 .agent-team-count { color: #6b7280; }
 .agent-team-working { color: #9ca3af; font-style: italic; }
+.header-mini-btn {
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--color-border-light);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.header-mini-btn:hover {
+  color: var(--brand-600);
+  border-color: var(--brand-300);
+}
+.butler-denial-card {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(91, 88, 232, 0.24);
+  background: rgba(91, 88, 232, 0.05);
+}
+.butler-denial-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  margin-bottom: 4px;
+}
+.butler-denial-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(91, 88, 232, 0.14);
+  color: var(--brand-600);
+  font-size: 11px;
+  font-weight: 600;
+}
+.butler-denial-msg {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--color-text-primary);
+}
+.butler-denial-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.butler-denial-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border-light);
+  background: #ffffff;
+  color: var(--color-text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.butler-denial-chip:hover:not(:disabled) {
+  border-color: var(--brand-300);
+  color: var(--brand-600);
+}
+.butler-denial-chip:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
 
-:global(html.dark) :is(.retry-run-btn, .table-card, .secondary-action, .expand-button, .history-load-button, .copilot-input-area, .image-upload-button, .composer textarea) {
+:global(html.dark) :is(.retry-run-btn, .table-card, .secondary-action, .expand-button, .history-load-button, .copilot-input-area, .image-upload-button, .composer textarea, .header-mini-btn, .butler-denial-card, .butler-denial-chip) {
   background: var(--color-bg-card);
   border-color: var(--color-border-light);
   color: var(--color-text-primary);

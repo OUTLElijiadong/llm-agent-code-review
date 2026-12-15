@@ -93,4 +93,14 @@ test('parseVerifyCommand splits runner, optional subdir, and filter cleanly', ()
     subdir: '',
     filter: '',
   });
+  assert.deepEqual(butler.parseVerifyCommand('detect'), {
+    runner: 'detect',
+    subdir: '',
+    filter: '',
+  });
+  assert.deepEqual(butler.parseVerifyCommand('cargo_test clients/tauri/src-tauri'), {
+    runner: 'cargo_test',
+    subdir: 'clients/tauri/src-tauri',
+    filter: '',
+  });
 });

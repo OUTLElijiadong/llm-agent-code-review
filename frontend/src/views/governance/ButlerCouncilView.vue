@@ -49,7 +49,7 @@ const opsOutput = ref('')
 const lastSyncLabel = ref('')
 const autoSync = ref(true)
 
-const msgCategory = ref<'all' | 'approvals' | 'ops' | 'chat'>('all')
+const msgCategory = ref<'all' | 'pending_tickets' | 'approvals' | 'ops' | 'chat'>('all')
 const channelFilter = ref<string>('all')
 const msgSearch = ref('')
 const opsCategory = ref<'all' | 'health' | 'audit' | 'maintenance' | 'recovery'>('all')
@@ -97,10 +97,19 @@ const sortedPendingApprovals = computed<CouncilApprovalItem[]>(() => {
   })
 })
 
+function isPendingTicketMessage(msg: CouncilMessage): boolean {
+  return Boolean(getPendingOpsRequest(msg)) || getPermissionEscalation(msg)?.status === 'pending'
+}
+
+const pendingTicketCount = computed<number>(() => {
+  return (overview.value?.messages || []).filter(isPendingTicketMessage).length
+})
+
 const filteredMessages = computed<CouncilMessage[]>(() => {
   const raw = overview.value?.messages || []
   const kw = msgSearch.value.trim().toLowerCase()
   return raw.filter((m) => {
+    if (msgCategory.value === 'pending_tickets' && !isPendingTicketMessage(m)) return false
     if (msgCategory.value === 'approvals' && !['approval_remind', 'approval_created', 'approval_decided', 'auto_approved'].includes(m.message_kind)) {
       return false
     }
@@ -798,6 +807,9 @@ onBeforeUnmount(() => {
               <span>协同群实时消息与通知流</span>
               <el-radio-group v-model="msgCategory" size="small">
                 <el-radio-button value="all">全部</el-radio-button>
+                <el-radio-button value="pending_tickets">
+                  待处理工单{{ pendingTicketCount ? ` (${pendingTicketCount})` : '' }}
+                </el-radio-button>
                 <el-radio-button value="approvals">审批</el-radio-button>
                 <el-radio-button v-if="canDynamicOps" value="ops">运维</el-radio-button>
                 <el-radio-button value="chat">对话</el-radio-button>

@@ -768,6 +768,18 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
   gap: 5px;
 }
 
+.prism-council-note-input {
+  flex: 1 1 180px;
+  min-width: 140px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--prism-hairline-strong);
+  background: var(--prism-surface-subtle);
+  color: var(--prism-ink-primary);
+  font-size: 12px;
+}
+
 .prism-council-msg.is-auto {
   border-color: color-mix(in srgb, var(--prism-success) 38%, var(--prism-hairline));
 }

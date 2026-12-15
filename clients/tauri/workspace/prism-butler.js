@@ -192,6 +192,7 @@
                 },
               });
               btn.textContent = '已转交协同群';
+              root.dispatchEvent?.(new root.CustomEvent('prism:butler-escalation-created'));
               root.prismUX?.hud?.('sparkles', res?.deduped ? '30 秒内已投递过同类协同请求' : '已一键转交管理员小菱协同群');
             } catch (err) {
               btn.disabled = false;
@@ -533,8 +534,16 @@
     }
     let subdir = '';
     let filter = '';
+    const knownSubdirs = new Set([
+      'backend',
+      'frontend',
+      'deploy',
+      'clients/tauri',
+      'clients/tauri/src-tauri',
+      'clients/tauri/scripts',
+    ]);
     if (rest.length === 1) {
-      if (['backend', 'frontend', 'deploy', 'clients/tauri'].includes(rest[0])) subdir = rest[0];
+      if (knownSubdirs.has(rest[0])) subdir = rest[0];
       else filter = rest[0];
     } else if (rest.length >= 2) {
       subdir = rest[0];
@@ -547,22 +556,47 @@
     const parsed = parseVerifyCommand(argRaw);
     let runner = parsed.runner;
     let subdir = parsed.subdir;
-    if (!runner) {
+    if (runner === 'detect' || !runner || !subdir) {
       const probe = await invokeIpc('workspace_run_verify', { runner: 'detect', subdir: subdir || null, filter: null });
-      const list = Array.isArray(probe?.detected_runners) ? probe.detected_runners : [];
-      if (!list.length) {
+      const targets = Array.isArray(probe?.detected_targets) && probe.detected_targets.length
+        ? probe.detected_targets
+        : (Array.isArray(probe?.detected_runners) ? probe.detected_runners.map((r) => ({ runner: r, subdir: '' })) : []);
+      if (runner === 'detect') {
+        if (!targets.length) {
+          return {
+            handled: true,
+            timeline: [{ title: '探测本地测试器', status: 'failed', detail: '未识别到白名单测试入口' }],
+            answer: '当前工作区未检测到 pytest / npm / cargo / node / go 测试入口。',
+          };
+        }
+        const lines = [
+          `已探测到 ${targets.length} 个本地受控验证入口：`,
+          '',
+          ...targets.map((t) => {
+            const loc = t.subdir || '.';
+            const cmdHint = t.subdir ? `/verify ${t.runner} ${t.subdir}` : `/verify ${t.runner}`;
+            return `- \`${t.runner}\`（目录 \`${loc}\`）→ \`${cmdHint}\``;
+          }),
+        ];
         return {
           handled: true,
-          timeline: [{ title: '探测本地测试器', status: 'failed', detail: '未识别到 pytest / npm / cargo / node / go 测试入口' }],
-          answer: '当前工作区根目录未检测到可自动执行的白名单测试套件，请指定具体参数（如 `/verify pytest backend tests/test_butler_denial_recovery.py`）。',
+          timeline: [{ title: '探测本地测试器', status: 'completed', detail: `识别 ${targets.length} 个入口` }],
+          answer: lines.join('\n'),
         };
       }
-      runner = list[0];
-      if (!subdir) {
-        if (runner === 'pytest') subdir = 'backend';
-        else if (runner === 'npm_test') subdir = 'frontend';
-        else if (runner === 'node_test') subdir = 'clients/tauri/scripts';
-        else if (runner === 'cargo_test') subdir = 'clients/tauri';
+      if (!runner) {
+        if (!targets.length) {
+          return {
+            handled: true,
+            timeline: [{ title: '探测本地测试器', status: 'failed', detail: '未识别到 pytest / npm / cargo / node / go 测试入口' }],
+            answer: '当前工作区根目录未检测到可自动执行的白名单测试套件，请指定具体参数（如 `/verify pytest backend tests/test_butler_denial_recovery.py`）。',
+          };
+        }
+        runner = targets[0].runner;
+        if (!subdir) subdir = targets[0].subdir || '';
+      } else if (!subdir) {
+        const matched = targets.find((t) => t.runner === runner);
+        if (matched) subdir = matched.subdir || '';
       }
     }
 
@@ -607,6 +641,47 @@
     };
   }
 
+  async function runMyEscalationsCommand() {
+    const scope = root.prismAccount?.scope?.() || '';
+    if (!scope) {
+      return {
+        handled: true,
+        timeline: [{ title: '查询权限转交回执', status: 'failed', detail: '当前未登录账号' }],
+        answer: '请先在左侧账号卡片登录，再使用 `/escalations` 查看你提交给管理员协同群的协助回执。',
+      };
+    }
+    const res = await invokeIpc('workspace_butler_council', {
+      scope,
+      action: 'my_escalations',
+      payload: {},
+    });
+    const list = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+    const timeline = [{
+      title: '查询权限转交回执',
+      status: 'completed',
+      detail: `共获取 ${list.length} 条记录`,
+    }];
+    if (!list.length) {
+      return {
+        handled: true,
+        timeline,
+        answer: '近期暂无转交至管理员协同群的权限协助记录。',
+      };
+    }
+    const labelOf = (st) => (st === 'resolved' ? '已协助处理' : st === 'rejected' ? '暂不放行' : '待处理');
+    const lines = [
+      `最近 ${Math.min(list.length, 10)} 条权限转交回执：`,
+      '',
+      ...list.slice(0, 10).map((item) => {
+        const resolver = item.resolved_by_name ? ` · 处理人：${item.resolved_by_name}` : '';
+        const note = item.resolution_note ? ` · 说明：${item.resolution_note}` : '';
+        const when = item.create_time ? ` · ${String(item.create_time).slice(0, 16).replace('T', ' ')}` : '';
+        return `- \`${item.permission || 'restricted_action'}\` · **${labelOf(item.status)}**${resolver}${note}${when}`;
+      }),
+    ];
+    return { handled: true, timeline, answer: lines.join('\n') };
+  }
+
   async function interceptSlash(text) {
     const trimmed = String(text || '').trim();
     if (!trimmed.startsWith('/')) return null;
@@ -616,6 +691,7 @@
     try {
       if (cmd === '/codex' || cmd === '/inspect') return await runCodexLoop(arg);
       if (cmd === '/verify') return await runVerifyCommand(arg);
+      if (cmd === '/escalations') return await runMyEscalationsCommand();
       if (cmd === '/audit-changes') return await runAuditChanges();
       if (cmd === '/scan-project') return await runScanProject(arg);
       if (cmd === '/find') return await runFindCommand(arg);
@@ -627,7 +703,8 @@
           answer: [
             '**小菱原生端快捷命令与 Codex 本地工作流：**',
             '- `/codex <问题或目标>`：多步检索 Git 改动、跨文件引用与源码上下文并交给小菱深度排查',
-            '- `/verify [pytest|npm_test|cargo_test|node_test|go_test] [子目录] [过滤词]`：经确认后运行本地白名单测试并自动分析失败日志',
+            '- `/verify [detect|pytest|npm_test|cargo_test|node_test|go_test] [子目录] [过滤词]`：探测并经确认后运行本地白名单测试，自动分析失败日志',
+            '- `/escalations`：查看你已转交管理员小菱协同群处理的权限协助回执',
             '- `/audit-changes`：批量检查当前 Git 未提交改动中的静态安全隐患',
             '- `/scan-project [关键词]`：递归抽检工作区核心文件',
             '- `/find <关键词>`：工作区全文精确检索',
@@ -676,6 +753,12 @@
     prefsBtn.type = 'button';
     prefsBtn.setAttribute('aria-expanded', 'false');
 
+    const escBtn = el('button', 'prism-butler-pill', '转交回执');
+    escBtn.id = 'prism-butler-escalations-btn';
+    escBtn.type = 'button';
+    escBtn.title = '查看已转交至管理员协同群的协助回执';
+    escBtn.setAttribute('aria-expanded', 'false');
+
     const exportBtn = el('button', 'prism-butler-pill', '导出 .md');
     exportBtn.id = 'prism-butler-export-btn';
     exportBtn.type = 'button';
@@ -719,10 +802,84 @@
       noteWrap,
     );
 
+    const escPop = el('div', 'prism-butler-escalations-popover');
+    escPop.id = 'prism-butler-escalations-popover';
+    escPop.hidden = true;
+
+    async function loadEscalations() {
+      escPop.replaceChildren();
+      const head = el('div', 'prism-butler-esc-head');
+      const title = el('strong', '', '我的权限转交回执');
+      const refreshBtn = el('button', 'prism-butler-pill', '刷新');
+      refreshBtn.type = 'button';
+      refreshBtn.addEventListener('click', () => {
+        void loadEscalations();
+      });
+      head.append(title, refreshBtn);
+      escPop.append(head);
+
+      const scope = root.prismAccount?.scope?.() || '';
+      if (!scope) {
+        escPop.append(el('p', 'prism-butler-esc-empty', '请先登录账号后再查看转交回执。'));
+        return;
+      }
+      const loadingEl = el('p', 'prism-butler-esc-empty', '正在读取转交记录…');
+      escPop.append(loadingEl);
+      try {
+        const res = await invokeIpc('workspace_butler_council', {
+          scope,
+          action: 'my_escalations',
+          payload: {},
+        });
+        loadingEl.remove();
+        const list = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+        if (!list.length) {
+          escPop.append(el('p', 'prism-butler-esc-empty', '近期暂无转交至协同群的协助请求。'));
+          return;
+        }
+        const statusText = (st) => (st === 'resolved' ? '已协助处理' : st === 'rejected' ? '暂不放行' : '待处理');
+        const statusClass = (st) => (st === 'resolved' ? 'is-resolved' : st === 'rejected' ? 'is-rejected' : 'is-pending');
+        for (const item of list.slice(0, 10)) {
+          const row = el('div', 'prism-butler-esc-item');
+          const top = el('div', 'prism-butler-esc-row');
+          const perm = el('code', 'prism-butler-esc-perm', String(item?.permission || 'restricted_action'));
+          const badge = el('span', `prism-butler-esc-badge ${statusClass(item?.status)}`, statusText(item?.status));
+          top.append(perm, badge);
+          const metaParts = [];
+          if (item?.create_time) metaParts.push(String(item.create_time).slice(0, 16).replace('T', ' '));
+          if (item?.resolved_by_name) metaParts.push(`处理人：${item.resolved_by_name}`);
+          const meta = el('div', 'prism-butler-esc-meta', metaParts.join(' · '));
+          row.append(top, meta);
+          if (item?.resolution_note) {
+            row.append(el('p', 'prism-butler-esc-note', `说明：${item.resolution_note}`));
+          }
+          escPop.append(row);
+        }
+      } catch (err) {
+        loadingEl.remove();
+        escPop.append(el('p', 'prism-butler-esc-empty', typeof err === 'string' ? err : '暂时无法获取转交回执，请稍后重试。'));
+      }
+    }
+
     prefsBtn.addEventListener('click', () => {
       const next = pop.hidden;
       pop.hidden = !next;
       prefsBtn.setAttribute('aria-expanded', String(next));
+      if (next) {
+        escPop.hidden = true;
+        escBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
+
+    escBtn.addEventListener('click', () => {
+      const next = escPop.hidden;
+      escPop.hidden = !next;
+      escBtn.setAttribute('aria-expanded', String(next));
+      if (next) {
+        pop.hidden = true;
+        prefsBtn.setAttribute('aria-expanded', 'false');
+        void loadEscalations();
+      }
     });
 
     const gitBanner = el('div', 'prism-butler-git-banner');
@@ -762,11 +919,15 @@
 
     root.addEventListener?.('prism:git-status-updated', (e) => syncGitPrompt(e?.detail));
     root.addEventListener?.('prism:butler-cursor-mode', syncModeBtn);
+    root.addEventListener?.('prism:butler-escalation-created', () => {
+      if (!escPop.hidden) void loadEscalations();
+    });
 
-    bar.append(modeBtn, prefsBtn, exportBtn);
+    bar.append(modeBtn, prefsBtn, escBtn, exportBtn);
     controls.insertAdjacentElement('afterend', bar);
     bar.insertAdjacentElement('afterend', pop);
-    pop.insertAdjacentElement('afterend', gitBanner);
+    pop.insertAdjacentElement('afterend', escPop);
+    escPop.insertAdjacentElement('afterend', gitBanner);
 
     const existingGit = root.prismLocalWorkspace?.getGitStatus?.();
     if (existingGit) syncGitPrompt(existingGit);

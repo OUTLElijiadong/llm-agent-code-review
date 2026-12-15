@@ -436,10 +436,18 @@
     const chatTitle = document.createElement('h3');
     chatTitle.textContent = '协同群实时沟通与提醒流';
 
+    const isPendingTicketMessage = (msg) => {
+      const opsPending = Boolean(msg?.meta?.ops_request && msg.meta.ops_request.status === 'pending' && msg.meta.ops_request.action);
+      const escPending = msg?.meta?.type === 'permission_escalation' && String(msg.meta?.status || 'pending') === 'pending';
+      return opsPending || escPending;
+    };
+    const pendingTicketCount = (overview.messages || []).filter(isPendingTicketMessage).length;
+
     const filterRow = document.createElement('div');
     filterRow.className = 'prism-council-filters';
     const FILTER_SPECS = [
       ['all', '全部'],
+      ['pending_tickets', pendingTicketCount ? `待处理工单 (${pendingTicketCount})` : '待处理工单'],
       ['approvals', '审批'],
       ...(overview.ops_summary?.available ? [['ops', '运维']] : []),
       ['chat', '对话'],
@@ -500,6 +508,7 @@
     feed.className = 'prism-council-feed';
 
     const visibleMessages = (overview.messages || []).filter((msg) => {
+      if (kindFilter === 'pending_tickets' && !isPendingTicketMessage(msg)) return false;
       if (kindFilter === 'approvals' && !['approval_remind', 'approval_created', 'approval_decided', 'auto_approved'].includes(msg.message_kind)) return false;
       if (kindFilter === 'ops' && msg.message_kind !== 'ops_notice') return false;
       if (kindFilter === 'chat' && msg.message_kind !== 'chat') return false;
@@ -570,18 +579,24 @@
         const escRow = document.createElement('div');
         escRow.className = 'prism-ed-finding-actions';
         if (canResolve) {
+          const noteInput = document.createElement('input');
+          noteInput.type = 'text';
+          noteInput.className = 'prism-council-note-input';
+          noteInput.maxLength = 240;
+          noteInput.placeholder = '填写说明/替代指引（可选）';
+          noteInput.disabled = decidingId === msg.id;
           const okBtn = document.createElement('button');
           okBtn.type = 'button';
           okBtn.className = 'primary';
           okBtn.textContent = decidingId === msg.id ? '处理中…' : '标记已协助处理';
           okBtn.disabled = decidingId === msg.id;
-          okBtn.addEventListener('click', () => void resolveEscalation(msg.id, 'resolved'));
+          okBtn.addEventListener('click', () => void resolveEscalation(msg.id, 'resolved', noteInput.value.trim()));
           const rejBtn = document.createElement('button');
           rejBtn.type = 'button';
           rejBtn.textContent = '暂不放行';
           rejBtn.disabled = decidingId === msg.id;
-          rejBtn.addEventListener('click', () => void resolveEscalation(msg.id, 'rejected'));
-          escRow.append(okBtn, rejBtn);
+          rejBtn.addEventListener('click', () => void resolveEscalation(msg.id, 'rejected', noteInput.value.trim()));
+          escRow.append(noteInput, okBtn, rejBtn);
         } else if (escStatus !== 'pending') {
           const tag = document.createElement('span');
           tag.className = `prism-council-badge${escStatus === 'resolved' ? ' is-auto' : ''}`;
@@ -956,7 +971,7 @@
     }
   }
 
-  async function resolveEscalation(messageId, resolution) {
+  async function resolveEscalation(messageId, resolution, note = '') {
     const scope = scopeNow();
     if (!scope || !invokeTauri) return;
     decidingId = messageId;
@@ -965,7 +980,7 @@
       await invokeTauri('workspace_butler_council', {
         scope,
         action: 'resolve_escalation',
-        payload: { message_id: messageId, resolution, note: '' },
+        payload: { message_id: messageId, resolution, note: String(note || '').trim() },
       });
       root.prismUX?.hud?.('check', resolution === 'resolved' ? '已标记为已协助处理' : '已标记为暂不放行');
       await refresh(true);
