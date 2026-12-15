@@ -177,6 +177,17 @@ function toggleMention(node: CouncilParticipant): void {
   }
 }
 
+function clearMentions(): void {
+  const keys = new Set(selectedMentions.value)
+  for (const node of overview.value?.participants || []) {
+    if (keys.has(node.butler_key)) {
+      draftMessage.value = draftMessage.value.replace(`@${node.owner_name}`, '')
+    }
+  }
+  draftMessage.value = draftMessage.value.replace(/\s{2,}/g, ' ').trimStart()
+  selectedMentions.value = []
+}
+
 function onFeedScroll(): void {
   const el = feedRef.value
   if (!el) return
@@ -923,7 +934,10 @@ onBeforeUnmount(() => {
               <el-button type="primary" native-type="submit" :loading="sending">发送</el-button>
             </div>
             <div class="compose-meta">
-              <span v-if="selectedMentions.length">已 @ {{ selectedMentions.length }} 位协同小菱</span>
+              <span v-if="selectedMentions.length" class="mention-status">
+                已 @ {{ selectedMentions.length }} 位协同小菱
+                <button type="button" class="clear-mentions-btn" @click="clearMentions">清空 @</button>
+              </span>
               <span>{{ draftMessage.length }} / 2000</span>
             </div>
           </form>
@@ -1137,6 +1151,17 @@ onBeforeUnmount(() => {
 .chat-compose { display: flex; flex-direction: column; gap: 6px; }
 .compose-row { display: flex; gap: 8px; }
 .compose-meta { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--el-text-color-secondary); }
+.mention-status { display: inline-flex; align-items: center; gap: 6px; }
+.clear-mentions-btn {
+  padding: 0 6px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.clear-mentions-btn:hover { color: var(--el-color-primary); border-color: var(--el-color-primary-light-5); }
 .ops-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
 .ops-item { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; padding: 12px; border-radius: 8px; border: 1px solid var(--el-border-color-lighter); }
 .ops-info { display: flex; flex-direction: column; gap: 4px; }

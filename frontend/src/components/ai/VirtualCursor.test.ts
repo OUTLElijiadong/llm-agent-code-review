@@ -436,4 +436,37 @@ describe('VirtualCursor real navigation click', () => {
     expect(navigate).toHaveBeenCalledOnce()
     main.remove()
   })
+
+  it('executes navigation immediately without cursor animation when explicit silent mode is stored', async () => {
+    window.localStorage.setItem('prism:butler:prefs', JSON.stringify({ cursor_mode: 'silent' }))
+    const navigate = vi.fn()
+    wrapper = mount(VirtualCursor, { global: { stubs: { Transition: false } } })
+
+    requestXiaolingNavigation('/reviews', '审查任务', navigate)
+    await flushPromises()
+
+    expect(navigate).toHaveBeenCalledOnce()
+    expect(wrapper.find('.virtual-cursor-layer').exists()).toBe(false)
+  })
+
+  it('dismisses the visible cursor layer when pressing Escape', async () => {
+    const navigate = vi.fn()
+    target = document.createElement('button')
+    target.dataset.route = '/projects'
+    target.textContent = '我的项目'
+    target.getBoundingClientRect = () => ({
+      x: 40, y: 60, left: 40, top: 60, right: 160, bottom: 100,
+      width: 120, height: 40, toJSON: () => ({}),
+    })
+    document.body.appendChild(target)
+    wrapper = mount(VirtualCursor, { global: { stubs: { Transition: false } } })
+
+    requestXiaolingNavigation('/projects', '我的项目', navigate, target)
+    await flushPromises()
+    expect(wrapper.find('.virtual-cursor-layer').exists()).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('.virtual-cursor-layer').exists()).toBe(false)
+  })
 })

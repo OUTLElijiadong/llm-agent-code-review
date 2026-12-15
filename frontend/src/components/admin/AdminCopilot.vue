@@ -74,6 +74,7 @@ import {
   type ResponseToolCall,
   type ResponseToolCallStatus,
 } from '@/utils/responsesTimeline'
+import dayjs from 'dayjs'
 import type {
   ButlerAlternativeOption,
   ButlerDenialRecovery,
@@ -84,7 +85,8 @@ import type {
   ResponsesStreamHandle,
   ResponseStreamEvent,
 } from '@/types/responses'
-import { escalatePermissionToCouncil } from '@/api/butlerCouncil'
+import { escalatePermissionToCouncil, fetchMyEscalations } from '@/api/butlerCouncil'
+import { useButlerPrefs } from '@/composables/useButlerPrefs'
 import {
   agentResponseSessionPollInterval,
   isAgentResponseSessionActive,
@@ -185,6 +187,101 @@ const useAdminHeaderTrigger = computed(() => (
 const triggerTeleportTarget = computed(() => useAdminHeaderTrigger.value ? adminHeaderTriggerSlot.value! : 'body')
 const loading = ref(false)
 const showTyping = ref(false)
+const butlerPrefsOpen = ref(false)
+const { butlerPrefs, hasCustomButlerPrefs, isSilentCursorMode } = useButlerPrefs()
+
+interface MyEscalationReceipt {
+  id: number
+  permission: string
+  status: string
+  channel_scope: string
+  enterprise_id: number | null
+  resolved_by_name?: string | null
+  resolution_note?: string
+  resolved_at?: string | null
+  create_time: string
+}
+
+const myEscalationsOpen = ref(false)
+const myEscalationsLoading = ref(false)
+const myEscalations = ref<MyEscalationReceipt[]>([])
+const myEscalationsError = ref('')
+
+function escalationStatusLabel(status: string): string {
+  if (status === 'resolved') return '已协助处理'
+  if (status === 'rejected') return '暂不放行'
+  return '待处理'
+}
+
+async function loadMyEscalations(): Promise<void> {
+  myEscalationsLoading.value = true
+  myEscalationsError.value = ''
+  try {
+    const items = await fetchMyEscalations(10)
+    myEscalations.value = Array.isArray(items) ? items : []
+  } catch {
+    myEscalationsError.value = '暂时无法获取转交回执，请稍后重试'
+  } finally {
+    myEscalationsLoading.value = false
+  }
+}
+
+function toggleButlerPrefs(): void {
+  const next = !butlerPrefsOpen.value
+  butlerPrefsOpen.value = next
+  if (next) myEscalationsOpen.value = false
+}
+
+function toggleMyEscalations(): void {
+  const next = !myEscalationsOpen.value
+  myEscalationsOpen.value = next
+  if (next) {
+    butlerPrefsOpen.value = false
+    void loadMyEscalations()
+  }
+}
+
+function exportConversationMarkdown(): void {
+  const rows = messages.value.filter(entry => entry.payload.type === 'text' && entry.payload.content && !isWelcomeText(entry.payload.content))
+  if (!rows.length) {
+    ElMessage.info('当前对话暂无可导出的正文内容')
+    return
+  }
+  const lines = [
+    '# 小菱管理助手对话记录',
+    '',
+    `- 导出时间：${dayjs().format('YYYY-MM-DD HH:mm:ss')}`,
+    `- 会话编号：${sessionId.value || '当前会话'}`,
+    '',
+    '---',
+    '',
+  ]
+  for (const entry of rows) {
+    const content = entry.payload.type === 'text' ? (entry.payload.content || '').trim() : ''
+    if (!content) continue
+    lines.push(entry.role === 'user' ? '## 管理员' : '## 小菱 · 管理助手', '', content, '')
+    if (entry.toolCalls?.length) {
+      lines.push('**执行步骤：**')
+      for (const tc of entry.toolCalls) {
+        const note = tc.subject || tc.resultPreview
+        lines.push(`- \`${tc.name}\` · ${tc.status}${note ? `：${note}` : ''}`)
+      }
+      lines.push('')
+    }
+    lines.push('---', '')
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `prism-admin-xiaoling-${dayjs().format('YYYYMMDD-HHmmss')}.md`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+  ElMessage.success('已导出 Markdown 对话记录')
+}
+
 const escalatingAdminDenialKeys = reactive(new Set<string>())
 const escalatedAdminDenialKeys = reactive(new Set<string>())
 
@@ -219,6 +316,7 @@ async function handleAdminDenialAlternative(alt: ButlerAlternativeOption, recove
       })
       escalatedAdminDenialKeys.add(key)
       ElMessage.success(res.deduped ? '30 秒内已投递过同类协同请求，管理员正在处理' : '已将协助请求投递至管理员小菱协同群')
+      void loadMyEscalations()
     } catch {
       ElMessage.warning('暂未投递成功，已复制申请模板，可直接联系管理员')
       if (recovery?.handoff_template) void navigator.clipboard?.writeText(recovery.handoff_template)
@@ -468,7 +566,9 @@ const runStatusLabel = computed(() => (
 ))
 /** 页面操作类工具运行中时显示全屏彩框与虚拟鼠标。 */
 const pageActionActive = computed(() => (
-  ['thinking', 'working'].includes(mascotStatus.value) && isPageActionTool(lastActiveToolName.value)
+  ['thinking', 'working'].includes(mascotStatus.value)
+  && isPageActionTool(lastActiveToolName.value)
+  && !isSilentCursorMode.value
 ))
 const canSend = computed(() => (
   (inputText.value.trim().length > 0 || pendingImages.value.length > 0)
@@ -1622,6 +1722,7 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
       page_context: currentPageContext(
         activeRoute?.path || window.location.pathname,
         typeof activeRoute?.query?.section === 'string' ? activeRoute.query.section : '',
+        hasCustomButlerPrefs.value ? butlerPrefs : undefined,
       ),
     }
     : payload
@@ -2448,6 +2549,26 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
             title="进入管理员小菱协同群与动态运维"
             @click="openButlerCouncil"
           >协同群</button>
+          <button
+            class="header-mini-btn"
+            type="button"
+            title="设置小菱管家偏好"
+            :aria-expanded="butlerPrefsOpen"
+            @click="toggleButlerPrefs"
+          >偏好</button>
+          <button
+            class="header-mini-btn"
+            type="button"
+            title="查看我的权限转交回执"
+            :aria-expanded="myEscalationsOpen"
+            @click="toggleMyEscalations"
+          >回执</button>
+          <button
+            class="header-mini-btn"
+            type="button"
+            title="导出当前对话为 Markdown"
+            @click="exportConversationMarkdown"
+          >导出</button>
           <AssistantSurfaceSwitch current="admin" :admin-unread="unreadAlerts" @select="emit('switch-surface', $event)" />
           <div id="roundtable-admin-assistant-slot" class="roundtable-assistant-slot"></div>
           <button class="icon-button" type="button" aria-label="收起管理副驾驶" title="收起" @click="closePanel()">
@@ -2455,6 +2576,68 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
           </button>
         </div>
       </header>
+
+      <div v-if="butlerPrefsOpen" class="butler-prefs-popover">
+        <label class="butler-pref-field">
+          <span>回答风格</span>
+          <select v-model="butlerPrefs.reply_style">
+            <option value="concise">精炼直给</option>
+            <option value="detailed">详尽展开</option>
+            <option value="coach">教学引导</option>
+          </select>
+        </label>
+        <label class="butler-pref-field">
+          <span>默认侧重</span>
+          <select v-model="butlerPrefs.review_focus">
+            <option value="balanced">全面均衡</option>
+            <option value="security">安全优先</option>
+            <option value="performance">性能优先</option>
+            <option value="maintainability">可维护性</option>
+          </select>
+        </label>
+        <label class="butler-pref-field">
+          <span>页面演示</span>
+          <select v-model="butlerPrefs.cursor_mode">
+            <option value="silent">静默快执</option>
+            <option value="guided">视觉演示</option>
+          </select>
+        </label>
+        <label class="butler-pref-field">
+          <span>自定义嘱咐</span>
+          <input v-model="butlerPrefs.custom_note" maxlength="200" placeholder="例如：涉及高危运维先给出回滚方案" >
+        </label>
+      </div>
+
+      <div v-if="myEscalationsOpen" class="butler-escalations-popover" role="region" aria-label="权限转交回执">
+        <div class="butler-esc-head">
+          <strong>我的权限转交回执</strong>
+          <button
+            type="button"
+            class="header-mini-btn"
+            :disabled="myEscalationsLoading"
+            @click="loadMyEscalations()"
+          >{{ myEscalationsLoading ? '刷新中…' : '刷新' }}</button>
+        </div>
+        <p v-if="myEscalationsLoading && !myEscalations.length" class="butler-esc-empty">正在加载转交记录…</p>
+        <p v-else-if="myEscalationsError" class="butler-esc-error">{{ myEscalationsError }}</p>
+        <p v-else-if="!myEscalations.length" class="butler-esc-empty">近期暂无转交至协同群的协助请求。</p>
+        <ul v-else class="butler-esc-list">
+          <li v-for="item in myEscalations" :key="item.id" class="butler-esc-item">
+            <div class="butler-esc-row">
+              <code class="butler-esc-perm">{{ item.permission }}</code>
+              <span
+                class="butler-esc-badge"
+                :class="item.status === 'resolved' ? 'is-resolved' : item.status === 'rejected' ? 'is-rejected' : 'is-pending'"
+              >{{ escalationStatusLabel(item.status) }}</span>
+            </div>
+            <div class="butler-esc-meta">
+              <span>{{ dayjs(item.create_time).format('MM-DD HH:mm') }}</span>
+              <span v-if="item.resolved_by_name"> · 处理人：{{ item.resolved_by_name }}</span>
+            </div>
+            <p v-if="item.resolution_note" class="butler-esc-note">说明：{{ item.resolution_note }}</p>
+          </li>
+        </ul>
+      </div>
 
       <div v-if="['thinking', 'working'].includes(mascotStatus) && lastActiveToolName" class="copilot-progress">
         {{ toolRunningPhrase(lastActiveToolName, MASCOT_NAME) }}
@@ -2616,6 +2799,68 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
                   <el-icon><DocumentCopy /></el-icon>
                 </button>
               </header>
+
+      <div v-if="butlerPrefsOpen" class="butler-prefs-popover">
+        <label class="butler-pref-field">
+          <span>回答风格</span>
+          <select v-model="butlerPrefs.reply_style">
+            <option value="concise">精炼直给</option>
+            <option value="detailed">详尽展开</option>
+            <option value="coach">教学引导</option>
+          </select>
+        </label>
+        <label class="butler-pref-field">
+          <span>默认侧重</span>
+          <select v-model="butlerPrefs.review_focus">
+            <option value="balanced">全面均衡</option>
+            <option value="security">安全优先</option>
+            <option value="performance">性能优先</option>
+            <option value="maintainability">可维护性</option>
+          </select>
+        </label>
+        <label class="butler-pref-field">
+          <span>页面演示</span>
+          <select v-model="butlerPrefs.cursor_mode">
+            <option value="silent">静默快执</option>
+            <option value="guided">视觉演示</option>
+          </select>
+        </label>
+        <label class="butler-pref-field">
+          <span>自定义嘱咐</span>
+          <input v-model="butlerPrefs.custom_note" maxlength="200" placeholder="例如：涉及高危运维先给出回滚方案" >
+        </label>
+      </div>
+
+      <div v-if="myEscalationsOpen" class="butler-escalations-popover" role="region" aria-label="权限转交回执">
+        <div class="butler-esc-head">
+          <strong>我的权限转交回执</strong>
+          <button
+            type="button"
+            class="header-mini-btn"
+            :disabled="myEscalationsLoading"
+            @click="loadMyEscalations()"
+          >{{ myEscalationsLoading ? '刷新中…' : '刷新' }}</button>
+        </div>
+        <p v-if="myEscalationsLoading && !myEscalations.length" class="butler-esc-empty">正在加载转交记录…</p>
+        <p v-else-if="myEscalationsError" class="butler-esc-error">{{ myEscalationsError }}</p>
+        <p v-else-if="!myEscalations.length" class="butler-esc-empty">近期暂无转交至协同群的协助请求。</p>
+        <ul v-else class="butler-esc-list">
+          <li v-for="item in myEscalations" :key="item.id" class="butler-esc-item">
+            <div class="butler-esc-row">
+              <code class="butler-esc-perm">{{ item.permission }}</code>
+              <span
+                class="butler-esc-badge"
+                :class="item.status === 'resolved' ? 'is-resolved' : item.status === 'rejected' ? 'is-rejected' : 'is-pending'"
+              >{{ escalationStatusLabel(item.status) }}</span>
+            </div>
+            <div class="butler-esc-meta">
+              <span>{{ dayjs(item.create_time).format('MM-DD HH:mm') }}</span>
+              <span v-if="item.resolved_by_name"> · 处理人：{{ item.resolved_by_name }}</span>
+            </div>
+            <p v-if="item.resolution_note" class="butler-esc-note">说明：{{ item.resolution_note }}</p>
+          </li>
+        </ul>
+      </div>
               <code v-for="value in entry.sensitiveResult.values" :key="value">{{ value }}</code>
               <p>{{ entry.sensitiveResult.notice }}</p>
             </section>
@@ -2830,7 +3075,12 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
 
     <AgentTeamSidePanel :team-id="selectedTeamId" @close="selectedTeamId = null" @ask-member="handleAskMember" />
     <TaskCancelConfirm :visible="cancelPromptVisible" @confirm="handleCancelConfirm" @dismiss="cancelPromptVisible = false" />
-    <XiaolingActionOverlay v-if="pageActionActive" />
+    <XiaolingActionOverlay
+      v-if="pageActionActive"
+      :step-label="lastActiveToolName ? toolRunningPhrase(lastActiveToolName, MASCOT_NAME) : ''"
+      :can-stop="sessionBusy"
+      @stop="cancelPromptVisible = true"
+    />
   </div>
 </template>
 
@@ -3662,8 +3912,115 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   opacity: 0.65;
   cursor: default;
 }
+.butler-prefs-popover {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-border-light);
+  background: rgba(91, 88, 232, 0.04);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+.butler-pref-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+  select, input {
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid var(--color-border-light);
+    background: var(--el-bg-color, #fff);
+    color: var(--color-text-primary);
+    font-size: 12px;
+  }
+}
+.butler-escalations-popover {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-border-light);
+  background: rgba(91, 88, 232, 0.04);
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.butler-esc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--color-text-primary);
+}
+.butler-esc-empty,
+.butler-esc-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.butler-esc-error {
+  color: var(--el-color-danger, #dc2626);
+}
+.butler-esc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.butler-esc-item {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border-light);
+  background: var(--el-bg-color, #fff);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.butler-esc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.butler-esc-perm {
+  font-size: 11.5px;
+  color: var(--color-text-primary);
+  word-break: break-all;
+}
+.butler-esc-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.butler-esc-badge.is-pending {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+.butler-esc-badge.is-resolved {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+.butler-esc-badge.is-rejected {
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+}
+.butler-esc-meta {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+.butler-esc-note {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--color-text-primary);
+}
 
-:global(html.dark) :is(.retry-run-btn, .table-card, .secondary-action, .expand-button, .history-load-button, .copilot-input-area, .image-upload-button, .composer textarea, .header-mini-btn, .butler-denial-card, .butler-denial-chip) {
+:global(html.dark) :is(.retry-run-btn, .table-card, .secondary-action, .expand-button, .history-load-button, .copilot-input-area, .image-upload-button, .composer textarea, .header-mini-btn, .butler-denial-card, .butler-denial-chip, .butler-prefs-popover, .butler-escalations-popover, .butler-esc-item) {
   background: var(--color-bg-card);
   border-color: var(--color-border-light);
   color: var(--color-text-primary);

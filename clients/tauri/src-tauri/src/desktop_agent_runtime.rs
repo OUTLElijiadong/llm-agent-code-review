@@ -639,6 +639,7 @@ impl IncrementalSse {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_sse_frames(text: &str) -> Vec<SseFrame> {
     let mut parser = IncrementalSse::default();
     let mut frames = parser.push(text.as_bytes());

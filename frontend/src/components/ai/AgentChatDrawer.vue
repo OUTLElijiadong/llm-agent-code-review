@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { currentPageContext, type ButlerPrefsHint } from '@/utils/pageContext'
+import { currentPageContext } from '@/utils/pageContext'
+import { useButlerPrefs } from '@/composables/useButlerPrefs'
 import { pageActionTargetHint, notifyCompletedPageAction, notifyVerifiedTeamPageActions, applyTeamResultToToolCalls } from '@/utils/agentPageActions'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { adminAssistantUnreadKey } from '@/utils/assistantSurface'
@@ -30,6 +31,7 @@ import ResponseToolTimeline from '@/components/ai/responses/ResponseToolTimeline
 import AgentTeamTrace from '@/components/ai/AgentTeamTrace.vue'
 import AgentTeamWindow from '@/components/ai/AgentTeamWindow.vue'
 import TaskCancelConfirm from '@/components/ai/TaskCancelConfirm.vue'
+import XiaolingActionOverlay from '@/components/ai/XiaolingActionOverlay.vue'
 import { isPageActionTool, toolDisplayInfo, toolRunningPhrase } from '@/utils/toolDisplay'
 import { notifyRoundtableToolCompleted } from '@/utils/roundtableNotifications'
 import { useAgentActivityStore } from '@/stores/agentActivity'
@@ -256,46 +258,9 @@ function selectAtItem(item: typeof atPresets[number]): void {
   void nextTick(() => chatInputRef.value?.focus())
 }
 
-// Xiaoling Butler preferences (persisted locally + forwarded to AgentPageContext.butler_prefs)
-const BUTLER_PREFS_KEY = 'prism:butler:prefs'
+// Xiaoling Butler preferences (shared reactive state + forwarded to AgentPageContext.butler_prefs)
 const butlerPrefsOpen = ref(false)
-const hasCustomButlerPrefs = ref(false)
-function loadButlerPrefs(): Required<ButlerPrefsHint> {
-  try {
-    const raw = localStorage.getItem(BUTLER_PREFS_KEY)
-    if (raw) hasCustomButlerPrefs.value = true
-    const parsed = raw ? JSON.parse(raw) : {}
-    return {
-      reply_style: ['concise', 'detailed', 'coach'].includes(parsed.reply_style) ? parsed.reply_style : 'concise',
-      review_focus: ['security', 'performance', 'maintainability', 'balanced'].includes(parsed.review_focus) ? parsed.review_focus : 'balanced',
-      cursor_mode: parsed.cursor_mode === 'guided' ? 'guided' : 'silent',
-      custom_note: typeof parsed.custom_note === 'string' ? parsed.custom_note.slice(0, 200) : '',
-    }
-  } catch {
-    return { reply_style: 'concise', review_focus: 'balanced', cursor_mode: 'silent', custom_note: '' }
-  }
-}
-const butlerPrefs = reactive<Required<ButlerPrefsHint>>(loadButlerPrefs())
-watch(butlerPrefs, (val) => {
-  hasCustomButlerPrefs.value = (
-    val.reply_style !== 'concise'
-    || val.review_focus !== 'balanced'
-    || val.cursor_mode !== 'silent'
-    || Boolean(val.custom_note?.trim())
-  )
-  try {
-    if (hasCustomButlerPrefs.value) {
-      localStorage.setItem(BUTLER_PREFS_KEY, JSON.stringify({
-        reply_style: val.reply_style,
-        review_focus: val.review_focus,
-        cursor_mode: val.cursor_mode,
-        custom_note: String(val.custom_note || '').slice(0, 200),
-      }))
-    } else {
-      localStorage.removeItem(BUTLER_PREFS_KEY)
-    }
-  } catch { /* ignore */ }
-}, { deep: true })
+const { butlerPrefs, hasCustomButlerPrefs, isSilentCursorMode } = useButlerPrefs()
 
 function exportConversationMarkdown(): void {
   const rows = messages.value.filter(m => m.content && !isWelcomeText(m.content))
@@ -666,6 +631,11 @@ const mascotStatus = computed<'idle' | 'thinking' | 'working' | 'waiting' | 'err
 })
 const runStatusLabel = computed(() => (
   ({ idle: '空闲', thinking: '思考中', working: '运行中', waiting: '等待你操作', error: '遇到问题' })[mascotStatus.value]
+))
+const pageActionActive = computed(() => (
+  ['thinking', 'working'].includes(mascotStatus.value)
+  && isPageActionTool(lastActiveToolName.value)
+  && !isSilentCursorMode.value
 ))
 
 /** 小菱执行进度:统计当前会话中「最新一轮」工具调用的完成情况。 */
@@ -1062,6 +1032,7 @@ async function restoreSession(): Promise<void> {
   try {
     const requestedSessionId = sessionId.value
     const requestedUserId = userStore.profile?.id
+    const startPollGeneration = sessionPollGeneration
     const cached = loadAgentChatSnapshot(requestedSessionId, chatStorageKey.value)
     restoreCachedTeams(cached?.teams)
     // 本地导航没有服务端副本；先恢复显示，网络失败也不能用欢迎语覆盖唯一记录。
@@ -1070,9 +1041,16 @@ async function restoreSession(): Promise<void> {
     }))
     const session = await getAgentResponseSession('user', requestedSessionId)
     if (!scopeCurrent()) return
-    // 恢复过程中用户已切到其他会话或发起新流:旧恢复结果作废,不覆盖当前状态。
-    if (!scopeCurrent() || requestedSessionId !== sessionId.value || requestedUserId !== userStore.profile?.id || loading.value || activeResponse) {
-      scheduleSessionPoll()
+    // 恢复过程中用户已切到其他会话或发起新流:旧恢复结果作废,不覆盖当前状态,且保留待核对态的即时轮询。
+    if (
+      !scopeCurrent()
+      || requestedSessionId !== sessionId.value
+      || requestedUserId !== userStore.profile?.id
+      || loading.value
+      || activeResponse
+      || startPollGeneration !== sessionPollGeneration
+    ) {
+      scheduleSessionPoll(runStatusSyncPending.value)
       return
     }
     sessionRun.value = session.run
@@ -1097,7 +1075,7 @@ async function restoreSession(): Promise<void> {
       if (!scopeCurrent()) return
       await restoreTerminalTeamProgress(session, scopeCurrent)
       if (!scopeCurrent()) return
-      scheduleSessionPoll()
+      scheduleSessionPoll(runStatusSyncPending.value)
       return
     }
     const toolCalls: ResponseToolCall[] = []
@@ -1121,7 +1099,7 @@ async function restoreSession(): Promise<void> {
     if (!scopeCurrent()) return
     await restoreTerminalTeamProgress(session, scopeCurrent)
     if (!scopeCurrent()) return
-    scheduleSessionPoll()
+    scheduleSessionPoll(runStatusSyncPending.value)
   } catch {
     if (!scopeCurrent()) return
     // HTTP 层已给出错误提示；保留本地会话不覆盖用户输入。
@@ -2208,6 +2186,7 @@ async function runResponse(payload: Record<string, unknown>, onDeferred?: () => 
       activeResponse = null
       loading.value = false
       showTyping.value = false
+      lastActiveToolName.value = ''
       await nextTick()
       if (scopeCurrent() && activeResponse === null) {
         scrollToBottom()
@@ -2565,6 +2544,11 @@ function handleKeydown(e: KeyboardEvent): void {
 /** 面板级快捷键:`/` 从任意处聚焦输入框(输入中不拦截,不影响中文输入)。 */
 function handleGlobalKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape' && props.visible) {
+    if (butlerPrefsOpen.value || myEscalationsOpen.value) {
+      butlerPrefsOpen.value = false
+      myEscalationsOpen.value = false
+      return
+    }
     close()
     return
   }
@@ -3789,6 +3773,12 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
       @ask-member="handleAskMember"
     />
     <TaskCancelConfirm :visible="cancelPromptVisible" @confirm="handleCancelConfirm" @dismiss="cancelPromptVisible = false" />
+    <XiaolingActionOverlay
+      v-if="pageActionActive"
+      :step-label="lastActiveToolName ? toolRunningPhrase(lastActiveToolName) : ''"
+      :can-stop="canStopResponse"
+      @stop="requestStopResponse"
+    />
   </Teleport>
 </template>
 

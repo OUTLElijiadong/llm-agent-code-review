@@ -922,6 +922,19 @@
     root.addEventListener?.('prism:butler-escalation-created', () => {
       if (!escPop.hidden) void loadEscalations();
     });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        if (!pop.hidden) {
+          pop.hidden = true;
+          prefsBtn.setAttribute('aria-expanded', 'false');
+        }
+        if (!escPop.hidden) {
+          escPop.hidden = true;
+          escBtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
 
     bar.append(modeBtn, prefsBtn, escBtn, exportBtn);
     controls.insertAdjacentElement('afterend', bar);

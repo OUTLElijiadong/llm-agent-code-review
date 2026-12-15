@@ -142,9 +142,13 @@ watch(
   { immediate: true },
 )
 
+const councilAccessible = ref(false)
+const councilUnreadCount = ref(0)
+const councilPendingCount = ref(0)
+
 function isVisibleInWorkspace(path: string): boolean {
   if (path === '/forum' && workspaceStore.hasEnterpriseMembership !== false) return false
-  if (path === '/butler-council' && !isAdmin.value && workspaceStore.activeSpace !== 'enterprise') return false
+  if (path === '/butler-council' && !isAdmin.value && workspaceStore.activeSpace !== 'enterprise' && !councilAccessible.value) return false
   const target = router.resolve({ path })
   return target.meta.workspace !== 'personal' || workspaceStore.activeSpace === 'personal'
 }
@@ -180,8 +184,6 @@ const sidebarCounts = ref<{ runningTasks: number; severeIssues: number }>({
   runningTasks: 0,
   severeIssues: 0,
 })
-const councilUnreadCount = ref(0)
-const councilPendingCount = ref(0)
 let stopCouncilStream: (() => void) | undefined
 let councilEpoch = 0
 
@@ -193,9 +195,13 @@ function teardownCouncilStream(): void {
 async function syncCouncilLiveBadge(): Promise<void> {
   const myEpoch = ++councilEpoch
   teardownCouncilStream()
-  const eligible = (isAdmin.value || workspaceStore.activeSpace === 'enterprise')
-    && Boolean(userStore.profile?.id && userStore.token)
+  const eligible = (
+    isAdmin.value
+    || workspaceStore.activeSpace === 'enterprise'
+    || workspaceStore.hasEnterpriseMembership === true
+  ) && Boolean(userStore.profile?.id && userStore.token)
   if (!eligible) {
+    councilAccessible.value = false
     councilUnreadCount.value = 0
     councilPendingCount.value = 0
     return
@@ -203,6 +209,7 @@ async function syncCouncilLiveBadge(): Promise<void> {
   try {
     const access = await fetchCouncilAccess()
     if (myEpoch !== councilEpoch) return
+    councilAccessible.value = Boolean(access?.accessible)
     if (!access?.accessible) {
       councilUnreadCount.value = 0
       councilPendingCount.value = 0
@@ -222,12 +229,13 @@ async function syncCouncilLiveBadge(): Promise<void> {
     }
     stopCouncilStream = cleanup
   } catch {
+    councilAccessible.value = false
     // 协同群未授权或临时断网时不阻塞侧栏渲染
   }
 }
 
 watch(
-  () => [isAdmin.value, workspaceStore.activeSpace, userStore.profile?.id ?? null, userStore.token] as const,
+  () => [isAdmin.value, workspaceStore.activeSpace, workspaceStore.hasEnterpriseMembership, userStore.profile?.id ?? null, userStore.token] as const,
   () => {
     void syncCouncilLiveBadge()
   },

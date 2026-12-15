@@ -9,6 +9,7 @@ import {
   isSafeXiaolingRoute,
   type XiaolingNavigationRequest,
 } from '@/utils/xiaolingNavigation'
+import { isExplicitSilentCursorMode } from '@/composables/useButlerPrefs'
 
 /**
  * 小菱「帮我操作」虚拟鼠标(真实定位版):
@@ -432,6 +433,7 @@ function moveToTarget(): void {
 
 /** Browser bridge 负责真实动作；本事件仅可视化已定位的控件，绝不重复点击。 */
 function handleBrowserTarget(event: Event): void {
+  if (isExplicitSilentCursorMode()) return
   const detail = (event as CustomEvent<{ element?: HTMLElement; action?: string; label?: string }>).detail
   if (!(detail?.element instanceof HTMLElement) || !isVisibleTarget(detail.element)) return
   if (!['click', 'fill', 'select', 'check', 'scroll'].includes(detail.action || '')) return
@@ -471,11 +473,18 @@ function finishRequestedNavigation(success: boolean): void {
   requestedActivityKey = ''
 }
 
-/** 接收已通过组件权限校验的导航请求，并启动全局可视化点击。 */
+/** 接收已通过组件权限校验的导航请求，并启动全局可视化点击（静默模式直接快执）。 */
 function handleNavigationRequest(event: Event): void {
   const detail = (event as CustomEvent<XiaolingNavigationRequest>).detail
   if (!detail || !isSafeXiaolingRoute(detail.route) || typeof detail.execute !== 'function') return
   detail.handled = true
+  if (isExplicitSilentCursorMode()) {
+    void Promise.resolve()
+      .then(() => detail.execute())
+      .then(() => detail.onSettled?.(true))
+      .catch(() => detail.onSettled?.(false))
+    return
+  }
   if (requestedActivityKey) store.end(requestedActivityKey)
   interruptRequestedNavigation()
   let executed = false
@@ -550,11 +559,36 @@ watch(
   },
 )
 
+function handleKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || !visible.value) return
+  activitySequence += 1
+  window.clearTimeout(arriveTimer)
+  window.clearTimeout(clickTimer)
+  window.clearTimeout(haloTimer)
+  window.clearTimeout(clickStateTimer)
+  window.cancelAnimationFrame(startRaf)
+  window.cancelAnimationFrame(targetRaf)
+  visible.value = false
+  arrived.value = false
+  clicking.value = false
+  targetBox.value = null
+  interruptRequestedNavigation()
+  requestedNavigation = null
+  requestedActivityKey = ''
+  browserTarget = null
+  if (browserActivityKey) {
+    store.end(browserActivityKey)
+    browserActivityKey = ''
+  }
+  clearHalo()
+}
+
 onMounted(() => {
   window.addEventListener(XIAOLING_NAVIGATION_EVENT, handleNavigationRequest)
   window.addEventListener('prism:site-browser-target', handleBrowserTarget)
   window.addEventListener('resize', syncTargetGeometry)
   window.addEventListener('scroll', syncTargetGeometry, true)
+  window.addEventListener('keydown', handleKeydown)
 })
 
 onBeforeUnmount(() => {
@@ -568,6 +602,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('prism:site-browser-target', handleBrowserTarget)
   window.removeEventListener('resize', syncTargetGeometry)
   window.removeEventListener('scroll', syncTargetGeometry, true)
+  window.removeEventListener('keydown', handleKeydown)
   if (browserActivityKey) store.end(browserActivityKey)
   if (requestedActivityKey) store.end(requestedActivityKey)
   activitySequence += 1

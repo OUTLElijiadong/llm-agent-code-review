@@ -397,4 +397,24 @@ describe('AppSidebar ordinary member navigation', () => {
     wrapper.unmount()
     expect(harness.councilStreamStop).toHaveBeenCalled()
   })
+
+  it('企业管理员在个人空间下依然能看到小菱协同群入口与待处理徽标', async () => {
+    harness.role = 'user'
+    harness.enterpriseMember = true
+    harness.activeSpace = 'personal'
+    harness.councilAccess.mockResolvedValue({
+      accessible: true,
+      role_kind: 'enterprise_admin',
+      butler_name: '企业管理员小菱',
+      can_ops: false,
+      can_execute_ops: false,
+      pending_count: 3,
+    })
+    const wrapper = mountSidebar()
+    await flushPromises()
+    const item = wrapper.find('[data-route="/butler-council"]')
+    expect(item.exists()).toBe(true)
+    expect(item.text()).toContain('3')
+    wrapper.unmount()
+  })
 })
