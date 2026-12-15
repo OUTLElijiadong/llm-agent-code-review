@@ -428,6 +428,7 @@
   let lastMultiFilePatches = [];
   let findQuery = '';
   let findActiveLine = 0;
+  let jumpSeq = 0;
 
   const toolbar = document.createElement('div');
   toolbar.className = 'prism-editor-toolbar-extras';
@@ -765,11 +766,10 @@
   function renderRows() {
     if (editMode) return;
     currentPath = root.prismLocalWorkspace?.activeFilePath?.() || document.getElementById('file')?.textContent || '';
-    if (currentPath !== renderedPath) {
+    const fileChanged = currentPath !== renderedPath;
+    if (fileChanged) {
       renderedPath = currentPath;
       renderLimit = 1200;
-      paper.scrollTop = 0;
-      paper.scrollLeft = 0;
     }
     currentText = typeof preview.value === 'string' ? preview.value : '';
     const lines = currentText ? currentText.split(/\r\n|\r|\n/) : [];
@@ -865,9 +865,24 @@
       frag.append(bar);
     }
     host.append(frag);
+    if (fileChanged) {
+      const seqAtRender = ++jumpSeq;
+      paper.scrollTop = 0;
+      paper.scrollLeft = 0;
+      preview.scrollTop = 0;
+      preview.scrollLeft = 0;
+      requestAnimationFrame(() => {
+        if (jumpSeq !== seqAtRender || editMode) return;
+        paper.scrollTop = 0;
+        paper.scrollLeft = 0;
+        preview.scrollTop = 0;
+        preview.scrollLeft = 0;
+      });
+    }
   }
 
   function scrollToLineRow(lineNum) {
+    jumpSeq += 1;
     const ln = Math.max(1, Number(lineNum) || 1);
     activeLineNumber = ln;
     if (editMode) return;
