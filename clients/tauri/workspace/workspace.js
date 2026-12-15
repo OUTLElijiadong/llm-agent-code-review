@@ -224,7 +224,7 @@ function refreshControls() {
   if (quickAskLing) quickAskLing.hidden = !activeFile;
   if (popoutCurrentFile) popoutCurrentFile.hidden = !activeFile;
   if (codeWrapToggle) codeWrapToggle.hidden = !activeFile;
-  if (zenModeToggle) zenModeToggle.hidden = workspace.hidden;
+  if (zenModeToggle) zenModeToggle.hidden = !activeFile;
   if (entriesFilter) entriesFilter.hidden = workspace.hidden;
   if (quickOpenBtn) quickOpenBtn.hidden = workspace.hidden || !scope;
   if (workspaceSearchBtn) workspaceSearchBtn.hidden = workspace.hidden || !scope;
@@ -1904,6 +1904,9 @@ async function batchReviewPaths(paths) {
     const list = document.createElement('ul');
     list.className = 'prism-batch-list';
     for (const item of reply.items || []) {
+      if (item.path && Array.isArray(item.findings) && item.findings.length) {
+        syncFindingsForFile({ relative_path: item.path, findings: item.findings });
+      }
       const li = document.createElement('li');
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1911,6 +1914,9 @@ async function batchReviewPaths(paths) {
         ? `${item.path} · 读取失败：${item.error}`
         : `${item.path} · ${item.findings.length ? `${item.findings.length} 条规则发现` : '未发现规则问题'}`;
       btn.addEventListener('click', () => {
+        if (item.path && Array.isArray(item.findings) && item.findings.length) {
+          syncFindingsForFile({ relative_path: item.path, findings: item.findings });
+        }
         const firstLine = item.findings?.[0]?.line || 1;
         void openWorkspaceFileByPath(item.path, firstLine);
       });
@@ -2395,10 +2401,11 @@ document.addEventListener('keydown', (e) => {
   } else if (key === 'd' && e.shiftKey && !blocked) {
     e.preventDefault();
     window.prismPopout?.openCurrent?.();
-  } else if (key === 'f' && !e.shiftKey && !workspace.hidden && activeFile && !blocked) {
+  } else if ((key === 'f' || e.code === 'KeyF') && !e.shiftKey && !workspace.hidden && activeFile && !blocked) {
     e.preventDefault();
+    e.stopImmediatePropagation();
     openCodeFindBar();
-  } else if (key === 'g' && !e.shiftKey && !workspace.hidden && activeFile && !blocked) {
+  } else if ((key === 'g' || e.code === 'KeyG') && !e.shiftKey && !workspace.hidden && activeFile && !blocked) {
     e.preventDefault();
     openGotoLineBar();
   } else if (key === 'w' && !e.shiftKey && !workspace.hidden && activeFile && !blocked) {
@@ -2411,7 +2418,7 @@ document.addEventListener('keydown', (e) => {
       if (openTabs[idx].path !== activeFile) void openWorkspaceFileByPath(openTabs[idx].path);
     }
   }
-});
+}, true);
 
 let lastExternalCheckAt = 0;
 let externalSyncBusy = false;

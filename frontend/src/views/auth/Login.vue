@@ -77,13 +77,24 @@ function startCooldown(until: number): void {
   }
 }
 
+function onGlobalKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape") {
+    ElMessage.closeAll()
+    if (loginError.value) loginError.value = ""
+  }
+}
+
 onMounted(() => {
+  window.addEventListener("keydown", onGlobalKeydown)
   try {
     const until = Number(sessionStorage.getItem(cooldownStorageKey))
     if (Number.isSafeInteger(until) && until > 0) startCooldown(until)
   } catch { /* 浏览器禁用存储时仍显示本次响应的倒计时。 */ }
 })
-onBeforeUnmount(stopCooldownTimer)
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onGlobalKeydown)
+  stopCooldownTimer()
+})
 
 const form = reactive({
   username: "",
@@ -204,7 +215,7 @@ async function handleLogin(): Promise<void> {
         <div class="auth-brand">
           <span class="prism-mark on-light" aria-hidden="true"></span>
           <div>
-            <p class="auth-brand-name font-display">棱镜 Prism</p>
+            <p class="auth-brand-name font-display">Prism · 棱镜</p>
             <p class="auth-functions">代码审查 · 安全治理 · 智能体协作</p>
           </div>
         </div>
@@ -228,6 +239,7 @@ async function handleLogin(): Promise<void> {
             <el-input
               v-model="form.username"
               size="large"
+              placeholder="请输入账号"
               autocomplete="username"
             />
           </el-form-item>
@@ -236,6 +248,7 @@ async function handleLogin(): Promise<void> {
               v-model="form.password"
               type="password"
               size="large"
+              placeholder="请输入密码"
               show-password
               autocomplete="current-password"
               @keydown="updateCapsLock"
@@ -277,10 +290,6 @@ async function handleLogin(): Promise<void> {
   background: #ffffff;
 }
 
-:global(html.dark) .login-page {
-  background: var(--app-bg, #0f1219);
-}
-
 .form-wrap {
   position: relative;
   z-index: 1;
@@ -295,12 +304,6 @@ async function handleLogin(): Promise<void> {
   box-shadow:
     0 1px 2px rgba(22, 26, 36, 0.03),
     0 16px 40px -16px rgba(37, 42, 55, 0.07);
-}
-
-:global(html.dark) .form-card {
-  border-color: var(--surface-border, rgba(42, 47, 63, 0.92));
-  background: var(--surface-1, rgba(31, 35, 48, 0.94));
-  box-shadow: var(--panel-shadow);
 }
 
 .auth-brand {
@@ -357,7 +360,12 @@ async function handleLogin(): Promise<void> {
 }
 
 .prism-form {
-  :deep(.el-form-item) { margin-bottom: 18px; }
+  :deep(.el-form-item) { margin-bottom: 22px; }
+
+  :deep(.el-form-item__error) {
+    padding-top: 4px;
+    line-height: 1.35;
+  }
 
   :deep(.el-form-item__label) {
     padding-bottom: 6px;
@@ -384,11 +392,7 @@ async function handleLogin(): Promise<void> {
   }
 }
 
-:global(html.dark) .prism-form :deep(.el-input__wrapper) {
-  background: var(--el-fill-color-blank, #1f2330);
-}
-
-.login-action-slot { margin-top: 6px; }
+.login-action-slot { margin-top: 12px; }
 
 .btn-login {
   display: flex;
@@ -409,13 +413,6 @@ async function handleLogin(): Promise<void> {
 
 .btn-login:hover:not(:disabled) { background: var(--brand-600, #4a46d4); }
 .btn-login:disabled { cursor: not-allowed; opacity: 0.65; }
-
-:global(html.dark) .btn-login {
-  background: var(--brand-300, #aaa6ff);
-  color: var(--side-bg, #161a24);
-}
-
-:global(html.dark) .btn-login:hover:not(:disabled) { background: var(--brand-200, #c5c2ff); }
 
 .login-dots {
   display: inline-flex;
@@ -496,11 +493,68 @@ async function handleLogin(): Promise<void> {
   color: #b45309;
   font-size: 11.5px;
 }
-:global(html.dark) .expired-hint { color: #fcd34d; }
-:global(html.dark) .caps-tip { color: #fbbf24; }
-:global(html.dark) .login-error {
-  background: rgba(220, 73, 97, 0.14);
-  border-color: rgba(220, 73, 97, 0.35);
-  color: #fda4af;
+</style>
+
+<style lang="scss">
+html.dark .login-page {
+  background: var(--app-bg, #0f1219);
+
+  .form-card {
+    border-color: var(--surface-border, rgba(42, 47, 63, 0.92));
+    background: var(--surface-1, rgba(26, 30, 43, 0.96));
+    box-shadow: var(--panel-shadow, 0 18px 46px rgba(0, 0, 0, 0.45));
+  }
+
+  .auth-brand-name,
+  .form-title {
+    color: #eef0f4;
+  }
+
+  .auth-functions,
+  .form-sub,
+  .login-status {
+    color: #a1a7b8;
+  }
+
+  .link,
+  .client-download-entry a {
+    color: #a5b4fc;
+  }
+
+  .prism-form .el-form-item__label {
+    color: #cbd5e1;
+  }
+
+  .prism-form .el-input__wrapper {
+    background: #161a24;
+    box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.24) inset;
+  }
+
+  .prism-form .el-input__inner {
+    color: #f1f5f9;
+  }
+
+  .btn-login {
+    background: #6366f1;
+    color: #ffffff;
+  }
+
+  .btn-login:hover:not(:disabled) {
+    background: #818cf8;
+  }
+
+  .expired-hint {
+    color: #fcd34d;
+  }
+
+  .caps-tip {
+    color: #fbbf24;
+  }
+
+  .login-error {
+    background: rgba(220, 73, 97, 0.14);
+    border-color: rgba(220, 73, 97, 0.35);
+    color: #fda4af;
+  }
 }
 </style>

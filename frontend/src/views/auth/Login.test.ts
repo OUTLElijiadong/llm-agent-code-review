@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const user = vi.hoisted(() => ({ login: vi.fn(), token: '', profile: { role: 'user' } }))
-const messages = vi.hoisted(() => ({ success: vi.fn() }))
+const messages = vi.hoisted(() => ({ success: vi.fn(), closeAll: vi.fn() }))
 const ElementPlus = (createRequire(import.meta.url)('element-plus') as { default: Plugin }).default
 
 const reactiveUser = reactive(user)
@@ -51,7 +51,7 @@ afterEach(() => {
 describe('登录真实反馈', () => {
   it('入口只保留品牌、登录表单和注册路径', async () => {
     await renderLogin()
-    expect(wrapper.text()).toContain('棱镜 Prism')
+    expect(wrapper.text()).toContain('Prism · 棱镜')
     expect(wrapper.text()).toContain('代码审查 · 安全治理 · 智能体协作')
     expect(wrapper.get('h1').text()).toBe('登录')
     expect(wrapper.text()).not.toMatch(/AI CODE REVIEW|折射真相|代码审查 · 问题跟踪|构建版本|© 2026/)

@@ -85,8 +85,10 @@ onBeforeUnmount(() => {
   opacity: 0.6;
   cursor: not-allowed;
 }
+</style>
 
-:global(html.dark) .network-status-banner {
+<style>
+html.dark .network-status-banner {
   color: #fcd34d;
   background: rgba(245, 158, 11, 0.16);
 }

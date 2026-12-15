@@ -100,6 +100,9 @@
     'desktop-model-dialog',
     'desktop-account-provider',
     'personal-action-sheet',
+    'quick-open-dialog',
+    'workspace-search-dialog',
+    'prism-shortcuts-dialog',
   ]);
   const MODAL_CLASSES = ['prism-space-dialog', 'prism-action-modal', 'prism-modal-only'];
 

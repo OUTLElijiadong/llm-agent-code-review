@@ -20,11 +20,11 @@ interface ReleaseManifest {
 
 const fallback: ReleaseManifest = {
   product: 'Prism',
-  version: '0.27.31',
+  version: '0.27.32',
   platform: 'macos',
   arch: 'arm64',
   minimum_system_version: '11.0',
-  download_url: '/downloads/Prism-0.27.31-macOS-arm64.dmg',
+  download_url: '/downloads/Prism-0.27.32-macOS-arm64.dmg',
   sha256: '',
   size: 0,
   channel: 'direct-download',
@@ -36,8 +36,10 @@ const manifest = ref<ReleaseManifest>(fallback)
 const loading = ref(true)
 const copied = ref(false)
 const copiedQuarantine = ref(false)
+const copiedShasum = ref(false)
 const isMac = /mac/i.test(navigator.platform || navigator.userAgent)
 const quarantineCommand = 'xattr -dr com.apple.quarantine /Applications/Prism.app'
+const shasumCommand = computed(() => `shasum -a 256 ~/Downloads/Prism-${manifest.value.version}-macOS-${manifest.value.arch}.dmg`)
 
 const sizeText = computed(() => {
   if (!manifest.value.size) return '约 4 MB'
@@ -66,6 +68,7 @@ async function copySha(): Promise<void> {
   try {
     await navigator.clipboard.writeText(manifest.value.sha256)
     copied.value = true
+    ElMessage.closeAll()
     ElMessage.success('SHA-256 已复制')
     window.setTimeout(() => { copied.value = false }, 1600)
   } catch {
@@ -77,8 +80,21 @@ async function copyQuarantineCmd(): Promise<void> {
   try {
     await navigator.clipboard.writeText(quarantineCommand)
     copiedQuarantine.value = true
+    ElMessage.closeAll()
     ElMessage.success('终端解除隔离命令已复制')
     window.setTimeout(() => { copiedQuarantine.value = false }, 1600)
+  } catch {
+    ElMessage.warning('浏览器未允许剪贴板，请手动复制命令')
+  }
+}
+
+async function copyShasumCmd(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(shasumCommand.value)
+    copiedShasum.value = true
+    ElMessage.closeAll()
+    ElMessage.success('校验命令已复制')
+    window.setTimeout(() => { copiedShasum.value = false }, 1600)
   } catch {
     ElMessage.warning('浏览器未允许剪贴板，请手动复制命令')
   }
@@ -197,7 +213,10 @@ onMounted(loadManifest)
           <p class="eyebrow">INTEGRITY</p>
           <h2>校验下载文件</h2>
           <p>在终端执行下面的命令，输出应与页面显示的 SHA-256 完全一致。</p>
-          <pre><code>shasum -a 256 ~/Downloads/Prism-{{ manifest.version }}-macOS-{{ manifest.arch }}.dmg</code></pre>
+          <div class="verify-cmd-box">
+            <pre><code>{{ shasumCommand }}</code></pre>
+            <button type="button" class="verify-cmd-copy" @click="copyShasumCmd">{{ copiedShasum ? '已复制' : '复制' }}</button>
+          </div>
         </div>
         <div class="sha-card">
           <div class="sha-head">
@@ -335,12 +354,47 @@ h1 em { font-style: normal; color: #5b58e8; }
 .steps p { margin: 0; color: #6b7288; font-size: 13px; line-height: 1.75; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .steps code { padding: 1px 4px; border-radius: 4px; background: #f2f3f8; font-size: 11px; }
+.download-page {
+  overflow-x: hidden;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.download-page section,
+.download-page main,
+.verify > div,
+.sha-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
 .verify { display: grid; grid-template-columns: .9fr 1.1fr; gap: 36px; align-items: center; }
-.verify pre { margin: 18px 0 0; padding: 14px 16px; overflow: auto; border-radius: 10px; background: #151827; color: #c9cdf7; font-size: 11px; }
+.verify-cmd-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #151827;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.verify-cmd-box pre { margin: 0; padding: 0; flex: 1; min-width: 0; overflow-x: auto; background: transparent; color: #c9cdf7; font-size: 11px; }
+.verify-cmd-box code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; }
+.verify-cmd-copy {
+  flex: none;
+  border: 1px solid rgba(165, 180, 252, 0.35);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e0e7ff;
+  font-size: 11px;
+  padding: 4px 9px;
+  cursor: pointer;
+}
 .sha-card { padding: 22px; border-radius: 16px; background: #fff; border: 1px solid rgba(21,24,39,.08); box-shadow: 0 18px 46px rgba(28,32,58,.07); }
 .sha-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; font: 600 11px/1 ui-monospace, monospace; letter-spacing: .12em; color: #7b8298; }
 .sha-head button { display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent; color: #5b58e8; font-size: 12px; cursor: pointer; }
-.sha-card > code { display: block; padding: 13px; border-radius: 9px; background: #f6f7fb; color: #2b3150; font-size: 11px; line-height: 1.7; word-break: break-all; }
+.sha-card > code { display: block; max-width: 100%; overflow-wrap: anywhere; padding: 13px; border-radius: 9px; background: #f6f7fb; color: #2b3150; font-size: 11px; line-height: 1.7; word-break: break-all; box-sizing: border-box; }
 .sha-meta { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 14px; color: #858ca2; font-size: 11px; }
 .platforms { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .platform { display: flex; gap: 16px; padding: 24px; border-radius: 16px; background: rgba(255,255,255,.72); border: 1px solid rgba(21,24,39,.07); }
@@ -365,17 +419,20 @@ footer a { color: #5b58e8; text-decoration: none; }
   flex: none; border: 1px solid rgba(91, 88, 232, .24); border-radius: 6px;
   background: #fff; color: #5b58e8; font-size: 11px; padding: 3px 8px; cursor: pointer;
 }
-:global(html.dark) .download-page {
+</style>
+
+<style lang="scss">
+html.dark .download-page {
   color: var(--color-text-primary);
   background: radial-gradient(900px 520px at 85% -10%, rgba(91, 88, 232, 0.16), transparent 60%), #0f1219;
 }
-:global(html.dark) .download-page :is(.nav-links a:hover, h1, h2, h3, .trust-strip b, .mock-card b) { color: var(--color-text-primary); }
-:global(html.dark) .download-page :is(.window, .steps li, .sha-card, .platform, .trust-strip div, .web-button) {
+html.dark .download-page :is(.nav-links a:hover, h1, h2, h3, .trust-strip b, .mock-card b) { color: var(--color-text-primary); }
+html.dark .download-page :is(.window, .steps li, .sha-card, .platform, .trust-strip div, .web-button) {
   background: var(--color-bg-card); border-color: var(--color-border-light); color: var(--color-text-primary);
 }
-:global(html.dark) .download-page :is(.window-bar, .mock-sidebar, .mock-card, .steps code, .sha-card > code, .quarantine-cmd) {
+html.dark .download-page :is(.window-bar, .mock-sidebar, .mock-card, .steps code, .sha-card > code, .quarantine-cmd) {
   background: var(--gray-100); border-color: var(--color-border-light); color: var(--color-text-regular);
 }
-:global(html.dark) .download-page .quarantine-cmd button { background: var(--color-bg-card); border-color: var(--color-border-base); color: var(--el-color-primary); }
-:global(html.dark) .download-page :is(.lead, .section-head p:not(.eyebrow), .verify p, .steps p, .platform p, .meta) { color: var(--color-text-secondary); }
+html.dark .download-page .quarantine-cmd button { background: var(--color-bg-card); border-color: var(--color-border-base); color: var(--el-color-primary); }
+html.dark .download-page :is(.lead, .section-head p:not(.eyebrow), .verify p, .steps p, .platform p, .meta) { color: var(--color-text-secondary); }
 </style>

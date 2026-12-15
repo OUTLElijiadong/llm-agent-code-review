@@ -434,7 +434,7 @@
       exportBtn.addEventListener('click', async () => {
         const statusEl = document.getElementById('workspace-resume-status');
         const payload = {
-          app_version: '0.27.31',
+          app_version: '0.27.32',
           exported_at: new Date().toISOString(),
           account_scope: window.prismAccount?.scope?.() || null,
           role: window.prismRoleRights?.role || 'guest',
@@ -625,7 +625,14 @@
     roleHeader.addEventListener('pointerleave', () => { hover = false; });
 
     new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; resize(); }).observe(roleHeader);
-    new ResizeObserver(resize).observe(roleHeader);
+    let roleResizeRaf = 0;
+    new ResizeObserver(() => {
+      if (roleResizeRaf) cancelAnimationFrame(roleResizeRaf);
+      roleResizeRaf = requestAnimationFrame(() => {
+        roleResizeRaf = 0;
+        resize();
+      });
+    }).observe(roleHeader);
     new MutationObserver(resize).observe(roleHome, { attributes: true, attributeFilter: ['hidden', 'data-role'] });
     new MutationObserver(resize).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     window.addEventListener('focus', () => { focused = true; resize(); });
@@ -700,7 +707,14 @@
     }
 
     new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; resize(); }).observe(trigger);
-    new ResizeObserver(resize).observe(trigger);
+    let orbResizeRaf = 0;
+    new ResizeObserver(() => {
+      if (orbResizeRaf) cancelAnimationFrame(orbResizeRaf);
+      orbResizeRaf = requestAnimationFrame(() => {
+        orbResizeRaf = 0;
+        resize();
+      });
+    }).observe(trigger);
     window.addEventListener('focus', () => { focused = true; resize(); });
     window.addEventListener('blur', () => { focused = false; cancelAnimationFrame(raf); raf = 0; });
     document.addEventListener('visibilitychange', resize);

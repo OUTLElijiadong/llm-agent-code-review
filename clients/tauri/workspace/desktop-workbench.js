@@ -290,7 +290,14 @@
   new MutationObserver(entryTitle).observe(document.getElementById('file'),{childList:true});
   preview.addEventListener('prism:source-painted',paint);
   preview.addEventListener('scroll',drawLines,{passive:true});
-  new ResizeObserver(drawLines).observe(preview);
+  let drawLinesRaf = 0;
+  new ResizeObserver(() => {
+    if (drawLinesRaf) cancelAnimationFrame(drawLinesRaf);
+    drawLinesRaf = requestAnimationFrame(() => {
+      drawLinesRaf = 0;
+      drawLines();
+    });
+  }).observe(preview);
   toggle.addEventListener('click', () => { setTree(!tree.classList.contains('tree-open')); });
   document.getElementById('workspace').addEventListener('click', () => { if(narrow.matches) setTree(false); });
   document.addEventListener('keydown', event => {

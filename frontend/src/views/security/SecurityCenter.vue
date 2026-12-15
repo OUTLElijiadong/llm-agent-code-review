@@ -1451,8 +1451,10 @@ useAgentPageRefresh({ pages: ['/security', '/reviews'], refresh: () => Promise.a
   background: rgba(91, 88, 232, 0.05);
   font-size: 12px;
 }
+</style>
 
-:global(html.dark) .security-center-page :is(.summary-card, .panel-card, .rule-card, .filter-bar) {
+<style>
+html.dark .security-center-page :is(.summary-card, .panel-card, .rule-card, .filter-bar) {
   background: var(--color-bg-card);
   border-color: var(--color-border-light);
   color: var(--color-text-primary);

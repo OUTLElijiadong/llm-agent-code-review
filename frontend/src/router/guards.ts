@@ -55,7 +55,7 @@ export function setupGuards(router: Router): void {
       if ((to.path === '/login' || to.path === '/register') && user.token) {
         try {
           if (!user.profile) {
-            await user.fetchProfile()
+            await user.fetchProfile({ silent: true })
           }
           workspace.syncIdentity(user.profile?.id, user.token)
           return { path: getRoleHomePath(user.profile?.role), replace: true }
@@ -75,7 +75,7 @@ export function setupGuards(router: Router): void {
 
     if (!user.profile) {
       try {
-        await user.fetchProfile()
+        await user.fetchProfile(to.path === '/' ? { silent: true } : undefined)
       } catch {
         user.clearSession()
         return { path: '/login', query: { redirect: to.fullPath } }

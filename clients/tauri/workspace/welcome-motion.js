@@ -166,7 +166,14 @@
     move(((e.clientX - b.left) / width) * 2 - 1, ((e.clientY - b.top) / height) * 2 - 1, true);
   }, { passive: true });
   frame.addEventListener('pointerleave', () => move(0, 0, false));
-  new ResizeObserver(resize).observe(frame);
+  let frameResizeRaf = 0;
+  new ResizeObserver(() => {
+    if (frameResizeRaf) cancelAnimationFrame(frameResizeRaf);
+    frameResizeRaf = requestAnimationFrame(() => {
+      frameResizeRaf = 0;
+      resize();
+    });
+  }).observe(frame);
   new IntersectionObserver(entries => {
     visible = entries[0]?.isIntersecting ?? false;
     resize();

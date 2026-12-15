@@ -4019,24 +4019,26 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   line-height: 1.45;
   color: var(--color-text-primary);
 }
+</style>
 
-:global(html.dark) :is(.retry-run-btn, .table-card, .secondary-action, .expand-button, .history-load-button, .copilot-input-area, .image-upload-button, .composer textarea, .header-mini-btn, .butler-denial-card, .butler-denial-chip, .butler-prefs-popover, .butler-escalations-popover, .butler-esc-item) {
+<style scoped src="../ai/floatingChat.css"></style>
+
+<style lang="scss">
+html.dark .admin-copilot :is(.retry-run-btn, .table-card, .secondary-action, .expand-button, .history-load-button, .copilot-input-area, .image-upload-button, .composer textarea, .header-mini-btn, .butler-denial-card, .butler-denial-chip, .butler-prefs-popover, .butler-escalations-popover, .butler-esc-item) {
   background: var(--color-bg-card);
   border-color: var(--color-border-light);
   color: var(--color-text-primary);
 }
-:global(html.dark) :is(.copilot-run-badge.run-idle, .table-scroll th, .agent-team-inline, .st-queued) {
+html.dark .admin-copilot :is(.copilot-run-badge.run-idle, .table-scroll th, .agent-team-inline, .st-queued) {
   background: var(--gray-100);
   border-color: var(--color-border-light);
   color: var(--color-text-regular);
 }
-:global(html.dark) .quick-question {
+html.dark .admin-copilot .quick-question {
   background: var(--gray-100);
   border-color: var(--color-border-base);
   color: var(--el-color-primary);
   box-shadow: none;
 }
-:global(html.dark) .agent-team-title { color: var(--color-text-primary); }
+html.dark .admin-copilot .agent-team-title { color: var(--color-text-primary); }
 </style>
-
-<style scoped src="../ai/floatingChat.css"></style>

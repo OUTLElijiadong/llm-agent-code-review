@@ -140,7 +140,66 @@ body .workbench-icon.prism-icon {
   --line-strong: #3a455e;
   --text: #eef1fa;
   --muted: #9ca5be;
+  --accent: #818cf8;
+  --accent-fill: #6366f1;
+  --accent-strong: #818cf8;
+  --accent-ink: #ffffff;
+  --selection: rgba(129, 140, 248, 0.22);
+  --pressed: rgba(129, 140, 248, 0.34);
+  --focus-halo: rgba(129, 140, 248, 0.28);
   color-scheme: dark;
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar {
+  background: var(--prism-glass) !important;
+  border-bottom-color: var(--prism-border) !important;
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar button {
+  color: var(--prism-text);
+  background: transparent;
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar button:hover,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .workbench-tools button:hover,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar button:focus-visible {
+  background: var(--prism-brand-soft) !important;
+  color: #f8fafc !important;
+  border-color: rgba(129, 140, 248, 0.45);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar .surface-switch {
+  background: rgba(255, 255, 255, 0.06);
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar button[aria-pressed="true"],
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar #desktop-home {
+  color: #f8fafc !important;
+  background: rgba(129, 140, 248, 0.24) !important;
+  border-color: rgba(129, 140, 248, 0.4) !important;
+  box-shadow: none;
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .bar .bar-kbd {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #cbd5e1;
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) button:not(.primary):not([aria-pressed="true"]):focus-visible,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) button:not(.primary):not([aria-pressed="true"]):hover {
+  background: rgba(129, 140, 248, 0.18) !important;
+  color: #f8fafc !important;
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #choose,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .sections-options button,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) .library-grid button,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel .assistant-chat-controls select,
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel .assistant-chat-controls button {
+  background: var(--prism-bg-elevated) !important;
+  color: var(--prism-text) !important;
+  border-color: var(--prism-border-strong) !important;
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel:not([hidden]),
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel .assistant-chat-compose {
+  background: var(--prism-bg-elevated) !important;
+  border-color: var(--prism-border-strong) !important;
+}
+:root[data-theme="dark"] body:has(#workspace:not([hidden])) #assistant-chat-panel .assistant-chat-compose textarea {
+  color: var(--prism-text) !important;
 }
 :root[data-theme="dark"] body:has(#workspace:not([hidden])) .project-rail,
 :root[data-theme="dark"] body:has(#workspace:not([hidden])) .workbench-tools {
@@ -4617,31 +4676,49 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
 /* ==================== Native Desktop IDE Workbench & Dark Mode Closure ==================== */
 .project-tree-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 0 7px;
+  gap: 6px;
+  padding: 0 4px;
 }
 .project-tree-head h2 {
-  margin: 0;
+  margin: 0 auto 0 0;
   color: var(--prism-muted);
   font-size: 12px;
   font-weight: 640;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
+#workspace-quick-open-btn,
 #workspace-search-open {
-  min-height: 24px;
-  padding: 2px 8px;
-  font-size: 11px;
+  min-height: 24px !important;
+  padding: 2px 7px !important;
+  font-size: 11px !important;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex: 0 0 auto;
   border-radius: 6px;
-  border: 1px solid var(--prism-border);
+  border: 1px solid var(--prism-border-strong);
   background: var(--prism-bg-elevated);
-  color: var(--prism-muted);
+  color: var(--prism-text);
   cursor: pointer;
 }
+#workspace-quick-open-btn:hover,
 #workspace-search-open:hover {
   color: var(--prism-brand);
   border-color: var(--prism-brand);
+}
+@media (max-width: 1160px) {
+  body:has(#workspace:not([hidden])) .project-tree {
+    padding: 12px 10px 10px;
+  }
+  .prism-git-branch {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .prism-sash {
@@ -5757,7 +5834,12 @@ body.is-zen-mode .workbench-grid {
   color: var(--prism-muted);
 }
 
-/* 3-Tier Information Density */
+.prism-regen-btn {
+  align-self: flex-start;
+  width: auto !important;
+  max-width: fit-content;
+}
+
 :root[data-density="compact"] .prism-open-tab {
   min-height: 24px;
 }

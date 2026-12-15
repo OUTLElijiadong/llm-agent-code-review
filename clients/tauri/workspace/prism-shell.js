@@ -296,8 +296,19 @@
     const oldLabel = oldFocus?.getAttribute('aria-label') || oldFocus?.textContent;
     rail.replaceChildren();
     if (!currentRights) {
-      document.body.classList.remove('prism-role-admin', 'prism-role-member');
-      window.prismCouncil?.hideStage?.();
+      const idRole = window.prismAccount?.identity?.()?.role;
+      const fallbackAdmin = idRole === 'admin' || idRole === 'super_admin';
+      document.body.classList.toggle('prism-role-admin', fallbackAdmin);
+      document.body.classList.toggle('prism-role-member', Boolean(idRole) && !fallbackAdmin);
+      if (fallbackAdmin) {
+        buildTopTabs({ role: idRole, overview: true });
+        if (!document.body.classList.contains('prism-page-active')) {
+          window.prismCouncil?.openStage?.();
+        }
+      } else {
+        window.prismCouncil?.hideStage?.();
+        buildTopTabs(null);
+      }
       syncVisibility();
       return;
     }

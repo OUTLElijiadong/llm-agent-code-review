@@ -209,9 +209,9 @@ export const useUserStore = defineStore('user', () => {
    * 获取当前用户信息,用于从已有 Token 恢复会话
    * 同时加载 RBAC 权限信息,保证刷新后权限校验生效
    */
-  async function fetchProfile() {
+  async function fetchProfile(options?: { silent?: boolean }) {
     const isCurrent = captureAuth()
-    const restored = await authMe()
+    const restored = await authMe(options?.silent ? { silentAuthProbe: true } : undefined)
     if (!isCurrent()) return
     profile.value = restored
     await loadRbacInfo()

@@ -93,16 +93,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .xiaoling-action-stop:hover {
   background: rgba(213, 73, 65, 0.18);
 }
-:global(html.dark) .xiaoling-action-pill {
-  background: rgba(28, 30, 38, 0.95);
-  border-color: rgba(255, 255, 255, 0.12);
-  color: #f3f4f6;
-}
-:global(html.dark) .xiaoling-action-stop {
-  background: rgba(239, 68, 68, 0.18);
-  border-color: rgba(239, 68, 68, 0.35);
-  color: #fca5a5;
-}
 @keyframes xiaoling-frame-hue {
   to { filter: hue-rotate(360deg); }
 }
@@ -113,5 +103,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 @media (prefers-reduced-motion: reduce) {
   .xiaoling-action-frame,
   .xiaoling-action-mouse { animation: none; }
+}
+</style>
+
+<style>
+html.dark .xiaoling-action-pill {
+  background: rgba(28, 30, 38, 0.95);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #f3f4f6;
+}
+html.dark .xiaoling-action-stop {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
 }
 </style>

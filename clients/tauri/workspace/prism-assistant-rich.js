@@ -2315,9 +2315,10 @@
         } else {
           const vw = window.innerWidth;
           const vh = window.innerHeight;
-          const w = Math.min(760, vw - 40);
-          const h = Math.min(780, vh - 88);
-          applyXlBounds(panelEl, { left: Math.max(16, (vw - w) / 2), top: 52, width: w, height: h }, true);
+          const top = Math.min(44, Math.max(8, Math.floor(vh * 0.04)));
+          const w = Math.min(760, Math.max(320, vw - 32));
+          const h = Math.min(760, Math.max(340, vh - top - 16));
+          applyXlBounds(panelEl, { left: Math.max(16, (vw - w) / 2), top, width: w, height: h }, true);
           expandBtn.textContent = '复原';
         }
       });

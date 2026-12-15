@@ -35,6 +35,8 @@ declare module 'axios' {
     silentTransportError?: boolean
     /** 错误由当前页面按请求归属显示，401 仍走统一会话流程。 */
     silentErrorToast?: boolean
+    /** 路由冷启动或公开页静默恢复登录态时，401 只清理失效令牌，不弹全局红错。 */
+    silentAuthProbe?: boolean
     /** 可由调用方局部处理的 HTTP 状态；401 仍由统一认证失效流程处理。 */
     silentStatuses?: number[]
     /** 可选的发起时认证快照；发生切换时在发送前取消。 */
@@ -217,7 +219,9 @@ http.interceptors.response.use(
         const message = data?.code === 40102
           ? '账号已在另一台设备登录，当前设备已下线'
           : data?.message || '登录已过期，请重新登录'
-        ElMessage.error(message)
+        if (!err.config?.silentAuthProbe) {
+          ElMessage.error(message)
+        }
         // 用 replace 避免历史残留,防止后退键回到已失效的内页
         router.replace('/login')
       }
@@ -256,7 +260,10 @@ interface ScopedRequestOptions {
   timeout?: number
   signal?: AbortSignal
   silentErrorToast?: boolean
+  silentAuthProbe?: boolean
 }
+
+export type { ScopedRequestOptions }
 
 export async function get<T>(url: string, params?: object, silentCodes?: number[], silentTransportError = false,
                              requestOptions?: ScopedRequestOptions): Promise<T> {

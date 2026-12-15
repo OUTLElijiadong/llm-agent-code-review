@@ -264,7 +264,7 @@
     const fragment = document.createDocumentFragment();
     const sum = data.summary || {};
 
-    if (!guidanceDismissed && Number(sum.project_count || 0) === 0) {
+    if (!isAdmin && !guidanceDismissed && Number(sum.project_count || 0) === 0) {
       const strip = el('aside', 'prism-guidance-strip');
       strip.setAttribute('aria-label', '下一步建议');
       const copyBox = el('div', 'prism-guidance-copy');
@@ -307,19 +307,22 @@
     const controls = el('div', 'prism-bento-controls');
     controls.append(makeRangeButtons(homeDays, (d) => { homeDays = d; void refreshHomeDashboard(); }));
 
-    const usageBtn = el('button', 'prism-mini-chip', '我的 Token 用量');
+    const usageBtn = el('button', 'prism-mini-chip', isAdmin ? '平台 Token 用量' : '我的 Token 用量');
     usageBtn.type = 'button';
     usageBtn.addEventListener('click', () => openUsagePage(usageBtn));
     const progBtn = el('button', 'prism-mini-chip', '任务进度中心');
     progBtn.type = 'button';
     progBtn.addEventListener('click', () => openTasksProgressPage(progBtn));
-    const walletBtn = el('button', 'prism-mini-chip', '我的钱包与会员');
-    walletBtn.type = 'button';
-    walletBtn.addEventListener('click', () => {
-      if (window.prismPageHost && !window.prismPageHost.prepareSwitch('wallet', { stayOnStage: true })) return;
-      void window.prismAccountWallet?.open?.(walletBtn);
-    });
-    controls.append(usageBtn, progBtn, walletBtn);
+    controls.append(usageBtn, progBtn);
+    if (!isAdmin) {
+      const walletBtn = el('button', 'prism-mini-chip', '我的钱包与会员');
+      walletBtn.type = 'button';
+      walletBtn.addEventListener('click', () => {
+        if (window.prismPageHost && !window.prismPageHost.prepareSwitch('wallet', { stayOnStage: true })) return;
+        void window.prismAccountWallet?.open?.(walletBtn);
+      });
+      controls.append(walletBtn);
+    }
 
     if (isAdmin) {
       const adminBtn = el('button', 'prism-mini-chip is-primary', '系统全景大屏');
@@ -415,72 +418,74 @@
     }
     grid.append(runningCard);
 
-    // Card B: Quality Score / Frequency Trend SVG Area Chart
-    const trendCard = el('section', 'prism-bento-card');
-    const tcHead = el('div', 'prism-card-head');
-    const tcTitle = el('h4', '', '代码质量评分趋势');
-    const modeSwitch = el('div', 'prism-segmented');
-    const btnScore = el('button', '', '评分趋势');
-    const btnFreq = el('button', '', '审查频次');
-    btnScore.type = btnFreq.type = 'button';
-    const trendCanvas = el('div', 'prism-chart-box');
+    if (!isAdmin) {
+      // Card B: Quality Score / Frequency Trend SVG Area Chart
+      const trendCard = el('section', 'prism-bento-card');
+      const tcHead = el('div', 'prism-card-head');
+      const tcTitle = el('h4', '', '代码质量评分趋势');
+      const modeSwitch = el('div', 'prism-segmented');
+      const btnScore = el('button', '', '评分趋势');
+      const btnFreq = el('button', '', '审查频次');
+      btnScore.type = btnFreq.type = 'button';
+      const trendCanvas = el('div', 'prism-chart-box');
 
-    function paintTrendMode(mode) {
-      btnScore.setAttribute('aria-pressed', String(mode === 'score'));
-      btnFreq.setAttribute('aria-pressed', String(mode === 'freq'));
-      tcTitle.textContent = mode === 'score' ? '代码质量评分趋势' : '每日代码审查频次';
-      if (mode === 'score') {
-        const pts = (Array.isArray(data.score_trend) ? data.score_trend : []).map((it) => ({
-          label: `#${it.task_id}`,
-          value: it.score,
-        }));
-        C().renderAreaLineChart(trendCanvas, pts, { minZero: true, unit: '分', ariaLabel: '质量评分趋势图', emptyTitle: '暂无评分趋势' });
-      } else {
-        const pts = (Array.isArray(data.review_frequency) ? data.review_frequency : []).map((it) => ({
-          label: it.date,
-          value: it.count,
-        }));
-        C().renderAreaLineChart(trendCanvas, pts, { minZero: true, unit: '次', accent: 'teal', ariaLabel: '审查频次趋势图', emptyTitle: '暂无审查频次数据' });
+      function paintTrendMode(mode) {
+        btnScore.setAttribute('aria-pressed', String(mode === 'score'));
+        btnFreq.setAttribute('aria-pressed', String(mode === 'freq'));
+        tcTitle.textContent = mode === 'score' ? '代码质量评分趋势' : '每日代码审查频次';
+        if (mode === 'score') {
+          const pts = (Array.isArray(data.score_trend) ? data.score_trend : []).map((it) => ({
+            label: `#${it.task_id}`,
+            value: it.score,
+          }));
+          C().renderAreaLineChart(trendCanvas, pts, { minZero: true, unit: '分', ariaLabel: '质量评分趋势图', emptyTitle: '暂无评分趋势' });
+        } else {
+          const pts = (Array.isArray(data.review_frequency) ? data.review_frequency : []).map((it) => ({
+            label: it.date,
+            value: it.count,
+          }));
+          C().renderAreaLineChart(trendCanvas, pts, { minZero: true, unit: '次', accent: 'teal', ariaLabel: '审查频次趋势图', emptyTitle: '暂无审查频次数据' });
+        }
       }
+      btnScore.addEventListener('click', () => paintTrendMode('score'));
+      btnFreq.addEventListener('click', () => paintTrendMode('freq'));
+      modeSwitch.append(btnScore, btnFreq);
+      tcHead.append(tcTitle, modeSwitch);
+      trendCard.append(tcHead, trendCanvas);
+      paintTrendMode((Array.isArray(data.score_trend) && data.score_trend.length) ? 'score' : 'freq');
+      grid.append(trendCard);
+
+      // Card C: Risk Severity Donut Chart
+      const riskCard = el('section', 'prism-bento-card');
+      const rHead = el('div', 'prism-card-head');
+      rHead.append(el('h4', '', '风险等级分布'));
+      const riskCanvas = el('div', 'prism-chart-box');
+      const severityTone = { severe: 'tone-danger', high: 'tone-warn', medium: 'tone-accent', low: 'tone-teal' };
+      const severityLabel = { severe: '危急', high: '高危', medium: '中危', low: '低危' };
+      const riskItems = (Array.isArray(data.risk_distribution) ? data.risk_distribution : []).map((r) => ({
+        name: severityLabel[r.severity] || r.severity,
+        value: r.count,
+        tone: severityTone[r.severity] || 'tone-1',
+      }));
+      C().renderDonutChart(riskCanvas, riskItems, { centerLabel: '问题合计', ariaLabel: '风险等级分布图', emptyTitle: '近期暂无风险问题' });
+      riskCard.append(rHead, riskCanvas);
+      grid.append(riskCard);
+
+      // Card D: Issue Category Horizontal Bars
+      const issueCard = el('section', 'prism-bento-card');
+      issueCard.append(el('div', 'prism-card-head'));
+      issueCard.firstChild.append(el('h4', '', '高频缺陷与问题类型'));
+      const issueCanvas = el('div', 'prism-chart-box');
+      const issueItems = (Array.isArray(data.issue_types) ? data.issue_types : []).slice(0, 6).map((x, idx) => ({
+        label: x.issue_type,
+        value: x.count,
+        display: `${C().fmtNum(x.count)} 项`,
+        tone: `tone-${(idx % 4) + 1}`,
+      }));
+      C().renderHorizontalBars(issueCanvas, issueItems, { emptyTitle: '暂无分类缺陷统计' });
+      issueCard.append(issueCanvas);
+      grid.append(issueCard);
     }
-    btnScore.addEventListener('click', () => paintTrendMode('score'));
-    btnFreq.addEventListener('click', () => paintTrendMode('freq'));
-    modeSwitch.append(btnScore, btnFreq);
-    tcHead.append(tcTitle, modeSwitch);
-    trendCard.append(tcHead, trendCanvas);
-    paintTrendMode((Array.isArray(data.score_trend) && data.score_trend.length) ? 'score' : 'freq');
-    grid.append(trendCard);
-
-    // Card C: Risk Severity Donut Chart
-    const riskCard = el('section', 'prism-bento-card');
-    const rHead = el('div', 'prism-card-head');
-    rHead.append(el('h4', '', '风险等级分布'));
-    const riskCanvas = el('div', 'prism-chart-box');
-    const severityTone = { severe: 'tone-danger', high: 'tone-warn', medium: 'tone-accent', low: 'tone-teal' };
-    const severityLabel = { severe: '危急', high: '高危', medium: '中危', low: '低危' };
-    const riskItems = (Array.isArray(data.risk_distribution) ? data.risk_distribution : []).map((r) => ({
-      name: severityLabel[r.severity] || r.severity,
-      value: r.count,
-      tone: severityTone[r.severity] || 'tone-1',
-    }));
-    C().renderDonutChart(riskCanvas, riskItems, { centerLabel: '问题合计', ariaLabel: '风险等级分布图', emptyTitle: '近期暂无风险问题' });
-    riskCard.append(rHead, riskCanvas);
-    grid.append(riskCard);
-
-    // Card D: Issue Category Horizontal Bars
-    const issueCard = el('section', 'prism-bento-card');
-    issueCard.append(el('div', 'prism-card-head'));
-    issueCard.firstChild.append(el('h4', '', '高频缺陷与问题类型'));
-    const issueCanvas = el('div', 'prism-chart-box');
-    const issueItems = (Array.isArray(data.issue_types) ? data.issue_types : []).slice(0, 6).map((x, idx) => ({
-      label: x.issue_type,
-      value: x.count,
-      display: `${C().fmtNum(x.count)} 项`,
-      tone: `tone-${(idx % 4) + 1}`,
-    }));
-    C().renderHorizontalBars(issueCanvas, issueItems, { emptyTitle: '暂无分类缺陷统计' });
-    issueCard.append(issueCanvas);
-    grid.append(issueCard);
 
     // Card E: Account Daily Token Consumption Wave
     const tokCard = el('section', 'prism-bento-card');

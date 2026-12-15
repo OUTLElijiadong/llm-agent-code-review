@@ -1897,30 +1897,33 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: var(--color-bg-card, #fff); color: var(--brand-500, #4f46e5);
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14); font-size: 12px; font-weight: 600;
 }
-:global(html.dark) .enterprise-page { color: var(--color-text-primary); }
-:global(html.dark) .enterprise-page :is(.card, .notice, .conversation-list, .chat-pane-header, .assistant-run-card, .clarification-actions button, .message-composer, .assistant-status-note) {
+</style>
+
+<style>
+html.dark .enterprise-page { color: var(--color-text-primary); }
+html.dark .enterprise-page :is(.card, .notice, .conversation-list, .chat-pane-header, .assistant-run-card, .clarification-actions button, .message-composer, .assistant-status-note) {
   background: var(--color-bg-card); border-color: var(--color-border-light); color: var(--color-text-primary);
 }
-:global(html.dark) .enterprise-page :is(.chat-shell, .chat-pane, .conversation-search, .conversation-empty, .room-row:hover, .proactive-toggle:hover, .icon-button:hover) {
+html.dark .enterprise-page :is(.chat-shell, .chat-pane, .conversation-search, .conversation-empty, .room-row:hover, .proactive-toggle:hover, .icon-button:hover) {
   background: var(--color-bg-page); border-color: var(--color-border-light);
 }
-:global(html.dark) .enterprise-page .room-row { background: var(--color-bg-card); color: var(--color-text-primary); }
-:global(html.dark) .enterprise-page .room-row.selected { background: var(--gray-200); }
-:global(html.dark) .enterprise-page .conversation-quick-actions button { background: var(--color-bg-card); color: var(--color-text-primary); }
-:global(html.dark) .enterprise-page .conversation-quick-actions button:hover { background: var(--gray-100); }
-:global(html.dark) .enterprise-page :is(button, select, input, textarea) {
+html.dark .enterprise-page .room-row { background: var(--color-bg-card); color: var(--color-text-primary); }
+html.dark .enterprise-page .room-row.selected { background: var(--gray-200); }
+html.dark .enterprise-page .conversation-quick-actions button { background: var(--color-bg-card); color: var(--color-text-primary); }
+html.dark .enterprise-page .conversation-quick-actions button:hover { background: var(--gray-100); }
+html.dark .enterprise-page :is(button, select, input, textarea) {
   background: var(--gray-50); border-color: var(--color-border-base); color: var(--color-text-primary);
 }
-:global(html.dark) .enterprise-page .message-bubble {
+html.dark .enterprise-page .message-bubble {
   background: var(--color-bg-card); border-color: var(--color-border-light); color: var(--color-text-primary);
 }
-:global(html.dark) .enterprise-page .mine .message-bubble {
+html.dark .enterprise-page .mine .message-bubble {
   background: rgba(91, 88, 232, 0.24); border-color: rgba(142, 136, 245, 0.36);
 }
-:global(html.dark) .enterprise-page .assistant .message-bubble {
+html.dark .enterprise-page .assistant .message-bubble {
   background: rgba(56, 189, 248, 0.1); border-color: rgba(142, 136, 245, 0.28);
 }
-:global(html.dark) .enterprise-page :is(.room-title, .chat-title-block h2, .assistant-clarification-action, .chat-welcome h2) {
+html.dark .enterprise-page :is(.room-title, .chat-title-block h2, .assistant-clarification-action, .chat-welcome h2) {
   color: var(--color-text-primary);
 }
 </style>

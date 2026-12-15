@@ -1,4 +1,4 @@
-import { post, get } from './http'
+import { post, get, type ScopedRequestOptions } from './http'
 import type { LoginIn, RegisterIn, LoginOut, UserOut, ChangePasswordIn } from '@/types/auth'
 
 /**
@@ -34,10 +34,11 @@ export function getCaptcha(): Promise<{
 
 /**
  * 获取当前登录用户信息
+ * @param options 可选请求配置（如 silentAuthProbe）
  * @returns 当前用户详情
  */
-export function me(): Promise<UserOut> {
-  return get<UserOut>('/auth/me')
+export function me(options?: ScopedRequestOptions): Promise<UserOut> {
+  return get<UserOut>('/auth/me', undefined, undefined, false, options)
 }
 
 /**

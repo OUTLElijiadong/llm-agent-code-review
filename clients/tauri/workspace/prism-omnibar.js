@@ -107,8 +107,10 @@
   let searchSeq = 0;
 
   function isAdminRole() {
+    const idRole = root.prismAccount?.identity?.()?.role;
     return document.body.classList.contains('prism-role-admin')
-      || ['admin', 'super_admin'].includes(root.prismRoleRights?.role);
+      || ['admin', 'super_admin'].includes(root.prismRoleRights?.role)
+      || ['admin', 'super_admin'].includes(idRole);
   }
 
   function matchesQuery(text, term) {
@@ -143,7 +145,13 @@
       { id: 'cmd-settings', group: '偏好', title: '打开工作区设置', run: () => document.getElementById('workspace-options')?.click() },
       { id: 'cmd-shortcuts', group: '帮助', title: '查看全部快捷键清单', run: () => root.prismShellUpdate?.openShortcutsModal?.() },
     ];
-    if (!isAdmin) {
+    if (isAdmin) {
+      commands.push(
+        { id: 'cmd-admin-panorama', group: '治理与运维', title: '打开系统全景控制大屏', run: () => root.prismDashboards?.openAdminCommandCenter?.() },
+        { id: 'cmd-admin-ops', group: '治理与运维', title: '执行服务器动态运维巡检 (status / db_health)', run: () => root.prismCouncil?.openOpsTab?.() },
+        { id: 'cmd-admin-rbac', group: '治理与运维', title: '打开用户权限与审批治理中心', run: () => root.prismRbacCenter?.open?.(document.body, 'users') },
+      );
+    } else {
       commands.push(
         { id: 'cmd-choose', group: '工作区', title: '打开本地项目文件夹 (⌘O)', run: () => document.getElementById('choose')?.click() },
         { id: 'cmd-review', group: '审查', title: '本地批量预检改动文件', run: () => document.getElementById('git-batch-review-btn')?.click() },
@@ -363,8 +371,11 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'k' || e.code === 'KeyK')) {
       e.preventDefault();
+      e.stopImmediatePropagation();
+      const legacySections = document.getElementById('sections-dialog');
+      if (legacySections?.open) legacySections.close();
       if (backdrop.hidden) open();
       else close();
     }

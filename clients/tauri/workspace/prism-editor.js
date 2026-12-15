@@ -405,6 +405,12 @@
   paper.prepend(selectionBar, inlineButlerWrap, checkpointMenu);
   paper.append(host);
 
+  const emptyGuide = document.createElement('div');
+  emptyGuide.id = 'prism-editor-empty-guide';
+  emptyGuide.className = 'prism-editor-empty-guide';
+  emptyGuide.innerHTML = '<strong>工作区已就绪</strong><span>从左侧文件树点选源码，或按 <kbd>⌘P</kbd> 快速打开文件 · <kbd>⇧⌘F</kbd> 全局检索 · <kbd>⌘K</kbd> 唤起全能指挥栏</span>';
+  paper.insertAdjacentElement('afterend', emptyGuide);
+
   let currentText = '';
   let currentPath = '';
   let renderedPath = '';
@@ -483,8 +489,10 @@
   }
 
   function syncToolbarVisibility() {
-    const hasFile = Boolean(currentPath);
+    const activePath = root.prismLocalWorkspace?.activeFilePath?.() || '';
+    const hasFile = Boolean(activePath) && preview.hidden === false;
     toolbar.hidden = !hasFile;
+    emptyGuide.hidden = hasFile;
     const uniqueLines = Array.from(
       new Set(
         (currentFindings || [])
@@ -759,10 +767,11 @@
       renderLimit = 1200;
     }
     currentText = typeof preview.value === 'string' ? preview.value : '';
+    const lines = currentText ? currentText.split(/\r\n|\r|\n/) : [];
+    paper.style.setProperty('--digits', String(Math.max(4, String(lines.length).length)));
     syncToolbarVisibility();
     renderSelectionBar();
     host.replaceChildren();
-    const lines = currentText ? currentText.split(/\r\n|\r|\n/) : [];
     const findingsByLine = new Map();
     for (const item of currentFindings) {
       const ln = Number(item?.line);
@@ -1115,6 +1124,13 @@
       paintHunkDiff(seedProposal);
     } else {
       input.focus();
+    }
+    try {
+      paper.scrollTo({ top: 0, behavior: 'smooth' });
+      inlineButlerWrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } catch { /* ignore */ }
+    if (seedProposal) {
+      root.prismUX?.hud?.('code', '已在顶部展开 Hunk Diff 预览');
     }
   }
 

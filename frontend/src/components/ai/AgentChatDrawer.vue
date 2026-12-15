@@ -5412,15 +5412,18 @@ watch(() => [agentTeams.value, messages.value, messages.value.length], () => {
   line-height: 1.45;
   color: var(--color-text-primary);
 }
-:global(html.dark) :is(.chat-panel, .chat-drawer, .chat-composer, .chat-input-box, .quick-chip, .slash-command-menu, .butler-prefs-popover, .butler-escalations-popover, .butler-esc-item, .butler-denial-card) {
+</style>
+
+<style scoped src="./floatingChat.css"></style>
+
+<style lang="scss">
+html.dark .chat-overlay :is(.chat-panel, .chat-drawer, .chat-composer, .chat-input-box, .quick-chip, .slash-command-menu, .butler-prefs-popover, .butler-escalations-popover, .butler-esc-item, .butler-denial-card) {
   background: var(--color-bg-card);
   border-color: var(--color-border-light);
   color: var(--color-text-primary);
 }
-:global(html.dark) .chat-composer textarea {
+html.dark .chat-overlay .chat-composer textarea {
   background: var(--gray-50);
   color: var(--color-text-primary);
 }
 </style>
-
-<style scoped src="./floatingChat.css"></style>

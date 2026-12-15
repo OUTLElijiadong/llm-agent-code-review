@@ -431,4 +431,22 @@ describe('退出或换账号后的迟到401', () => {
     })).rejects.toMatchObject({ message: '登录已过期' })
     expect(harness.messageError).toHaveBeenCalledWith('登录已过期')
   })
+
+  it('静默会话探测 401 时仍清理令牌并跳转登录，但不向访客弹出红错', async () => {
+    harness.messageError.mockClear()
+    harness.routerReplace.mockClear()
+    harness.clearToken.mockClear()
+    window.__prismLogoutInProgress = false
+    window.__prismAuthExpiredHandled = false
+    harness.getToken.mockReturnValue('stale-token')
+
+    await expect(harness.state.responseRejected!({
+      config: { url: '/auth/me', silentAuthProbe: true, headers: { Authorization: 'Bearer stale-token' } },
+      response: { status: 401, data: { code: 40101, message: 'token非法或已过期', data: null } },
+    })).rejects.toMatchObject({ code: 40101 })
+
+    expect(harness.clearToken).toHaveBeenCalledOnce()
+    expect(harness.routerReplace).toHaveBeenCalledWith('/login')
+    expect(harness.messageError).not.toHaveBeenCalled()
+  })
 })

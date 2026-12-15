@@ -135,25 +135,37 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
 
 /* 3. Docked Right Xiaoling Inspector on Desktop */
 @media (min-width: 980px) {
-  .workbench-grid:has(> #assistant-chat-panel:not([hidden])) {
-    grid-template-columns: auto minmax(0, 1fr) 360px !important;
+  body .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)),
+  body:has(#workspace:not([hidden])) .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
+    grid-template-columns: auto minmax(0, 1fr) clamp(300px, 27vw, 360px) !important;
+    margin-right: 0 !important;
+    padding-bottom: 0 !important;
   }
-  body.has-prism-sidebar:not(.prism-sidebar-collapsed) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden])):not(:has(> #project-rail:not([hidden]))) {
-    grid-template-columns: 224px minmax(0, 1fr) 360px !important;
+  body .workbench-grid:has(> #assistant-chat-panel:not([hidden]).is-custom-bounds),
+  body:has(#workspace:not([hidden])) .workbench-grid:has(> #assistant-chat-panel:not([hidden]).is-custom-bounds) {
+    margin-right: 0 !important;
+    padding-bottom: 0 !important;
   }
-  body.has-prism-sidebar.prism-sidebar-collapsed .workbench-grid:has(> #assistant-chat-panel:not([hidden])):not(:has(> #project-rail:not([hidden]))) {
-    grid-template-columns: minmax(0, 1fr) 360px !important;
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)):not(:has(> #project-rail:not([hidden]))) {
+    grid-template-columns: 224px minmax(0, 1fr) clamp(300px, 27vw, 360px) !important;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden])) {
-    grid-template-columns: 224px 248px minmax(0, 1fr) 360px !important;
+  body.has-prism-sidebar.prism-sidebar-collapsed .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)):not(:has(> #project-rail:not([hidden]))) {
+    grid-template-columns: minmax(0, 1fr) clamp(300px, 27vw, 360px) !important;
   }
-  #assistant-chat-panel.assistant-chat-sheet:not([hidden]) {
+  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
+    grid-template-columns: 212px 240px minmax(0, 1fr) clamp(300px, 27vw, 356px) !important;
+  }
+  body.prism-role-member:not(.has-prism-sidebar):not(.on-role-home):not(.prism-page-active) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
+    grid-template-columns: 240px minmax(0, 1fr) clamp(300px, 27vw, 360px) !important;
+  }
+  #assistant-chat-panel.assistant-chat-sheet:not([hidden]):not(.is-custom-bounds) {
     position: relative;
     top: auto;
     right: auto;
     bottom: auto;
-    width: 360px;
-    max-width: 360px;
+    width: auto;
+    min-width: 0;
+    max-width: none;
     height: calc(100vh - var(--prism-titlebar-h));
     border-left: 1px solid var(--prism-hairline);
     border-radius: 0;
@@ -162,16 +174,38 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
   }
 }
 
+@media (min-width: 980px) and (max-width: 1260px) {
+  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
+    grid-template-columns: 164px 196px minmax(360px, 1fr) clamp(272px, 26vw, 316px) !important;
+  }
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)):not(:has(> #project-rail:not([hidden]))) {
+    grid-template-columns: 176px minmax(0, 1fr) clamp(280px, 27vw, 330px) !important;
+  }
+}
+
 /* 4. Row-Aligned Code & Diff Engine (#prism-editor-host) */
+body:has(#workspace:not([hidden])) #code-paper.is-v2-engine,
 #code-paper.is-v2-engine {
   position: relative;
-  display: flex;
-  flex-direction: column;
+  display: flex !important;
+  flex-direction: column !important;
+  grid-template-columns: none !important;
   padding: 0;
   overflow: auto;
   background: var(--prism-surface-elevated);
   border: 1px solid var(--prism-hairline);
   border-radius: 10px;
+}
+
+body:has(#workspace:not([hidden])) #code-paper.is-v2-engine.is-edit-mode,
+#code-paper.is-v2-engine.is-edit-mode {
+  display: grid !important;
+  grid-template-columns: minmax(66px, calc(var(--digits, 4) * 1ch + 32px)) minmax(0, 1fr) !important;
+  align-content: start;
+}
+
+body:has(#workspace:not([hidden])) #code-paper.is-v2-engine.is-edit-mode > :is(.prism-ed-selection-bar, .prism-inline-butler, .prism-checkpoint-menu) {
+  grid-column: 1 / -1;
 }
 
 #code-paper.is-v2-engine.is-view-mode #code-lines,
@@ -182,6 +216,13 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
 
 #code-paper.is-v2-engine.is-edit-mode #prism-editor-host {
   display: none !important;
+}
+
+#code-paper.is-v2-engine.is-edit-mode #code-lines {
+  display: block !important;
+  padding-inline: 6px 10px;
+  white-space: pre;
+  overflow: visible;
 }
 
 #code-paper.is-v2-engine.is-edit-mode #preview {
@@ -235,7 +276,7 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
 
 .prism-ed-row {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
+  grid-template-columns: minmax(66px, max-content) minmax(0, 1fr);
   align-items: start;
   padding: 0 12px 0 0;
 }
@@ -583,7 +624,109 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
 
 .prism-omnibar-item.is-selected,
 .prism-omnibar-item:hover {
-  background: var(--prism-accent-soft);
+  background: var(--prism-accent-soft) !important;
+  color: var(--prism-ink-primary) !important;
+  box-shadow: inset 3px 0 0 var(--prism-accent);
+}
+
+:root[data-theme="dark"] .prism-omnibar-item.is-selected,
+:root[data-theme="dark"] .prism-omnibar-item:hover {
+  background: rgba(96, 165, 250, 0.24) !important;
+  color: #f8fafc !important;
+  box-shadow: inset 3px 0 0 #60a5fa;
+}
+
+/* Header & Modal Polish */
+header.bar #sections-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+header.bar #sections-open .bar-kbd {
+  margin-left: 0;
+}
+
+#theme-cycle-btn {
+  background: var(--prism-surface-subtle) !important;
+  color: var(--prism-ink-primary) !important;
+  border-color: var(--prism-hairline-strong) !important;
+}
+
+:root[data-theme="dark"] #theme-cycle-btn {
+  background: #1e293b !important;
+  color: #f1f5f9 !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+}
+
+dialog#quick-open-dialog,
+dialog#workspace-search-dialog,
+dialog#prism-shortcuts-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-width: min(680px, calc(100vw - 32px));
+  max-height: min(78vh, 600px);
+  margin: auto;
+  padding: 0;
+  border-radius: 14px;
+  border: 1px solid var(--prism-hairline-strong);
+  background: var(--prism-surface-elevated);
+  color: var(--prism-ink-primary);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.36);
+}
+
+dialog#prism-shortcuts-dialog {
+  width: min(860px, calc(100vw - 32px));
+  max-width: min(860px, calc(100vw - 32px));
+}
+
+dialog#quick-open-dialog .dialog-content,
+dialog#workspace-search-dialog .dialog-content,
+dialog#prism-shortcuts-dialog .dialog-content {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 16px 18px;
+}
+
+dialog#quick-open-dialog .prism-dialog-head,
+dialog#workspace-search-dialog .prism-dialog-head,
+dialog#prism-shortcuts-dialog .prism-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+dialog#quick-open-dialog input[type="search"],
+dialog#workspace-search-dialog input[type="search"] {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.prism-editor-empty-guide {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 240px;
+  padding: 32px 20px;
+  text-align: center;
+  color: var(--prism-muted, #64748b);
+  font-size: 13px;
+}
+
+.prism-editor-empty-guide strong {
+  color: var(--prism-ink-primary);
+  font-size: 14px;
+}
+
+.prism-editor-empty-guide kbd {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--prism-hairline-strong);
+  background: var(--prism-surface-subtle);
+  font: 600 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .prism-omnibar-empty {
@@ -958,6 +1101,8 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
 }
 
 .prism-ed-more-bar {
+  width: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

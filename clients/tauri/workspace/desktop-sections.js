@@ -477,6 +477,7 @@
   });
   window.addEventListener('prism:account-changed', () => { if (dialog.open && scope) { revision++; dialog.close(); } });
   document.addEventListener('keydown', e => {
+    if (window.prismOmnibar?.open) return;
     const blocked = window.prismPageHost ? window.prismPageHost.hasTrueModal() : document.querySelector('dialog[open]');
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase()==='k' && !e.isComposing && !blocked) {
       e.preventDefault();

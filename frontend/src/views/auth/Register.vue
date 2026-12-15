@@ -450,3 +450,61 @@ function goLogin(): void {
   .btn-register { transition: none !important; }
 }
 </style>
+
+<style lang="scss">
+html.dark .register-page {
+  background: var(--app-bg, #0f1219);
+
+  .form-panel {
+    border-color: var(--surface-border, rgba(42, 47, 63, 0.92));
+    background: rgba(26, 30, 43, 0.96);
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.45);
+  }
+
+  .auth-brand-name,
+  .form-title {
+    color: #eef0f4;
+  }
+
+  .form-sub {
+    color: #a1a7b8;
+  }
+
+  .text-link {
+    color: #a5b4fc;
+  }
+
+  .prism-form .el-form-item__label {
+    color: #cbd5e1;
+  }
+
+  .prism-form .el-input__wrapper {
+    background: #161a24;
+    box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.24) inset;
+  }
+
+  .prism-form .el-input__inner {
+    color: #f1f5f9;
+  }
+
+  .captcha-q {
+    background: #232838;
+    color: #cbd5e1;
+  }
+
+  .btn-register {
+    background: #6366f1;
+    color: #ffffff;
+  }
+
+  .btn-register:hover:not(:disabled) {
+    background: #818cf8;
+  }
+
+  .register-error {
+    background: rgba(220, 73, 97, 0.14);
+    border-color: rgba(220, 73, 97, 0.35);
+    color: #fda4af;
+  }
+}
+</style>

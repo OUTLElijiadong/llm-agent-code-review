@@ -103,11 +103,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeSidebarOnEscape
     linear-gradient(180deg, rgba(255, 255, 255, 0.58), rgba(255, 255, 255, 0) 240px);
 }
 
-:global(html.dark) .app-layout-right {
-  background:
-    linear-gradient(180deg, rgba(26, 30, 43, 0.56), rgba(15, 18, 25, 0) 240px);
-}
-
 .app-layout-main {
   // 60px 悬浮入口 + 24px 底距 + 16px 间隔，确保页尾分页能滚动到入口上方。
   --assistant-action-clearance: calc(100px + env(safe-area-inset-bottom, 0px));
@@ -242,5 +237,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', closeSidebarOnEscape
   box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
   backdrop-filter: blur(10px);
   cursor: pointer;
+}
+</style>
+
+<style>
+html.dark .app-layout-right {
+  background:
+    linear-gradient(180deg, rgba(26, 30, 43, 0.56), rgba(15, 18, 25, 0) 240px);
 }
 </style>
