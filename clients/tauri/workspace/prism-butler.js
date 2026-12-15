@@ -682,6 +682,40 @@
     return { handled: true, timeline, answer: lines.join('\n') };
   }
 
+  async function runApplyBatchCommand() {
+    const parser = root.prismEditor?.parseMultiFilePatchBlocks;
+    if (typeof parser !== 'function' || typeof root.prismEditor?.openBatchDiffReview !== 'function') {
+      return {
+        handled: true,
+        timeline: [{ title: '检查批量补丁引擎', status: 'failed', detail: '当前未打开本地源码工作区' }],
+        answer: '请先在左侧选择并打开本地项目工作区，再使用 `/apply-batch`。',
+      };
+    }
+    const turns = root.prismAssistantActions?.getTurns?.() || [];
+    let blocks = [];
+    for (let idx = turns.length - 1; idx >= 0; idx -= 1) {
+      const reply = String(turns[idx]?.answer || turns[idx]?.output_text || '');
+      const parsed = parser(reply);
+      if (parsed.length) {
+        blocks = parsed;
+        break;
+      }
+    }
+    if (!blocks.length) {
+      return {
+        handled: true,
+        timeline: [{ title: '扫描历史回复中的多文件补丁', status: 'failed', detail: '未检测到带路径的代码块' }],
+        answer: '最近几轮小菱回复中未检测到带文件路径的补丁代码块（例如 ````ts frontend/src/App.vue` 或标题标注相对路径）。可以先用 `/codex` 让小菱按文件给出完整补丁，再输入 `/apply-batch`。',
+      };
+    }
+    void root.prismEditor.openBatchDiffReview(blocks);
+    return {
+      handled: true,
+      timeline: [{ title: '加载多文件 Hunk Diff 审阅面板', status: 'completed', detail: `识别到 ${blocks.length} 个文件` }],
+      answer: `已在代码视图顶部打开批量差异审阅，共识别 ${blocks.length} 个文件（${blocks.map((b) => `\`${b.path}\``).join('、')}），可逐块勾选后原子应用或一键回滚。`,
+    };
+  }
+
   async function interceptSlash(text) {
     const trimmed = String(text || '').trim();
     if (!trimmed.startsWith('/')) return null;
@@ -691,6 +725,7 @@
     try {
       if (cmd === '/codex' || cmd === '/inspect') return await runCodexLoop(arg);
       if (cmd === '/verify') return await runVerifyCommand(arg);
+      if (cmd === '/apply-batch') return await runApplyBatchCommand();
       if (cmd === '/escalations') return await runMyEscalationsCommand();
       if (cmd === '/audit-changes') return await runAuditChanges();
       if (cmd === '/scan-project') return await runScanProject(arg);
@@ -709,6 +744,7 @@
             '- `/scan-project [关键词]`：递归抽检工作区核心文件',
             '- `/find <关键词>`：工作区全文精确检索',
             '- `/fix [路径[:行号]]`：定位问题上下文并准备 Hunk Diff 修复建议（L2 档位自动直连 `⌘I`）',
+            '- `/apply-batch`：从最近小菱回复提取多文件补丁，打开原子批量 Diff 审阅与一键回滚面板',
             '- 快捷键：`⌘I` 行内改写闭环 · `⌘E` 就地编辑 · `⌘P` 跳文件 · `⌘K` 全局命令面板',
           ].join('\n'),
         };
@@ -917,6 +953,30 @@
       gitBanner.hidden = false;
     };
 
+    const batchBanner = el('div', 'prism-butler-git-banner');
+    batchBanner.id = 'prism-butler-batch-banner';
+    batchBanner.hidden = true;
+
+    root.addEventListener?.('prism:multi-file-patches-ready', (e) => {
+      const count = Number(e?.detail?.count || 0);
+      if (!count) return;
+      batchBanner.replaceChildren();
+      const txt = el('span', '', `检测到小菱回复中包含 ${count} 个文件的代码补丁，是否打开批量 Hunk Diff 审阅？`);
+      const go = el('button', 'primary', `批量审阅 (${count})`);
+      go.type = 'button';
+      go.addEventListener('click', () => {
+        batchBanner.hidden = true;
+        root.prismEditor?.openLastBatchDiffReview?.();
+      });
+      const dismiss = el('button', '', '暂不');
+      dismiss.type = 'button';
+      dismiss.addEventListener('click', () => {
+        batchBanner.hidden = true;
+      });
+      batchBanner.append(txt, go, dismiss);
+      batchBanner.hidden = false;
+    });
+
     root.addEventListener?.('prism:git-status-updated', (e) => syncGitPrompt(e?.detail));
     root.addEventListener?.('prism:butler-cursor-mode', syncModeBtn);
     root.addEventListener?.('prism:butler-escalation-created', () => {
@@ -940,7 +1000,8 @@
     controls.insertAdjacentElement('afterend', bar);
     bar.insertAdjacentElement('afterend', pop);
     pop.insertAdjacentElement('afterend', escPop);
-    escPop.insertAdjacentElement('afterend', gitBanner);
+    escPop.insertAdjacentElement('afterend', batchBanner);
+    batchBanner.insertAdjacentElement('afterend', gitBanner);
 
     const existingGit = root.prismLocalWorkspace?.getGitStatus?.();
     if (existingGit) syncGitPrompt(existingGit);

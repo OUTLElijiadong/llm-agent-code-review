@@ -6,12 +6,14 @@ import { ArrowDown, SwitchButton, Search, Menu } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
+import { ElMessage } from 'element-plus/es/components/message/index'
 import type { UserRole } from '@/utils/roleHome'
 import { isNavigationPathAllowed } from '@/utils/agentNavigation'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import PrismMascot from '@/components/ai/PrismMascot.vue'
 import { useTheme } from '@/composables/useTheme'
 import { useDensity } from '@/composables/useDensity'
+import { useButlerPrefs } from '@/composables/useButlerPrefs'
 import { adminAssistantUnreadKey } from '@/utils/assistantSurface'
 
 const route = useRoute()
@@ -26,7 +28,7 @@ interface SearchItem {
   title: string
   description: string
   path?: string
-  action?: 'agent' | 'theme' | 'shortcuts'
+  action?: 'agent' | 'theme' | 'shortcuts' | 'cursor_mode' | 'density'
   admin?: boolean
   superAdmin?: boolean
   roles?: UserRole[]
@@ -42,6 +44,7 @@ const openAgentChat = inject<() => void>('openAgentChat', () => {})
 const adminUnread = inject(adminAssistantUnreadKey, ref(0))
 const { themeLabel, cycleTheme } = useTheme()
 const { density, cycleDensity } = useDensity()
+const { butlerPrefs } = useButlerPrefs()
 const densityLabel = computed(() => (density.value === 'compact' ? '紧凑' : density.value === 'comfortable' ? '宽松' : '标准'))
 
 const crumbs = computed(() => {
@@ -77,7 +80,7 @@ const searchItems = computed<SearchItem[]>(() => {
     { title: '渗透测试', description: '发起授权渗透测试、审批授权并查看阶段与发现', path: '/pentests', roles: ['user', 'reviewer'] },
     { title: '远程网站评估', description: '申请并批准远程目标授权，对已授权网站做受限只读评估', path: '/remote-pentests', roles: ['admin', 'user', 'reviewer'] },
     { title: '问题追踪', description: '查看并跟进未修复、待复查和已处理的问题', path: '/issues', roles: ['user', 'reviewer'] },
-    { title: '代码沙箱', description: '创建隔离环境并运行代码验证', path: '/sandboxes', roles: ['user', 'reviewer', 'admin'] },
+    { title: '代码沙箱', description: '创建隔离环境并运行代码验证', path: '/sandboxes', roles: ['user', 'reviewer'] },
     { title: '安全与审查规则', description: '统一查看安全态势并配置审查维度', path: '/security', roles: ['user', 'reviewer'] },
     { title: '审查报告', description: '查看和导出审查报告', path: '/reports', roles: ['user', 'reviewer'], topNav: true },
     { title: '操作审计', description: '查看审查员可见范围内的操作审计记录', path: '/audit', roles: ['reviewer'] },
@@ -94,8 +97,16 @@ const searchItems = computed<SearchItem[]>(() => {
     { title: '修改密码', description: '更新当前账号登录密码', path: '/profile/password', roles: ['admin', 'user', 'reviewer'] },
     { title: '个人中心', description: '维护个人资料和账号设置', path: '/profile', roles: ['admin', 'user', 'reviewer'] },
     { title: '小菱协同群', description: '跨管理员与企业管理员的小菱可视化协同与运维指挥台', path: '/butler-council' },
-    { title: '小菱助手', description: '打开小菱，咨询代码审查问题或安排 Agent 任务', action: 'agent' },
+    {
+      title: '小菱助手',
+      description: isAdmin.value
+        ? '打开小菱管理副驾驶，执行系统态势查询、审批协同与动态运维'
+        : '打开小菱，咨询代码审查问题或安排 Agent 任务',
+      action: 'agent',
+    },
     { title: '切换外观模式', description: '在浅色 / 深色 / 跟随系统之间循环切换', action: 'theme' },
+    { title: '切换小菱页面演示模式', description: '在视觉演示（虚拟鼠标）与静默快执之间切换', action: 'cursor_mode' },
+    { title: '切换界面显示密度', description: '在紧凑 / 标准 / 宽松布局之间循环切换', action: 'density' },
     { title: '查看快捷键速查', description: '查看全局导航、审查流和编辑器快捷键 (?)', action: 'shortcuts' },
     { title: '用户与权限', description: '统一管理用户、角色和权限点', path: '/admin/access', admin: true },
     { title: '运行与审计', description: '查看运行总览、调用日志和系统审计', path: '/admin/operations', admin: true },
@@ -114,9 +125,10 @@ const searchItems = computed<SearchItem[]>(() => {
   return items.filter((item) => {
     if (item.admin && !isAdmin.value) return false
     if (item.superAdmin && !userStore.isSuperAdmin()) return false
+    if (isAdmin.value && item.roles && !item.roles.includes('admin')) return false
     if (item.action === 'agent' && !canUseAgent.value) return false
     if (item.path && !isNavigationPathAllowed(router, item.path, userStore)) return false
-    if (item.path === '/butler-council' && !isAdmin.value && workspaceStore.activeSpace !== 'enterprise') return false
+    if (item.path === '/butler-council' && !isAdmin.value && workspaceStore.activeSpace !== 'enterprise' && !workspaceStore.hasEnterpriseMembership) return false
     if (item.path === '/forum' && workspaceStore.hasEnterpriseMembership !== false) return false
     if (item.path && router.resolve({ path: item.path }).meta.workspace === 'personal'
       && workspaceStore.activeSpace === 'enterprise') return false
@@ -237,6 +249,16 @@ function runSearchItem(item: SearchItem): void {
   }
   if (item.action === 'theme') {
     cycleTheme()
+    return
+  }
+  if (item.action === 'cursor_mode') {
+    const next = butlerPrefs.cursor_mode === 'silent' ? 'guided' : 'silent'
+    butlerPrefs.cursor_mode = next
+    ElMessage.success(next === 'silent' ? '已切换为静默快执模式' : '已切换为视觉演示模式（虚拟鼠标）')
+    return
+  }
+  if (item.action === 'density') {
+    cycleDensity()
     return
   }
   if (item.action === 'shortcuts') {

@@ -11,7 +11,16 @@
           <div><dt><kbd>Esc</kbd></dt><dd>关闭弹窗或停止小菱回答</dd></div>
         </dl>
       </section>
-      <section class="shortcut-group">
+      <section v-if="isAdmin" class="shortcut-group">
+        <h4>管理协同与运维操作</h4>
+        <dl>
+          <div><dt><kbd>⌘ / Ctrl + K</kbd></dt><dd>直达小菱协同群、平台配置、审计或运维中心</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>中断当前页面自动演示并关闭弹窗/浮层</dd></div>
+          <div><dt><kbd>/</kbd></dt><dd>在管理副驾驶面板内快速聚焦输入框</dd></div>
+          <div><dt><kbd>↑</kbd></dt><dd>空输入时快速回填上一条管理或运维提问</dd></div>
+        </dl>
+      </section>
+      <section v-else class="shortcut-group">
         <h4>代码审查与问题处理</h4>
         <dl>
           <div><dt><kbd>J</kbd> / <kbd>K</kbd></dt><dd>切换下一条 / 上一条问题</dd></div>
@@ -29,9 +38,13 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { getActivePinia } from 'pinia'
 import PrismOptionsDialog from '@/components/common/PrismOptionsDialog.vue'
+import { useUserStore } from '@/stores/user'
 
+const userStore = getActivePinia() ? useUserStore() : null
+const isAdmin = computed(() => Boolean(userStore?.isAdmin?.()))
 const visible = ref(false)
 
 function isEditableTarget(target: EventTarget | null): boolean {

@@ -9,6 +9,7 @@ const {
   applyHunkDecisions,
   extractReplacementBlock,
   mergeLineRangeReplacement,
+  parseMultiFilePatchBlocks,
 } = require('../workspace/prism-editor.js');
 const { routeOmnibarQuery, normalizeSearchHit, normalizeFileEntry } = require('../workspace/prism-omnibar.js');
 
@@ -62,4 +63,36 @@ test('extractReplacementBlock and mergeLineRangeReplacement preserve surrounding
   assert.equal(block, 'const x = 20;\nconst y = 30;\n');
   const full = ['L1', 'L2', 'L3', 'L4'].join('\n');
   assert.equal(mergeLineRangeReplacement(full, 2, 3, block), ['L1', 'const x = 20;', 'const y = 30;', 'L4'].join('\n'));
+});
+
+test('parseMultiFilePatchBlocks extracts fence/heading paths, deduplicates, and blocks traversal', () => {
+  const md = [
+    '### 文件：`backend/app/main.py`',
+    '```python',
+    'print("v1")',
+    '```',
+    '',
+    '```ts frontend/src/App.vue',
+    'const ok = true;',
+    '```',
+    '',
+    '```python backend/app/main.py',
+    'print("v2")',
+    '```',
+    '',
+    '**../etc/passwd**',
+    '```txt',
+    'blocked',
+    '```',
+    '',
+    '```sh /abs/path.sh',
+    'echo blocked',
+    '```',
+  ].join('\n');
+
+  const parsed = parseMultiFilePatchBlocks(md);
+  assert.deepEqual(parsed, [
+    { path: 'backend/app/main.py', content: 'print("v2")\n' },
+    { path: 'frontend/src/App.vue', content: 'const ok = true;\n' },
+  ]);
 });

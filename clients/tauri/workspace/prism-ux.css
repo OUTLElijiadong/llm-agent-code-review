@@ -5356,7 +5356,8 @@ select[aria-invalid="true"] {
 .prism-batch-review[hidden],
 .prism-butler-prefs-popover[hidden],
 .prism-butler-escalations-popover[hidden],
-.prism-butler-git-banner[hidden] {
+.prism-butler-git-banner[hidden],
+#prism-butler-batch-banner[hidden] {
   display: none !important;
 }
 .prism-recent-label,
@@ -5595,6 +5596,40 @@ body.is-zen-mode .workbench-grid {
   font-size: 11px;
   color: var(--prism-muted);
   line-height: 1.4;
+}
+.prism-batch-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  margin: 6px 0;
+}
+.prism-batch-file-card {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--prism-border);
+  background: color-mix(in srgb, var(--prism-bg-elevated) 85%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.prism-batch-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+.prism-batch-file-head label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.prism-batch-stats {
+  font-size: 11.5px;
+  color: var(--prism-muted);
 }
 .prism-butler-field {
   display: flex;

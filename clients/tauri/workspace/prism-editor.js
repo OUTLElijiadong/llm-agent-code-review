@@ -223,12 +223,100 @@
     return raw.slice(0, lo);
   }
 
+  function sanitizeBatchRelPath(raw) {
+    let clean = String(raw || '').trim().replace(/^["'`(<[\s]+|["'`>)\]:：\s]+$/g, '');
+    if (!clean || clean.length > 240) return '';
+    if (clean.startsWith('/') || clean.startsWith('~') || clean.includes('\\') || clean.includes('..')) return '';
+    if (!/^[a-zA-Z0-9_.\-/]+$/.test(clean)) return '';
+    const hasDir = clean.includes('/');
+    const hasExt = /\.(py|ts|tsx|vue|js|cjs|mjs|rs|css|html|json|toml|md|go|java|sql|ya?ml|sh)$/i.test(clean);
+    if (!hasDir && !hasExt) return '';
+    return clean;
+  }
+
+  function extractPathFromContextLine(line) {
+    let s = String(line || '').trim();
+    if (!s) return '';
+    s = s.replace(/^#{1,6}\s*/, '').replace(/^[-*+]\s+/, '').replace(/^(?:文件|路径|修改|更新|File|Path)\s*[:：]\s*/i, '').trim();
+    const backtickMatch = s.match(/`([^`]+)`/);
+    if (backtickMatch) {
+      const candidate = sanitizeBatchRelPath(backtickMatch[1]);
+      if (candidate) return candidate;
+    }
+    const boldMatch = s.match(/\*\*([^*]+)\*\*/);
+    if (boldMatch) {
+      const candidate = sanitizeBatchRelPath(boldMatch[1]);
+      if (candidate) return candidate;
+    }
+    const tokens = s.split(/\s+/);
+    if (tokens.length === 1) return sanitizeBatchRelPath(tokens[0]);
+    return '';
+  }
+
+  function parseMultiFilePatchBlocks(markdown) {
+    const text = String(markdown || '');
+    const lines = text.split(/\r?\n/);
+    const ordered = [];
+    const byPath = new Map();
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const openMatch = line.match(/^\s*```([^\r\n]*)$/);
+      if (!openMatch) {
+        i += 1;
+        continue;
+      }
+      const info = String(openMatch[1] || '').trim();
+      let path = '';
+      if (info) {
+        const colonIdx = info.indexOf(':');
+        if (colonIdx > 0) {
+          path = sanitizeBatchRelPath(info.slice(colonIdx + 1));
+        }
+        if (!path) {
+          const parts = info.split(/\s+/);
+          for (let p = parts.length - 1; p >= 0; p -= 1) {
+            const candidate = sanitizeBatchRelPath(parts[p]);
+            if (candidate) {
+              path = candidate;
+              break;
+            }
+          }
+        }
+      }
+      if (!path) {
+        for (let back = i - 1; back >= Math.max(0, i - 3); back -= 1) {
+          const prev = lines[back].trim();
+          if (!prev) continue;
+          path = extractPathFromContextLine(prev);
+          break;
+        }
+      }
+      const bodyLines = [];
+      i += 1;
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+        bodyLines.push(lines[i]);
+        i += 1;
+      }
+      i += 1;
+      if (path) {
+        const content = bodyLines.join('\n') + (bodyLines.length ? '\n' : '');
+        if (!byPath.has(path) && ordered.length < 12) ordered.push(path);
+        if (byPath.has(path) || ordered.includes(path)) {
+          byPath.set(path, { path, content });
+        }
+      }
+    }
+    return ordered.map((p) => byPath.get(p)).filter(Boolean);
+  }
+
   const exportedApi = {
     highlightLine,
     computeDiffHunks,
     applyHunkDecisions,
     extractReplacementBlock,
     mergeLineRangeReplacement,
+    parseMultiFilePatchBlocks,
   };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = exportedApi;
@@ -277,6 +365,7 @@
   let selAnchorLine = null;
   let selRange = null;
   let activeInlineRequest = null;
+  let lastMultiFilePatches = [];
 
   const toolbar = document.createElement('div');
   toolbar.className = 'prism-editor-toolbar-extras';
@@ -875,6 +964,237 @@
     }
   }
 
+  async function openBatchDiffReview(items) {
+    const patches = Array.isArray(items) ? items.slice(0, 12) : [];
+    if (!patches.length) {
+      root.prismUX?.toast?.('未识别到带相对路径的多文件代码补丁块', 'warn');
+      return;
+    }
+    inlineButlerWrap.hidden = false;
+    inlineButlerWrap.replaceChildren();
+
+    const header = document.createElement('div');
+    header.className = 'prism-inline-butler-row';
+    const title = document.createElement('strong');
+    title.textContent = `多文件批量差异审阅（共 ${patches.length} 个文件）`;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '收起批量审阅';
+    closeBtn.addEventListener('click', () => { inlineButlerWrap.hidden = true; });
+    header.append(title, closeBtn);
+    const loadingHint = document.createElement('p');
+    loadingHint.className = 'status';
+    loadingHint.textContent = '正在读取工作区源文件并生成多文件 Hunk Diff…';
+    inlineButlerWrap.append(header, loadingHint);
+
+    const fileEntries = [];
+    for (const item of patches) {
+      try {
+        const oldText = String(await invokeTauri('workspace_read', { relative: item.path }));
+        const hunks = computeDiffHunks(oldText, item.content);
+        const decisions = {};
+        hunks.forEach((h) => { decisions[h.id] = true; });
+        let adds = 0;
+        let dels = 0;
+        for (const h of hunks) {
+          for (const ln of h.lines) {
+            if (ln.type === 'add') adds += 1;
+            else if (ln.type === 'del') dels += 1;
+          }
+        }
+        fileEntries.push({
+          path: item.path,
+          oldText,
+          newText: item.content,
+          hunks,
+          decisions,
+          adds,
+          dels,
+          enabled: hunks.length > 0,
+          error: '',
+        });
+      } catch (err) {
+        fileEntries.push({
+          path: item.path,
+          oldText: '',
+          newText: item.content,
+          hunks: [],
+          decisions: {},
+          adds: 0,
+          dels: 0,
+          enabled: false,
+          error: typeof err === 'string' ? err : '文件不存在或暂不可读（仅支持修改已有源码文件）',
+        });
+      }
+    }
+    loadingHint.remove();
+
+    const cardsWrap = document.createElement('div');
+    cardsWrap.className = 'prism-batch-review-list';
+    for (const entry of fileEntries) {
+      const card = document.createElement('div');
+      card.className = 'prism-batch-file-card';
+      const head = document.createElement('div');
+      head.className = 'prism-batch-file-head';
+      const label = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = entry.enabled;
+      cb.disabled = Boolean(entry.error) || !entry.hunks.length;
+      cb.addEventListener('change', () => { entry.enabled = cb.checked; });
+      const pathCode = document.createElement('code');
+      pathCode.textContent = entry.path;
+      label.append(cb, pathCode);
+
+      const stats = document.createElement('span');
+      stats.className = 'prism-batch-stats';
+      if (entry.error) {
+        stats.textContent = entry.error;
+      } else if (!entry.hunks.length) {
+        stats.textContent = '无差异';
+      } else {
+        stats.textContent = `+${entry.adds} / -${entry.dels} · ${entry.hunks.length} 处 Hunk`;
+      }
+      head.append(label, stats);
+      card.append(head);
+
+      if (!entry.error && entry.hunks.length) {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = '展开逐块 Diff 审阅';
+        details.append(summary);
+        for (const h of entry.hunks) {
+          const hBox = document.createElement('div');
+          hBox.className = 'prism-hunk';
+          const hHead = document.createElement('div');
+          hHead.className = 'prism-hunk-head';
+          const info = document.createElement('span');
+          info.textContent = `@@ -${h.oldStart},${h.oldCount} +${h.newStart},${h.newCount} @@`;
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'primary';
+          toggle.textContent = '✓ 已接受';
+          toggle.addEventListener('click', () => {
+            entry.decisions[h.id] = !entry.decisions[h.id];
+            toggle.classList.toggle('primary', entry.decisions[h.id]);
+            toggle.textContent = entry.decisions[h.id] ? '✓ 已接受' : '已忽略';
+          });
+          hHead.append(info, toggle);
+          const linesBox = document.createElement('div');
+          linesBox.className = 'prism-hunk-lines';
+          for (const ln of h.lines) {
+            const div = document.createElement('div');
+            div.className = 'prism-hunk-line';
+            if (ln.type === 'add') div.classList.add('is-add');
+            else if (ln.type === 'del') div.classList.add('is-del');
+            div.textContent = (ln.type === 'add' ? '+ ' : ln.type === 'del' ? '- ' : '  ') + ln.text;
+            linesBox.append(div);
+          }
+          hBox.append(hHead, linesBox);
+          details.append(hBox);
+        }
+        card.append(details);
+      }
+      cardsWrap.append(card);
+    }
+
+    const actionRow = document.createElement('div');
+    actionRow.className = 'prism-inline-butler-row';
+    const applyAllBtn = document.createElement('button');
+    applyAllBtn.type = 'button';
+    applyAllBtn.className = 'primary';
+    applyAllBtn.textContent = '批量应用已选补丁（失败自动回滚）';
+    const statusText = document.createElement('span');
+    statusText.className = 'status';
+    let undoAllBtn = null;
+
+    applyAllBtn.addEventListener('click', async () => {
+      const targets = fileEntries.filter((e) => e.enabled && !e.error && e.hunks.length);
+      if (!targets.length) {
+        statusText.textContent = '请至少勾选 1 个包含有效差异的文件';
+        return;
+      }
+      applyAllBtn.disabled = true;
+      const receipts = [];
+      try {
+        for (const item of targets) {
+          const nextText = applyHunkDecisions(item.oldText, item.hunks, item.decisions);
+          if (nextText === item.oldText) continue;
+          const receipt = await invokeTauri('workspace_apply_edit', {
+            relative: item.path,
+            expected: item.oldText,
+            replacement: nextText,
+          });
+          receipts.push({
+            relative: item.path,
+            editId: receipt?.editId || receipt?.edit_id,
+            nextText,
+          });
+        }
+        if (!receipts.length) {
+          statusText.textContent = '所选文件所有 Hunk 均被忽略，未修改磁盘文件';
+          applyAllBtn.disabled = false;
+          return;
+        }
+        const activeHit = receipts.find((r) => r.relative === currentPath);
+        if (activeHit) {
+          currentText = activeHit.nextText;
+          preview.value = activeHit.nextText;
+          if (editMode) setEditMode(false);
+          preview.dispatchEvent(new CustomEvent('prism:source-painted', { detail: { lines: currentText.split(/\r?\n/).length } }));
+        }
+        statusText.textContent = `已原子应用 ${receipts.length} 个文件补丁`;
+        root.prismUX?.hud?.('check', `已批量应用 ${receipts.length} 个文件补丁`);
+        if (undoAllBtn) undoAllBtn.remove();
+        undoAllBtn = document.createElement('button');
+        undoAllBtn.type = 'button';
+        undoAllBtn.textContent = `一键撤销本批改动 (${receipts.length})`;
+        undoAllBtn.addEventListener('click', async () => {
+          undoAllBtn.disabled = true;
+          try {
+            for (let idx = receipts.length - 1; idx >= 0; idx -= 1) {
+              const r = receipts[idx];
+              if (r.editId) await invokeTauri('workspace_undo_edit', { relative: r.relative, editId: r.editId });
+            }
+            if (currentPath && receipts.some((r) => r.relative === currentPath)) {
+              const restored = await invokeTauri('workspace_read', { relative: currentPath });
+              currentText = String(restored || '');
+              preview.value = currentText;
+              preview.dispatchEvent(new CustomEvent('prism:source-painted', { detail: { lines: currentText.split(/\r?\n/).length } }));
+            }
+            statusText.textContent = '已整批撤销刚才的多文件改动';
+            root.prismUX?.hud?.('back', '已撤销本批多文件改动');
+            undoAllBtn.remove();
+          } catch (undoErr) {
+            root.prismUX?.toast?.(typeof undoErr === 'string' ? undoErr : '批量撤销部分失败，请检查文件状态', 'warn');
+            undoAllBtn.disabled = false;
+          }
+        });
+        actionRow.append(undoAllBtn);
+      } catch (err) {
+        for (let idx = receipts.length - 1; idx >= 0; idx -= 1) {
+          const r = receipts[idx];
+          if (r.editId) {
+            try { await invokeTauri('workspace_undo_edit', { relative: r.relative, editId: r.editId }); } catch { /* best-effort rollback */ }
+          }
+        }
+        const msg = typeof err === 'string' ? err : '部分文件写入失败，已自动回滚本批前面所有更改';
+        statusText.textContent = msg;
+        root.prismUX?.toast?.(msg, 'warn');
+      } finally {
+        applyAllBtn.disabled = false;
+      }
+    });
+    actionRow.append(applyAllBtn, statusText);
+    inlineButlerWrap.append(cardsWrap, actionRow);
+  }
+
+  function openLastBatchDiffReview() {
+    if (!lastMultiFilePatches.length) return false;
+    void openBatchDiffReview(lastMultiFilePatches);
+    return true;
+  }
+
   async function toggleCheckpointsPopover() {
     if (!checkpointMenu.hidden) {
       checkpointMenu.hidden = true;
@@ -986,8 +1306,15 @@
 
   root.addEventListener('prism:assistant-turn-completed', (e) => {
     const detail = e?.detail || {};
-    if (!activeInlineRequest || inlineButlerWrap.hidden || activeInlineRequest.path !== currentPath) return;
     const answer = String(detail.answer || '');
+    const batchBlocks = parseMultiFilePatchBlocks(answer);
+    if (batchBlocks.length >= 2) {
+      lastMultiFilePatches = batchBlocks;
+      root.dispatchEvent(new CustomEvent('prism:multi-file-patches-ready', {
+        detail: { count: batchBlocks.length, files: batchBlocks.map((b) => b.path) },
+      }));
+    }
+    if (!activeInlineRequest || inlineButlerWrap.hidden || activeInlineRequest.path !== currentPath) return;
     const idMatches = detail.inlineRequestId && detail.inlineRequestId === activeInlineRequest.id;
     const hasFence = /```[\s\S]*?```/.test(answer);
     if (!idMatches && !hasFence) return;
@@ -1022,6 +1349,8 @@
   root.prismEditor = Object.freeze({
     ...exportedApi,
     openInlineButler,
+    openBatchDiffReview,
+    openLastBatchDiffReview,
     setEditMode,
     renderRows,
     scrollToLineRow,

@@ -25,6 +25,7 @@ from app.models.ai_call_log import AiCallLog
 ROUTINE_PROBE_ACTIONS = frozenset({
     "status",
     "ssh_login_events",
+    "flytrap_attack_events",
     "nginx_attack_events",
     "db_threat_signals",
     "certificate_status",
@@ -33,6 +34,12 @@ ROUTINE_PROBE_ACTIONS = frozenset({
     "security_block_candidates",
     "security_block_status",
     "security_block_reconcile",
+    "security_traffic_summary",
+    "security_surface_audit",
+    "security_decoy_status",
+    "host_inventory",
+    "ip_attribution",
+    "security_ip_trace",
     "logs",
     "disk_usage",
 })

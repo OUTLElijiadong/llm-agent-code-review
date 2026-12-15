@@ -160,3 +160,26 @@ def test_ai_call_tool_and_job_run_retention_policies():
         ("running", False),
         ("failed", True),
     }
+
+
+def test_ops_retention_includes_secops_sensors_and_preserves_mutations():
+    db = _make_db()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    old = now - timedelta(days=10)
+    recent = now - timedelta(days=3)
+
+    rows = [
+        OpsExecution(request_id="old_flytrap_ok", action="flytrap_attack_events", risk_level="low", status="success", params_json="{}", started_at=old),
+        OpsExecution(request_id="old_flytrap_fail", action="flytrap_attack_events", risk_level="low", status="failed", params_json="{}", started_at=old),
+        OpsExecution(request_id="old_traffic", action="security_traffic_summary", risk_level="low", status="success", params_json="{}", started_at=old),
+        OpsExecution(request_id="recent_flytrap", action="flytrap_attack_events", risk_level="low", status="success", params_json="{}", started_at=recent),
+        OpsExecution(request_id="old_block_ip", action="security_block_apply_ip", risk_level="medium", status="success", params_json="{}", started_at=old),
+        OpsExecution(request_id="old_backup_mut", action="backup_database", risk_level="high", status="success", params_json="{}", started_at=old),
+    ]
+    db.add_all(rows)
+    db.commit()
+
+    res = sweep_expired_routine_ops_executions(db, retention_days=7, batch_size=10, max_batches=5)
+    assert res["purged"] == 3
+    remaining = {r.request_id for r in db.query(OpsExecution).all()}
+    assert remaining == {"recent_flytrap", "old_block_ip", "old_backup_mut"}

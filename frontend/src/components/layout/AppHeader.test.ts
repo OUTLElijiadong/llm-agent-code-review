@@ -235,4 +235,28 @@ describe('AppHeader navigation visibility', () => {
     superHeader.unmount()
     window.localStorage.removeItem('prism.header.recentCommands')
   })
+
+  it('管理员命令面板过滤代码沙箱与发起审查，企业成员在个人空间仍可直达协同群且支持切换演示模式', async () => {
+    window.localStorage.clear()
+    harness.role = 'admin'
+    const adminHeader = mountHeader()
+    const adminItems = (adminHeader.vm as any).searchItems as Array<{ path?: string }>
+    expect(adminItems.some((i) => i.path === '/sandboxes')).toBe(false)
+    expect(adminItems.some((i) => i.path === '/reviews/start')).toBe(false)
+    expect(adminItems.some((i) => i.path === '/butler-council')).toBe(true)
+    adminHeader.unmount()
+
+    harness.role = 'user'
+    harness.enterpriseMember = true
+    harness.activeSpace = 'personal'
+    const entHeader = mountHeader()
+    const entItems = (entHeader.vm as any).searchItems as Array<{ path?: string; action?: string }>
+    expect(entItems.some((i) => i.path === '/butler-council')).toBe(true)
+    const cursorAction = entItems.find((i) => i.action === 'cursor_mode')!
+    expect(cursorAction).toBeDefined()
+    ;(entHeader.vm as any).runSearchItem(cursorAction)
+    expect(window.localStorage.getItem('prism:butler:prefs')).toContain('"silent"')
+    entHeader.unmount()
+    window.localStorage.clear()
+  })
 })
