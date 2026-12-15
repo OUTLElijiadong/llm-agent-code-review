@@ -8,7 +8,10 @@ const authApi = vi.hoisted(() => ({ getCaptcha: vi.fn() }))
 const messages = vi.hoisted(() => ({ success: vi.fn() }))
 
 vi.mock('@/stores/user', () => ({ useUserStore: () => userStore }))
-vi.mock('vue-router', () => ({ useRouter: () => router }))
+vi.mock('vue-router', () => ({
+  RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+  useRouter: () => router,
+}))
 vi.mock('@/api/auth', () => authApi)
 vi.mock('element-plus/es/components/message/index', () => ({ ElMessage: messages }))
 
@@ -203,5 +206,18 @@ it('注册被拒后刷新仍在进行时显示等待并禁止再次提交', asyn
   resolveCaptcha({ captcha_id: 'two', question: '', image_data: 'data:image/png;base64,aGVsbG8=', beta_registration_enabled: false })
   await flushPromises()
   expect(wrapper.get('[role="alert"]').text()).toContain('验证码已刷新，请重新填写')
+  wrapper.unmount()
+})
+it('密码显隐切换无障碍并保留登录与桌面端下载链接', async () => {
+  const wrapper = mount(Register, { global: { plugins: [ElementPlus] } })
+  await flushPromises()
+  const toggles = wrapper.findAll('button.password-toggle-btn')
+  expect(toggles).toHaveLength(2)
+  expect(toggles[0].attributes('aria-label')).toBe('显示密码')
+  await toggles[0].trigger('click')
+  expect(toggles[0].attributes('aria-label')).toBe('隐藏密码')
+  expect(toggles[0].attributes('aria-pressed')).toBe('true')
+  expect(wrapper.get('a[href="/login"]').text()).toBe('登录')
+  expect(wrapper.find('a[href="/download"]').exists()).toBe(true)
   wrapper.unmount()
 })

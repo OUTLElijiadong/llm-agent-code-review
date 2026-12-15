@@ -404,7 +404,7 @@
   paper.classList.add('is-v2-engine', 'is-view-mode', 'is-empty-file');
   paper.insertAdjacentElement('beforebegin', inlineButlerWrap);
   paper.insertAdjacentElement('beforebegin', checkpointMenu);
-  paper.prepend(selectionBar);
+  paper.insertAdjacentElement('beforebegin', selectionBar);
   paper.append(host);
 
   const emptyGuide = document.createElement('div');
@@ -487,8 +487,14 @@
     return root.__TAURI__?.core?.invoke?.(cmd, args);
   }
 
+  function activeBufferText() {
+    return typeof preview.value === 'string' ? preview.value : currentText;
+  }
+
   function isDirty() {
-    return editMode && preview.value !== currentText;
+    if (!currentPath) return false;
+    return (typeof preview.value === 'string' && preview.value !== currentText)
+      || Boolean(root.prismLocalWorkspace?.hasUnsavedDraft?.(currentPath));
   }
 
   function syncToolbarVisibility() {
@@ -509,18 +515,18 @@
       const idx = uniqueLines.indexOf(activeLineNumber);
       findingCounter.textContent = idx >= 0 ? `隐患 ${idx + 1}/${uniqueLines.length}` : `${uniqueLines.length} 处隐患`;
     }
-    const dirty = isDirty();
-    btnSaveEdit.hidden = !editMode;
+    const dirty = hasFile && isDirty();
+    btnSaveEdit.hidden = !hasFile || (!editMode && !dirty);
     btnSaveEdit.disabled = saving || !dirty;
     btnSaveEdit.textContent = saving ? '保存中…' : (dirty ? '⌘S 保存改动 ●' : '已无改动');
-    btnPreviewEditDiff.hidden = !editMode || !dirty;
-    btnDiscardEdit.hidden = !editMode || !dirty;
-    btnEditMode.textContent = editMode ? '退出编辑' : '⌘E 编辑';
+    btnPreviewEditDiff.hidden = !hasFile || !dirty;
+    btnDiscardEdit.hidden = !hasFile || !dirty;
+    btnEditMode.textContent = editMode ? '退出编辑' : (dirty ? '⌘E 继续编辑' : '⌘E 编辑');
   }
 
   function setEditMode(next) {
-    if (!next && isDirty()) {
-      preview.value = currentText;
+    if (!next && currentPath && typeof preview.value === 'string') {
+      root.prismLocalWorkspace?.setFileDraft?.(currentPath, preview.value, currentText);
     }
     editMode = Boolean(next) && Boolean(currentPath);
     paper.classList.toggle('is-edit-mode', editMode);
@@ -548,11 +554,11 @@
   }
 
   async function saveInPlaceEdits() {
-    if (!currentPath || !editMode || saving) return;
+    if (!currentPath || saving) return;
     const expected = currentText;
     const replacement = preview.value;
     if (replacement === expected) {
-      setEditMode(false);
+      if (editMode) setEditMode(false);
       return;
     }
     saving = true;
@@ -566,7 +572,8 @@
       });
       await saveCheckpointSnapshot('⌘S 保存修改');
       currentText = replacement;
-      setEditMode(false);
+      root.prismLocalWorkspace?.markFileSaved?.(currentPath, replacement);
+      if (editMode) setEditMode(false);
       preview.dispatchEvent(new CustomEvent('prism:source-painted', { detail: { lines: replacement.split(/\r?\n/).length } }));
       root.prismUX?.hud?.('check', '已保存修改并生成检查点');
     } catch (err) {
@@ -579,7 +586,7 @@
 
   function getSelectedSnippet() {
     if (!selRange) return '';
-    const lines = currentText.split(/\r?\n/);
+    const lines = activeBufferText().split(/\r?\n/);
     return lines.slice(Math.max(0, selRange.start - 1), selRange.end).join('\n');
   }
 
@@ -688,7 +695,8 @@
     findQuery = nextQ;
     findActiveLine = nextLine;
     if (editMode) return;
-    const lines = currentText ? currentText.split(/\r\n|\r|\n/) : [];
+    const buf = activeBufferText();
+    const lines = buf ? buf.split(/\r\n|\r|\n/) : [];
     if (nextLine > renderLimit && lines.length >= nextLine) {
       renderLimit = Math.min(lines.length, Math.max(renderLimit, nextLine + 200));
       renderRows();
@@ -771,8 +779,10 @@
       renderedPath = currentPath;
       renderLimit = 1200;
     }
-    currentText = typeof preview.value === 'string' ? preview.value : '';
-    const lines = currentText ? currentText.split(/\r\n|\r|\n/) : [];
+    const paintedText = typeof preview.value === 'string' ? preview.value : '';
+    const baseFromWs = root.prismLocalWorkspace?.activeFileBase?.();
+    currentText = (currentPath && typeof baseFromWs === 'string') ? baseFromWs : paintedText;
+    const lines = paintedText ? paintedText.split(/\r\n|\r|\n/) : [];
     paper.style.setProperty('--digits', String(Math.max(4, String(lines.length).length)));
     syncToolbarVisibility();
     renderSelectionBar();
@@ -886,7 +896,7 @@
     const ln = Math.max(1, Number(lineNum) || 1);
     activeLineNumber = ln;
     if (editMode) return;
-    const totalLines = currentText ? currentText.split(/\r\n|\r|\n/).length : 0;
+    const totalLines = activeBufferText() ? activeBufferText().split(/\r\n|\r|\n/).length : 0;
     if (ln > renderLimit && totalLines >= ln) {
       renderLimit = Math.min(totalLines, Math.max(renderLimit, ln + 200));
       renderRows();
@@ -974,6 +984,7 @@
         await saveCheckpointSnapshot('⌘I 应用 Hunk Diff');
         currentText = nextText;
         preview.value = nextText;
+        root.prismLocalWorkspace?.markFileSaved?.(currentPath, nextText);
         inlineButlerWrap.hidden = true;
         if (editMode) setEditMode(false);
         preview.dispatchEvent(new CustomEvent('prism:source-painted', { detail: { lines: nextText.split(/\r?\n/).length } }));
@@ -998,25 +1009,47 @@
       root.prismUX?.toast?.('请先在左侧选择或打开一个本地源码文件');
       return;
     }
+    const resolvedPrefill = prefill
+      || (selRange ? `请优化 ${currentPath} 第 L${selRange.start}-L${selRange.end} 行逻辑` : '');
+    const focusRange = selRange || (activeLineNumber > 0 ? { start: activeLineNumber, end: activeLineNumber } : null);
     inlineButlerWrap.hidden = false;
     inlineButlerWrap.replaceChildren();
 
     const row = document.createElement('div');
-    row.className = 'prism-inline-butler-row';
+    row.className = 'prism-inline-butler-row prism-inline-butler-compact';
+    if (focusRange) {
+      const scopeChip = document.createElement('span');
+      scopeChip.className = 'prism-inline-scope-chip';
+      scopeChip.textContent = focusRange.end > focusRange.start
+        ? `L${focusRange.start}-L${focusRange.end}`
+        : `L${focusRange.start}`;
+      row.append(scopeChip);
+    }
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'prism-inline-butler-input';
-    input.placeholder = `描述对 ${currentPath} 的改写目标，点击“问小菱生成”即自动拉取补丁并切出 Hunk Diff…`;
-    input.value = prefill;
+    input.placeholder = `描述对 ${currentPath}${focusRange ? ` (L${focusRange.start})` : ''} 的改写目标，回车直连小菱生成…`;
+    input.value = resolvedPrefill;
 
     const askBtn = document.createElement('button');
     askBtn.type = 'button';
     askBtn.className = 'primary';
     askBtn.textContent = '问小菱生成';
 
-    const pasteBtn = document.createElement('button');
-    pasteBtn.type = 'button';
-    pasteBtn.textContent = '读取剪贴板对比';
+    const manualBox = document.createElement('div');
+    manualBox.className = 'prism-inline-butler-manual';
+    const hasSeed = Boolean(seedProposal) || Boolean(options.waitingExternal);
+    manualBox.hidden = !hasSeed;
+
+    const toggleManualBtn = document.createElement('button');
+    toggleManualBtn.type = 'button';
+    toggleManualBtn.textContent = hasSeed ? '收起代码框' : '手动 Diff';
+    toggleManualBtn.title = '展开或收起手动代码对比与剪贴板 Diff 面板';
+    toggleManualBtn.addEventListener('click', () => {
+      manualBox.hidden = !manualBox.hidden;
+      toggleManualBtn.textContent = manualBox.hidden ? '手动 Diff' : '收起代码框';
+      if (!manualBox.hidden) proposalArea.focus({ preventScroll: true });
+    });
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -1025,17 +1058,20 @@
       activeInlineRequest = null;
       inlineButlerWrap.hidden = true;
     });
-    row.append(input, askBtn, pasteBtn, closeBtn);
+    row.append(input, askBtn, toggleManualBtn, closeBtn);
 
     const proposalArea = document.createElement('textarea');
     proposalArea.className = 'prism-inline-butler-textarea';
-    proposalArea.rows = 5;
+    proposalArea.rows = 4;
     proposalArea.spellcheck = false;
     proposalArea.placeholder = '在此粘贴小菱回复的代码或修改后的全文文本，即刻切分可逐块 Accept/Reject 的 Hunk Diff…';
     proposalArea.value = seedProposal || '';
 
     const diffRow = document.createElement('div');
     diffRow.className = 'prism-inline-butler-row';
+    const pasteBtn = document.createElement('button');
+    pasteBtn.type = 'button';
+    pasteBtn.textContent = '读取剪贴板对比';
     const buildDiffBtn = document.createElement('button');
     buildDiffBtn.type = 'button';
     buildDiffBtn.textContent = '生成 Hunk Diff';
@@ -1051,9 +1087,12 @@
       };
       statusLine.textContent = '正在等待小菱流式返回补丁，完成后将自动渲染 Hunk Diff…';
     }
-    diffRow.append(buildDiffBtn, statusLine);
+    diffRow.append(pasteBtn, buildDiffBtn, statusLine);
+    manualBox.append(proposalArea, diffRow);
 
     function paintHunkDiff(rawProposed) {
+      manualBox.hidden = false;
+      toggleManualBtn.textContent = '收起代码框';
       const extracted = extractReplacementBlock(rawProposed);
       const proposed = activeInlineRequest?.scoped
         ? mergeLineRangeReplacement(currentText, activeInlineRequest.scopeStart, activeInlineRequest.scopeEnd, extracted)
@@ -1072,7 +1111,8 @@
     askBtn.addEventListener('click', () => {
       const panel = document.getElementById('assistant-chat-panel');
       if (panel?.hidden) document.getElementById('workspace-chat')?.click();
-      const lines = currentText ? currentText.split(/\r\n|\r|\n/) : [];
+      const buf = activeBufferText();
+      const lines = buf ? buf.split(/\r\n|\r|\n/) : [];
       const range = selRange || (activeLineNumber > 0 ? { start: Math.max(1, activeLineNumber - 30), end: Math.min(lines.length, activeLineNumber + 30) } : null);
       const isScoped = Boolean(range && lines.length > 90);
       const scopeStart = isScoped ? Math.max(1, range.start - 10) : 1;
@@ -1096,6 +1136,8 @@
 
       askBtn.disabled = true;
       askBtn.textContent = '小菱生成中…';
+      manualBox.hidden = false;
+      toggleManualBtn.textContent = '收起代码框';
       statusLine.textContent = '已直连小菱生成补丁中，回复完成后将自动渲染逐块 Hunk Diff…';
       root.dispatchEvent(new CustomEvent('prism:open-report-question', {
         detail: {
@@ -1135,20 +1177,22 @@
         paintHunkDiff(clip);
       } catch {
         statusLine.textContent = '无法读取系统剪贴板，请直接按 ⌘V 粘贴到下方文本框';
-        proposalArea.focus();
+        proposalArea.focus({ preventScroll: true });
       }
     });
 
-    inlineButlerWrap.append(row, proposalArea, diffRow);
+    inlineButlerWrap.append(row, manualBox);
     if (seedProposal && seedProposal !== currentText) {
       paintHunkDiff(seedProposal);
     } else {
-      input.focus();
+      input.focus({ preventScroll: true });
     }
-    try {
-      paper.scrollTo({ top: 0, behavior: 'smooth' });
-      inlineButlerWrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    } catch { /* ignore */ }
+    if (focusRange?.start && !editMode) {
+      requestAnimationFrame(() => {
+        const anchorRow = host.querySelector(`.prism-ed-row[data-line="${focusRange.start}"]`);
+        anchorRow?.scrollIntoView?.({ block: 'center', behavior: 'auto' });
+      });
+    }
     if (seedProposal) {
       root.prismUX?.hud?.('code', '已在顶部展开 Hunk Diff 预览');
     }
@@ -1507,7 +1551,12 @@
     activeInlineRequest = null;
     inlineButlerWrap.hidden = true;
     preview.value = currentText;
-    setEditMode(false);
+    if (currentPath) root.prismLocalWorkspace?.clearFileDraft?.(currentPath);
+    if (editMode) setEditMode(false);
+    else {
+      renderRows();
+      syncToolbarVisibility();
+    }
     root.prismUX?.hud?.('back', '已放弃未保存改动');
   });
   btnPreviewEditDiff.addEventListener('click', () => {
@@ -1515,7 +1564,10 @@
   });
   btnCheckpoints.addEventListener('click', () => void toggleCheckpointsPopover());
   preview.addEventListener('input', () => {
-    if (editMode) syncToolbarVisibility();
+    if (editMode) {
+      if (currentPath) root.prismLocalWorkspace?.setFileDraft?.(currentPath, preview.value, currentText);
+      syncToolbarVisibility();
+    }
   });
   preview.addEventListener('keydown', (e) => {
     if (!editMode || e.isComposing || e.key !== 'Tab' || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1553,10 +1605,17 @@
     }
     preview.value = val.slice(0, lineStart) + nextLines.join('\n') + val.slice(blockEnd);
     preview.setSelectionRange(Math.max(lineStart, start + deltaStart), Math.max(lineStart, end + deltaTotal));
+    if (currentPath) root.prismLocalWorkspace?.setFileDraft?.(currentPath, preview.value, currentText);
     syncToolbarVisibility();
   });
 
   preview.addEventListener('prism:source-painted', () => {
+    if (editMode) {
+      editMode = false;
+      paper.classList.remove('is-edit-mode');
+      paper.classList.add('is-view-mode');
+      preview.readOnly = true;
+    }
     inlineButlerWrap.hidden = true;
     checkpointMenu.hidden = true;
     selAnchorLine = null;
@@ -1636,7 +1695,7 @@
     } else if (key === 'e') {
       e.preventDefault();
       setEditMode(!editMode);
-    } else if (key === 's' && editMode) {
+    } else if (key === 's' && (editMode || isDirty())) {
       e.preventDefault();
       void saveInPlaceEdits();
     }

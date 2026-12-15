@@ -302,7 +302,7 @@
     const titleBox = el('div', 'prism-bento-titlebox');
     titleBox.append(
       el('h3', 'prism-bento-heading', '数据总览'),
-      el('span', 'prism-bento-sub', `近 ${data.days || homeDays} 天`),
+      el('span', 'prism-bento-sub', `近 ${homeDays} 天`),
     );
     const controls = el('div', 'prism-bento-controls');
     controls.append(makeRangeButtons(homeDays, (d) => { homeDays = d; void refreshHomeDashboard(); }));
@@ -348,7 +348,7 @@
     const tokenTotal = tok?.total_tokens ?? null;
     const billingTotal = sumBillingTotals(bil?.items);
     const tokenFoot = tok
-      ? `已知 ${C().fmtNum(tok.known_calls)} 次${tok.unknown_calls ? ` · 未知 ${C().fmtNum(tok.unknown_calls)}` : ''}`
+      ? `已知调用 ${C().fmtNum(tok.known_calls)} 次${tok.unknown_calls ? ` · 未知 ${C().fmtNum(tok.unknown_calls)}` : ''}`
       : billingTotal.reportedCalls
         ? `计费已记 ${C().fmtNum(billingTotal.reportedCalls)} 次调用`
         : '统计口径基于模型日志';
@@ -755,7 +755,7 @@
       const tkHead = el('div', 'prism-card-head');
       tkHead.append(
         el('h3', '', `全平台每日模型 Token 消耗与日历热力图（近 ${tu?.days || adminDays} 天）`),
-        el('span', 'prism-pill', tu ? `${tu.start_date} 至 ${tu.end_date} · UTC` : '暂无数据'),
+        el('span', 'prism-pill', (tu && tu.start_date && tu.end_date) ? `${tu.start_date} 至 ${tu.end_date} · UTC` : '暂无统计区间'),
       );
       tokCard.append(tkHead);
       if (tu) {
@@ -1053,7 +1053,8 @@
             return;
           }
           const compat = st.backend_deployed === false;
-          modePill.textContent = compat ? '兼容巡检模式' : st.enabled ? '7×24 运行中' : '已暂停';
+          const loopEnabled = st.enabled === true;
+          modePill.textContent = compat ? '兼容巡检模式' : loopEnabled ? '7×24 运行中' : '已暂停';
           autoStatusEl.textContent = compat
             ? '当前后端处于兼容巡检模式（沿用定时监控与 SecOps 接口）；部署新版 admin_autoloop 后端后即可启用完整微信推送与自动闭环策略。'
             : `框架 ${st.framework || 'github-agent-autoloop-v1'} · 仅重大事件需超管审批（微信 + 客户端弹窗），常规运维与 SecOps 拦截静默闭环。`;
@@ -1061,7 +1062,7 @@
           const stats = st.stats || {};
           const kpis = el('div', 'prism-kpi-grid');
           kpis.append(
-            kpiTile('累计 AutoLoop 循环', C().fmtNum(stats.cycles_total || 0), st.enabled ? `每 ${st.interval_seconds || 300}s 一轮` : '已暂停', 'brand'),
+            kpiTile('累计 AutoLoop 循环', C().fmtNum(stats.cycles_total || 0), loopEnabled ? `每 ${st.interval_seconds || 300}s 一轮` : '已暂停', 'brand'),
             kpiTile('自动运维自愈', C().fmtNum(stats.auto_resolved_total || 0), '宿主机白名单执行器', 'teal'),
             kpiTile('自动攻防拦截', C().fmtNum(stats.auto_blocked_total || 0), '高频攻击源实时封禁'),
             kpiTile('待超管审批/未读重大', C().fmtNum((st.pending_major_count || 0) + (st.unread_critical_count || 0)), '弹窗与微信推送队列', Number(st.pending_major_count || 0) > 0 ? 'warn' : ''),
@@ -1079,7 +1080,7 @@
             checks.append(lbl);
             return cb;
           };
-          const cbEnabled = mkCheck('启用 7×24 AutoLoop 循环', st.enabled !== false);
+          const cbEnabled = mkCheck('启用 7×24 AutoLoop 循环', loopEnabled);
           const cbOps = mkCheck('常规服务器运维自动自愈 (root 白名单执行器)', st.auto_remediate_ops !== false);
           const cbSec = mkCheck('SecOps 自动攻防封禁拦截', st.auto_secops_defense !== false);
           const cbMajorOnly = mkCheck('仅重大事件推送审批（常规项静默）', st.major_only_notify !== false);
@@ -1535,7 +1536,7 @@
           body.append(kpis);
           const chartCard = el('section', 'prism-bento-card');
           chartCard.append(el('div', 'prism-card-head'));
-          chartCard.firstChild.append(el('h3', '', `每日 Token 消耗波形 (${pt.start_date} 至 ${pt.end_date} · UTC)`));
+          chartCard.firstChild.append(el('h3', '', (pt?.start_date && pt?.end_date) ? `每日 Token 消耗波形 (${pt.start_date} 至 ${pt.end_date} · UTC)` : '每日 Token 消耗波形'));
           const cHost = el('div', 'prism-chart-box');
           C().renderAreaLineChart(cHost, (pt.daily || []).map((d) => ({ label: d.date, value: d.tokens })), { minZero: true, compact: true, unit: 'Token' });
           chartCard.append(cHost);

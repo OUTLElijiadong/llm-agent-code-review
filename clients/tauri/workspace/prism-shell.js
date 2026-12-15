@@ -288,7 +288,10 @@
   }
 
   function renderRail() {
-    const nextMenu = currentRights ? JSON.stringify([window.prismUX?.getSpace?.(), currentRights, window.prismEnterpriseHome?.selected(), window.prismEnterpriseHome?.isEnterprise()]) : '';
+    const fallbackIdRole = window.prismAccount?.identity?.()?.role || '';
+    const nextMenu = currentRights
+      ? JSON.stringify([window.prismUX?.getSpace?.(), currentRights, window.prismEnterpriseHome?.selected(), window.prismEnterpriseHome?.isEnterprise()])
+      : `anon:${fallbackIdRole}`;
     if (nextMenu === renderedMenu) return;
     renderedMenu = nextMenu;
     if (spaceDialog.open) spaceDialog.close();
@@ -602,6 +605,11 @@
   window.addEventListener('prism:page-changed', () => {
     if (document.body.classList.contains('prism-page-active')) {
       window.prismCouncil?.hideStage?.();
+    } else if (document.body.classList.contains('prism-role-admin')) {
+      const ws = document.getElementById('workspace');
+      if (!ws || ws.hidden) {
+        window.prismCouncil?.openStage?.();
+      }
     }
     syncActiveNav();
   });

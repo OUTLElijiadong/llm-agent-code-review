@@ -20,11 +20,11 @@ interface ReleaseManifest {
 
 const fallback: ReleaseManifest = {
   product: 'Prism',
-  version: '0.27.34',
+  version: '0.27.35',
   platform: 'macos',
   arch: 'arm64',
   minimum_system_version: '11.0',
-  download_url: '/downloads/Prism-0.27.34-macOS-arm64.dmg',
+  download_url: '/downloads/Prism-0.27.35-macOS-arm64.dmg',
   sha256: '',
   size: 0,
   channel: 'direct-download',
@@ -329,8 +329,8 @@ h1 em { font-style: normal; color: #5b58e8; }
 .mock-card small { display: block; margin-top: 3px; color: #747b92; font-size: 10px; }
 .pulse { width: 9px; height: 9px; border-radius: 999px; background: #5b58e8; box-shadow: 0 0 0 6px rgba(91,88,232,.14); }
 .tray-chip {
-  position: absolute; z-index: 3; right: -6px; top: 6px; display: flex; align-items: center; gap: 8px;
-  padding: 9px 13px; border-radius: 999px; background: #151827; color: #fff; font-size: 11px;
+  position: absolute; z-index: 3; right: 12px; top: 6px; display: flex; align-items: center; gap: 8px;
+  max-width: calc(100% - 24px); padding: 9px 13px; border-radius: 999px; background: #151827; color: #fff; font-size: 11px;
   box-shadow: 0 12px 30px rgba(21,24,39,.22);
 }
 .tray-dot { width: 6px; height: 6px; border-radius: 999px; background: #4fb87a; }
@@ -364,7 +364,21 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .verify > div,
 .sha-card {
   min-width: 0;
+  box-sizing: border-box;
+}
+.download-page > main,
+.verify > div,
+.sha-card {
   max-width: 100%;
+}
+.nav,
+.hero,
+.trust-strip,
+.install,
+.verify,
+.platforms,
+footer {
+  max-width: min(1180px, 100%);
   box-sizing: border-box;
 }
 .verify { display: grid; grid-template-columns: .9fr 1.1fr; gap: 36px; align-items: center; }
@@ -383,17 +397,21 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .verify-cmd-box code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; }
 .verify-cmd-copy {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
   border: 1px solid rgba(165, 180, 252, 0.35);
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.08);
   color: #e0e7ff;
-  font-size: 11px;
-  padding: 4px 9px;
+  font-size: 12px;
+  padding: 6px 12px;
   cursor: pointer;
 }
 .sha-card { padding: 22px; border-radius: 16px; background: #fff; border: 1px solid rgba(21,24,39,.08); box-shadow: 0 18px 46px rgba(28,32,58,.07); }
 .sha-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; font: 600 11px/1 ui-monospace, monospace; letter-spacing: .12em; color: #7b8298; }
-.sha-head button { display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent; color: #5b58e8; font-size: 12px; cursor: pointer; }
+.sha-head button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: #5b58e8; font-size: 12px; cursor: pointer; }
 .sha-card > code { display: block; max-width: 100%; overflow-wrap: anywhere; padding: 13px; border-radius: 9px; background: #f6f7fb; color: #2b3150; font-size: 11px; line-height: 1.7; word-break: break-all; box-sizing: border-box; }
 .sha-meta { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 14px; color: #858ca2; font-size: 11px; }
 .platforms { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -409,6 +427,20 @@ footer a { color: #5b58e8; text-decoration: none; }
   .trust-strip, .steps, .verify, .platforms { grid-template-columns: 1fr; }
   .trust-strip div:first-child, .trust-strip div:last-child { border-radius: 14px; }
   .nav-links a:not(.nav-cta) { display: none; }
+  .brand,
+  .nav-cta,
+  footer a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .sha-head button,
+  .quarantine-cmd button,
+  .verify-cmd-copy {
+    min-height: 44px;
+    min-width: 60px;
+    padding: 8px 14px;
+  }
 }
 .quarantine-cmd {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -416,8 +448,8 @@ footer a { color: #5b58e8; text-decoration: none; }
 }
 .quarantine-cmd code { font-size: 10.5px; background: transparent; padding: 0; overflow-wrap: anywhere; }
 .quarantine-cmd button {
-  flex: none; border: 1px solid rgba(91, 88, 232, .24); border-radius: 6px;
-  background: #fff; color: #5b58e8; font-size: 11px; padding: 3px 8px; cursor: pointer;
+  flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 36px; border: 1px solid rgba(91, 88, 232, .24); border-radius: 6px;
+  background: #fff; color: #5b58e8; font-size: 12px; padding: 6px 12px; cursor: pointer;
 }
 </style>
 

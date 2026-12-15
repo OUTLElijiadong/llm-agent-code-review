@@ -319,4 +319,21 @@ describe('登录冷却倒计时', () => {
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
     expect(sessionStorage.length).toBe(0)
   })
+
+  it('密码显隐开关支持键盘可达的无障碍属性且必填字段带语义标记', async () => {
+    await renderLogin()
+    const usernameInput = wrapper.get('input[autocomplete="username"]')
+    const passwordInput = wrapper.get('input[autocomplete="current-password"]')
+    expect(usernameInput.attributes('aria-required')).toBe('true')
+    expect(passwordInput.attributes('aria-required')).toBe('true')
+    expect(passwordInput.attributes('type')).toBe('password')
+
+    const toggleBtn = wrapper.get('button.password-toggle-btn')
+    expect(toggleBtn.attributes('aria-label')).toBe('显示密码')
+    expect(toggleBtn.attributes('aria-pressed')).toBe('false')
+    await toggleBtn.trigger('click')
+    expect(wrapper.get('input[autocomplete="current-password"]').attributes('type')).toBe('text')
+    expect(toggleBtn.attributes('aria-label')).toBe('隐藏密码')
+    expect(toggleBtn.attributes('aria-pressed')).toBe('true')
+  })
 })

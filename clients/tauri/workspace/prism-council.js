@@ -232,11 +232,17 @@
       render();
     });
 
+    const pendingCount = Array.isArray(overview?.pending_approvals) ? overview.pending_approvals.length : 0;
     const nudgeBtn = document.createElement('button');
     nudgeBtn.type = 'button';
-    nudgeBtn.className = 'primary';
-    nudgeBtn.textContent = '一键催办待审';
-    nudgeBtn.disabled = !overview;
+    if (overview && pendingCount === 0) {
+      nudgeBtn.textContent = '当前无待审';
+      nudgeBtn.disabled = true;
+    } else {
+      nudgeBtn.className = 'primary';
+      nudgeBtn.textContent = pendingCount > 0 ? `一键催办待审 (${pendingCount})` : '一键催办待审';
+      nudgeBtn.disabled = !overview;
+    }
     nudgeBtn.addEventListener('click', () => void doNudge());
 
     const refreshBtn = document.createElement('button');
@@ -1409,14 +1415,22 @@
 
   function handleCouncilRights(rights) {
     streamForbidden = false;
-    const isEligible = Boolean(rights && (rights.overview === true || rights.role === 'admin' || rights.role === 'super_admin' || rights.enterprise_member === true));
+    const isPlatformAdmin = Boolean(rights && (rights.overview === true || rights.role === 'admin' || rights.role === 'super_admin'));
+    const isEligible = Boolean(isPlatformAdmin || rights?.enterprise_member === true);
     if (isEligible && scopeNow()) {
       startStream();
       root.setTimeout(syncNavUnreadBadge, 0);
+      if (isPlatformAdmin && !document.body.classList.contains('prism-page-active')) {
+        const ws = document.getElementById('workspace');
+        if ((!ws || ws.hidden) && stage.hidden) {
+          openStage();
+        }
+      }
     } else {
       bgUnreadCount = 0;
       syncNavUnreadBadge();
       stopStream();
+      if (!stage.hidden) hideStage();
     }
   }
 

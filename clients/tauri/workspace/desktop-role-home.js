@@ -366,10 +366,17 @@
       if (rights.enterprise_member === false) library('forum', '开发者论坛', 'chat');
     }
     if (rights.enterprise_member === true) {
-      const company = rights.companies?.length === 1 ? rights.companies[0] : null;
+      const companyList = Array.isArray(rights.companies) ? rights.companies : [];
+      const company = companyList.length === 1 ? companyList[0] : null;
       const orgRole = { owner: '企业所有者', admin: '企业管理员', member: '成员' };
       const label = company ? company.name + ' · ' + (orgRole[company.role] || '企业空间') : '企业空间';
       tiles.push(button(label, 'enterprise', b => window.prismEnterprises.open(b, company?.id)));
+      const hasAdminRole = companyList.some(c => c && (c.role === 'owner' || c.role === 'admin'));
+      if (hasAdminRole && window.prismUX?.getSpace?.() !== 'enterprise') {
+        const enterGovBtn = button('进入企业治理台', 'enterprise', () => window.prismUX?.setSpace?.('enterprise'));
+        enterGovBtn.className = 'primary';
+        tiles.unshift(enterGovBtn);
+      }
     }
     links.replaceChildren(...tiles);
   }

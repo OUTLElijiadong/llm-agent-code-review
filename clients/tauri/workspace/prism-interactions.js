@@ -570,7 +570,9 @@
       }
     } else {
       breadcrumbBar.hidden = true;
-      syncNativeWindowMeta('工作台');
+      const adminStage = document.getElementById('prism-admin-stage');
+      const leafLabel = (adminStage && !adminStage.hidden) ? '小菱协同指挥台' : '工作台';
+      syncNativeWindowMeta(leafLabel);
       return;
     }
 
@@ -583,8 +585,17 @@
     syncNativeWindowMeta(crumbs[crumbs.length - 1]?.label || '');
   }
 
-  window.addEventListener('prism:page-changed', renderBreadcrumbs);
+  window.addEventListener('prism:page-changed', () => {
+    renderBreadcrumbs();
+    queueMicrotask(renderBreadcrumbs);
+  });
   window.addEventListener('prism:workspace-updated', renderBreadcrumbs);
+  window.addEventListener('prism:space-changed', renderBreadcrumbs);
+  window.addEventListener('prism:role-rights', renderBreadcrumbs);
+  new MutationObserver(renderBreadcrumbs).observe(document.body, {
+    attributes: true,
+    attributeFilter: ['class'],
+  });
   window.addEventListener('prism:account-changed', () => {
     renderBreadcrumbs();
     const scope = window.prismAccount?.scope?.();

@@ -49,6 +49,104 @@ const workspaceSearchStatus = byId('workspace-search-status');
 const workspaceSearchResults = byId('workspace-search-results');
 let openTabs = [];
 let closedTabsStack = [];
+const draftsByFile = new Map();
+const BINARY_READONLY_RE = /\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|webp|bmp|ico|svgz|zip|dmg|tar|gz|xz|7z|rar|wasm|ttf|otf|woff2?|so|dylib|dll|exe|bin|pyc|pyo|class|jar)$/i;
+function isEntryEditable(entry, pathHint = '') {
+  if (!entry || entry.directory || entry.editable !== true) return false;
+  const target = String(pathHint || entry.path || entry.name || '');
+  return !BINARY_READONLY_RE.test(target);
+}
+function isFileDirty(targetPath) {
+  if (!targetPath || !draftsByFile.has(targetPath)) return false;
+  const rec = draftsByFile.get(targetPath);
+  return Boolean(rec && rec.content !== rec.base);
+}
+function syncCurrentDraftFromEditor() {
+  if (!activeFile || preview.hidden) return;
+  const currentVal = typeof preview.value === 'string' ? preview.value : '';
+  if (currentVal !== activeContents) {
+    draft = currentVal;
+    draftsByFile.set(activeFile, { base: activeContents, content: currentVal });
+  } else if (draft !== null && draft !== activeContents) {
+    draftsByFile.set(activeFile, { base: activeContents, content: draft });
+  } else {
+    draft = null;
+    draftsByFile.delete(activeFile);
+  }
+}
+function setFileDraftRecord(targetPath, content, base) {
+  if (!targetPath || typeof content !== 'string') return false;
+  const resolvedBase = typeof base === 'string'
+    ? base
+    : (targetPath === activeFile ? activeContents : (draftsByFile.get(targetPath)?.base ?? ''));
+  if (content === resolvedBase) {
+    draftsByFile.delete(targetPath);
+    if (targetPath === activeFile) draft = null;
+  } else {
+    draftsByFile.set(targetPath, { base: resolvedBase, content });
+    if (targetPath === activeFile) draft = content;
+  }
+  renderOpenTabs();
+  return isFileDirty(targetPath);
+}
+function clearFileDraftRecord(targetPath = activeFile) {
+  if (!targetPath) return;
+  draftsByFile.delete(targetPath);
+  if (targetPath === activeFile) draft = null;
+  renderOpenTabs();
+}
+function confirmDirtyTabAction(targetPath, labelName, canSave = true) {
+  return new Promise((resolve) => {
+    let dlg = document.getElementById('prism-dirty-tab-dialog');
+    if (!dlg) {
+      dlg = document.createElement('dialog');
+      dlg.id = 'prism-dirty-tab-dialog';
+      dlg.className = 'prism-dirty-dialog';
+      dlg.setAttribute('aria-labelledby', 'prism-dirty-tab-title');
+      document.body.append(dlg);
+    }
+    dlg.replaceChildren();
+    const box = document.createElement('div');
+    box.className = 'dialog-content';
+    const title = document.createElement('h2');
+    title.id = 'prism-dirty-tab-title';
+    title.textContent = `保存对「${labelName || targetPath}」的更改？`;
+    const desc = document.createElement('p');
+    desc.className = 'status';
+    desc.textContent = '关闭标签页前，是否保存当前未提交的本地修改？如果不保存，这些修改将丢失。';
+    const actions = document.createElement('div');
+    actions.className = 'dialog-actions';
+    const btnCancel = document.createElement('button');
+    btnCancel.type = 'button';
+    btnCancel.textContent = '取消';
+    const btnDiscard = document.createElement('button');
+    btnDiscard.type = 'button';
+    btnDiscard.textContent = '放弃修改并关闭';
+    const settle = (choice) => {
+      if (dlg.open) dlg.close();
+      resolve(choice);
+    };
+    dlg.oncancel = (e) => {
+      e.preventDefault();
+      settle('cancel');
+    };
+    btnCancel.addEventListener('click', () => settle('cancel'));
+    btnDiscard.addEventListener('click', () => settle('discard'));
+    actions.append(btnCancel, btnDiscard);
+    if (canSave) {
+      const btnSave = document.createElement('button');
+      btnSave.type = 'button';
+      btnSave.className = 'primary';
+      btnSave.textContent = '保存并关闭';
+      btnSave.addEventListener('click', () => settle('save'));
+      actions.append(btnSave);
+    }
+    box.append(title, desc, actions);
+    dlg.append(box);
+    dlg.showModal();
+    btnCancel.focus();
+  });
+}
 let wrapEnabled = false;
 let codeZoomPx = (() => {
   try {
@@ -352,6 +450,7 @@ directoryMore.addEventListener('click', () => run(async () => {
 }, DIRECTORY_WAIT_MESSAGE));
 
 async function loadDirectory(relative, targetPath = null) {
+  syncCurrentDraftFromEditor();
   const result = await projectRequest('workspace_list', { relative });
   locationPath = relative;
   if (entriesFilter) entriesFilter.value = '';
@@ -364,7 +463,8 @@ async function loadDirectory(relative, targetPath = null) {
   return listedFiles;
 }
 
-function displaySource(contents) {
+function displaySource(contents, draftOverride = null) {
+  const painted = typeof draftOverride === 'string' ? draftOverride : contents;
   if (findingContext && contents !== activeContents) {
     findingContext.position = null;
     findingContext.recheckNote = null;
@@ -373,33 +473,46 @@ function displaySource(contents) {
   if (resumeReference && contents !== resumeReference.expected) clearResumeContext();
   activeContents = contents;
   editBaseAvailable = true;
-  const lines = contents ? contents.split(/\r\n|\r|\n/).length : 0;
-  const bytes = new TextEncoder().encode(contents).byteLength;
+  const lines = painted ? painted.split(/\r\n|\r|\n/).length : 0;
+  const bytes = new TextEncoder().encode(painted).byteLength;
   sourceFacts.textContent = factNumber.format(lines) + ' 行 · ' + factNumber.format(bytes) + ' B';
   sourceFacts.hidden = false;
   preview.hidden = false;
-  preview.value = contents;
-  preview.dispatchEvent(new CustomEvent('prism:source-painted', {detail: {lines}}));
+  preview.value = painted;
+  preview.dispatchEvent(new CustomEvent('prism:source-painted', {
+    detail: { lines, restoredDraft: typeof draftOverride === 'string' && draftOverride !== contents },
+  }));
   preview.setSelectionRange(0, 0);
 }
 
 async function openFile(entry, relative, button, verifiedSource) {
+  if (activeFile && activeFile !== relative) syncCurrentDraftFromEditor();
   const contents = typeof verifiedSource === 'string' ? verifiedSource : await projectRequest('workspace_read', { relative });
-  const keptDraft = activeFile === relative ? draft : null;
-  const refreshed = keptDraft !== null && contents !== activeContents;
+  const savedRec = draftsByFile.get(relative);
+  const keptDraft = savedRec && savedRec.content !== contents
+    ? savedRec.content
+    : (activeFile === relative && draft !== null && draft !== contents ? draft : null);
+  const refreshed = keptDraft !== null && activeFile === relative && contents !== activeContents;
   clearFile();
   activeFile = relative;
-  activeEditable = entry.editable === true;
+  activeEditable = isEntryEditable(entry, relative);
   draft = keptDraft;
+  if (keptDraft !== null) {
+    draftsByFile.set(relative, { base: contents, content: keptDraft });
+  } else {
+    draftsByFile.delete(relative);
+  }
   fileTitle.textContent = relative;
-  displaySource(contents);
+  displaySource(contents, keptDraft);
   rememberOpenTab(entry, relative);
   activeFileFindings = findingsByFile.get(relative) || [];
   window.dispatchEvent(new CustomEvent('prism:file-findings-updated', { detail: { file: relative, items: activeFileFindings } }));
   if (codeFindBar && !codeFindBar.hidden && codeFindInput?.value) refreshFindMatches(true);
   entries.querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
   if (button) button.setAttribute('aria-current', 'true');
-  status.textContent = refreshed ? '原文已更新，已保留草稿。' : `已打开 ${entry.name}`;
+  status.textContent = refreshed
+    ? '原文已更新，已保留草稿。'
+    : (keptDraft !== null ? `已恢复 ${entry.name} 未保存修改` : `已打开 ${entry.name}`);
   writeWsSession();
   window.dispatchEvent(new Event('prism:workspace-updated'));
 }
@@ -410,11 +523,13 @@ function renderOpenTabs() {
   openFileTabsEl.hidden = !openTabs.length || workspace.hidden;
   if (openFileTabsEl.hidden) return;
   openTabs.forEach((tab, idx) => {
+    const dirty = isFileDirty(tab.path);
     const chip = document.createElement('div');
     chip.className = 'prism-open-tab';
     chip.dataset.path = tab.path;
     chip.draggable = true;
     if (tab.path === activeFile) chip.classList.add('is-active');
+    if (dirty) chip.classList.add('is-dirty');
     chip.addEventListener('auxclick', (e) => {
       if (e.button === 1) {
         e.preventDefault();
@@ -446,8 +561,15 @@ function renderOpenTabs() {
     btn.className = 'prism-open-tab-btn';
     btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-selected', String(tab.path === activeFile));
-    btn.title = `${tab.path}${idx < 9 ? ` (⌘${idx + 1})` : ''}`;
+    btn.title = `${tab.path}${dirty ? ' · 未保存修改' : ''}${idx < 9 ? ` (⌘${idx + 1})` : ''}`;
     btn.textContent = tab.name;
+    if (dirty) {
+      const dot = document.createElement('span');
+      dot.className = 'prism-tab-dirty';
+      dot.setAttribute('aria-label', '未保存修改');
+      dot.textContent = '●';
+      btn.append(dot);
+    }
     btn.addEventListener('click', () => {
       if (tab.path === activeFile || pending) return;
       void openWorkspaceFileByPath(tab.path);
@@ -469,17 +591,18 @@ function renderOpenTabs() {
 function rememberOpenTab(entry, relative) {
   if (!relative) return;
   const name = entry?.name || relative.split('/').pop() || relative;
+  const editable = isEntryEditable(entry, relative);
   const idx = openTabs.findIndex(t => t.path === relative);
   if (idx >= 0) {
-    openTabs[idx] = { path: relative, name, editable: Boolean(entry?.editable) };
+    openTabs[idx] = { path: relative, name, editable };
   } else {
-    openTabs = [...openTabs.slice(-9), { path: relative, name, editable: Boolean(entry?.editable) }];
+    openTabs = [...openTabs.slice(-9), { path: relative, name, editable }];
   }
   renderOpenTabs();
   writeWsSession();
 }
 
-function closeOpenTab(targetPath) {
+function performCloseOpenTab(targetPath) {
   const idx = openTabs.findIndex(t => t.path === targetPath);
   if (idx === -1) return;
   const removed = openTabs[idx];
@@ -504,13 +627,62 @@ function closeOpenTab(targetPath) {
   writeWsSession();
 }
 
+async function handleDirtyTabClose(targetPath) {
+  const tab = openTabs.find(t => t.path === targetPath);
+  if (!tab) return;
+  const rec = draftsByFile.get(targetPath);
+  const canSave = Boolean(tab.editable && rec);
+  const choice = await confirmDirtyTabAction(targetPath, tab.name, canSave);
+  if (choice === 'cancel') return;
+  if (choice === 'save' && rec) {
+    try {
+      await projectRequest('workspace_apply_edit', {
+        relative: targetPath,
+        expected: rec.base,
+        replacement: rec.content,
+      });
+      if (targetPath === activeFile) {
+        activeContents = rec.content;
+        preview.value = rec.content;
+      }
+      draftsByFile.delete(targetPath);
+      if (targetPath === activeFile) draft = null;
+      window.prismUX?.hud?.('check', `已保存 ${tab.name}`);
+    } catch (err) {
+      window.prismUX?.toast?.(typeof err === 'string' ? err : '保存失败，已取消关闭标签页', 'warn');
+      return;
+    }
+  } else {
+    draftsByFile.delete(targetPath);
+    if (targetPath === activeFile) {
+      draft = null;
+      preview.value = activeContents;
+    }
+  }
+  performCloseOpenTab(targetPath);
+}
+
+function closeOpenTab(targetPath) {
+  syncCurrentDraftFromEditor();
+  if (isFileDirty(targetPath)) {
+    void handleDirtyTabClose(targetPath);
+    return;
+  }
+  performCloseOpenTab(targetPath);
+}
+
 function closeOtherTabs(keepPath) {
+  syncCurrentDraftFromEditor();
   if (!keepPath) return;
   const keep = openTabs.find(t => t.path === keepPath);
   if (!keep) return;
-  openTabs = [keep];
+  const dirtyOthers = openTabs.filter(t => t.path !== keepPath && isFileDirty(t.path));
+  openTabs = [keep, ...dirtyOthers];
   renderOpenTabs();
   writeWsSession();
+  if (dirtyOthers.length) {
+    window.prismUX?.toast?.(`已保留 ${dirtyOthers.length} 个未保存标签页，请逐一确认关闭`);
+  }
   if (activeFile !== keepPath) {
     void openWorkspaceFileByPath(keepPath);
   }
@@ -518,6 +690,7 @@ function closeOtherTabs(keepPath) {
 
 async function openWorkspaceFileByPath(relative, targetLine = null) {
   if (!relative || !scope) return false;
+  syncCurrentDraftFromEditor();
   let opened = false;
   await run(async () => {
     const folder = parentPath(relative);
@@ -691,6 +864,7 @@ async function applyOpenedWorkspace(nextScope, opener = null, showWaiting = null
   if (!nextScope?.label) return false;
   openTabs = [];
   closedTabsStack = [];
+  draftsByFile.clear();
   gitFilterOnly = false;
   if (gitFilterToggle) gitFilterToggle.setAttribute('aria-pressed', 'false');
   if (batchReviewPanel) {
@@ -1007,6 +1181,7 @@ resumeDraft.addEventListener('click', () => {
 
 editText.addEventListener('input', () => {
   draft = editText.value;
+  if (activeFile) setFileDraftRecord(activeFile, draft, activeContents);
   showDiff.disabled = !editBaseAvailable || draft === preview.value;
   syncEditDirtyState();
   refreshReviewDraftActions();
@@ -1142,7 +1317,7 @@ applyEdit.addEventListener('click', () => run(async () => {
   applyEdit.setAttribute('aria-disabled', 'true');
   try {
     const receipt = await projectRequest('workspace_apply_edit', currentChange());
-    draft = null;
+    clearFileDraftRecord(relative);
     editDialog.close();
     const message = receipt.draftCleanupFailed ? '已应用修改，未能清除本机草稿。' : '已应用修改';
     await refreshAfterEdit(relative, message);
@@ -1565,6 +1740,7 @@ window.addEventListener('prism:account-changed', () => {
   editBaseAvailable = false;
   workspace.hidden = true;
   openTabs = [];
+  draftsByFile.clear();
   renderOpenTabs();
   clearFile();
   entries.replaceChildren();
@@ -1742,7 +1918,7 @@ function renderQuickOpenList() {
     pathEl.textContent = entry.path;
     const metaEl = document.createElement('span');
     metaEl.className = 'prism-quick-open-meta';
-    metaEl.textContent = `${entry.editable ? '可编辑' : '只读'} · ${(Number(entry.size || 0) / 1024).toFixed(1)} KB`;
+    metaEl.textContent = `${isEntryEditable(entry, entry.path) ? '可编辑' : '只读'} · ${(Number(entry.size || 0) / 1024).toFixed(1)} KB`;
     btn.append(pathEl, metaEl);
     btn.addEventListener('click', () => {
       quickOpenDialog?.close();
@@ -2172,7 +2348,25 @@ window.prismLocalWorkspace = Object.freeze({
     openEditor(document.activeElement, proposedCode, true);
   }),
   activeFilePath: () => activeFile,
+  activeFileBase: () => activeContents,
   getActiveContents: () => activeContents,
+  hasUnsavedDraft: (targetPath = activeFile) => isFileDirty(targetPath),
+  setFileDraft: (targetPath, content, base) => setFileDraftRecord(targetPath, content, base),
+  clearFileDraft: (targetPath = activeFile) => clearFileDraftRecord(targetPath),
+  markFileSaved: (targetPath, savedText) => {
+    if (!targetPath) return;
+    draftsByFile.delete(targetPath);
+    if (targetPath === activeFile && typeof savedText === 'string') {
+      draft = null;
+      activeContents = savedText;
+      preview.value = savedText;
+      const lines = savedText ? savedText.split(/\r\n|\r|\n/).length : 0;
+      const bytes = new TextEncoder().encode(savedText).byteLength;
+      sourceFacts.textContent = factNumber.format(lines) + ' 行 · ' + factNumber.format(bytes) + ' B';
+      writeWsSession();
+    }
+    renderOpenTabs();
+  },
   getScopeLabel: () => scope?.label || '',
   getLocationPath: () => locationPath,
   getOpenTabs: () => openTabs.map((t) => ({ ...t })),

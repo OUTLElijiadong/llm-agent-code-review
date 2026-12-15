@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 
-import { Refresh } from '@element-plus/icons-vue'
+import { Hide, Refresh, View } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { getCaptcha } from '@/api/auth'
@@ -14,6 +14,8 @@ const userStore = useUserStore()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
 const registerError = ref('')
+const showPassword = ref(false)
+const showConfirmPassword = ref(false)
 
 const form = reactive({
   username: '',
@@ -149,14 +151,6 @@ async function handleRegister(): Promise<void> {
     }
   })
 }
-
-/**
- * 跳转到登录页
- * @returns void
- */
-function goLogin(): void {
-  router.push('/login')
-}
 </script>
 
 <template>
@@ -169,7 +163,7 @@ function goLogin(): void {
         </div>
         <h1 class="form-title font-display">创建账号</h1>
         <p class="form-sub">
-          已有账号？<button type="button" class="text-link" @click="goLogin">登录</button>
+          已有账号？<RouterLink class="text-link" to="/login">登录</RouterLink>
         </p>
 
         <el-form
@@ -177,12 +171,13 @@ function goLogin(): void {
           :model="form"
           :rules="rules"
           :aria-busy="loading"
+          novalidate
           class="prism-form"
           label-position="top"
           @keyup.enter="handleRegister"
         >
           <el-form-item prop="username" label="账号">
-            <el-input v-model="form.username" size="large" autocomplete="username" />
+            <el-input v-model="form.username" size="large" autocomplete="username" required aria-required="true" />
           </el-form-item>
 
           <el-form-item prop="nickname" label="昵称（选填）">
@@ -202,24 +197,50 @@ function goLogin(): void {
           <el-form-item prop="password" label="密码">
             <el-input
               v-model="form.password"
-              type="password"
+              :type="showPassword ? 'text' : 'password'"
               placeholder="15–64 个字符"
               size="large"
-              show-password
               maxlength="64"
               autocomplete="new-password"
-            />
+              required
+              aria-required="true"
+            >
+              <template #suffix>
+                <button
+                  type="button"
+                  class="password-toggle-btn"
+                  :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+                  :aria-pressed="showPassword"
+                  @click="showPassword = !showPassword"
+                >
+                  <el-icon><Hide v-if="showPassword" /><View v-else /></el-icon>
+                </button>
+              </template>
+            </el-input>
           </el-form-item>
 
           <el-form-item prop="confirmPassword" label="确认密码">
             <el-input
               v-model="form.confirmPassword"
-              type="password"
+              :type="showConfirmPassword ? 'text' : 'password'"
               placeholder="再次输入密码"
               size="large"
-              show-password
               autocomplete="new-password"
-            />
+              required
+              aria-required="true"
+            >
+              <template #suffix>
+                <button
+                  type="button"
+                  class="password-toggle-btn"
+                  :aria-label="showConfirmPassword ? '隐藏确认密码' : '显示确认密码'"
+                  :aria-pressed="showConfirmPassword"
+                  @click="showConfirmPassword = !showConfirmPassword"
+                >
+                  <el-icon><Hide v-if="showConfirmPassword" /><View v-else /></el-icon>
+                </button>
+              </template>
+            </el-input>
           </el-form-item>
 
           <el-form-item v-if="captcha.beta_registration_enabled" prop="beta_code" label="内测码">
@@ -247,6 +268,8 @@ function goLogin(): void {
                 :disabled="!captchaReady"
                 size="large"
                 autocomplete="off"
+                required
+                aria-required="true"
                 class="captcha-answer"
               />
               <el-button
@@ -273,6 +296,7 @@ function goLogin(): void {
             {{ loading ? '正在创建…' : '创建账号' }}
           </button>
         </el-form>
+        <p class="client-download-entry"><RouterLink to="/download">下载 macOS 原生客户端 ↓</RouterLink></p>
       </section>
     </main>
   </div>
@@ -336,15 +360,49 @@ function goLogin(): void {
   background: transparent;
   color: var(--brand-600, #514be2);
   font: inherit;
+  text-decoration: none;
   cursor: pointer;
 }
 
 .text-link:hover { text-decoration: underline; }
 
+.client-download-entry {
+  margin: 14px 0 0;
+  text-align: center;
+  font-size: 12px;
+}
+
+.client-download-entry a {
+  color: var(--brand-600, #514be2);
+  text-decoration: none;
+}
+
+.client-download-entry a:hover { text-decoration: underline; }
+
+.password-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--gray-600, #6b7280);
+  cursor: pointer;
+}
+
+.password-toggle-btn:hover {
+  color: var(--gray-900, #161a24);
+  background: rgba(91, 88, 232, 0.08);
+}
+
+.password-toggle-btn:focus-visible,
 .text-link:focus-visible,
 .btn-register:focus-visible {
   outline: 3px solid var(--brand-400, #8e88f5);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 
 .beta-code-input :deep(input) {
@@ -431,6 +489,18 @@ function goLogin(): void {
 .btn-register:hover:not(:disabled) { background: var(--brand-600, #514be2); }
 .btn-register:disabled { cursor: not-allowed; opacity: 0.65; }
 
+@media (max-width: 640px) {
+  .prism-form :deep(.el-input__wrapper) { min-height: 44px; height: auto; }
+  .prism-form :deep(.el-input__inner) { min-height: 40px; }
+  .text-link,
+  .client-download-entry a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 6px;
+  }
+}
+
 @media (max-width: 480px) {
   .form-panel { padding: 24px 20px; }
   .captcha-row { gap: 8px; }
@@ -470,7 +540,9 @@ html.dark .register-page {
     color: #a1a7b8;
   }
 
-  .text-link {
+  .text-link,
+  .client-download-entry a,
+  .password-toggle-btn {
     color: #a5b4fc;
   }
 

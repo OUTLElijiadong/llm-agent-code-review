@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { RouterLink, useRouter } from "vue-router"
 
+import { Hide, View } from "@element-plus/icons-vue"
 import type { FormInstance, FormRules } from "element-plus"
 import PrismLoginAmbience from "@/components/auth/PrismLoginAmbience.vue"
 import { useUserStore } from "@/stores/user"
@@ -24,6 +25,7 @@ function resetPointer(): void {
 const formRef = ref<FormInstance>()
 const loading = ref(false)
 const capsLockOn = ref(false)
+const showPassword = ref(false)
 const authenticated = computed(() => !!userStore.token)
 const expiredSessionHint = computed(() => router.currentRoute.value.query?.reason === 'expired' ? '登录会话已过期，重新登录后将自动回到刚才的页面。' : '')
 const loginError = ref("")
@@ -233,6 +235,7 @@ async function handleLogin(): Promise<void> {
           :rules="rules"
           :disabled="loading || authenticated"
           :aria-busy="loading"
+          novalidate
           label-position="top"
           class="prism-form"
           @submit.prevent="handleLogin"
@@ -243,19 +246,34 @@ async function handleLogin(): Promise<void> {
               size="large"
               placeholder="请输入账号"
               autocomplete="username"
+              required
+              aria-required="true"
             />
           </el-form-item>
           <el-form-item prop="password" label="密码">
             <el-input
               v-model="form.password"
-              type="password"
+              :type="showPassword ? 'text' : 'password'"
               size="large"
               placeholder="请输入密码"
-              show-password
               autocomplete="current-password"
+              required
+              aria-required="true"
               @keydown="updateCapsLock"
               @keyup="updateCapsLock"
-            />
+            >
+              <template #suffix>
+                <button
+                  type="button"
+                  class="password-toggle-btn"
+                  :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+                  :aria-pressed="showPassword"
+                  @click="showPassword = !showPassword"
+                >
+                  <el-icon><Hide v-if="showPassword" /><View v-else /></el-icon>
+                </button>
+              </template>
+            </el-input>
             <p v-if="capsLockOn" class="caps-tip" role="status">当前已开启大写锁定（Caps Lock）</p>
           </el-form-item>
 
@@ -474,9 +492,42 @@ async function handleLogin(): Promise<void> {
   text-decoration: underline;
 }
 
-@media (max-width: 480px) {
+@media (max-width: 640px) {
   .login-page { padding: 20px 16px; }
   .form-card { padding: 24px 20px; border-radius: 14px; }
+  .prism-form :deep(.el-input__wrapper) { min-height: 44px; height: auto; }
+  .prism-form :deep(.el-input__inner) { min-height: 40px; }
+  .link,
+  .client-download-entry a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 6px;
+  }
+}
+
+.password-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary, #6b7280);
+  cursor: pointer;
+}
+
+.password-toggle-btn:hover {
+  color: var(--color-text-primary, #161a24);
+  background: rgba(91, 88, 232, 0.08);
+}
+
+.password-toggle-btn:focus-visible {
+  outline: 2px solid var(--brand-400, #8e88f5);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -521,7 +572,8 @@ html.dark .login-page {
   }
 
   .link,
-  .client-download-entry a {
+  .client-download-entry a,
+  .password-toggle-btn {
     color: #a5b4fc;
   }
 
