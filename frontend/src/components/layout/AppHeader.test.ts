@@ -254,8 +254,10 @@ describe('AppHeader navigation visibility', () => {
     expect(entItems.some((i) => i.path === '/butler-council')).toBe(true)
     const cursorAction = entItems.find((i) => i.action === 'cursor_mode')!
     expect(cursorAction).toBeDefined()
+    expect((entHeader.vm as any).commandStatusTag(cursorAction)).toBe('当前：视觉演示')
     ;(entHeader.vm as any).runSearchItem(cursorAction)
     expect(window.localStorage.getItem('prism:butler:prefs')).toContain('"silent"')
+    expect((entHeader.vm as any).commandStatusTag(cursorAction)).toBe('当前：静默快执')
     entHeader.unmount()
     window.localStorage.clear()
   })

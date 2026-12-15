@@ -1,13 +1,35 @@
 <template>
   <div class="admin-overview">
-    <!-- 顶部:标题 + 安全态势等级 -->
+    <!-- 顶部:标题 + 快捷入口 + 安全态势等级 -->
     <header class="ov-head">
       <div>
         <h2 class="ov-title font-display">总览大屏</h2>
       </div>
-      <div class="posture-badge" :class="`lv-${postureLevel}`" role="status">
-        <span class="pulse-dot"></span>
-        {{ postureLabel }}
+      <div class="ov-head-right">
+        <span v-if="lastRefreshedAt" class="ov-updated font-mono" title="最近一次成功拉取指标时间">
+          更新于 {{ lastRefreshedAt }}
+        </span>
+        <button
+          type="button"
+          class="ov-quick-btn"
+          @click="router.push('/butler-council')"
+        >小菱协同群</button>
+        <button
+          v-if="canViewServer"
+          type="button"
+          class="ov-quick-btn is-primary"
+          @click="router.push({ path: '/butler-council', query: { tab: 'ops' } })"
+        >动态运维</button>
+        <button
+          type="button"
+          class="ov-quick-btn"
+          :disabled="isAnySectionBusy"
+          @click="refreshAll()"
+        >{{ isAnySectionBusy ? '刷新中…' : '全部刷新' }}</button>
+        <div class="posture-badge" :class="`lv-${postureLevel}`" role="status">
+          <span class="pulse-dot"></span>
+          {{ postureLabel }}
+        </div>
       </div>
     </header>
 
@@ -351,6 +373,10 @@ const geoState = createLoadState()
 const agentsState = createLoadState()
 const tokenUsageState = createLoadState()
 const pendingRequests = new Map<LoadState, symbol>()
+const lastRefreshedAt = ref('')
+const isAnySectionBusy = computed(() =>
+  [systemState, postureState, geoState, agentsState, tokenUsageState].some(isSectionBusy),
+)
 let pendingAgentEvents: Map<string, { event: AgentEvent; status: AgentActivity['status'] }> | null = null
 const expandedUsageCode = ref<string | null>(null)
 const mapRef = ref<HTMLElement | null>(null)
@@ -702,6 +728,7 @@ async function loadSection<T>(
     state.hasResult = result != null
     state.error = ''
     state.permissionDenied = false
+    lastRefreshedAt.value = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     return true
   } catch (error) {
     if (isCurrent()) {
@@ -835,6 +862,16 @@ function isLoggedOut(): boolean {
 async function loadAll(): Promise<void> {
   if (isLoggedOut()) return
   await Promise.all([loadSystem(false), loadPosture(false), loadGeo(false), loadAgents(false)])
+}
+
+async function refreshAll(): Promise<void> {
+  if (isLoggedOut()) return
+  await Promise.all([
+    ...(canViewServer.value ? [loadSystem(true), loadTokenUsage(true)] : []),
+    loadPosture(true),
+    loadGeo(true),
+    loadAgents(true),
+  ])
 }
 
 function startEventStream(): void {
@@ -981,6 +1018,28 @@ useAgentPageRefresh({
 
 .ov-head { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: flex-end; }
 .ov-title { margin: 0; font-size: 22px; font-weight: 600; color: var(--gray-900); }
+.ov-head-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ov-updated { font-size: 11.5px; color: var(--gray-500); white-space: nowrap; }
+.ov-quick-btn {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--gray-200);
+  background: var(--surface-glass);
+  color: var(--gray-700);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  &:hover:not(:disabled) { border-color: var(--brand-300); color: var(--brand-600); }
+  &:disabled { opacity: 0.6; cursor: wait; }
+  &.is-primary {
+    border-color: rgba(91, 88, 232, 0.32);
+    background: rgba(91, 88, 232, 0.09);
+    color: var(--brand-600);
+  }
+}
 
 .posture-badge {
   display: flex; align-items: center; gap: 8px;

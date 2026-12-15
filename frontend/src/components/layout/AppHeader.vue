@@ -236,6 +236,15 @@ function closeSearch(): void {
   searchVisible.value = false
 }
 
+function commandStatusTag(item: SearchItem): string {
+  if (item.action === 'theme') return `当前：${themeLabel.value}`
+  if (item.action === 'cursor_mode') {
+    return butlerPrefs.cursor_mode === 'silent' ? '当前：静默快执' : '当前：视觉演示'
+  }
+  if (item.action === 'density') return `当前：${densityLabel.value}`
+  return ''
+}
+
 /**
  * 执行功能导航结果对应的导航或动作
  * @param item - 用户选择的搜索结果
@@ -484,13 +493,21 @@ onBeforeUnmount(() => {
         >
           <span class="command-title-row">
             <span class="command-title">{{ item.title }}</span>
-            <span v-if="!searchKeyword.trim() && index < recentSearchItems.length" class="command-recent-tag">最近访问</span>
+            <span class="command-tags">
+              <span v-if="commandStatusTag(item)" class="command-status-tag">{{ commandStatusTag(item) }}</span>
+              <span v-if="!searchKeyword.trim() && index < recentSearchItems.length" class="command-recent-tag">最近访问</span>
+            </span>
           </span>
           <span class="command-desc">{{ item.description }}</span>
         </button>
         <div v-if="filteredSearchItems.length === 0" class="command-empty">
           没有匹配的功能页面；项目名称请在“项目管理”中搜索。
         </div>
+      </div>
+      <div class="command-footer" aria-hidden="true">
+        <span><kbd>↑↓</kbd> 选择</span>
+        <span><kbd>Enter</kbd> 执行</span>
+        <span><kbd>Esc</kbd> 关闭</span>
       </div>
     </div>
   </el-dialog>
@@ -808,6 +825,21 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
+.command-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.command-status-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--gray-600);
+  font-weight: 500;
+}
+
 .command-recent-tag {
   font-size: 11px;
   padding: 1px 7px;
@@ -815,6 +847,25 @@ onBeforeUnmount(() => {
   background: rgba(91, 88, 232, 0.12);
   color: var(--brand-600);
   font-weight: 500;
+}
+
+.command-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-top: 6px;
+  border-top: 1px solid var(--gray-100);
+  font-size: 11px;
+  color: var(--gray-500);
+
+  kbd {
+    padding: 1px 5px;
+    border: 1px solid var(--gray-200);
+    border-radius: 4px;
+    background: var(--gray-50);
+    font-family: inherit;
+    font-size: 10.5px;
+  }
 }
 
 .command-title {

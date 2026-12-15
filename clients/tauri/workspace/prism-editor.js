@@ -253,6 +253,31 @@
     return '';
   }
 
+  function computeNextFindingLine(findings, currentLine, direction = 1) {
+    const lineSet = new Set();
+    for (const item of Array.isArray(findings) ? findings : []) {
+      const n = Number(item?.line ?? item);
+      if (Number.isInteger(n) && n > 0) lineSet.add(n);
+    }
+    const sorted = Array.from(lineSet).sort((a, b) => a - b);
+    if (!sorted.length) return { line: 0, index: -1, total: 0 };
+    const cur = Number(currentLine) || 0;
+    if (direction >= 0) {
+      let idx = sorted.findIndex((ln) => ln > cur);
+      if (idx < 0) idx = 0;
+      return { line: sorted[idx], index: idx, total: sorted.length };
+    }
+    let idx = -1;
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      if (sorted[i] < cur) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) idx = sorted.length - 1;
+    return { line: sorted[idx], index: idx, total: sorted.length };
+  }
+
   function parseMultiFilePatchBlocks(markdown) {
     const text = String(markdown || '');
     const lines = text.split(/\r?\n/);
@@ -317,6 +342,7 @@
     extractReplacementBlock,
     mergeLineRangeReplacement,
     parseMultiFilePatchBlocks,
+    computeNextFindingLine,
   };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = exportedApi;
@@ -349,8 +375,29 @@
   checkpointMenu.className = 'prism-checkpoint-menu';
   checkpointMenu.hidden = true;
 
+  const goToLineBar = document.createElement('form');
+  goToLineBar.id = 'prism-ed-goto-bar';
+  goToLineBar.className = 'prism-ed-goto-bar';
+  goToLineBar.hidden = true;
+  const goToLineInput = document.createElement('input');
+  goToLineInput.type = 'number';
+  goToLineInput.min = '1';
+  goToLineInput.step = '1';
+  goToLineInput.placeholder = '输入目标行号 (1-N)…';
+  goToLineInput.setAttribute('aria-label', '跳转到指定行号');
+  const goToLineBtn = document.createElement('button');
+  goToLineBtn.type = 'submit';
+  goToLineBtn.className = 'primary';
+  goToLineBtn.textContent = '跳转';
+  const goToLineClose = document.createElement('button');
+  goToLineClose.type = 'button';
+  goToLineClose.textContent = '✕';
+  goToLineClose.setAttribute('aria-label', '关闭行号跳转');
+  goToLineClose.addEventListener('click', () => { goToLineBar.hidden = true; });
+  goToLineBar.append(goToLineInput, goToLineBtn, goToLineClose);
+
   paper.classList.add('is-v2-engine', 'is-view-mode');
-  paper.prepend(selectionBar, inlineButlerWrap, checkpointMenu);
+  paper.prepend(selectionBar, goToLineBar, inlineButlerWrap, checkpointMenu);
   paper.append(host);
 
   let currentText = '';
@@ -400,7 +447,22 @@
   btnCheckpoints.textContent = '时间机';
   btnCheckpoints.title = '查看或恢复本地检查点快照';
 
-  toolbar.append(btnInlineAsk, btnEditMode, btnPreviewEditDiff, btnSaveEdit, btnDiscardEdit, btnCheckpoints);
+  const findingNavGroup = document.createElement('span');
+  findingNavGroup.className = 'prism-ed-finding-nav';
+  findingNavGroup.hidden = true;
+  const btnPrevFinding = document.createElement('button');
+  btnPrevFinding.type = 'button';
+  btnPrevFinding.textContent = '↑ 上一条';
+  btnPrevFinding.title = '跳转到上一条隐患 (⌥[)';
+  const findingCounter = document.createElement('span');
+  findingCounter.className = 'prism-ed-finding-counter';
+  const btnNextFinding = document.createElement('button');
+  btnNextFinding.type = 'button';
+  btnNextFinding.textContent = '↓ 下一条';
+  btnNextFinding.title = '跳转到下一条隐患 (⌥])';
+  findingNavGroup.append(btnPrevFinding, findingCounter, btnNextFinding);
+
+  toolbar.append(findingNavGroup, btnInlineAsk, btnEditMode, btnPreviewEditDiff, btnSaveEdit, btnDiscardEdit, btnCheckpoints);
   if (headerActions) {
     headerActions.prepend(toolbar);
   }
@@ -416,6 +478,18 @@
   function syncToolbarVisibility() {
     const hasFile = Boolean(currentPath);
     toolbar.hidden = !hasFile;
+    const uniqueLines = Array.from(
+      new Set(
+        (currentFindings || [])
+          .map((item) => Number(item?.line))
+          .filter((n) => Number.isInteger(n) && n > 0),
+      ),
+    ).sort((a, b) => a - b);
+    findingNavGroup.hidden = !hasFile || editMode || uniqueLines.length === 0;
+    if (uniqueLines.length > 0) {
+      const idx = uniqueLines.indexOf(activeLineNumber);
+      findingCounter.textContent = idx >= 0 ? `隐患 ${idx + 1}/${uniqueLines.length}` : `${uniqueLines.length} 处隐患`;
+    }
     const dirty = isDirty();
     btnSaveEdit.hidden = !editMode;
     btnSaveEdit.disabled = saving || !dirty;
@@ -1273,6 +1347,32 @@
     }
   }
 
+  function navigateFinding(direction) {
+    const res = computeNextFindingLine(currentFindings, activeLineNumber, direction);
+    if (!res.line) return;
+    expandedFindingLines.add(res.line);
+    activeLineNumber = res.line;
+    renderRows();
+    scrollToLineRow(res.line);
+    syncToolbarVisibility();
+  }
+
+  btnPrevFinding.addEventListener('click', () => navigateFinding(-1));
+  btnNextFinding.addEventListener('click', () => navigateFinding(1));
+  goToLineBar.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const total = currentText ? currentText.split(/\r\n|\r|\n/).length : 0;
+    const raw = Number.parseInt(String(goToLineInput.value || '').trim(), 10);
+    if (!Number.isFinite(raw) || raw < 1) {
+      root.prismUX?.toast?.('请输入有效正整数行号', 'warn');
+      return;
+    }
+    const target = total > 0 ? Math.min(total, raw) : raw;
+    goToLineBar.hidden = true;
+    scrollToLineRow(target);
+    syncToolbarVisibility();
+  });
+
   btnInlineAsk.addEventListener('click', () => openInlineButler());
   btnEditMode.addEventListener('click', () => setEditMode(!editMode));
   btnSaveEdit.addEventListener('click', () => void saveInPlaceEdits());
@@ -1292,6 +1392,7 @@
   preview.addEventListener('prism:source-painted', () => {
     inlineButlerWrap.hidden = true;
     checkpointMenu.hidden = true;
+    goToLineBar.hidden = true;
     selAnchorLine = null;
     selRange = null;
     renderRows();
@@ -1331,7 +1432,29 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.isComposing || document.body.classList.contains('prism-role-admin')) return;
+    if (e.key === 'Escape') {
+      if (!goToLineBar.hidden) { goToLineBar.hidden = true; return; }
+      if (!inlineButlerWrap.hidden) { inlineButlerWrap.hidden = true; return; }
+      if (!checkpointMenu.hidden) { checkpointMenu.hidden = true; return; }
+      return;
+    }
     const mod = e.metaKey || e.ctrlKey;
+    if (e.altKey && !mod) {
+      const el = document.activeElement;
+      const inEditable = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+      if (!inEditable && currentFindings.length && !editMode) {
+        if (e.key === ']' || e.code === 'BracketRight') {
+          e.preventDefault();
+          navigateFinding(1);
+          return;
+        }
+        if (e.key === '[' || e.code === 'BracketLeft') {
+          e.preventDefault();
+          navigateFinding(-1);
+          return;
+        }
+      }
+    }
     if (!mod || e.altKey) return;
     const key = e.key.toLowerCase();
     if (key === 'i') {
@@ -1340,6 +1463,14 @@
     } else if (key === 'e') {
       e.preventDefault();
       setEditMode(!editMode);
+    } else if (key === 'g' && currentPath && !editMode) {
+      e.preventDefault();
+      goToLineBar.hidden = !goToLineBar.hidden;
+      if (!goToLineBar.hidden) {
+        goToLineInput.value = activeLineNumber > 0 ? String(activeLineNumber) : '';
+        goToLineInput.focus();
+        goToLineInput.select();
+      }
     } else if (key === 's' && editMode) {
       e.preventDefault();
       void saveInPlaceEdits();

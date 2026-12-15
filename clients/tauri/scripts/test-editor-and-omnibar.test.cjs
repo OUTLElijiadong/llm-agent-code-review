@@ -10,6 +10,7 @@ const {
   extractReplacementBlock,
   mergeLineRangeReplacement,
   parseMultiFilePatchBlocks,
+  computeNextFindingLine,
 } = require('../workspace/prism-editor.js');
 const { routeOmnibarQuery, normalizeSearchHit, normalizeFileEntry } = require('../workspace/prism-omnibar.js');
 
@@ -95,4 +96,14 @@ test('parseMultiFilePatchBlocks extracts fence/heading paths, deduplicates, and 
     { path: 'backend/app/main.py', content: 'print("v2")\n' },
     { path: 'frontend/src/App.vue', content: 'const ok = true;\n' },
   ]);
+});
+
+test('computeNextFindingLine deduplicates lines and wraps forward and backward', () => {
+  assert.deepEqual(computeNextFindingLine([], 10, 1), { line: 0, index: -1, total: 0 });
+  const findings = [{ line: 42 }, { line: 8 }, { line: 19 }, { line: 8 }];
+  assert.deepEqual(computeNextFindingLine(findings, 0, 1), { line: 8, index: 0, total: 3 });
+  assert.deepEqual(computeNextFindingLine(findings, 8, 1), { line: 19, index: 1, total: 3 });
+  assert.deepEqual(computeNextFindingLine(findings, 42, 1), { line: 8, index: 0, total: 3 });
+  assert.deepEqual(computeNextFindingLine(findings, 8, -1), { line: 42, index: 2, total: 3 });
+  assert.deepEqual(computeNextFindingLine(findings, 30, -1), { line: 19, index: 1, total: 3 });
 });

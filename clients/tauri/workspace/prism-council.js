@@ -38,6 +38,7 @@
   let targetEnterpriseId = null;
   let searchTerm = '';
   let opsCategory = 'all';
+  let opsSearch = '';
   let isNearBottom = true;
   let unreadCount = 0;
   let bgUnreadCount = 0;
@@ -531,8 +532,31 @@
       if (msg.message_kind === 'approval_remind') box.classList.add('is-nudge');
       const mHead = document.createElement('div');
       mHead.className = 'prism-council-msg-head';
-      const who = document.createElement('strong');
+      const who = document.createElement('button');
+      who.type = 'button';
+      who.className = 'prism-council-sender-btn';
+      who.title = '点击 @ 该协同成员';
       who.textContent = `${msg.sender_butler_name} ${formatClock(msg.create_time)}`;
+      who.addEventListener('click', () => {
+        const participants = overview.participants || [];
+        const match = participants.find(
+          (p) => p.butler_key === msg.sender_butler_key || p.butler_name === msg.sender_butler_name,
+        );
+        const inp = document.getElementById('council-msg-input');
+        const ownerName = match ? match.owner_name : msg.sender_butler_name;
+        const key = match ? match.butler_key : '';
+        if (key) selectedMentions.add(key);
+        const cur = String(inp?.value ?? readDraft());
+        const tag = `@${ownerName}`;
+        const nextVal = cur.includes(tag)
+          ? cur
+          : `${cur}${cur && !cur.endsWith(' ') ? ' ' : ''}${tag} `;
+        writeDraft(nextVal);
+        if (inp) {
+          inp.value = nextVal;
+          inp.focus();
+        }
+      });
       const badgeGroup = document.createElement('div');
       badgeGroup.className = 'prism-council-badge-group';
       if (msg.channel_label) {
@@ -638,8 +662,14 @@
     msgInput.type = 'text';
     msgInput.maxLength = 2000;
     msgInput.value = readDraft();
-    msgInput.placeholder = '以我的小菱身份发送协同提醒或指令（支持 @成员，草稿自动暂存）…';
+    msgInput.placeholder = '以我的小菱身份发送协同提醒或指令（点击发送者 @ 成员，⌘/Ctrl+Enter 发送）…';
     msgInput.addEventListener('input', () => writeDraft(msgInput.value));
+    msgInput.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        composer.requestSubmit?.();
+      }
+    });
     const sendBtn = document.createElement('button');
     sendBtn.type = 'submit';
     sendBtn.className = 'primary';
@@ -713,6 +743,13 @@
         });
         opsTools.append(b);
       }
+
+      const opsSearchInput = document.createElement('input');
+      opsSearchInput.type = 'search';
+      opsSearchInput.className = 'prism-ops-search';
+      opsSearchInput.placeholder = '筛选运维动作、名称或说明…';
+      opsSearchInput.value = opsSearch;
+      opsTools.append(opsSearchInput);
 
       const opsDiag = document.createElement('button');
       opsDiag.type = 'button';
@@ -856,51 +893,71 @@
 
       const opsGrid = document.createElement('div');
       opsGrid.className = 'prism-ops-grid';
-      const capList = (ops.capabilities || []).filter((c) => opsCategory === 'all' || c.category === opsCategory);
-      for (const cap of capList.slice(0, 18)) {
-        const item = document.createElement('div');
-        item.className = 'prism-ops-item';
-        const nm = document.createElement('strong');
-        nm.textContent = cap.label || cap.action;
-        const meta = document.createElement('small');
-        meta.textContent = `${cap.description || cap.action} · 风险 ${cap.risk_level}${cap.async_execution ? ' · 异步' : ''}`;
-        item.append(nm, meta);
-        if (ops.can_execute_ops) {
-          const hasParams = Array.isArray(cap.param_keys) && cap.param_keys.length > 0;
-          const runBtn = document.createElement('button');
-          runBtn.type = 'button';
-          runBtn.className = cap.read_only ? '' : 'primary';
-          runBtn.disabled = Boolean(executingAction);
-          runBtn.textContent = executingAction === cap.action
-            ? '执行中…'
-            : (hasParams ? '配置参数执行' : (cap.read_only ? '执行检查' : '执行变更'));
-          runBtn.addEventListener('click', () => {
-            if (hasParams) {
-              paramCap = cap;
-              paramMode = 'execute';
-              paramValues = {};
-              render();
-            } else {
-              void executeOps(cap.action, cap.read_only, {}, { riskLevel: cap.risk_level });
-            }
-          });
-          item.append(runBtn);
-        } else if (ops.can_request_ops) {
-          const reqBtn = document.createElement('button');
-          reqBtn.type = 'button';
-          reqBtn.disabled = Boolean(executingAction);
-          reqBtn.textContent = '向超管申请执行';
-          reqBtn.addEventListener('click', () => {
-            paramCap = cap;
-            paramMode = 'request';
-            paramValues = {};
-            paramReason = '';
-            render();
-          });
-          item.append(reqBtn);
+      function renderOpsGrid() {
+        opsGrid.replaceChildren();
+        const kw = opsSearch.trim().toLowerCase();
+        const capList = (ops.capabilities || []).filter((c) => {
+          if (opsCategory !== 'all' && c.category !== opsCategory) return false;
+          if (!kw) return true;
+          return `${c.label || ''} ${c.action || ''} ${c.description || ''}`.toLowerCase().includes(kw);
+        });
+        if (!capList.length) {
+          const empty = document.createElement('p');
+          empty.className = 'status';
+          empty.textContent = '未找到匹配的运维能力。';
+          opsGrid.append(empty);
+          return;
         }
-        opsGrid.append(item);
+        for (const cap of capList.slice(0, 24)) {
+          const item = document.createElement('div');
+          item.className = 'prism-ops-item';
+          const nm = document.createElement('strong');
+          nm.textContent = cap.label || cap.action;
+          const meta = document.createElement('small');
+          meta.textContent = `${cap.description || cap.action} · 风险 ${cap.risk_level}${cap.async_execution ? ' · 异步' : ''}`;
+          item.append(nm, meta);
+          if (ops.can_execute_ops) {
+            const hasParams = Array.isArray(cap.param_keys) && cap.param_keys.length > 0;
+            const runBtn = document.createElement('button');
+            runBtn.type = 'button';
+            runBtn.className = cap.read_only ? '' : 'primary';
+            runBtn.disabled = Boolean(executingAction);
+            runBtn.textContent = executingAction === cap.action
+              ? '执行中…'
+              : (hasParams ? '配置参数执行' : (cap.read_only ? '执行检查' : '执行变更'));
+            runBtn.addEventListener('click', () => {
+              if (hasParams) {
+                paramCap = cap;
+                paramMode = 'execute';
+                paramValues = {};
+                render();
+              } else {
+                void executeOps(cap.action, cap.read_only, {}, { riskLevel: cap.risk_level });
+              }
+            });
+            item.append(runBtn);
+          } else if (ops.can_request_ops) {
+            const reqBtn = document.createElement('button');
+            reqBtn.type = 'button';
+            reqBtn.disabled = Boolean(executingAction);
+            reqBtn.textContent = '向超管申请执行';
+            reqBtn.addEventListener('click', () => {
+              paramCap = cap;
+              paramMode = 'request';
+              paramValues = {};
+              paramReason = '';
+              render();
+            });
+            item.append(reqBtn);
+          }
+          opsGrid.append(item);
+        }
       }
+      renderOpsGrid();
+      opsSearchInput.addEventListener('input', () => {
+        opsSearch = opsSearchInput.value;
+        renderOpsGrid();
+      });
       opsCard.append(opsGrid);
 
       if (lastExecOutput) {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   connectCouncilStream,
@@ -31,6 +31,7 @@ const KIND_META: Record<string, { label: string; tagType: 'info' | 'warning' | '
 }
 const RISK_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }
 
+const route = useRoute()
 const router = useRouter()
 const loading = ref(true)
 const refreshing = ref(false)
@@ -53,6 +54,8 @@ const msgCategory = ref<'all' | 'pending_tickets' | 'approvals' | 'ops' | 'chat'
 const channelFilter = ref<string>('all')
 const msgSearch = ref('')
 const opsCategory = ref<'all' | 'health' | 'audit' | 'maintenance' | 'recovery'>('all')
+const opsSearch = ref('')
+const opsCardRef = ref<HTMLElement | null>(null)
 const mobileTab = ref<'chat' | 'approvals' | 'ops'>('chat')
 
 const feedRef = ref<HTMLElement | null>(null)
@@ -122,8 +125,12 @@ const filteredMessages = computed<CouncilMessage[]>(() => {
 
 const filteredOpsCapabilities = computed<OpsCapability[]>(() => {
   const list = overview.value?.ops_summary?.capabilities || []
-  if (opsCategory.value === 'all') return list
-  return list.filter((c) => c.category === opsCategory.value)
+  const byCat = opsCategory.value === 'all' ? list : list.filter((c) => c.category === opsCategory.value)
+  const kw = opsSearch.value.trim().toLowerCase()
+  if (!kw) return byCat
+  return byCat.filter((c) =>
+    `${c.label || ''} ${c.action || ''} ${c.description || ''}`.toLowerCase().includes(kw),
+  )
 })
 
 const topologyNodes = computed(() => {
@@ -186,6 +193,23 @@ function clearMentions(): void {
   }
   draftMessage.value = draftMessage.value.replace(/\s{2,}/g, ' ').trimStart()
   selectedMentions.value = []
+}
+
+function mentionMessageSender(msg: CouncilMessage): void {
+  const participants = overview.value?.participants || []
+  const match = participants.find(
+    (p) => p.butler_key === msg.sender_butler_key || p.butler_name === msg.sender_butler_name,
+  )
+  if (match) {
+    if (!selectedMentions.value.includes(match.butler_key)) {
+      toggleMention(match)
+    }
+    return
+  }
+  const tag = `@${msg.sender_butler_name}`
+  if (!draftMessage.value.includes(tag)) {
+    draftMessage.value = `${draftMessage.value}${draftMessage.value && !draftMessage.value.endsWith(' ') ? ' ' : ''}${tag} `
+  }
 }
 
 function onFeedScroll(): void {
@@ -633,8 +657,15 @@ function handleReconnect(): void {
 }
 
 onMounted(() => {
-  void loadOverview(false).then(() => {
+  if (route.query.tab === 'ops') {
+    mobileTab.value = 'ops'
+  }
+  void loadOverview(false).then(async () => {
     if (!noAccess.value && autoSync.value) ensureRealtimeStream()
+    if (route.query.tab === 'ops') {
+      await nextTick()
+      opsCardRef.value?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    }
   })
   window.addEventListener('prism:network-reconnected', handleReconnect)
   pollTimer = window.setInterval(() => {
@@ -860,7 +891,12 @@ onBeforeUnmount(() => {
               >
                 <div class="chat-head">
                   <div class="chat-sender">
-                    <strong>{{ msg.sender_butler_name }}</strong>
+                    <button
+                      type="button"
+                      class="sender-mention-btn"
+                      title="点击 @ 该成员"
+                      @click="mentionMessageSender(msg)"
+                    >{{ msg.sender_butler_name }}</button>
                     <span class="chat-time">{{ formatClock(msg.create_time) }}</span>
                   </div>
                   <div class="chat-badges">
@@ -929,7 +965,9 @@ onBeforeUnmount(() => {
               <el-input
                 v-model="draftMessage"
                 maxlength="2000"
-                placeholder="以你的小菱身份发送协同提醒，点击左侧节点可 @ 成员（草稿自动暂存）…"
+                placeholder="以你的小菱身份发送协同提醒，点击左侧节点或消息发送者可 @ 成员（⌘/Ctrl+Enter 发送）…"
+                @keydown.meta.enter.prevent="handleSend"
+                @keydown.ctrl.enter.prevent="handleSend"
               />
               <el-button type="primary" native-type="submit" :loading="sending">发送</el-button>
             </div>
@@ -944,17 +982,27 @@ onBeforeUnmount(() => {
         </el-card>
       </section>
 
+      <section id="council-ops-panel" ref="opsCardRef">
       <el-card v-if="canDynamicOps" shadow="never" class="council-card" :class="{ 'is-mobile-hidden': mobileTab !== 'ops' }">
         <template #header>
           <div class="stream-header">
             <span>{{ canExecuteOps ? '动态服务器运维指挥台（最高管理员直控）' : '动态服务器运维态势（只读观察）' }}</span>
-            <el-radio-group v-model="opsCategory" size="small">
-              <el-radio-button value="all">全部 ({{ overview.ops_summary.capabilities.length }})</el-radio-button>
-              <el-radio-button value="health">健康巡检</el-radio-button>
-              <el-radio-button value="audit">日志审计</el-radio-button>
-              <el-radio-button value="maintenance">配置维护</el-radio-button>
-              <el-radio-button value="recovery">备份恢复</el-radio-button>
-            </el-radio-group>
+            <div class="ops-toolbar-controls">
+              <el-input
+                v-model="opsSearch"
+                size="small"
+                clearable
+                class="ops-search-input"
+                placeholder="筛选运维动作、名称或说明…"
+              />
+              <el-radio-group v-model="opsCategory" size="small">
+                <el-radio-button value="all">全部 ({{ overview.ops_summary.capabilities.length }})</el-radio-button>
+                <el-radio-button value="health">健康巡检</el-radio-button>
+                <el-radio-button value="audit">日志审计</el-radio-button>
+                <el-radio-button value="maintenance">配置维护</el-radio-button>
+                <el-radio-button value="recovery">备份恢复</el-radio-button>
+              </el-radio-group>
+            </div>
           </div>
         </template>
 
@@ -966,7 +1014,16 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="ops-grid">
+        <div v-if="!filteredOpsCapabilities.length" class="empty-hint ops-empty-hint">
+          未找到匹配的运维能力。
+          <button
+            v-if="opsSearch || opsCategory !== 'all'"
+            type="button"
+            class="clear-mentions-btn"
+            @click="opsSearch = ''; opsCategory = 'all'"
+          >清空筛选</button>
+        </div>
+        <div v-else class="ops-grid">
           <div v-for="cap in filteredOpsCapabilities" :key="cap.action" class="ops-item">
             <div class="ops-info">
               <div class="ops-title-row">
@@ -1022,6 +1079,7 @@ onBeforeUnmount(() => {
           </el-table>
         </template>
       </el-card>
+      </section>
     </template>
 
     <!-- Structured Ops Parameter Dialog -->
@@ -1140,6 +1198,14 @@ onBeforeUnmount(() => {
 .chat-msg.is-approval_remind { border-color: rgba(245, 158, 11, 0.45); }
 .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; margin-bottom: 4px; }
 .chat-sender { display: flex; align-items: center; gap: 8px; }
+.sender-mention-btn {
+  padding: 0; border: 0; background: transparent; font: inherit; font-weight: 700;
+  color: inherit; cursor: pointer; text-align: left;
+}
+.sender-mention-btn:hover { color: var(--el-color-primary); text-decoration: underline; }
+.ops-toolbar-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ops-search-input { width: 210px; }
+.ops-empty-hint { display: flex; align-items: center; gap: 8px; }
 .chat-time { color: var(--el-text-color-secondary); font-size: 11px; }
 .chat-body { margin: 0; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
 .jump-unread-pill {
