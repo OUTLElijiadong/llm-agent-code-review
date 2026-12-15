@@ -104,3 +104,28 @@ test('parseVerifyCommand splits runner, optional subdir, and filter cleanly', ()
     filter: '',
   });
 });
+
+test('extractAtMentions parses @current-file, @git-diff, and relative paths while skipping emails and traversal', () => {
+  const res = butler.extractAtMentions(
+    '请结合 @current-file 和 @backend/app/services/auth.py、@git-diff 排查 user@example.com 以及 @../etc/passwd',
+  );
+  assert.deepEqual(res, [
+    { raw: '@current-file', kind: 'current', value: 'current-file' },
+    { raw: '@backend/app/services/auth.py', kind: 'file', value: 'backend/app/services/auth.py' },
+    { raw: '@git-diff', kind: 'git', value: 'git-diff' },
+  ]);
+});
+
+test('computeMatchReadWindow centers around matched lines and clamps cleanly', () => {
+  assert.deepEqual(butler.computeMatchReadWindow([], 500, 35), { startLine: 1, endLine: 110 });
+  assert.deepEqual(butler.computeMatchReadWindow([180, 192, 200], 500, 35), { startLine: 157, endLine: 227 });
+  assert.deepEqual(butler.computeMatchReadWindow([10], 40, 35), { startLine: 1, endLine: 40 });
+});
+
+test('classifyNaturalLocalIntent detects verify, git audit, and deep codex queries conservatively', () => {
+  assert.equal(butler.classifyNaturalLocalIntent('帮我运行一下本地单元测试'), 'verify');
+  assert.equal(butler.classifyNaturalLocalIntent('请审查一下本次 Git 未提交改动'), 'audit_changes');
+  assert.equal(butler.classifyNaturalLocalIntent('为什么 token_refresh 在哪一行会报错？'), 'codex');
+  assert.equal(butler.classifyNaturalLocalIntent('你好，介绍一下 Prism'), 'none');
+  assert.equal(butler.classifyNaturalLocalIntent('/codex foo'), 'none');
+});

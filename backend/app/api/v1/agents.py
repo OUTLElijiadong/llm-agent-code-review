@@ -17,7 +17,7 @@ import asyncio
 import contextlib
 import json
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import StreamingResponse
@@ -159,7 +159,7 @@ def _resolve_sse_user(authorization: Optional[str], token: Optional[str], db: Se
 def _is_sse_session_active(raw_token: str) -> bool:
     """使用独立短会话检查长连接是否仍为当前设备会话。"""
 
-    with SessionLocal() as session_db:
+    with _open_short_sse_session() as session_db:
         try:
             authenticate_access_token(raw_token, session_db)
             return True
@@ -167,12 +167,38 @@ def _is_sse_session_active(raw_token: str) -> bool:
             return False
 
 
+@contextlib.contextmanager
+def _open_short_sse_session():
+    """获取并在退出 with 块时立即归还数据库会话，绝不在 SSE 流期间占着连接池。"""
+    from app.main import app
+
+    override = app.dependency_overrides.get(get_db)
+    if override is not None:
+        gen = override()
+        session = next(gen)
+        try:
+            yield session
+        finally:
+            try:
+                next(gen, None)
+            except Exception:
+                pass
+        return
+    with SessionLocal() as session:
+        yield session
+
+
+def _no_persistent_db() -> Any:
+    """占位依赖：避免在 FastAPI OpenAPI 暴露 `?db=` 查询参数，且绝不占用持久数据库连接。"""
+    return None
+
+
 @router.get("/events")
 async def stream_agent_events(
     replay: int = Query(20, ge=0, le=100),
     authorization: Optional[str] = Header(None),
     token: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
+    db: Any = Depends(_no_persistent_db),
 ):
     """SSE 实时事件流: Agent 调度 / 思考 / 完成 / 失败 / 追问
 
@@ -184,7 +210,11 @@ async def stream_agent_events(
         token: 可选,SSE 鉴权令牌(等价于 Authorization: Bearer)
     """
     raw_token = _resolve_sse_token(authorization, token)
-    current_user = _resolve_sse_user(authorization, token, db)
+    if db is None:
+        with _open_short_sse_session() as short_db:
+            current_user = _resolve_sse_user(authorization, token, short_db)
+    else:
+        current_user = _resolve_sse_user(authorization, token, db)
     current_user_id = current_user.id
 
     def _should_deliver(ev) -> bool:

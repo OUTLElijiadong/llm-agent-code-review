@@ -47,9 +47,45 @@ _HEALTH_SNAPSHOT_ACTIONS = ("status", "certificate_status", "db_health", "host_i
 _AUTO_REPLY_KW_RE = re.compile(r"(审批|待审|催办|状态|巡检|健康|总结|概况|风险|运维)")
 
 _PRESENCE_LOCK = threading.Lock()
-_PRESENCE_TTL_SECONDS = 180.0
+_PRESENCE_TTL_SECONDS = 180
+_PRESENCE_KEY_PREFIX = "prism:council:presence:"
 _PRESENCE_HEARTBEATS: dict[int, float] = {}
 _PRESENCE_TIMESTAMPS: dict[int, datetime] = {}
+_PRESENCE_REDIS_CLIENT: Any = None
+_PRESENCE_REDIS_BACKOFF_UNTIL = 0.0
+_OPS_CAPABILITIES_CACHE_KEY: Any = None
+_OPS_CAPABILITIES_CACHE: list[dict[str, Any]] = []
+
+
+def _get_presence_redis() -> Any:
+    """获取用于多 worker 协同在线态共享的 Redis 客户端；不可用时退回本地内存。"""
+    global _PRESENCE_REDIS_CLIENT, _PRESENCE_REDIS_BACKOFF_UNTIL
+    now_mono = time.monotonic()
+    if now_mono < _PRESENCE_REDIS_BACKOFF_UNTIL:
+        return None
+    if _PRESENCE_REDIS_CLIENT is not None:
+        return _PRESENCE_REDIS_CLIENT
+    try:
+        from app.core.config import settings
+
+        if not settings.redis_url or settings.app_env == "test":
+            _PRESENCE_REDIS_BACKOFF_UNTIL = now_mono + 60.0
+            return None
+        import redis
+
+        client = redis.Redis.from_url(
+            settings.redis_url,
+            decode_responses=True,
+            socket_connect_timeout=0.6,
+            socket_timeout=0.6,
+        )
+        client.ping()
+        _PRESENCE_REDIS_CLIENT = client
+        return client
+    except Exception:
+        _PRESENCE_REDIS_BACKOFF_UNTIL = now_mono + 30.0
+        _PRESENCE_REDIS_CLIENT = None
+        return None
 
 
 def touch_presence(user_id: Optional[int]) -> None:
@@ -58,9 +94,16 @@ def touch_presence(user_id: Optional[int]) -> None:
     uid = int(user_id)
     now_mono = time.monotonic()
     now_utc = datetime.now(timezone.utc)
+    seen_iso = iso_utc(now_utc)
     with _PRESENCE_LOCK:
         _PRESENCE_HEARTBEATS[uid] = now_mono
         _PRESENCE_TIMESTAMPS[uid] = now_utc
+    client = _get_presence_redis()
+    if client is not None:
+        try:
+            client.set(f"{_PRESENCE_KEY_PREFIX}{uid}", seen_iso, ex=_PRESENCE_TTL_SECONDS)
+        except Exception:
+            pass
 
 
 def is_user_online(
@@ -76,6 +119,14 @@ def is_user_online(
         ts = _PRESENCE_HEARTBEATS.get(uid)
         dt = _PRESENCE_TIMESTAMPS.get(uid)
     last_seen = iso_utc(dt) if dt is not None else None
+    client = _get_presence_redis()
+    if client is not None:
+        try:
+            val = client.get(f"{_PRESENCE_KEY_PREFIX}{uid}")
+            if val:
+                return True, str(val)
+        except Exception:
+            pass
     if viewer_user_id is not None and int(viewer_user_id) == uid:
         return True, last_seen or iso_utc(datetime.now(timezone.utc))
     if ts is not None and (now_mono - ts) <= _PRESENCE_TTL_SECONDS:
@@ -83,12 +134,16 @@ def is_user_online(
     return False, last_seen
 
 
-def _publish_council_event(row: ButlerCouncilMessage) -> None:
+def _publish_council_event(
+    row: ButlerCouncilMessage,
+    enterprise_names: Optional[dict[int, str]] = None,
+) -> None:
     try:
         from app.agents.event_bus import AgentEventBus
         from app.agents.events import AgentEvent, AgentEventType
 
         ent_id = int(row.enterprise_id) if row.enterprise_id is not None else None
+        serialized = _serialize_message(row, enterprise_names)
         AgentEventBus.instance().publish(
             AgentEvent(
                 type=AgentEventType.PROGRESS,
@@ -101,6 +156,7 @@ def _publish_council_event(row: ButlerCouncilMessage) -> None:
                     "channel_scope": f"enterprise:{ent_id}" if ent_id is not None else "platform_internal",
                     "message_kind": str(row.message_kind or "chat"),
                     "approval_id": int(row.approval_id) if row.approval_id is not None else None,
+                    "message": serialized,
                 },
                 user_id=None,
             )
@@ -506,46 +562,19 @@ def coerce_ops_params(action: str, raw_params: Any) -> dict[str, Any]:
         raise ValidationError(str(exc)) from exc
 
 
-def _ops_summary(db: Session, identity: CouncilIdentity) -> dict[str, Any]:
-    if identity.role_kind not in {"super_admin", "platform_admin"}:
-        return {"available": False, "recent_executions": [], "capabilities": [], "health_snapshot": []}
-    from app.models.admin_chat import OpsExecution
+def _get_cached_ops_capabilities() -> list[dict[str, Any]]:
+    """缓存静态宿主机运维能力目录及 Schema，避免每次 overview 请求深拷贝。"""
+    global _OPS_CAPABILITIES_CACHE_KEY, _OPS_CAPABILITIES_CACHE
     from app.services import ops_service
 
-    executions = []
-    health_by_action: dict[str, dict[str, Any]] = {}
-    try:
-        rows = db.query(OpsExecution).order_by(OpsExecution.id.desc()).limit(40).all()
-        for row in rows:
-            if len(executions) < 15:
-                executions.append({
-                    "id": int(row.id),
-                    "request_id": row.request_id,
-                    "action": row.action,
-                    "risk_level": row.risk_level,
-                    "status": row.status,
-                    "duration_ms": row.duration_ms,
-                    "error": row.error or "",
-                    "started_at": iso_utc(row.started_at),
-                    "finished_at": iso_utc(row.finished_at) if row.finished_at else None,
-                })
-            if row.action in _HEALTH_SNAPSHOT_ACTIONS and row.action not in health_by_action:
-                label = _OPS_ACTION_META.get(row.action, (row.action,))[0]
-                health_by_action[row.action] = {
-                    "action": row.action,
-                    "label": label,
-                    "status": row.status,
-                    "duration_ms": row.duration_ms,
-                    "error": row.error or "",
-                    "started_at": iso_utc(row.started_at),
-                    "finished_at": iso_utc(row.finished_at) if row.finished_at else None,
-                }
-    except Exception:
-        executions = []
+    cache_key = (
+        tuple(sorted(ops_service.ACTION_RISKS.items())),
+        tuple(sorted(ops_service.INTERNAL_SECURITY_ACTIONS)),
+    )
+    if _OPS_CAPABILITIES_CACHE_KEY == cache_key and _OPS_CAPABILITIES_CACHE:
+        return _OPS_CAPABILITIES_CACHE
 
-    health_snapshot = [health_by_action[act] for act in _HEALTH_SNAPSHOT_ACTIONS if act in health_by_action]
-
-    capabilities = []
+    built: list[dict[str, Any]] = []
     for action, risk in ops_service.ACTION_RISKS.items():
         if action in ops_service.INTERNAL_SECURITY_ACTIONS:
             continue
@@ -561,7 +590,7 @@ def _ops_summary(db: Session, identity: CouncilIdentity) -> dict[str, Any]:
                 {"type": "object", "properties": {}, "required": required_params, "additionalProperties": False},
             )
         )
-        capabilities.append({
+        built.append({
             "action": action,
             "label": label,
             "description": desc,
@@ -576,13 +605,60 @@ def _ops_summary(db: Session, identity: CouncilIdentity) -> dict[str, Any]:
             "param_hints": {k: _OPS_PARAM_HINTS.get(k, f"输入 {k}") for k in param_keys},
             "param_schema": param_schema,
         })
+    _OPS_CAPABILITIES_CACHE_KEY = cache_key
+    _OPS_CAPABILITIES_CACHE = built
+    return built
+
+
+def _ops_summary(db: Session, identity: CouncilIdentity) -> dict[str, Any]:
+    if identity.role_kind not in {"super_admin", "platform_admin"}:
+        return {"available": False, "recent_executions": [], "capabilities": [], "health_snapshot": []}
+    from app.models.admin_chat import OpsExecution
+
+    executions = []
+    health_snapshot = []
+    try:
+        rows = db.query(OpsExecution).order_by(OpsExecution.id.desc()).limit(15).all()
+        for row in rows:
+            executions.append({
+                "id": int(row.id),
+                "request_id": row.request_id,
+                "action": row.action,
+                "risk_level": row.risk_level,
+                "status": row.status,
+                "duration_ms": row.duration_ms,
+                "error": row.error or "",
+                "started_at": iso_utc(row.started_at),
+                "finished_at": iso_utc(row.finished_at) if row.finished_at else None,
+            })
+        for act in _HEALTH_SNAPSHOT_ACTIONS:
+            snap_row = (
+                db.query(OpsExecution)
+                .filter(OpsExecution.action == act)
+                .order_by(OpsExecution.id.desc())
+                .first()
+            )
+            if snap_row is not None:
+                label = _OPS_ACTION_META.get(act, (act,))[0]
+                health_snapshot.append({
+                    "action": act,
+                    "label": label,
+                    "status": snap_row.status,
+                    "duration_ms": snap_row.duration_ms,
+                    "error": snap_row.error or "",
+                    "started_at": iso_utc(snap_row.started_at),
+                    "finished_at": iso_utc(snap_row.finished_at) if snap_row.finished_at else None,
+                })
+    except Exception:
+        executions = []
+
     return {
         "available": True,
         "can_execute_ops": identity.role_kind == "super_admin",
         "can_request_ops": identity.role_kind in {"super_admin", "platform_admin"},
         "recent_executions": executions,
         "health_snapshot": health_snapshot,
-        "capabilities": capabilities,
+        "capabilities": _get_cached_ops_capabilities(),
     }
 
 
@@ -988,7 +1064,7 @@ def _maybe_auto_butler_reply(
         db.add(reply_row)
         db.commit()
         db.refresh(reply_row)
-        _publish_council_event(reply_row)
+        _publish_council_event(reply_row, ent_names)
         return _serialize_message(reply_row, ent_names)
     except Exception:
         try:
@@ -1068,7 +1144,7 @@ def send_message(
     db.add(row)
     db.commit()
     db.refresh(row)
-    _publish_council_event(row)
+    _publish_council_event(row, ent_names)
     if kind == "chat" and not (meta or {}).get("auto_reply"):
         _maybe_auto_butler_reply(db, user, identity, row, clean_mentions, clean_text, ent_names)
     return _serialize_message(row, ent_names)
@@ -1593,7 +1669,7 @@ def escalate_permission_request(
     db.add(row)
     db.commit()
     db.refresh(row)
-    _publish_council_event(row)
+    _publish_council_event(row, ent_names)
     return {
         "deduped": False,
         "channel_scope": f"enterprise:{target_enterprise_id}" if target_enterprise_id is not None else "platform_internal",
@@ -1685,10 +1761,9 @@ def resolve_permission_escalation(
     db.commit()
     db.refresh(row)
     db.refresh(receipt_row)
-    _publish_council_event(row)
-    _publish_council_event(receipt_row)
-
     ent_names = _resolve_enterprise_names(db, {ent_id} if ent_id is not None else set())
+    _publish_council_event(row, ent_names)
+    _publish_council_event(receipt_row, ent_names)
     return {
         "message": _serialize_message(row, ent_names),
         "receipt": _serialize_message(receipt_row, ent_names),

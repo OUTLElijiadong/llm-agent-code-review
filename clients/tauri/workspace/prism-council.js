@@ -39,6 +39,7 @@
   let searchTerm = '';
   let opsCategory = 'all';
   let opsSearch = '';
+  let deferredRefresh = false;
   let isNearBottom = true;
   let unreadCount = 0;
   let bgUnreadCount = 0;
@@ -442,10 +443,21 @@
       const escPending = msg?.meta?.type === 'permission_escalation' && String(msg.meta?.status || 'pending') === 'pending';
       return opsPending || escPending;
     };
-    const pendingTicketCount = (overview.messages || []).filter(isPendingTicketMessage).length;
+    const filterButtons = new Map();
+    function syncFilterLabels() {
+      const pendingTicketCount = (overview.messages || []).filter(isPendingTicketMessage).length;
+      const ticketBtn = filterButtons.get('pending_tickets');
+      if (ticketBtn) {
+        ticketBtn.textContent = pendingTicketCount ? `待处理工单 (${pendingTicketCount})` : '待处理工单';
+      }
+      for (const [k, btn] of filterButtons.entries()) {
+        btn.setAttribute('aria-pressed', String(kindFilter === k));
+      }
+    }
 
     const filterRow = document.createElement('div');
     filterRow.className = 'prism-council-filters';
+    const pendingTicketCount = (overview.messages || []).filter(isPendingTicketMessage).length;
     const FILTER_SPECS = [
       ['all', '全部'],
       ['pending_tickets', pendingTicketCount ? `待处理工单 (${pendingTicketCount})` : '待处理工单'],
@@ -461,8 +473,10 @@
       fb.textContent = label;
       fb.addEventListener('click', () => {
         kindFilter = k;
-        render();
+        syncFilterLabels();
+        paintFeed();
       });
+      filterButtons.set(k, fb);
       filterRow.append(fb);
     }
     chatHead.append(chatTitle, filterRow);
@@ -488,6 +502,165 @@
       }
     }
 
+    const feedWrap = document.createElement('div');
+    feedWrap.className = 'prism-council-feed-wrap';
+    const feed = document.createElement('div');
+    feed.className = 'prism-council-feed';
+
+    function paintFeed() {
+      syncFilterLabels();
+      feed.replaceChildren();
+      const visibleMessages = (overview.messages || []).filter((msg) => {
+        if (kindFilter === 'pending_tickets' && !isPendingTicketMessage(msg)) return false;
+        if (kindFilter === 'approvals' && !['approval_remind', 'approval_created', 'approval_decided', 'auto_approved'].includes(msg.message_kind)) return false;
+        if (kindFilter === 'ops' && msg.message_kind !== 'ops_notice') return false;
+        if (kindFilter === 'chat' && msg.message_kind !== 'chat') return false;
+        if (!searchTerm.trim()) return true;
+        const q = searchTerm.trim().toLowerCase();
+        return String(msg.content || '').toLowerCase().includes(q) || String(msg.sender_butler_name || '').toLowerCase().includes(q);
+      });
+
+      if (!visibleMessages.length) {
+        const emptyMsg = document.createElement('p');
+        emptyMsg.className = 'status';
+        emptyMsg.textContent = '暂无匹配的协同群消息。';
+        feed.append(emptyMsg);
+      }
+
+      for (const msg of visibleMessages) {
+        const box = document.createElement('div');
+        box.className = 'prism-council-msg';
+        if (msg.message_kind === 'auto_approved') box.classList.add('is-auto');
+        if (msg.message_kind === 'approval_remind') box.classList.add('is-nudge');
+        const mHead = document.createElement('div');
+        mHead.className = 'prism-council-msg-head';
+        const who = document.createElement('button');
+        who.type = 'button';
+        who.className = 'prism-council-sender-btn';
+        who.title = '点击 @ 该协同成员';
+        who.textContent = `${msg.sender_butler_name} ${formatClock(msg.create_time)}`;
+        who.addEventListener('click', () => {
+          const participants = overview.participants || [];
+          const match = participants.find(
+            (p) => p.butler_key === msg.sender_butler_key || p.butler_name === msg.sender_butler_name,
+          );
+          const inp = document.getElementById('council-msg-input');
+          const ownerName = match ? match.owner_name : msg.sender_butler_name;
+          const key = match ? match.butler_key : '';
+          if (key) selectedMentions.add(key);
+          const cur = String(inp?.value ?? readDraft());
+          const tag = `@${ownerName}`;
+          const nextVal = cur.includes(tag)
+            ? cur
+            : `${cur}${cur && !cur.endsWith(' ') ? ' ' : ''}${tag} `;
+          writeDraft(nextVal);
+          if (inp) {
+            inp.value = nextVal;
+            inp.focus();
+          }
+        });
+        const badgeGroup = document.createElement('div');
+        badgeGroup.className = 'prism-council-badge-group';
+        if (msg.channel_label) {
+          const chBadge = document.createElement('span');
+          chBadge.className = 'prism-council-badge is-channel';
+          chBadge.textContent = msg.channel_label;
+          badgeGroup.append(chBadge);
+        }
+        const badge = document.createElement('span');
+        badge.className = 'prism-council-badge';
+        if (msg.message_kind === 'auto_approved') badge.classList.add('is-auto');
+        badge.textContent = KIND_LABELS[msg.message_kind] || msg.message_kind;
+        badgeGroup.append(badge);
+        mHead.append(who, badgeGroup);
+        const body = document.createElement('p');
+        body.textContent = msg.content;
+        box.append(mHead, body);
+        const opsReq = msg.meta?.ops_request;
+        if (overview.ops_summary?.can_execute_ops && opsReq && opsReq.status === 'pending' && opsReq.action) {
+          const reqRow = document.createElement('div');
+          reqRow.className = 'prism-ed-finding-actions';
+          const approveOps = document.createElement('button');
+          approveOps.type = 'button';
+          approveOps.className = 'primary';
+          approveOps.textContent = executingAction === opsReq.action ? '执行中…' : '批准并执行此运维工单';
+          approveOps.disabled = Boolean(executingAction);
+          approveOps.addEventListener('click', () => {
+            void executeOps(opsReq.action, false, opsReq.params || {}, {
+              riskLevel: opsReq.risk_level || 'high',
+              requestMessageId: msg.id,
+            });
+          });
+          reqRow.append(approveOps);
+          box.append(reqRow);
+        }
+        if (msg.meta?.type === 'permission_escalation') {
+          const escStatus = String(msg.meta?.status || 'pending');
+          const perm = String(msg.meta?.permission || '');
+          const canResolve = escStatus === 'pending' && (
+            perm.startsWith('server_ops')
+              ? overview.me?.role_kind === 'super_admin'
+              : ['super_admin', 'platform_admin', 'enterprise_admin'].includes(overview.me?.role_kind)
+          );
+          const escRow = document.createElement('div');
+          escRow.className = 'prism-ed-finding-actions';
+          if (canResolve) {
+            const noteInput = document.createElement('input');
+            noteInput.type = 'text';
+            noteInput.className = 'prism-council-note-input';
+            noteInput.maxLength = 240;
+            noteInput.placeholder = '填写说明/替代指引（可选）';
+            noteInput.disabled = decidingId === msg.id;
+            noteInput.addEventListener('blur', () => {
+              if (deferredRefresh) {
+                deferredRefresh = false;
+                void refresh(true);
+              }
+            });
+            const okBtn = document.createElement('button');
+            okBtn.type = 'button';
+            okBtn.className = 'primary';
+            okBtn.textContent = decidingId === msg.id ? '处理中…' : '标记已协助处理';
+            okBtn.disabled = decidingId === msg.id;
+            okBtn.addEventListener('click', () => void resolveEscalation(msg.id, 'resolved', noteInput.value.trim()));
+            const rejBtn = document.createElement('button');
+            rejBtn.type = 'button';
+            rejBtn.textContent = '暂不放行';
+            rejBtn.disabled = decidingId === msg.id;
+            rejBtn.addEventListener('click', () => void resolveEscalation(msg.id, 'rejected', noteInput.value.trim()));
+            escRow.append(noteInput, okBtn, rejBtn);
+          } else if (escStatus !== 'pending') {
+            const tag = document.createElement('span');
+            tag.className = `prism-council-badge${escStatus === 'resolved' ? ' is-auto' : ''}`;
+            const resolver = msg.meta?.resolved_by_name ? ` · ${msg.meta.resolved_by_name}` : '';
+            tag.textContent = `${escStatus === 'resolved' ? '已协助处理' : '暂不放行'}${resolver}`;
+            escRow.append(tag);
+          }
+          if (escRow.childElementCount > 0) box.append(escRow);
+        }
+        feed.append(box);
+      }
+
+      feedWrap.querySelector('.prism-council-jump-new')?.remove();
+      if (unreadCount > 0) {
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'prism-council-jump-new';
+        jumpBtn.textContent = `↓ ${unreadCount} 条新动态`;
+        jumpBtn.addEventListener('click', () => {
+          unreadCount = 0;
+          feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+          jumpBtn.remove();
+        });
+        feedWrap.append(jumpBtn);
+      }
+      if (isNearBottom) {
+        feed.scrollTop = feed.scrollHeight;
+      }
+    }
+
+    feedWrap._paintFeed = paintFeed;
+
     const searchInp = document.createElement('input');
     searchInp.type = 'search';
     searchInp.className = 'prism-council-filter-input';
@@ -495,143 +668,8 @@
     searchInp.value = searchTerm;
     searchInp.addEventListener('input', () => {
       searchTerm = searchInp.value;
-      render();
-      const restored = stage.querySelector('.prism-council-filter-input');
-      if (restored) {
-        restored.focus();
-        restored.setSelectionRange(searchTerm.length, searchTerm.length);
-      }
+      paintFeed();
     });
-
-    const feedWrap = document.createElement('div');
-    feedWrap.className = 'prism-council-feed-wrap';
-    const feed = document.createElement('div');
-    feed.className = 'prism-council-feed';
-
-    const visibleMessages = (overview.messages || []).filter((msg) => {
-      if (kindFilter === 'pending_tickets' && !isPendingTicketMessage(msg)) return false;
-      if (kindFilter === 'approvals' && !['approval_remind', 'approval_created', 'approval_decided', 'auto_approved'].includes(msg.message_kind)) return false;
-      if (kindFilter === 'ops' && msg.message_kind !== 'ops_notice') return false;
-      if (kindFilter === 'chat' && msg.message_kind !== 'chat') return false;
-      if (!searchTerm.trim()) return true;
-      const q = searchTerm.trim().toLowerCase();
-      return String(msg.content || '').toLowerCase().includes(q) || String(msg.sender_butler_name || '').toLowerCase().includes(q);
-    });
-
-    if (!visibleMessages.length) {
-      const emptyMsg = document.createElement('p');
-      emptyMsg.className = 'status';
-      emptyMsg.textContent = '暂无匹配的协同群消息。';
-      feed.append(emptyMsg);
-    }
-
-    for (const msg of visibleMessages) {
-      const box = document.createElement('div');
-      box.className = 'prism-council-msg';
-      if (msg.message_kind === 'auto_approved') box.classList.add('is-auto');
-      if (msg.message_kind === 'approval_remind') box.classList.add('is-nudge');
-      const mHead = document.createElement('div');
-      mHead.className = 'prism-council-msg-head';
-      const who = document.createElement('button');
-      who.type = 'button';
-      who.className = 'prism-council-sender-btn';
-      who.title = '点击 @ 该协同成员';
-      who.textContent = `${msg.sender_butler_name} ${formatClock(msg.create_time)}`;
-      who.addEventListener('click', () => {
-        const participants = overview.participants || [];
-        const match = participants.find(
-          (p) => p.butler_key === msg.sender_butler_key || p.butler_name === msg.sender_butler_name,
-        );
-        const inp = document.getElementById('council-msg-input');
-        const ownerName = match ? match.owner_name : msg.sender_butler_name;
-        const key = match ? match.butler_key : '';
-        if (key) selectedMentions.add(key);
-        const cur = String(inp?.value ?? readDraft());
-        const tag = `@${ownerName}`;
-        const nextVal = cur.includes(tag)
-          ? cur
-          : `${cur}${cur && !cur.endsWith(' ') ? ' ' : ''}${tag} `;
-        writeDraft(nextVal);
-        if (inp) {
-          inp.value = nextVal;
-          inp.focus();
-        }
-      });
-      const badgeGroup = document.createElement('div');
-      badgeGroup.className = 'prism-council-badge-group';
-      if (msg.channel_label) {
-        const chBadge = document.createElement('span');
-        chBadge.className = 'prism-council-badge is-channel';
-        chBadge.textContent = msg.channel_label;
-        badgeGroup.append(chBadge);
-      }
-      const badge = document.createElement('span');
-      badge.className = 'prism-council-badge';
-      if (msg.message_kind === 'auto_approved') badge.classList.add('is-auto');
-      badge.textContent = KIND_LABELS[msg.message_kind] || msg.message_kind;
-      badgeGroup.append(badge);
-      mHead.append(who, badgeGroup);
-      const body = document.createElement('p');
-      body.textContent = msg.content;
-      box.append(mHead, body);
-      const opsReq = msg.meta?.ops_request;
-      if (overview.ops_summary?.can_execute_ops && opsReq && opsReq.status === 'pending' && opsReq.action) {
-        const reqRow = document.createElement('div');
-        reqRow.className = 'prism-ed-finding-actions';
-        const approveOps = document.createElement('button');
-        approveOps.type = 'button';
-        approveOps.className = 'primary';
-        approveOps.textContent = executingAction === opsReq.action ? '执行中…' : '批准并执行此运维工单';
-        approveOps.disabled = Boolean(executingAction);
-        approveOps.addEventListener('click', () => {
-          void executeOps(opsReq.action, false, opsReq.params || {}, {
-            riskLevel: opsReq.risk_level || 'high',
-            requestMessageId: msg.id,
-          });
-        });
-        reqRow.append(approveOps);
-        box.append(reqRow);
-      }
-      if (msg.meta?.type === 'permission_escalation') {
-        const escStatus = String(msg.meta?.status || 'pending');
-        const perm = String(msg.meta?.permission || '');
-        const canResolve = escStatus === 'pending' && (
-          perm.startsWith('server_ops')
-            ? overview.me?.role_kind === 'super_admin'
-            : ['super_admin', 'platform_admin', 'enterprise_admin'].includes(overview.me?.role_kind)
-        );
-        const escRow = document.createElement('div');
-        escRow.className = 'prism-ed-finding-actions';
-        if (canResolve) {
-          const noteInput = document.createElement('input');
-          noteInput.type = 'text';
-          noteInput.className = 'prism-council-note-input';
-          noteInput.maxLength = 240;
-          noteInput.placeholder = '填写说明/替代指引（可选）';
-          noteInput.disabled = decidingId === msg.id;
-          const okBtn = document.createElement('button');
-          okBtn.type = 'button';
-          okBtn.className = 'primary';
-          okBtn.textContent = decidingId === msg.id ? '处理中…' : '标记已协助处理';
-          okBtn.disabled = decidingId === msg.id;
-          okBtn.addEventListener('click', () => void resolveEscalation(msg.id, 'resolved', noteInput.value.trim()));
-          const rejBtn = document.createElement('button');
-          rejBtn.type = 'button';
-          rejBtn.textContent = '暂不放行';
-          rejBtn.disabled = decidingId === msg.id;
-          rejBtn.addEventListener('click', () => void resolveEscalation(msg.id, 'rejected', noteInput.value.trim()));
-          escRow.append(noteInput, okBtn, rejBtn);
-        } else if (escStatus !== 'pending') {
-          const tag = document.createElement('span');
-          tag.className = `prism-council-badge${escStatus === 'resolved' ? ' is-auto' : ''}`;
-          const resolver = msg.meta?.resolved_by_name ? ` · ${msg.meta.resolved_by_name}` : '';
-          tag.textContent = `${escStatus === 'resolved' ? '已协助处理' : '暂不放行'}${resolver}`;
-          escRow.append(tag);
-        }
-        if (escRow.childElementCount > 0) box.append(escRow);
-      }
-      feed.append(box);
-    }
 
     feed.addEventListener('scroll', () => {
       isNearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 80;
@@ -641,19 +679,7 @@
       }
     });
     feedWrap.append(feed);
-
-    if (unreadCount > 0) {
-      const jumpBtn = document.createElement('button');
-      jumpBtn.type = 'button';
-      jumpBtn.className = 'prism-council-jump-new';
-      jumpBtn.textContent = `↓ ${unreadCount} 条新动态`;
-      jumpBtn.addEventListener('click', () => {
-        unreadCount = 0;
-        feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
-        jumpBtn.remove();
-      });
-      feedWrap.append(jumpBtn);
-    }
+    paintFeed();
 
     const composer = document.createElement('form');
     composer.className = 'prism-council-composer';
@@ -1242,18 +1268,61 @@
       if (ev === 'council.update') {
         sseConnected = true;
         streamRetryDelayMs = 2000;
+        const incomingMsg = data?.message && typeof data.message === 'object' ? data.message : null;
+        const kind = String(data?.message_kind || incomingMsg?.message_kind || '');
+        const entId = incomingMsg?.enterprise_id ?? data?.enterprise_id ?? null;
+        const matchesChannel = channelFilter === 'all'
+          || (channelFilter === 'platform' && entId === null)
+          || (channelFilter.startsWith('enterprise:') && Number(channelFilter.split(':')[1]) === Number(entId));
+
+        if (!stage.hidden && lastOverview && incomingMsg && matchesChannel) {
+          const msgs = Array.isArray(lastOverview.messages) ? lastOverview.messages : (lastOverview.messages = []);
+          const existingIdx = msgs.findIndex((m) => Number(m.id) === Number(incomingMsg.id));
+          if (existingIdx >= 0) {
+            msgs[existingIdx] = incomingMsg;
+          } else {
+            msgs.push(incomingMsg);
+            if (msgs.length > 160) msgs.shift();
+            if (!isNearBottom) unreadCount += 1;
+          }
+          prevLatestMsgId = Math.max(prevLatestMsgId, Number(incomingMsg.id) || 0);
+          const feedWrapEl = stage.querySelector('.prism-council-feed-wrap');
+          const activeTag = document.activeElement?.tagName;
+          const typingInsideStage = stage.contains(document.activeElement)
+            && (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT');
+          const needsOverviewReload = kind !== 'chat';
+          if (feedWrapEl && typeof feedWrapEl._paintFeed === 'function') {
+            if (!typingInsideStage || !needsOverviewReload) {
+              feedWrapEl._paintFeed();
+            }
+          }
+          if (!needsOverviewReload) return;
+          if (typingInsideStage) {
+            deferredRefresh = true;
+            return;
+          }
+        }
         if (!stage.hidden) {
+          const activeTag = document.activeElement?.tagName;
+          const typingInsideForm = stage.contains(document.activeElement)
+            && (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT')
+            && document.activeElement?.id !== 'council-msg-input';
+          if (typingInsideForm) {
+            deferredRefresh = true;
+            return;
+          }
           if (sseDebounceTimer) root.clearTimeout(sseDebounceTimer);
           sseDebounceTimer = root.setTimeout(() => void refresh(true), 220);
         } else {
           bgUnreadCount += 1;
           syncNavUnreadBadge();
-          const kind = String(data?.message_kind || '');
           if (kind === 'approval_created' || kind === 'approval_remind') {
             root.prismUX?.hud?.('sparkles', '小菱协同群有新的待批或协作转交');
           }
-          if (sseDebounceTimer) root.clearTimeout(sseDebounceTimer);
-          sseDebounceTimer = root.setTimeout(() => void refresh(true), 450);
+          if (!incomingMsg) {
+            if (sseDebounceTimer) root.clearTimeout(sseDebounceTimer);
+            sseDebounceTimer = root.setTimeout(() => void refresh(true), 450);
+          }
         }
       }
     };
@@ -1289,7 +1358,7 @@
           void refresh(true);
         }
         const now = Date.now();
-        if (!stage.hidden && document.visibilityState === 'visible' && scopeNow() && now - lastHeartbeatAt >= 45000) {
+        if (!sseConnected && !stage.hidden && document.visibilityState === 'visible' && scopeNow() && now - lastHeartbeatAt >= 45000) {
           lastHeartbeatAt = now;
           void invokeTauri?.('workspace_butler_council', {
             scope: scopeNow(),

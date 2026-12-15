@@ -2068,6 +2068,26 @@
       }
     }
 
+    if (window.prismButler?.enrichNaturalPrompt) {
+      const enriched = await window.prismButler.enrichNaturalPrompt(text);
+      if (enriched) {
+        if (enriched.handled) {
+          appendSyntheticRichTurn(text, {
+            answer: enriched.answer,
+            timeline: enriched.timeline || [],
+            status: 'completed',
+          });
+          return true;
+        }
+        if (enriched.rewrittenPrompt) {
+          if (Array.isArray(enriched.timeline) && enriched.timeline.length) {
+            window.prismUX?.hud?.('sparkles', `已完成 ${enriched.timeline.length} 步本地代码采集，交由小菱深度推理`);
+          }
+          return { rewrittenPrompt: enriched.rewrittenPrompt, timeline: enriched.timeline || [] };
+        }
+      }
+    }
+
     return false;
   }
 
@@ -2457,10 +2477,15 @@
 
     const PINNED_KEY = 'prism.desktop.pinnedPrompts';
     const SLASH_PRESETS = [
+      { cmd: '/codex', desc: '多步采集 Git/引用与智能切片定位问题', fill: '/codex ' },
+      { cmd: '/verify', desc: '探测并实时流式运行本地白名单测试', fill: '/verify' },
+      { cmd: '/apply-batch', desc: '提取最近回答的多文件补丁，批量 Hunk Diff 应用', fill: '/apply-batch' },
+      { cmd: '/escalations', desc: '查看转交管理员协同群的协助回执', fill: '/escalations' },
       { cmd: '/audit-changes', desc: 'Codex 级本地 Git 变更批量预审', fill: '/audit-changes' },
       { cmd: '/scan-project', desc: '全项目文件索引与规则体检', fill: '/scan-project' },
       { cmd: '/find', desc: '全项目全文检索关键词（如 /find token）', fill: '/find ' },
       { cmd: '/fix', desc: '读取当前源码并让小菱生成修复代码', fill: '/fix' },
+      { cmd: '/help', desc: '查看小菱原生端全部能力与快捷键', fill: '/help' },
       { cmd: '/审查', desc: '审查当前文件或项目代码风险', fill: '请重点审查当前代码的注入、鉴权越权与边界异常风险，并给出修复建议：' },
       { cmd: '/解释', desc: '逐步讲解核心逻辑与调用链路', fill: '请清晰梳理当前文件或模块的核心流程、关键状态流转与潜在注意点：' },
       { cmd: '/修安全', desc: '给出可落地的安全修复代码', fill: '请针对当前安全风险给出可直接应用替换的完整安全修复代码：' },
@@ -2481,10 +2506,36 @@
     compose.append(menu);
     let slashActive = 0;
     let currentMatches = [];
+    let atQueryTimer = 0;
 
     const closeSlash = () => { menu.hidden = true; currentMatches = []; };
+    const paintMenuRows = (onPick) => {
+      menu.replaceChildren();
+      currentMatches.forEach((it, idx) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'prism-slash-item';
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', String(idx === slashActive));
+        row.append(el('strong', '', it.cmd), el('span', '', it.desc));
+        row.addEventListener('mousedown', (e) => { e.preventDefault(); onPick(it); });
+        menu.append(row);
+      });
+      menu.hidden = false;
+    };
     const applySlash = (item) => {
       closeSlash();
+      if (item.replaceRange) {
+        const val = inp.value;
+        const { start, end } = item.replaceRange;
+        const nextVal = val.slice(0, start) + item.fill + val.slice(end);
+        inp.value = nextVal.slice(0, inp.maxLength);
+        const caret = Math.min(inp.value.length, start + item.fill.length);
+        inp.setSelectionRange(caret, caret);
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.focus();
+        return;
+      }
       if (typeof item.action === 'function') {
         inp.value = '';
         inp.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2495,33 +2546,73 @@
       inp.dispatchEvent(new Event('input', { bubbles: true }));
       inp.focus();
     };
-    const renderSlash = () => {
+    const detectAtToken = () => {
+      if (document.body.classList.contains('prism-role-admin')) return null;
+      if (document.getElementById('workspace')?.hidden) return null;
       const val = inp.value;
-      if (!val.startsWith('/') || val.includes('\n')) { closeSlash(); return; }
-      const q = val.slice(1).trim().toLowerCase();
-      const all = [...SLASH_PRESETS, ...readPinned().map((p, idx) => ({ cmd: `/收藏${idx + 1}`, desc: p.title || p.fill.slice(0, 18), fill: p.fill }))];
-      currentMatches = all.filter(it => !q || it.cmd.toLowerCase().includes(q) || it.desc.toLowerCase().includes(q));
-      if (!currentMatches.length) { closeSlash(); return; }
+      const caret = inp.selectionStart ?? val.length;
+      const before = val.slice(0, caret);
+      const m = before.match(/(^|[^A-Za-z0-9_.])@([A-Za-z0-9_.\-/]*)$/);
+      if (!m) return null;
+      const start = before.length - m[2].length - 1;
+      return { start, end: caret, query: m[2] };
+    };
+    const renderAtMenu = async (tokenInfo) => {
+      const qLower = tokenInfo.query.toLowerCase();
+      const base = [];
+      const ap = window.prismLocalWorkspace?.activeFilePath?.() || '';
+      if (ap) base.push({ cmd: '@current-file', desc: `当前文件：${ap}`, fill: '@current-file ' });
+      base.push({ cmd: '@git-diff', desc: '注入当前 Git 未提交改动上下文', fill: '@git-diff ' });
+
+      let fileItems = [];
+      try {
+        const listed = await window.__TAURI__?.core?.invoke?.('workspace_list_files', {
+          query: tokenInfo.query || null,
+          limit: 10,
+        });
+        fileItems = (Array.isArray(listed?.files) ? listed.files : [])
+          .filter((f) => f?.path && f.editable !== false)
+          .slice(0, 8)
+          .map((f) => ({ cmd: `@${f.path}`, desc: f.lines ? `${f.lines} 行源码` : '工作区源码', fill: `@${f.path} ` }));
+      } catch {
+        fileItems = [];
+      }
+      const nowTok = detectAtToken();
+      if (!nowTok || nowTok.start !== tokenInfo.start) return;
+      const all = [
+        ...base.filter((b) => !qLower || b.cmd.toLowerCase().includes(qLower) || b.desc.toLowerCase().includes(qLower)),
+        ...fileItems,
+      ];
+      if (!all.length) { closeSlash(); return; }
+      currentMatches = all.map((it) => ({ ...it, replaceRange: { start: nowTok.start, end: nowTok.end } }));
       slashActive = Math.min(slashActive, currentMatches.length - 1);
-      menu.replaceChildren();
-      currentMatches.forEach((it, idx) => {
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = 'prism-slash-item';
-        row.setAttribute('role', 'option');
-        row.setAttribute('aria-selected', String(idx === slashActive));
-        row.append(el('strong', '', it.cmd), el('span', '', it.desc));
-        row.addEventListener('mousedown', (e) => { e.preventDefault(); applySlash(it); });
-        menu.append(row);
-      });
-      menu.hidden = false;
+      paintMenuRows(applySlash);
+    };
+    const renderSlash = () => {
+      window.clearTimeout(atQueryTimer);
+      const val = inp.value;
+      if (val.startsWith('/') && !val.includes('\n')) {
+        const q = val.slice(1).trim().toLowerCase();
+        const all = [...SLASH_PRESETS, ...readPinned().map((p, idx) => ({ cmd: `/收藏${idx + 1}`, desc: p.title || p.fill.slice(0, 18), fill: p.fill }))];
+        currentMatches = all.filter(it => !q || it.cmd.toLowerCase().includes(q) || it.desc.toLowerCase().includes(q));
+        if (!currentMatches.length) { closeSlash(); return; }
+        slashActive = Math.min(slashActive, currentMatches.length - 1);
+        paintMenuRows(applySlash);
+        return;
+      }
+      const atInfo = detectAtToken();
+      if (atInfo) {
+        atQueryTimer = window.setTimeout(() => void renderAtMenu(atInfo), 90);
+        return;
+      }
+      closeSlash();
     };
     inp.addEventListener('input', () => { renderSlash(); syncFileChip(); });
     inp.addEventListener('keydown', (e) => {
       if (menu.hidden || !currentMatches.length) return;
-      if (e.key === 'ArrowDown') { e.preventDefault(); slashActive = (slashActive + 1) % currentMatches.length; renderSlash(); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); slashActive = (slashActive - 1 + currentMatches.length) % currentMatches.length; renderSlash(); }
-      else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); applySlash(currentMatches[slashActive]); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); slashActive = (slashActive + 1) % currentMatches.length; paintMenuRows(applySlash); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); slashActive = (slashActive - 1 + currentMatches.length) % currentMatches.length; paintMenuRows(applySlash); }
+      else if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') { e.preventDefault(); applySlash(currentMatches[slashActive]); }
       else if (e.key === 'Escape') { e.preventDefault(); closeSlash(); }
     });
     inp.addEventListener('blur', () => window.setTimeout(closeSlash, 150));

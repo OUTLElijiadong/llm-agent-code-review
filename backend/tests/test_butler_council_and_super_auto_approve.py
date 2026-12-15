@@ -680,3 +680,101 @@ def test_escalate_permission_to_council_routes_by_tenant_and_dedupes():
         assert "已清理演示仓库归档" in mine_items[esc_id]["resolution_note"]
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_council_sse_no_db_dep_shielded_keepalive_full_message_and_health_snapshot(monkeypatch):
+    import asyncio
+    import inspect
+    from app.agents.event_bus import AgentEventBus
+    from app.api.v1 import agents as agents_api
+    from app.api.v1 import butler_council as council_api
+    from app.models.admin_chat import OpsExecution
+
+    # 1. Verify /butler-council/stream & /agents/events do not hold Depends(get_db)
+    sig_council = inspect.signature(council_api.stream_council_events)
+    assert "db" not in sig_council.parameters
+    sig_agents = inspect.signature(agents_api.stream_agent_events)
+    assert sig_agents.parameters["db"].default.dependency is agents_api._no_persistent_db
+
+    db = _make_db()
+    actors = _setup_users(db)
+
+    now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
+    # 2. Verify all 4 health_snapshot actions survive >50 unrelated high-frequency probe rows
+    for idx, act in enumerate(("status", "certificate_status", "db_health", "host_inventory")):
+        db.add(OpsExecution(
+            request_id=f"req_snap_{idx}",
+            actor_id=actors["super"].id,
+            action=act,
+            params_json="{}",
+            risk_level="low",
+            status="success",
+            started_at=now_dt,
+            duration_ms=12 + idx,
+        ))
+    for i in range(55):
+        db.add(OpsExecution(
+            request_id=f"req_noise_{i}",
+            actor_id=actors["super"].id,
+            action="flytrap_attack_events",
+            params_json="{}",
+            risk_level="low",
+            status="success",
+            started_at=now_dt,
+            duration_ms=5,
+        ))
+    db.commit()
+
+    ov = butler_council_service.get_overview(db, actors["super"])
+    snap_actions = [item["action"] for item in ov["ops_summary"]["health_snapshot"]]
+    assert snap_actions == ["status", "certificate_status", "db_health", "host_inventory"]
+
+    # 3. Verify send_message publishes full serialized `message` inside SSE payload & stream survives timeout
+    bus = AgentEventBus()
+    monkeypatch.setattr(AgentEventBus, "instance", lambda: bus)
+
+    def _override_db():
+        try:
+            yield db
+        finally:
+            pass
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        token = create_access_token(actors["super"].id, role="super_admin")
+        monkeypatch.setattr(agents_api, "_is_sse_session_active", lambda _tok: True)
+
+        original_wait_for = asyncio.wait_for
+        calls = {"n": 0}
+
+        async def _timeout_once_wait_for(aw, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return await original_wait_for(aw, timeout=0.05)
+            return await original_wait_for(aw, timeout=2.0)
+
+        monkeypatch.setattr(council_api.asyncio, "wait_for", _timeout_once_wait_for)
+        resp = await council_api.stream_council_events(authorization=f"Bearer {token}", token=None)
+
+        chunks = []
+        sent = False
+        try:
+            async for chunk in resp.body_iterator:
+                text = chunk if isinstance(chunk, str) else chunk.decode("utf-8")
+                chunks.append(text)
+                if ": keepalive" in text and not sent:
+                    sent = True
+                    butler_council_service.send_message(db, actors["super"], content="SSE 增量完整载荷校验")
+                if "council.update" in text:
+                    break
+        finally:
+            await resp.body_iterator.aclose()
+
+        joined = "".join(chunks)
+        assert "event: ready" in joined
+        assert ": keepalive" in joined
+        assert "event: council.update" in joined
+        assert "SSE 增量完整载荷校验" in joined
+    finally:
+        app.dependency_overrides.clear()

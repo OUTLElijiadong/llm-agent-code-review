@@ -631,10 +631,31 @@ function ensureRealtimeStream(): void {
     return
   }
   stopStream = connectCouncilStream({
-    onUpdate: () => {
-      if (document.visibilityState === 'visible') {
-        void loadOverview(true)
+    onUpdate: (payload) => {
+      if (document.visibilityState !== 'visible') return
+      const incomingMsg = (payload?.message && typeof payload.message === 'object')
+        ? (payload.message as CouncilMessage)
+        : null
+      const kind = String(payload?.message_kind || incomingMsg?.message_kind || '')
+      const entId = incomingMsg?.enterprise_id ?? payload?.enterprise_id ?? null
+      const matchesChannel = channelFilter.value === 'all'
+        || (channelFilter.value === 'platform' && entId === null)
+        || (channelFilter.value.startsWith('enterprise:') && Number(channelFilter.value.split(':')[1]) === Number(entId))
+
+      if (overview.value && incomingMsg && matchesChannel && kind === 'chat') {
+        const list = overview.value.messages
+        const idx = list.findIndex((m) => m.id === incomingMsg.id)
+        if (idx >= 0) list[idx] = incomingMsg
+        else list.push(incomingMsg)
+        prevLatestMsgId = Math.max(prevLatestMsgId, incomingMsg.id)
+        if (isNearBottom.value) {
+          void nextTick().then(() => scrollFeedToBottom(true))
+        } else if (idx < 0) {
+          unreadCount.value += 1
+        }
+        return
       }
+      void loadOverview(true)
     },
     onStateChange: (connected) => {
       sseConnected.value = connected

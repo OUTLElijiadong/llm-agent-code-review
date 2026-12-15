@@ -1,6 +1,10 @@
 use std::ffi::OsStr;
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{
@@ -681,12 +685,27 @@ impl Workspace {
         out
     }
 
+    #[cfg(test)]
     pub fn run_verify(
         &self,
         runner: &str,
         subdir: Option<&str>,
         filter: Option<&str>,
     ) -> Result<WorkspaceVerifyReply, String> {
+        self.run_verify_with_stream::<fn(&str, &str)>(runner, subdir, filter, None, None)
+    }
+
+    pub fn run_verify_with_stream<F>(
+        &self,
+        runner: &str,
+        subdir: Option<&str>,
+        filter: Option<&str>,
+        cancel: Option<Arc<AtomicBool>>,
+        on_chunk: Option<Arc<F>>,
+    ) -> Result<WorkspaceVerifyReply, String>
+    where
+        F: Fn(&str, &str) + Send + Sync + 'static,
+    {
         let clean_runner = runner.trim();
         let detected_targets = self.detect_verify_targets();
         let mut detected = Vec::new();
@@ -758,6 +777,8 @@ impl Workspace {
                     &a,
                     detected,
                     detected_targets,
+                    cancel,
+                    on_chunk,
                 );
             }
             "npm_test" => {
@@ -803,10 +824,13 @@ impl Workspace {
             &args,
             detected,
             detected_targets,
+            cancel,
+            on_chunk,
         )
     }
 
-    fn spawn_verify_process(
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_verify_process<F>(
         runner: &str,
         cwd_rel: &str,
         work_dir: &Path,
@@ -814,9 +838,48 @@ impl Workspace {
         args: &[String],
         detected_runners: Vec<String>,
         detected_targets: Vec<DetectedVerifyTarget>,
-    ) -> Result<WorkspaceVerifyReply, String> {
+        cancel: Option<Arc<AtomicBool>>,
+        on_chunk: Option<Arc<F>>,
+    ) -> Result<WorkspaceVerifyReply, String>
+    where
+        F: Fn(&str, &str) + Send + Sync + 'static,
+    {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
+
+        fn pump_stream<R: Read + Send + 'static, F: Fn(&str, &str) + Send + Sync + 'static>(
+            pipe: Option<R>,
+            stream_name: &'static str,
+            cb: Option<Arc<F>>,
+        ) -> std::thread::JoinHandle<String> {
+            std::thread::spawn(move || {
+                let Some(pipe) = pipe else {
+                    return String::new();
+                };
+                let mut reader = BufReader::new(pipe);
+                let mut collected = Vec::new();
+                let mut line_buf = Vec::new();
+                const MAX_CAPTURE_BYTES: usize = 16_384;
+                loop {
+                    line_buf.clear();
+                    match reader.read_until(b'\n', &mut line_buf) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let text = String::from_utf8_lossy(&line_buf).into_owned();
+                            if let Some(ref f) = cb {
+                                f(stream_name, &text);
+                            }
+                            if collected.len() < MAX_CAPTURE_BYTES {
+                                let take_len = (MAX_CAPTURE_BYTES - collected.len()).min(line_buf.len());
+                                collected.extend_from_slice(&line_buf[..take_len]);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                String::from_utf8_lossy(&collected).into_owned()
+            })
+        }
 
         let started = Instant::now();
         let mut child = Command::new(program)
@@ -828,26 +891,18 @@ impl Workspace {
             .spawn()
             .map_err(|err| format!("启动验证工具 `{program}` 失败：{err}"))?;
 
-        let stdout_pipe = child.stdout.take();
-        let stderr_pipe = child.stderr.take();
-        let stdout_reader = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(pipe) = stdout_pipe {
-                let _ = pipe.take(12_288).read_to_end(&mut buf);
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        });
-        let stderr_reader = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(pipe) = stderr_pipe {
-                let _ = pipe.take(12_288).read_to_end(&mut buf);
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        });
+        let stdout_reader = pump_stream(child.stdout.take(), "stdout", on_chunk.clone());
+        let stderr_reader = pump_stream(child.stderr.take(), "stderr", on_chunk.clone());
 
         let timeout = Duration::from_secs(45);
         let mut timed_out = false;
+        let mut cancelled = false;
         let status = loop {
+            if cancel.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                let _ = child.kill();
+                cancelled = true;
+                break child.wait().ok();
+            }
             match child.try_wait() {
                 Ok(Some(st)) => break Some(st),
                 Ok(None) => {
@@ -856,16 +911,22 @@ impl Workspace {
                         timed_out = true;
                         break child.wait().ok();
                     }
-                    std::thread::sleep(Duration::from_millis(60));
+                    std::thread::sleep(Duration::from_millis(50));
                 }
                 Err(_) => break None,
             }
         };
 
         let stdout = stdout_reader.join().unwrap_or_default();
-        let stderr = stderr_reader.join().unwrap_or_default();
+        let mut stderr = stderr_reader.join().unwrap_or_default();
+        if cancelled {
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            stderr.push_str("已按用户请求中止本地验证。\n");
+        }
         let exit_code = status.and_then(|s| s.code());
-        let passed = !timed_out && status.is_some_and(|s| s.success());
+        let passed = !timed_out && !cancelled && status.is_some_and(|s| s.success());
         Ok(WorkspaceVerifyReply {
             runner: runner.to_owned(),
             cwd_rel: cwd_rel.to_owned(),
@@ -2292,6 +2353,31 @@ mod tests {
             runner: "cargo_test".to_owned(),
             subdir: "clients/tauri/src-tauri".to_owned(),
         }));
+    }
+
+    #[test]
+    fn run_verify_streams_output_and_respects_cancel_flag() {
+        let fixture = Fixture::new();
+        fixture.write("demo.test.mjs", "console.log('hello');\n");
+        let workspace = fixture.open();
+
+        let chunks = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let chunks_ref = Arc::clone(&chunks);
+        let cb = Arc::new(move |stream: &str, chunk: &str| {
+            chunks_ref.lock().unwrap().push((stream.to_owned(), chunk.to_owned()));
+        });
+        let cancel = Arc::new(AtomicBool::new(true));
+        let reply = workspace
+            .run_verify_with_stream("detect", None, None, Some(Arc::clone(&cancel)), Some(Arc::clone(&cb)))
+            .unwrap();
+        assert!(reply.passed);
+
+        // Pre-set cancel flag on a real process (python3 -V) aborts cleanly without hanging
+        let aborted = workspace
+            .run_verify_with_stream("pytest", None, Some("demo.py"), Some(cancel), Some(cb))
+            .unwrap();
+        assert!(!aborted.passed);
+        assert!(aborted.stderr.contains("中止"));
     }
 }
 

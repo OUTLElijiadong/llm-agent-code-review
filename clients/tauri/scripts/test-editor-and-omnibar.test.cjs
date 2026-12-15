@@ -11,6 +11,7 @@ const {
   mergeLineRangeReplacement,
   parseMultiFilePatchBlocks,
   computeNextFindingLine,
+  splitHighlightMatches,
 } = require('../workspace/prism-editor.js');
 const { routeOmnibarQuery, normalizeSearchHit, normalizeFileEntry } = require('../workspace/prism-omnibar.js');
 
@@ -106,4 +107,20 @@ test('computeNextFindingLine deduplicates lines and wraps forward and backward',
   assert.deepEqual(computeNextFindingLine(findings, 42, 1), { line: 8, index: 0, total: 3 });
   assert.deepEqual(computeNextFindingLine(findings, 8, -1), { line: 42, index: 2, total: 3 });
   assert.deepEqual(computeNextFindingLine(findings, 30, -1), { line: 19, index: 1, total: 3 });
+});
+
+test('splitHighlightMatches performs case-insensitive segmentation without regex pitfalls', () => {
+  assert.deepEqual(splitHighlightMatches('const authToken = auth_token;', 'AUTH'), [
+    { text: 'const ', hit: false },
+    { text: 'auth', hit: true },
+    { text: 'Token = ', hit: false },
+    { text: 'auth', hit: true },
+    { text: '_token;', hit: false },
+  ]);
+  assert.deepEqual(splitHighlightMatches('foo[bar](baz)', '[bar]'), [
+    { text: 'foo', hit: false },
+    { text: '[bar]', hit: true },
+    { text: '(baz)', hit: false },
+  ]);
+  assert.deepEqual(splitHighlightMatches('abc', ''), [{ text: 'abc', hit: false }]);
 });

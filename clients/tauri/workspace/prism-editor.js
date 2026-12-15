@@ -278,6 +278,31 @@
     return { line: sorted[idx], index: idx, total: sorted.length };
   }
 
+  function splitHighlightMatches(text, query) {
+    const raw = String(text ?? '');
+    const q = String(query ?? '');
+    if (!q || !raw) return raw ? [{ text: raw, hit: false }] : [];
+    const lowerRaw = raw.toLowerCase();
+    const lowerQ = q.toLowerCase();
+    const qLen = lowerQ.length;
+    if (!qLen) return [{ text: raw, hit: false }];
+    const out = [];
+    let cursor = 0;
+    while (cursor < raw.length) {
+      const pos = lowerRaw.indexOf(lowerQ, cursor);
+      if (pos < 0) {
+        out.push({ text: raw.slice(cursor), hit: false });
+        break;
+      }
+      if (pos > cursor) {
+        out.push({ text: raw.slice(cursor, pos), hit: false });
+      }
+      out.push({ text: raw.slice(pos, pos + qLen), hit: true });
+      cursor = pos + qLen;
+    }
+    return out;
+  }
+
   function parseMultiFilePatchBlocks(markdown) {
     const text = String(markdown || '');
     const lines = text.split(/\r?\n/);
@@ -343,6 +368,7 @@
     mergeLineRangeReplacement,
     parseMultiFilePatchBlocks,
     computeNextFindingLine,
+    splitHighlightMatches,
   };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = exportedApi;
@@ -375,29 +401,8 @@
   checkpointMenu.className = 'prism-checkpoint-menu';
   checkpointMenu.hidden = true;
 
-  const goToLineBar = document.createElement('form');
-  goToLineBar.id = 'prism-ed-goto-bar';
-  goToLineBar.className = 'prism-ed-goto-bar';
-  goToLineBar.hidden = true;
-  const goToLineInput = document.createElement('input');
-  goToLineInput.type = 'number';
-  goToLineInput.min = '1';
-  goToLineInput.step = '1';
-  goToLineInput.placeholder = '输入目标行号 (1-N)…';
-  goToLineInput.setAttribute('aria-label', '跳转到指定行号');
-  const goToLineBtn = document.createElement('button');
-  goToLineBtn.type = 'submit';
-  goToLineBtn.className = 'primary';
-  goToLineBtn.textContent = '跳转';
-  const goToLineClose = document.createElement('button');
-  goToLineClose.type = 'button';
-  goToLineClose.textContent = '✕';
-  goToLineClose.setAttribute('aria-label', '关闭行号跳转');
-  goToLineClose.addEventListener('click', () => { goToLineBar.hidden = true; });
-  goToLineBar.append(goToLineInput, goToLineBtn, goToLineClose);
-
   paper.classList.add('is-v2-engine', 'is-view-mode');
-  paper.prepend(selectionBar, goToLineBar, inlineButlerWrap, checkpointMenu);
+  paper.prepend(selectionBar, inlineButlerWrap, checkpointMenu);
   paper.append(host);
 
   let currentText = '';
@@ -413,6 +418,8 @@
   let selRange = null;
   let activeInlineRequest = null;
   let lastMultiFilePatches = [];
+  let findQuery = '';
+  let findActiveLine = 0;
 
   const toolbar = document.createElement('div');
   toolbar.className = 'prism-editor-toolbar-extras';
@@ -608,12 +615,100 @@
     btnClear.addEventListener('click', () => {
       selAnchorLine = null;
       selRange = null;
-      renderRows();
+      syncSelectionDom();
     });
     selectionBar.append(label, btnCopy, btnAsk, btnRewrite, btnClear);
   }
 
-  function renderFindingCard(finding, lineNum) {
+  function syncSelectionDom() {
+    renderSelectionBar();
+    syncToolbarVisibility();
+    host.querySelectorAll('.prism-ed-row').forEach((rowEl) => {
+      const ln = Number(rowEl.dataset.line);
+      rowEl.classList.toggle('is-active-line', ln === activeLineNumber);
+      rowEl.classList.toggle('is-in-range', Boolean(selRange && ln >= selRange.start && ln <= selRange.end));
+    });
+  }
+
+  function paintCodeLine(codeEl, lineText, lang, query, isCurrentFindLine) {
+    codeEl.replaceChildren();
+    const tokens = highlightLine(lineText, lang);
+    if (!tokens.length) {
+      codeEl.textContent = ' ';
+      return;
+    }
+    const q = String(query || '');
+    for (const tok of tokens) {
+      if (!q) {
+        if (tok.kind === 'plain') {
+          codeEl.append(document.createTextNode(tok.text));
+        } else {
+          const span = document.createElement('span');
+          span.className = `tok-${tok.kind}`;
+          span.textContent = tok.text;
+          codeEl.append(span);
+        }
+        continue;
+      }
+      const parent = tok.kind === 'plain' ? codeEl : (() => {
+        const span = document.createElement('span');
+        span.className = `tok-${tok.kind}`;
+        codeEl.append(span);
+        return span;
+      })();
+      for (const seg of splitHighlightMatches(tok.text, q)) {
+        if (seg.hit) {
+          const mark = document.createElement('mark');
+          mark.className = `prism-ed-find-hit${isCurrentFindLine ? ' is-current' : ''}`;
+          mark.textContent = seg.text;
+          parent.append(mark);
+        } else {
+          parent.append(document.createTextNode(seg.text));
+        }
+      }
+    }
+  }
+
+  function setFindHighlight(query, targetLine = 0) {
+    const nextQ = String(query || '');
+    const nextLine = Number(targetLine) || 0;
+    const prevQ = findQuery;
+    findQuery = nextQ;
+    findActiveLine = nextLine;
+    if (editMode) return;
+    const lines = currentText ? currentText.split(/\r\n|\r|\n/) : [];
+    if (nextLine > renderLimit && lines.length >= nextLine) {
+      renderLimit = Math.min(lines.length, Math.max(renderLimit, nextLine + 200));
+      renderRows();
+    } else if (prevQ !== nextQ || nextQ) {
+      const lang = detectLang(currentPath);
+      const qLower = nextQ.toLowerCase();
+      host.querySelectorAll('.prism-ed-row').forEach((rowEl) => {
+        const ln = Number(rowEl.dataset.line);
+        const lineText = lines[ln - 1] ?? '';
+        const hasExistingMark = Boolean(rowEl.querySelector('.prism-ed-find-hit'));
+        const matchesLine = Boolean(qLower && lineText.toLowerCase().includes(qLower));
+        if (hasExistingMark || matchesLine) {
+          const codeEl = rowEl.querySelector('.prism-ed-code');
+          if (codeEl) paintCodeLine(codeEl, lineText, lang, nextQ, ln === nextLine);
+        }
+      });
+    }
+    if (nextLine > 0) scrollToLineRow(nextLine);
+  }
+
+  function toggleFindingCardDom(rowEl, finding, lineNum) {
+    const existing = rowEl.querySelector('.prism-ed-finding-card');
+    if (expandedFindingLines.has(lineNum)) {
+      expandedFindingLines.delete(lineNum);
+      if (existing) existing.remove();
+    } else {
+      expandedFindingLines.add(lineNum);
+      if (!existing && finding) rowEl.append(renderFindingCard(finding, lineNum, rowEl));
+    }
+  }
+
+  function renderFindingCard(finding, lineNum, rowEl = null) {
     const card = document.createElement('div');
     card.className = 'prism-ed-finding-card';
     const head = document.createElement('div');
@@ -625,7 +720,8 @@
     closeBtn.textContent = '收起';
     closeBtn.addEventListener('click', () => {
       expandedFindingLines.delete(lineNum);
-      renderRows();
+      if (rowEl && card.parentElement === rowEl) card.remove();
+      else renderRows();
     });
     head.append(title, closeBtn);
 
@@ -702,9 +798,7 @@
         dot.title = finding.message || '展开问题卡片';
         dot.addEventListener('click', (e) => {
           e.stopPropagation();
-          if (expandedFindingLines.has(lineNum)) expandedFindingLines.delete(lineNum);
-          else expandedFindingLines.add(lineNum);
-          renderRows();
+          toggleFindingCardDom(row, finding, lineNum);
         });
         gutter.append(dot);
       }
@@ -722,29 +816,15 @@
           selAnchorLine = lineNum;
           selRange = { start: lineNum, end: lineNum };
         }
-        renderRows();
+        syncSelectionDom();
       });
 
       const codeEl = document.createElement('pre');
       codeEl.className = 'prism-ed-code';
-      const tokens = highlightLine(lines[i], lang);
-      if (!tokens.length) {
-        codeEl.textContent = ' ';
-      } else {
-        for (const tok of tokens) {
-          if (tok.kind === 'plain') {
-            codeEl.append(document.createTextNode(tok.text));
-          } else {
-            const span = document.createElement('span');
-            span.className = `tok-${tok.kind}`;
-            span.textContent = tok.text;
-            codeEl.append(span);
-          }
-        }
-      }
+      paintCodeLine(codeEl, lines[i], lang, findQuery, lineNum === findActiveLine);
       row.append(gutter, codeEl);
       if (finding && expandedFindingLines.has(lineNum)) {
-        row.append(renderFindingCard(finding, lineNum));
+        row.append(renderFindingCard(finding, lineNum, row));
       }
       frag.append(row);
     }
@@ -1245,6 +1325,21 @@
           }
         });
         actionRow.append(undoAllBtn);
+        let verifyBtn = actionRow.querySelector('.prism-batch-verify-btn');
+        if (!verifyBtn) {
+          verifyBtn = document.createElement('button');
+          verifyBtn.type = 'button';
+          verifyBtn.className = 'prism-batch-verify-btn';
+          verifyBtn.textContent = '▶ 运行 /verify 验证改动';
+          verifyBtn.addEventListener('click', () => {
+            const panel = document.getElementById('assistant-chat-panel');
+            if (panel?.hidden) document.getElementById('workspace-chat')?.click();
+            root.dispatchEvent(new CustomEvent('prism:open-report-question', {
+              detail: { text: '/verify', autoSubmit: true, replaceDraft: true },
+            }));
+          });
+          actionRow.append(verifyBtn);
+        }
       } catch (err) {
         for (let idx = receipts.length - 1; idx >= 0; idx -= 1) {
           const r = receipts[idx];
@@ -1352,26 +1447,22 @@
     if (!res.line) return;
     expandedFindingLines.add(res.line);
     activeLineNumber = res.line;
-    renderRows();
+    const rowEl = host.querySelector(`.prism-ed-row[data-line="${res.line}"]`);
+    const finding = currentFindings.find((item) => Number(item?.line) === res.line);
+    if (rowEl && finding) {
+      if (!rowEl.querySelector('.prism-ed-finding-card')) {
+        rowEl.append(renderFindingCard(finding, res.line, rowEl));
+      }
+      syncSelectionDom();
+    } else {
+      renderRows();
+    }
     scrollToLineRow(res.line);
     syncToolbarVisibility();
   }
 
   btnPrevFinding.addEventListener('click', () => navigateFinding(-1));
   btnNextFinding.addEventListener('click', () => navigateFinding(1));
-  goToLineBar.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const total = currentText ? currentText.split(/\r\n|\r|\n/).length : 0;
-    const raw = Number.parseInt(String(goToLineInput.value || '').trim(), 10);
-    if (!Number.isFinite(raw) || raw < 1) {
-      root.prismUX?.toast?.('请输入有效正整数行号', 'warn');
-      return;
-    }
-    const target = total > 0 ? Math.min(total, raw) : raw;
-    goToLineBar.hidden = true;
-    scrollToLineRow(target);
-    syncToolbarVisibility();
-  });
 
   btnInlineAsk.addEventListener('click', () => openInlineButler());
   btnEditMode.addEventListener('click', () => setEditMode(!editMode));
@@ -1388,11 +1479,48 @@
   preview.addEventListener('input', () => {
     if (editMode) syncToolbarVisibility();
   });
+  preview.addEventListener('keydown', (e) => {
+    if (!editMode || e.isComposing || e.key !== 'Tab' || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    const val = preview.value;
+    const start = preview.selectionStart ?? 0;
+    const end = preview.selectionEnd ?? start;
+    if (start === end && !e.shiftKey) {
+      preview.value = val.slice(0, start) + '  ' + val.slice(end);
+      preview.setSelectionRange(start + 2, start + 2);
+      syncToolbarVisibility();
+      return;
+    }
+    const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    const lineEndIdx = val.indexOf('\n', end);
+    const blockEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+    const lines = val.slice(lineStart, blockEnd).split('\n');
+    let nextLines;
+    let deltaStart = 0;
+    let deltaTotal = 0;
+    if (e.shiftKey) {
+      nextLines = lines.map((ln, idx) => {
+        const trimmed = ln.startsWith('  ') ? ln.slice(2) : (ln.startsWith('\t') ? ln.slice(1) : ln);
+        const removed = ln.length - trimmed.length;
+        if (idx === 0) deltaStart = -removed;
+        deltaTotal -= removed;
+        return trimmed;
+      });
+    } else {
+      nextLines = lines.map((ln, idx) => {
+        if (idx === 0) deltaStart = 2;
+        deltaTotal += 2;
+        return `  ${ln}`;
+      });
+    }
+    preview.value = val.slice(0, lineStart) + nextLines.join('\n') + val.slice(blockEnd);
+    preview.setSelectionRange(Math.max(lineStart, start + deltaStart), Math.max(lineStart, end + deltaTotal));
+    syncToolbarVisibility();
+  });
 
   preview.addEventListener('prism:source-painted', () => {
     inlineButlerWrap.hidden = true;
     checkpointMenu.hidden = true;
-    goToLineBar.hidden = true;
     selAnchorLine = null;
     selRange = null;
     renderRows();
@@ -1433,9 +1561,8 @@
   document.addEventListener('keydown', (e) => {
     if (e.isComposing || document.body.classList.contains('prism-role-admin')) return;
     if (e.key === 'Escape') {
-      if (!goToLineBar.hidden) { goToLineBar.hidden = true; return; }
-      if (!inlineButlerWrap.hidden) { inlineButlerWrap.hidden = true; return; }
-      if (!checkpointMenu.hidden) { checkpointMenu.hidden = true; return; }
+      if (!inlineButlerWrap.hidden) { inlineButlerWrap.hidden = true; e.preventDefault(); return; }
+      if (!checkpointMenu.hidden) { checkpointMenu.hidden = true; e.preventDefault(); return; }
       return;
     }
     const mod = e.metaKey || e.ctrlKey;
@@ -1463,14 +1590,6 @@
     } else if (key === 'e') {
       e.preventDefault();
       setEditMode(!editMode);
-    } else if (key === 'g' && currentPath && !editMode) {
-      e.preventDefault();
-      goToLineBar.hidden = !goToLineBar.hidden;
-      if (!goToLineBar.hidden) {
-        goToLineInput.value = activeLineNumber > 0 ? String(activeLineNumber) : '';
-        goToLineInput.focus();
-        goToLineInput.select();
-      }
     } else if (key === 's' && editMode) {
       e.preventDefault();
       void saveInPlaceEdits();
@@ -1483,7 +1602,9 @@
     openBatchDiffReview,
     openLastBatchDiffReview,
     setEditMode,
+    setFindHighlight,
     renderRows,
     scrollToLineRow,
+    isDirty,
   });
 })(typeof window !== 'undefined' ? window : globalThis);

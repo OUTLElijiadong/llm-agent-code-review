@@ -548,6 +548,7 @@ function jumpToLine(lineNumber, colStart = null, colEnd = null) {
   const lineHeight = Number.parseFloat(getComputedStyle(preview).lineHeight) || 23;
   preview.scrollTop = Math.max(0, lineHeight * (clamped - 1) - preview.clientHeight / 3);
   preview.dispatchEvent(new Event('scroll'));
+  window.prismEditor?.scrollToLineRow?.(clamped);
   window.dispatchEvent(new CustomEvent('prism:highlight-line', { detail: { line: clamped } }));
 }
 
@@ -2245,12 +2246,15 @@ function refreshFindMatches(keepIndex = false) {
 
 function syncFindMatchDisplay() {
   if (!codeFindCount) return;
+  const q = codeFindInput?.value || '';
   if (!findMatches.length) {
-    codeFindCount.textContent = codeFindInput?.value ? '0 / 0' : '';
+    codeFindCount.textContent = q ? '0 / 0' : '';
+    window.prismEditor?.setFindHighlight?.('', 0);
     return;
   }
   codeFindCount.textContent = `${findIndex + 1} / ${findMatches.length}`;
   const m = findMatches[findIndex];
+  window.prismEditor?.setFindHighlight?.(q, m?.line || 0);
   if (m) jumpToLine(m.line, m.start, m.end);
 }
 
@@ -2281,6 +2285,7 @@ codeFindInput?.addEventListener('keydown', (e) => {
   } else if (e.key === 'Escape') {
     e.preventDefault();
     codeFindBar.hidden = true;
+    window.prismEditor?.setFindHighlight?.('', 0);
     preview.focus({ preventScroll: true });
   }
 });
@@ -2288,6 +2293,7 @@ byId('code-find-prev')?.addEventListener('click', () => stepFindMatch(-1));
 byId('code-find-next')?.addEventListener('click', () => stepFindMatch(1));
 byId('code-find-close')?.addEventListener('click', () => {
   codeFindBar.hidden = true;
+  window.prismEditor?.setFindHighlight?.('', 0);
   preview.focus({ preventScroll: true });
 });
 
@@ -2405,6 +2411,38 @@ document.addEventListener('keydown', (e) => {
       if (openTabs[idx].path !== activeFile) void openWorkspaceFileByPath(openTabs[idx].path);
     }
   }
+});
+
+let lastExternalCheckAt = 0;
+let externalSyncBusy = false;
+async function checkExternalWorkspaceChanges() {
+  const now = Date.now();
+  if (externalSyncBusy || !scope || workspace.hidden || now - lastExternalCheckAt < 2500) return;
+  if (document.body.classList.contains('prism-role-admin')) return;
+  lastExternalCheckAt = now;
+  externalSyncBusy = true;
+  try {
+    void refreshGitStatus();
+    if (!activeFile) return;
+    const diskText = await projectRequest('workspace_read', { relative: activeFile });
+    if (typeof diskText === 'string' && diskText !== activeContents) {
+      if (window.prismEditor?.isDirty?.()) {
+        window.prismUX?.toast?.('检测到外部已修改当前文件，请注意保存冲突。', 'warn');
+        return;
+      }
+      displaySource(diskText);
+      if (codeFindBar && !codeFindBar.hidden && codeFindInput?.value) refreshFindMatches(true);
+      window.prismUX?.hud?.('refresh', '磁盘文件已更新，已自动同步');
+    }
+  } catch {
+    /* silent background check */
+  } finally {
+    externalSyncBusy = false;
+  }
+}
+window.addEventListener('focus', () => { void checkExternalWorkspaceChanges(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void checkExternalWorkspaceChanges();
 });
 
 // Native OS drag-and-drop support (S1)

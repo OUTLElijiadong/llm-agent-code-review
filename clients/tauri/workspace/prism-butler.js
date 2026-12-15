@@ -370,7 +370,59 @@
     return out.slice(0, 4);
   }
 
-  async function runCodexLoop(goal) {
+  function extractAtMentions(text) {
+    const raw = String(text || '');
+    const seen = new Set();
+    const out = [];
+    const re = /(^|[^A-Za-z0-9_.])@(current-file|git-diff|[A-Za-z0-9_.\-/]{2,200})/g;
+    let match;
+    while ((match = re.exec(raw)) !== null) {
+      const token = String(match[2] || '').replace(/[),.:;!?。！？]+$/g, '');
+      if (!token || token.startsWith('/') || token.startsWith('~') || token.includes('\\') || token.includes('..')) continue;
+      const key = token.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (token === 'current-file') out.push({ raw: `@${token}`, kind: 'current', value: token });
+      else if (token === 'git-diff') out.push({ raw: `@${token}`, kind: 'git', value: token });
+      else out.push({ raw: `@${token}`, kind: 'file', value: token });
+    }
+    return out;
+  }
+
+  function computeMatchReadWindow(matchLines, totalLines, radius = 35) {
+    const total = Math.max(1, Number(totalLines) || 1);
+    const valid = Array.from(
+      new Set(
+        (Array.isArray(matchLines) ? matchLines : [])
+          .map((n) => Number(n))
+          .filter((n) => Number.isInteger(n) && n >= 1 && n <= total),
+      ),
+    ).sort((a, b) => a - b);
+    if (!valid.length) {
+      return { startLine: 1, endLine: Math.min(total, 110) };
+    }
+    const anchor = valid[Math.floor(valid.length / 2)];
+    const startLine = Math.max(1, anchor - radius);
+    const endLine = Math.min(total, Math.max(startLine + 20, anchor + radius));
+    return { startLine, endLine };
+  }
+
+  function classifyNaturalLocalIntent(text) {
+    const raw = String(text || '').trim();
+    if (!raw || raw.startsWith('/')) return 'none';
+    if (/(?:跑一下|运行|执行).{0,16}(?:单测|单元测试|测试|pytest|vitest|cargo\s+test|npm\s+test|go\s+test)/i.test(raw)) {
+      return 'verify';
+    }
+    if (/(?:审查|预检|检查|看看).{0,14}(?:git|未提交|本次改动|最近改动|变更|diff)/i.test(raw)) {
+      return 'audit_changes';
+    }
+    if (raw.length >= 6 && /(?:排查|定位|为什么|报错|bug|修复|重构|追踪|调用链|哪一行|哪个文件|在哪定义)/i.test(raw)) {
+      return 'codex';
+    }
+    return 'none';
+  }
+
+  async function runCodexLoop(goal, extraPaths = []) {
     const cleanGoal = String(goal || '').trim();
     if (!cleanGoal) {
       return {
@@ -390,39 +442,48 @@
 
     const keywords = extractSearchKeywords(cleanGoal);
     const candidateScore = new Map();
-    const bump = (path, score) => {
+    const matchedLinesByPath = new Map();
+    const bump = (path, score, lineNum = 0) => {
       if (!path) return;
       candidateScore.set(path, (candidateScore.get(path) || 0) + score);
+      if (Number.isInteger(lineNum) && lineNum > 0) {
+        const list = matchedLinesByPath.get(path) || [];
+        list.push(lineNum);
+        matchedLinesByPath.set(path, list);
+      }
     };
+    for (const ep of Array.isArray(extraPaths) ? extraPaths : []) {
+      bump(ep, 10);
+    }
     const activePath = root.prismLocalWorkspace?.activeFilePath?.() || '';
     if (activePath) bump(activePath, 6);
     modified.slice(0, 8).forEach((p) => bump(p, 4));
 
     let totalHits = 0;
-    for (const kw of keywords.slice(0, 2)) {
-      const res = await invokeIpc('workspace_search_text', { query: kw, maxResults: 20 }).catch(() => null);
+    for (const kw of keywords.slice(0, 3)) {
+      const res = await invokeIpc('workspace_search_text', { query: kw, maxResults: 25 }).catch(() => null);
       const hits = Array.isArray(res?.matches) ? res.matches : (Array.isArray(res?.results) ? res.results : []);
       totalHits += hits.length;
       for (const h of hits) {
-        bump(h.path || h.relative, 3);
+        bump(h.path || h.relative, 3, Number(h.line) || 0);
       }
     }
-    if (candidateScore.size < 2) {
-      const listed = await invokeIpc('workspace_list_files', { query: keywords[0] || null, limit: 12 }).catch(() => null);
+    if (candidateScore.size < 3) {
+      const listed = await invokeIpc('workspace_list_files', { query: keywords[0] || null, limit: 15 }).catch(() => null);
       const files = Array.isArray(listed?.files) ? listed.files : [];
-      for (const f of files.filter((x) => x.editable).slice(0, 4)) {
+      for (const f of files.filter((x) => x.editable).slice(0, 5)) {
         bump(f.path, 1);
       }
     }
     timeline.push({
-      title: `跨文件检索 (${keywords.slice(0, 2).join(', ') || '核心文件'})`,
+      title: `跨文件检索 (${keywords.slice(0, 3).join(', ') || '核心文件'})`,
       status: 'completed',
       detail: `命中 ${totalHits} 处引用 · 锁定 ${candidateScore.size} 个候选文件`,
     });
 
     const rankedPaths = [...candidateScore.entries()]
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
+      .slice(0, 5)
       .map(([p]) => p);
 
     if (!rankedPaths.length) {
@@ -435,41 +496,81 @@
 
     const batch = await invokeIpc('workspace_batch_review', { relativePaths: rankedPaths }).catch(() => null);
     timeline.push({
-      title: '本地静态规则与切片读取',
+      title: '本地静态规则与智能窗口切片读取',
       status: 'completed',
       detail: `读取 ${rankedPaths.length} 个关键文件 · ${batch?.total_findings || 0} 条规则提示`,
     });
 
     const sections = [
       `[Codex 本地多步侦察上下文] 目标：${cleanGoal}`,
-      git?.available ? `Git(${git.branch || 'HEAD'}): 未提交文件 ${modified.slice(0, 6).join(', ') || '无'}` : '',
+      git?.available ? `Git(${git.branch || 'HEAD'}): 未提交文件 ${modified.slice(0, 8).join(', ') || '无'}` : '',
     ].filter(Boolean);
 
     const findingMap = new Map();
     for (const item of batch?.items || []) {
       if (item?.path && Array.isArray(item.findings) && item.findings.length) {
-        findingMap.set(item.path, item.findings.slice(0, 3));
+        findingMap.set(item.path, item.findings.slice(0, 4));
       }
     }
 
-    let remainingBytes = 2500;
+    let remainingBytes = 5000;
     for (const rel of rankedPaths) {
-      if (remainingBytes < 300) break;
-      const slice = await invokeIpc('workspace_read_range', { relativePath: rel, startLine: 1, endLine: 95 }).catch(() => null);
+      if (remainingBytes < 350) break;
+      const hitLines = matchedLinesByPath.get(rel) || [];
+      const win = hitLines.length
+        ? computeMatchReadWindow(hitLines, hitLines[0] + 500, 40)
+        : { startLine: 1, endLine: 110 };
+      const slice = await invokeIpc('workspace_read_range', {
+        relativePath: rel,
+        startLine: win.startLine,
+        endLine: win.endLine,
+      }).catch(() => null);
       if (!slice?.text) continue;
       const fList = findingMap.get(rel);
       const fNote = fList ? ` | 本地规则: ${fList.map((f) => `L${f.line} ${f.message}`).join('; ')}` : '';
-      const clipped = clipPromptUtf8(slice.text, Math.min(950, remainingBytes));
+      const clipped = clipPromptUtf8(slice.text, Math.min(1250, remainingBytes));
       const block = `\n### ${rel} (L${slice.start_line}-${slice.end_line}/${slice.total_lines}${fNote})\n\`\`\`\n${clipped}\n\`\`\``;
       sections.push(block);
       remainingBytes -= typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(block).byteLength : block.length;
     }
-    sections.push('\n请基于以上本地实证给出根因定位、影响范围与可直接落地的最小修改代码（用 ``` 代码块包裹）。');
+    sections.push('\n请基于以上本地实证给出根因定位、影响范围与可直接落地的最小修改代码（用 ``` 代码块包裹，若涉及多文件请在每个代码块前写清相对路径以支持批量 Hunk Diff 应用）。');
     return {
       handled: false,
       timeline,
-      rewrittenPrompt: clipPromptUtf8(sections.join('\n'), 3400),
+      rewrittenPrompt: clipPromptUtf8(sections.join('\n'), 5800),
     };
+  }
+
+  async function enrichNaturalPrompt(text) {
+    if (typeof document === 'undefined') return null;
+    if (document.body?.classList?.contains('prism-role-admin')) return null;
+    if (document.getElementById('workspace')?.hidden) return null;
+    if (getPrefs().autonomy_level === 'L0') return null;
+
+    const mentions = extractAtMentions(text);
+    if (mentions.length) {
+      const explicitPaths = [];
+      for (const m of mentions) {
+        if (m.kind === 'current') {
+          const ap = root.prismLocalWorkspace?.activeFilePath?.() || '';
+          if (ap) explicitPaths.push(ap);
+        } else if (m.kind === 'git') {
+          const git = await invokeIpc('workspace_git_status', {}).catch(() => null);
+          for (const item of (git?.modified || []).slice(0, 4)) {
+            if (item?.path) explicitPaths.push(item.path);
+          }
+        } else {
+          explicitPaths.push(m.value);
+        }
+      }
+      return await runCodexLoop(text, explicitPaths);
+    }
+
+    const intent = classifyNaturalLocalIntent(text);
+    if (intent === 'verify') return await runVerifyCommand('');
+    if (intent === 'audit_changes') return await runAuditChanges();
+    if (intent === 'codex') return await runCodexLoop(text);
+    return null;
   }
 
   async function buildFixPrompt(argRaw) {
@@ -957,6 +1058,53 @@
     batchBanner.id = 'prism-butler-batch-banner';
     batchBanner.hidden = true;
 
+    const verifyDrawer = el('div', 'prism-verify-live-drawer');
+    verifyDrawer.id = 'prism-verify-live-drawer';
+    verifyDrawer.hidden = true;
+    const verifyHead = el('div', 'prism-verify-live-head');
+    const verifyTitle = el('strong', '', '正在运行本地验证…');
+    const verifyHeadActions = el('div', 'prism-ed-finding-actions');
+    const verifyStopBtn = el('button', '', '停止测试');
+    verifyStopBtn.type = 'button';
+    const verifyCloseBtn = el('button', '', '收起');
+    verifyCloseBtn.type = 'button';
+    verifyCloseBtn.hidden = true;
+    verifyCloseBtn.addEventListener('click', () => { verifyDrawer.hidden = true; });
+    verifyStopBtn.addEventListener('click', () => {
+      verifyStopBtn.disabled = true;
+      verifyStopBtn.textContent = '停止中…';
+      void invokeIpc('workspace_run_verify', { runner: 'cancel' }).catch(() => {});
+    });
+    verifyHeadActions.append(verifyStopBtn, verifyCloseBtn);
+    verifyHead.append(verifyTitle, verifyHeadActions);
+    const verifyLogPre = document.createElement('pre');
+    verifyLogPre.className = 'prism-verify-live-log';
+    verifyDrawer.append(verifyHead, verifyLogPre);
+
+    root.__TAURI__?.event?.listen?.('prism:verify-output', (event) => {
+      const p = event?.payload || {};
+      if (!p.runner || p.runner === 'detect') return;
+      if (p.stream === 'done') {
+        verifyTitle.textContent = `本地验证 ${p.runner} ${p.passed ? '已通过' : '未通过'} (${p.duration_ms || 0}ms)`;
+        verifyStopBtn.hidden = true;
+        verifyCloseBtn.hidden = false;
+        return;
+      }
+      if (verifyDrawer.hidden) {
+        verifyLogPre.textContent = '';
+        verifyTitle.textContent = `正在运行本地验证：${p.runner}…`;
+        verifyStopBtn.hidden = false;
+        verifyStopBtn.disabled = false;
+        verifyStopBtn.textContent = '停止测试';
+        verifyCloseBtn.hidden = true;
+        verifyDrawer.hidden = false;
+      }
+      if (p.chunk) {
+        verifyLogPre.textContent = (verifyLogPre.textContent + String(p.chunk)).slice(-12000);
+        verifyLogPre.scrollTop = verifyLogPre.scrollHeight;
+      }
+    });
+
     root.addEventListener?.('prism:multi-file-patches-ready', (e) => {
       const count = Number(e?.detail?.count || 0);
       if (!count) return;
@@ -1002,6 +1150,7 @@
     pop.insertAdjacentElement('afterend', escPop);
     escPop.insertAdjacentElement('afterend', batchBanner);
     batchBanner.insertAdjacentElement('afterend', gitBanner);
+    gitBanner.insertAdjacentElement('afterend', verifyDrawer);
 
     const existingGit = root.prismLocalWorkspace?.getGitStatus?.();
     if (existingGit) syncGitPrompt(existingGit);
@@ -1025,8 +1174,12 @@
     renderButlerTimeline,
     renderDenialRecoveryCard,
     extractSearchKeywords,
+    extractAtMentions,
+    computeMatchReadWindow,
+    classifyNaturalLocalIntent,
     parseVerifyCommand,
     interceptSlash,
+    enrichNaturalPrompt,
     mountButlerControls,
   });
 

@@ -30,7 +30,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -142,6 +142,7 @@ pub(crate) struct WorkspaceState {
     identity: LocalIdentityReader,
     session: Mutex<WorkspaceSession>,
     opening_window: Mutex<()>,
+    verify_cancel: Arc<AtomicBool>,
 }
 
 impl WorkspaceState {
@@ -700,10 +701,53 @@ async fn workspace_run_verify(
     filter: Option<String>,
 ) -> Result<WorkspaceVerifyReply, String> {
     require_code_workspace(&window)?;
-    read_workspace(&window, state.inner(), move |directory| {
-        directory.run_verify(&runner, subdir.as_deref(), filter.as_deref())
+    if runner.trim().eq_ignore_ascii_case("cancel") {
+        state.verify_cancel.store(true, Ordering::Relaxed);
+        return Ok(WorkspaceVerifyReply {
+            runner: "cancel".to_owned(),
+            cwd_rel: String::new(),
+            exit_code: None,
+            passed: false,
+            timed_out: false,
+            duration_ms: 0,
+            stdout: String::new(),
+            stderr: "已发送停止本地验证信号。".to_owned(),
+            detected_runners: Vec::new(),
+            detected_targets: Vec::new(),
+        });
+    }
+    state.verify_cancel.store(false, Ordering::Relaxed);
+    let cancel_flag = Arc::clone(&state.verify_cancel);
+    let app = window.app_handle().clone();
+    let runner_tag = runner.clone();
+    let cb = Arc::new(move |stream: &str, chunk: &str| {
+        let _ = app.emit_to(
+            WINDOW_LABEL,
+            "prism:verify-output",
+            serde_json::json!({
+                "runner": runner_tag,
+                "stream": stream,
+                "chunk": chunk,
+            }),
+        );
+    });
+    let app_done = window.app_handle().clone();
+    let runner_done = runner.clone();
+    let reply = read_workspace(&window, state.inner(), move |directory| {
+        directory.run_verify_with_stream(&runner, subdir.as_deref(), filter.as_deref(), Some(cancel_flag), Some(cb))
     })
-    .await
+    .await?;
+    let _ = app_done.emit_to(
+        WINDOW_LABEL,
+        "prism:verify-output",
+        serde_json::json!({
+            "runner": runner_done,
+            "stream": "done",
+            "passed": reply.passed,
+            "duration_ms": reply.duration_ms,
+        }),
+    );
+    Ok(reply)
 }
 
 #[tauri::command]

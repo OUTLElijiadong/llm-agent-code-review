@@ -1,11 +1,13 @@
 """小菱多管理员协同群与动态服务器运维台 API。"""
 
 import asyncio
+import contextlib
 import json
+import time
 import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
@@ -108,39 +110,66 @@ def post_council_heartbeat(
 
 @router.get("/stream")
 async def stream_council_events(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    authorization: Optional[str] = Header(None),
+    token: Optional[str] = Query(None),
 ):
-    """SSE 实时订阅协同群新消息、审批状态变更与运维回执（严格按频道租户隔离）。"""
-    identity = butler_council_service.require_council_identity(db, current_user)
-    butler_council_service.touch_presence(identity.user_id)
-    role_kind = identity.role_kind
-    allowed_ent_ids = set(identity.enterprise_ids or [])
-
+    """SSE 实时订阅协同群新消息、审批状态变更与运维回执（严格按频道租户隔离，绝不长期占用 DB 连接池）。"""
     from app.agents.event_bus import AgentEventBus
+    from app.api.v1.agents import _is_sse_session_active, _open_short_sse_session, _resolve_sse_token
+    from app.core.dependencies import authenticate_access_token
+
+    raw_token = _resolve_sse_token(authorization, token)
+    with _open_short_sse_session() as short_db:
+        user = authenticate_access_token(raw_token, short_db)
+        identity = butler_council_service.require_council_identity(short_db, user)
+        user_id = int(identity.user_id)
+        role_kind = identity.role_kind
+        allowed_ent_ids = set(identity.enterprise_ids or [])
+    butler_council_service.touch_presence(user_id)
 
     async def event_generator():
         yield f"event: ready\ndata: {json.dumps({'role_kind': role_kind}, ensure_ascii=False)}\n\n"
         stream = AgentEventBus.instance().subscribe(replay=0)
+        pending_next: Optional[asyncio.Task] = None
+        last_session_check = time.monotonic()
         try:
+            pending_next = asyncio.create_task(anext(stream))
             while True:
                 try:
-                    ev = await asyncio.wait_for(anext(stream), timeout=20.0)
+                    ev = await asyncio.wait_for(asyncio.shield(pending_next), timeout=20.0)
+                    pending_next = None
                 except asyncio.TimeoutError:
+                    now = time.monotonic()
+                    butler_council_service.touch_presence(user_id)
+                    if now - last_session_check >= 30.0:
+                        last_session_check = now
+                        if not _is_sse_session_active(raw_token):
+                            yield 'event: auth_expired\ndata: {"code":40102}\n\n'
+                            return
                     yield ": keepalive\n\n"
                     continue
                 except StopAsyncIteration:
                     break
-                if ev.agent != "butler_council":
+
+                payload = dict(ev.payload or {}) if ev.agent == "butler_council" else None
+                pending_next = asyncio.create_task(anext(stream))
+                if payload is None:
                     continue
-                payload = dict(ev.payload or {})
                 ent_id = payload.get("enterprise_id")
                 if role_kind == "enterprise_admin":
                     if ent_id is None or int(ent_id) not in allowed_ent_ids:
                         continue
                 yield f"event: council.update\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        except asyncio.CancelledError:
+            return
         finally:
-            await stream.aclose()
+            if pending_next is not None and not pending_next.done():
+                pending_next.cancel()
+            if pending_next is not None:
+                with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                    await pending_next
+            with contextlib.suppress(Exception):
+                await stream.aclose()
 
     return StreamingResponse(
         event_generator(),
