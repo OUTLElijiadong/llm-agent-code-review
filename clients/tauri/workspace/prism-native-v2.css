@@ -135,6 +135,13 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
 
 /* 3. Docked Right Xiaoling Inspector on Desktop & Ergonomic Main-Stage Proportions */
 @media (min-width: 980px) {
+  /* Cancel legacy floating-drawer margin-right reservation on .workbench-grid across all views */
+  body .workbench-grid:has(> #assistant-chat-panel:not([hidden])),
+  body:has(#workspace:not([hidden])) .workbench-grid:has(> #assistant-chat-panel:not([hidden])) {
+    margin-right: 0 !important;
+    padding-bottom: 0 !important;
+  }
+
   /* Explicitly keep hidden left rails out of layout even if legacy CSS sets display */
   body.on-role-home #project-rail,
   body.prism-page-active #project-rail,
@@ -289,19 +296,24 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
     padding: 0;
     justify-content: center;
   }
-  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)),
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
     grid-template-columns: 184px minmax(0, 1fr) 280px !important;
   }
-  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail,
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail {
     display: none !important;
   }
-  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #project-rail {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #project-rail,
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #project-rail {
     grid-column: 1 !important;
   }
-  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas,
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas {
     grid-column: 2 !important;
   }
-  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds),
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
     grid-column: 3 !important;
   }
 }
