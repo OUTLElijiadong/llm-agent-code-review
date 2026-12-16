@@ -93,8 +93,9 @@
       '我的企业',
       null,
       () => call({ action: 'mine' }),
-      (items) => {
-        const match = typeof preferred === 'string' && items.find(item=>item.id === preferred);
+      (raw) => {
+        const items = Array.isArray(raw) ? raw : (Array.isArray(raw?.items) ? raw.items : (Array.isArray(raw?.companies) ? raw.companies : []));
+        const match = preferred != null && items.find(item => String(item.id) === String(preferred));
         if (match) { company=match; showCompany(); return; }
         const join = button('使用邀请码加入企业', () => window.prismOrgActions.open({scope:person.scope, trigger:join}));
         toolbar.append(join);

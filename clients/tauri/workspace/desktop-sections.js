@@ -435,7 +435,7 @@
       role = String(account.role || '');
       const result = await ipc('workspace_sections',{scope,request:{action:'menu'}});
       if (current(id)) {
-        menu = Array.isArray(result) ? result : result.sections;
+        menu = Array.isArray(result) ? result : (Array.isArray(result?.sections) ? result.sections : []);
         enterpriseUnavailable = !Array.isArray(result) && result.enterpriseUnavailable === true;
         if (!destination) { browse(true); return; }
         if (platformAdmin() && codeSection(destination)) {

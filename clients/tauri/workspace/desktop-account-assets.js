@@ -12,8 +12,9 @@
       }
       if (type==='drafts') toolbar.append(action('新建草稿',()=>edit()));
       try {
-        const rows=await invoke({action:'list',list:type,offset});
+        const rawRows=await invoke({action:'list',list:type,offset});
         if (!active(turn)) return;
+        const rows = Array.isArray(rawRows) ? rawRows : (Array.isArray(rawRows?.items) ? rawRows.items : []);
         if (!rows.length) status.textContent='暂无记录。';
         for (const item of rows) {
           const desc=[kindName(item.kind),'v'+item.version,statusNames[item.status]||item.status];

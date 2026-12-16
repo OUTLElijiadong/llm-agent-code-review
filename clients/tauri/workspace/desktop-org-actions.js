@@ -626,9 +626,14 @@
         companies();
         return;
       }
-      const all = await call({ action: 'companies' });
+      const rawCompanies = await call({ action: 'companies' });
       if (!current(turn)) return;
-      company = all.find((x) => x.id === String(enterprise));
+      const all = Array.isArray(rawCompanies)
+        ? rawCompanies
+        : (Array.isArray(rawCompanies?.companies)
+          ? rawCompanies.companies
+          : (Array.isArray(rawCompanies?.items) ? rawCompanies.items : []));
+      company = all.find((x) => String(x.id) === String(enterprise));
       if (!company) {
         status.textContent = '当前账户无法访问该企业。';
         return;

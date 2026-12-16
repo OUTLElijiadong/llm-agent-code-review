@@ -127,12 +127,43 @@
       if (chat.stopRequests.has(sessionId) || attempt?.stopped) return;
       if (!payload || !visible(current) || current.chat !== chat || current.sessionId !== sessionId) return;
       const phase = String(payload.phase || '');
-      if (['reasoning', 'thinking', 'answering'].includes(phase)) {
-        setRuntimeState({phase:'thinking', activeLabel:'正在处理回答', stepText:''});
+      const rawText = typeof payload.text === 'string' ? payload.text : '';
+      const stepLabel = rawText.trim().slice(0, 120);
+      if (phase === 'answering') {
+        if (rawText && attempt) {
+          attempt.streamText = (attempt.streamText || '') + rawText;
+          const turn = current.turns.find(item => item.id === attempt.turnId);
+          if (turn && turn.status === 'running') {
+            turn.stream_answer = attempt.streamText;
+            if (!attempt.streamPaintTimer) {
+              attempt.streamPaintTimer = window.setTimeout(() => {
+                attempt.streamPaintTimer = 0;
+                if (visible(current) && current.chat === chat && current.sessionId === sessionId) {
+                  paint(current);
+                }
+              }, 65);
+            }
+          }
+        }
+        setRuntimeState({
+          phase: 'thinking',
+          activeLabel: '正在输出回答',
+          stepText: stepLabel ? stepLabel.slice(-48) : '',
+        });
+      } else if (phase === 'reasoning' || phase === 'thinking') {
+        setRuntimeState({ phase: 'thinking', activeLabel: '正在处理回答', stepText: stepLabel });
       } else if (phase === 'tool') {
-        setRuntimeState({phase:'tooling', activeLabel:'正在处理工具请求', stepText:''});
+        setRuntimeState({
+          phase: 'tooling',
+          activeLabel: '正在处理工具请求',
+          stepText: stepLabel ? `调用工具：${stepLabel}` : '',
+        });
       } else if (phase === 'progress') {
-        setRuntimeState({activeLabel:'请求处理中', stepText:''});
+        setRuntimeState({
+          phase: 'thinking',
+          activeLabel: stepLabel || '请求处理中',
+          stepText: stepLabel,
+        });
       }
     };
     return channel;
@@ -655,14 +686,17 @@
         prompt.textContent = turn.user_text;
         item.append(prompt);
         const reply = document.createElement('p');
-        reply.className = turn.status === 'completed' ? 'assistant-chat-answer' : 'status';
+        const streamingText = turn.status === 'running' && typeof turn.stream_answer === 'string' && turn.stream_answer ? turn.stream_answer : '';
+        reply.className = turn.status === 'completed'
+          ? 'assistant-chat-answer'
+          : (streamingText ? 'assistant-chat-answer is-streaming' : 'status');
         if (turn.status === 'running') reply.setAttribute('role', 'status');
         reply.textContent = {
           completed: turn.answer || '没有文字结果',
           failed: turn.error || '本轮回答未完成',
           not_submitted: turn.error || '本次审查尚未提交。',
           cancelled: '已停止',
-          running: '小菱正在回答…',
+          running: streamingText || '小菱正在回答…',
           unconfirmed: '运行状态待核对。',
           waiting_input: turn.pending_input?.question || '请补充信息后继续',
           waiting_approval: turn.answer || '该操作需要你的确认后才能继续。',
@@ -1768,6 +1802,10 @@
           }
         }
       } finally {
+        if (attempt.streamPaintTimer) {
+          window.clearTimeout(attempt.streamPaintTimer);
+          attempt.streamPaintTimer = 0;
+        }
         attempt.sending = false;
         const view = current;
         if (visible(view) && view.chat === chat && view.sessionId === attempt.sessionId) {

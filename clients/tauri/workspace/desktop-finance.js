@@ -116,8 +116,9 @@
     if(!append){records=[];more=false;list();}
     notice.textContent='正在读取…';
     try{
-      const result=await query(scope,{kind,before_id:append?records.at(-1)?.id:null});
+      const rawResult=await query(scope,{kind,before_id:append?records.at(-1)?.id:null});
       if(!active(turn,scope))return;
+      const result = Array.isArray(rawResult) ? rawResult : (Array.isArray(rawResult?.items) ? rawResult.items : []);
       const items=new Map((append?records:[]).map(r=>[r.id,r]));for(const r of result)items.set(r.id,r);
       records=[...items.values()];more=result.length===30;list();
       notice.textContent=records.length?'':'暂无'+titleFor(kind)+'。';

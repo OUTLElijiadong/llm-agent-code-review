@@ -3746,6 +3746,18 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
   border-left: 2.5px solid var(--prism-brand-soft);
 }
 
+.assistant-chat-answer.is-streaming::after {
+  content: '▍';
+  display: inline-block;
+  margin-left: 2px;
+  color: var(--prism-brand);
+  animation: prism-stream-caret 0.9s steps(2, start) infinite;
+}
+
+@keyframes prism-stream-caret {
+  to { opacity: 0.15; }
+}
+
 .prism-md-body {
   display: flex;
   flex-direction: column;

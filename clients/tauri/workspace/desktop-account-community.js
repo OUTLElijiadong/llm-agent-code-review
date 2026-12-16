@@ -1,9 +1,10 @@
 (() => {
   'use strict';
   const sections = { chat: '企业聊天', forum: '企业论坛', announcement: '企业公告', assets:'企业 Agent 与 Skill' };
-  const make = (tag, text) => {
+  const make = (tag, text, cls) => {
     const element = document.createElement(tag);
     if (text != null) element.textContent = text;
+    if (cls) element.className = cls;
     return element;
   };
   const action = (label, fn) => {
@@ -82,13 +83,16 @@
     if (rows.length === 30) toolbar.append(action(label,() => page(rows[rows.length-1].id)));
   }
   function roomLabel(room) {
+    if (!room || typeof room !== 'object') return '会话';
     if (room.kind === 'company') return '公司群';
-    if (room.kind === 'group') return '小组群 ' + room.group_id;
+    if (room.kind === 'group') return '小组群 ' + (room.group_id ?? '');
     const peer = room.participant_low_id === context.person ? room.participant_high_id : room.participant_low_id;
-    return '私聊 · 成员 ' + peer;
+    return peer != null ? ('私聊 · 成员 ' + peer) : '会话';
   }
+  const asArray = (raw) => (Array.isArray(raw) ? raw : (Array.isArray(raw?.items) ? raw.items : (Array.isArray(raw?.companies) ? raw.companies : [])));
   function rooms() {
-    return readPage('企业聊天',null,{action:'rooms'}, rows => {
+    return readPage('企业聊天',null,{action:'rooms'}, raw => {
+      const rows = asArray(raw);
       toolbar.append(action('打开公司群',() => openRoom({action:'open_company'},rooms)),
         action('选择小组群',groups),action('选择私聊成员',() => directory(0)),action('刷新',rooms));
       if (!rows.length) status.textContent = '暂无会话。';
@@ -99,13 +103,15 @@
     return readPage('打开会话',back,operation,room => messages(room));
   }
   function groups() {
-    return readPage('选择小组',rooms,{action:'groups'}, rows => {
+    return readPage('选择小组',rooms,{action:'groups'}, raw => {
+      const rows = asArray(raw);
       if (!rows.length) status.textContent = '暂无可用小组。';
       for (const item of rows) body.append(row(item.name,item.my_role,() => openRoom({action:'open_group',group:item.id},groups)));
     });
   }
   function directory(offset) {
-    return readPage('选择私聊成员',rooms,{action:'directory',offset}, rows => {
+    return readPage('选择私聊成员',rooms,{action:'directory',offset}, raw => {
+      const rows = asArray(raw);
       for (const item of rows.filter(item => item.user_id !== context.person)) {
         body.append(row(item.display_name || '成员 '+item.user_id,null,() => openRoom({action:'open_direct',member:item.user_id},() => directory(offset))));
       }
@@ -115,7 +121,8 @@
     });
   }
   function messages(room,before = null) {
-    return readPage(roomLabel(room),rooms,{action:'messages',room:room.id,before}, rows => {
+    return readPage(roomLabel(room),rooms,{action:'messages',room:room.id,before}, raw => {
+      const rows = asArray(raw);
       toolbar.append(action('发消息',() => compose('send',room.id,() => messages(room),roomLabel(room),null,room)),action('最新消息',() => messages(room)));
       if (!rows.length) status.textContent = '暂无消息。';
       for (const item of rows) {
@@ -183,7 +190,8 @@
 
   function stories(kind,before = null) {
     const forum = kind === 'forum', heading = sections[kind];
-    return readPage(heading,before ? () => stories(kind) : null,{action:forum?'posts':'announcements',before}, rows => {
+    return readPage(heading,before ? () => stories(kind) : null,{action:forum?'posts':'announcements',before}, raw => {
+      const rows = asArray(raw);
       if (forum || context.admin) {
         const label = forum?'发帖':'发布公告';
         toolbar.append(action(label,() => compose(forum?'publish_post':'publish_announcement',null,() => stories(kind),heading)));
@@ -427,9 +435,10 @@
     const turn=begin(sections[options.section],null);
     status.textContent='正在核对企业身份…';
     try {
-      const companies=await window.__TAURI__.core.invoke('workspace_enterprise_workspace',{scope:person.scope,request:{action:'mine'}});
+      const rawCompanies=await window.__TAURI__.core.invoke('workspace_enterprise_workspace',{scope:person.scope,request:{action:'mine'}});
       if (!active(turn)) return;
-      const company=companies.find(c=>c.id===context.enterprise && c.status==='active');
+      const companies = asArray(rawCompanies);
+      const company=companies.find(c=>String(c.id)===String(context.enterprise) && c.status==='active');
       if (!company) throw '当前账号没有此企业的有效成员资格。';
       context.companyName=company.name;
       context.admin=['owner','admin'].includes(company.role);
