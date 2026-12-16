@@ -516,6 +516,9 @@
       findingCounter.textContent = idx >= 0 ? `隐患 ${idx + 1}/${uniqueLines.length}` : `${uniqueLines.length} 处隐患`;
     }
     const dirty = hasFile && isDirty();
+    const editable = root.prismLocalWorkspace?.isActiveEditable?.() !== false;
+    btnEditMode.hidden = !editable && !editMode;
+    btnInlineAsk.hidden = !editable;
     btnSaveEdit.hidden = !hasFile || (!editMode && !dirty);
     btnSaveEdit.disabled = saving || !dirty;
     btnSaveEdit.textContent = saving ? '保存中…' : (dirty ? '⌘S 保存改动 ●' : '已无改动');
@@ -525,6 +528,10 @@
   }
 
   function setEditMode(next) {
+    if (next && root.prismLocalWorkspace?.isActiveEditable?.() === false) {
+      root.prismUX?.toast?.('该文件为只读（二进制或不支持编辑的类型）');
+      return;
+    }
     if (!next && currentPath && typeof preview.value === 'string') {
       root.prismLocalWorkspace?.setFileDraft?.(currentPath, preview.value, currentText);
     }
@@ -1189,8 +1196,14 @@
     }
     if (focusRange?.start && !editMode) {
       requestAnimationFrame(() => {
-        const anchorRow = host.querySelector(`.prism-ed-row[data-line="${focusRange.start}"]`);
-        anchorRow?.scrollIntoView?.({ block: 'center', behavior: 'auto' });
+        const span = (focusRange.end || focusRange.start) - focusRange.start;
+        const midLine = focusRange.start + Math.floor(span / 2);
+        const sample = host.querySelector(`.prism-ed-row[data-line="${focusRange.start}"]`);
+        const rowH = sample?.getBoundingClientRect?.().height || 21;
+        const fits = (span + 1) * rowH + 24 <= paper.clientHeight;
+        const anchorLine = fits ? midLine : focusRange.start;
+        const anchorRow = host.querySelector(`.prism-ed-row[data-line="${anchorLine}"]`);
+        anchorRow?.scrollIntoView?.({ block: fits ? 'center' : 'start', behavior: 'auto' });
       });
     }
     if (seedProposal) {

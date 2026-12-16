@@ -434,7 +434,7 @@
       exportBtn.addEventListener('click', async () => {
         const statusEl = document.getElementById('workspace-resume-status');
         const payload = {
-          app_version: '0.27.35',
+          app_version: '0.27.36',
           exported_at: new Date().toISOString(),
           account_scope: window.prismAccount?.scope?.() || null,
           role: window.prismRoleRights?.role || 'guest',
@@ -604,8 +604,14 @@
       cancelAnimationFrame(raf);
       last = 0;
       const rect = roleHeader.getBoundingClientRect();
-      w = rect.width;
-      h = rect.height;
+      const nextW = Math.min(rect.width, 1600);
+      const nextH = Math.min(rect.height, 420);
+      if (w && h && Math.abs(nextW - w) < 2 && Math.abs(nextH - h) < 2 && canvas.width > 0) {
+        draw();
+        return;
+      }
+      w = nextW;
+      h = nextH;
       if (!w || !h) return;
       const dpr = Math.min(devicePixelRatio || 1, 2);
       canvas.width = Math.round(w * dpr);

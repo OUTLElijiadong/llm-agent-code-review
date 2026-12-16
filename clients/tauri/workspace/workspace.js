@@ -487,7 +487,11 @@ function displaySource(contents, draftOverride = null) {
 
 async function openFile(entry, relative, button, verifiedSource) {
   if (activeFile && activeFile !== relative) syncCurrentDraftFromEditor();
-  const contents = typeof verifiedSource === 'string' ? verifiedSource : await projectRequest('workspace_read', { relative });
+  const rawContents = typeof verifiedSource === 'string' ? verifiedSource : await projectRequest('workspace_read', { relative });
+  const isBinaryDoc = BINARY_READONLY_RE.test(relative);
+  const contents = isBinaryDoc
+    ? '// 二进制 / Office 文件不支持文本预览，请在 Finder 中打开。\n// 该文件为只读，已禁用编辑与改写。\n'
+    : rawContents;
   const savedRec = draftsByFile.get(relative);
   const keptDraft = savedRec && savedRec.content !== contents
     ? savedRec.content
@@ -2349,6 +2353,7 @@ window.prismLocalWorkspace = Object.freeze({
   }),
   activeFilePath: () => activeFile,
   activeFileBase: () => activeContents,
+  isActiveEditable: () => activeEditable,
   getActiveContents: () => activeContents,
   hasUnsavedDraft: (targetPath = activeFile) => isFileDirty(targetPath),
   setFileDraft: (targetPath, content, base) => setFileDraftRecord(targetPath, content, base),

@@ -607,7 +607,8 @@
       window.prismCouncil?.hideStage?.();
     } else if (document.body.classList.contains('prism-role-admin')) {
       const ws = document.getElementById('workspace');
-      if (!ws || ws.hidden) {
+      const adminStage = document.getElementById('prism-admin-stage');
+      if ((!ws || ws.hidden) && adminStage?.hidden) {
         window.prismCouncil?.openStage?.();
       }
     }

@@ -143,18 +143,34 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
   }
 
   /* Case A: 0 visible left rails (Role Home / Admin Command Center / Page Host when rail collapsed or hidden) */
-  body .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
+  body .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)):not(:has(> #prism-nav-rail:not([hidden]))):not(:has(> #project-rail:not([hidden]))) {
     grid-template-columns: minmax(0, 1fr) clamp(300px, 27vw, 360px) !important;
     margin-right: 0 !important;
     padding-bottom: 0 !important;
   }
-  body .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas {
+  body .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)):not(:has(> #prism-nav-rail:not([hidden]))):not(:has(> #project-rail:not([hidden]))) > main.editor-canvas {
     grid-column: 1 !important;
     grid-row: 1 !important;
     min-width: 0 !important;
     padding-right: 12px;
   }
-  body .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
+  body .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)):not(:has(> #prism-nav-rail:not([hidden]))):not(:has(> #project-rail:not([hidden]))) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
+    grid-column: 2 !important;
+    grid-row: 1 !important;
+  }
+
+  /* Case A2: nav rail collapsed (display:none via CSS) on home / admin / page host */
+  body.prism-sidebar-collapsed:is(.on-role-home, .prism-page-active, .prism-role-admin) .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
+    grid-template-columns: minmax(0, 1fr) clamp(300px, 27vw, 360px) !important;
+    margin-right: 0 !important;
+    padding-bottom: 0 !important;
+  }
+  body.prism-sidebar-collapsed:is(.on-role-home, .prism-page-active, .prism-role-admin) .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas {
+    grid-column: 1 !important;
+    grid-row: 1 !important;
+    min-width: 0 !important;
+  }
+  body.prism-sidebar-collapsed:is(.on-role-home, .prism-page-active, .prism-role-admin) .workbench-grid:has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
     grid-column: 2 !important;
     grid-row: 1 !important;
   }
@@ -176,51 +192,51 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
   }
 
   /* Case C: Local Workspace with #project-rail ONLY (no #prism-nav-rail or collapsed) */
-  body.prism-role-member:not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
     grid-template-columns: 210px minmax(0, 1fr) clamp(288px, 25vw, 340px) !important;
   }
-  body.prism-role-member:not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #project-rail {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #project-rail {
     grid-column: 1 !important;
     grid-row: 1 !important;
   }
-  body.prism-role-member:not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas {
     grid-column: 2 !important;
   }
-  body.prism-role-member:not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
     grid-column: 3 !important;
   }
 
   /* Case D: Local Workspace with BOTH #prism-nav-rail and #project-rail -> slim 52px icon rail below 1480px so code stage gets majority width */
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])) {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])) {
     grid-template-columns: 204px 228px minmax(0, 1fr) !important;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
     grid-template-columns: 52px 212px minmax(0, 1fr) clamp(288px, 24vw, 336px) !important;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail {
     grid-column: 1 !important;
     grid-row: 1 !important;
     width: 52px !important;
     padding: 8px 6px;
     align-items: center;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail :is(.prism-nav-group-title, .prism-nav-badge, .prism-nav-unread-badge, .prism-space-button > :not(svg:first-child), .prism-nav-cmd kbd, .prism-nav-item span, .prism-nav-cmd span > :not(svg)) {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail :is(.prism-nav-group-title, .prism-nav-badge, .prism-nav-unread-badge, .prism-space-button > :not(svg:first-child), .prism-nav-cmd kbd, .prism-nav-item span, .prism-nav-cmd span > :not(svg)) {
     display: none !important;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail :is(.prism-space-button, .prism-nav-cmd, .prism-nav-item) {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail :is(.prism-space-button, .prism-nav-cmd, .prism-nav-item) {
     width: 38px;
     min-height: 36px;
     padding: 0;
     justify-content: center;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #project-rail {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #project-rail {
     grid-column: 2 !important;
     grid-row: 1 !important;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas {
     grid-column: 3 !important;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
     grid-column: 4 !important;
   }
 
@@ -256,36 +272,36 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
   body.has-prism-sidebar:not(.prism-sidebar-collapsed) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
     grid-template-columns: 168px minmax(0, 1fr) clamp(276px, 26vw, 316px) !important;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])) {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])) {
     grid-template-columns: 52px 196px minmax(0, 1fr) !important;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])) > #prism-nav-rail {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])) > #prism-nav-rail {
     width: 52px !important;
     padding: 8px 6px;
     align-items: center;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])) > #prism-nav-rail :is(.prism-nav-group-title, .prism-nav-badge, .prism-nav-unread-badge, .prism-space-button > :not(svg:first-child), .prism-nav-cmd kbd, .prism-nav-item span, .prism-nav-cmd span > :not(svg)) {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])) > #prism-nav-rail :is(.prism-nav-group-title, .prism-nav-badge, .prism-nav-unread-badge, .prism-space-button > :not(svg:first-child), .prism-nav-cmd kbd, .prism-nav-item span, .prism-nav-cmd span > :not(svg)) {
     display: none !important;
   }
-  body.prism-role-member.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])) > #prism-nav-rail :is(.prism-space-button, .prism-nav-cmd, .prism-nav-item) {
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])) > #prism-nav-rail :is(.prism-space-button, .prism-nav-cmd, .prism-nav-item) {
     width: 38px;
     min-height: 36px;
     padding: 0;
     justify-content: center;
   }
-  body.prism-role-member:not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) {
     grid-template-columns: 184px minmax(0, 1fr) 280px !important;
   }
-  body.prism-role-member:not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail {
     display: none !important;
   }
-  body.prism-role-member:not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #project-rail {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #project-rail {
     grid-column: 1 !important;
   }
-  body.prism-role-member:not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > main.editor-canvas {
     grid-column: 2 !important;
   }
-  body.prism-role-member:not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
+  body:not(.prism-role-admin):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #assistant-chat-panel:not([hidden]):not(.is-custom-bounds) {
     grid-column: 3 !important;
   }
 }
@@ -311,9 +327,11 @@ body:has(#workspace:not([hidden])) .source-header {
 body:has(#workspace:not([hidden])) .source-header .source-caption {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 body:has(#workspace:not([hidden])) .source-header .source-caption h2 {
   white-space: nowrap;
@@ -326,7 +344,8 @@ body:has(#workspace:not([hidden])) .source-header .source-caption .workspace-fac
   white-space: nowrap;
 }
 body:has(#workspace:not([hidden])) .source-header .actions {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
+  max-width: 68%;
   min-width: 0;
   flex-wrap: nowrap;
   justify-content: flex-end;
@@ -402,6 +421,10 @@ body:has(#workspace:not([hidden])) #code-paper.is-v2-engine.is-empty-file,
 
 body:has(#workspace:not([hidden])) #code-paper.is-v2-engine.is-edit-mode #code-lines {
   display: block !important;
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--prism-surface-elevated);
   box-sizing: border-box;
   padding: 16px 12px 16px 8px;
   text-align: right;

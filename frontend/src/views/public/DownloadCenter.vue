@@ -20,11 +20,11 @@ interface ReleaseManifest {
 
 const fallback: ReleaseManifest = {
   product: 'Prism',
-  version: '0.27.35',
+  version: '0.27.36',
   platform: 'macos',
   arch: 'arm64',
   minimum_system_version: '11.0',
-  download_url: '/downloads/Prism-0.27.35-macOS-arm64.dmg',
+  download_url: '/downloads/Prism-0.27.36-macOS-arm64.dmg',
   sha256: '',
   size: 0,
   channel: 'direct-download',
@@ -435,7 +435,7 @@ footer a { color: #5b58e8; text-decoration: none; }
     min-height: 44px;
   }
   .sha-head button,
-  .quarantine-cmd button,
+  .install .quarantine-cmd button,
   .verify-cmd-copy {
     min-height: 44px;
     min-width: 60px;

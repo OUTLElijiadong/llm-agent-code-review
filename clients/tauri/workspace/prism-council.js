@@ -1388,8 +1388,22 @@
     }
   }
 
+  let openingStage = false;
   function openStage() {
-    root.prismPageHost?.closeAllPages?.();
+    if (openingStage) return;
+    openingStage = true;
+    try {
+      // closeAllPages() always emits prism:page-changed, whose listener re-opens the stage.
+      if (document.body.classList.contains('prism-page-active')) {
+        root.prismPageHost?.closeAllPages?.();
+      }
+      openStageNow();
+    } finally {
+      openingStage = false;
+    }
+  }
+
+  function openStageNow() {
     const empty = document.getElementById('workspace-empty');
     const roleHome = document.getElementById('role-home');
     const ws = document.getElementById('workspace');
