@@ -113,8 +113,12 @@
         item.append(name,remove,text('small',(sources[doc.source_type]||doc.source_type)+' · '+doc.char_count+' 字 · '+doc.chunk_count+' 个切片'));
         $('items').append(item);
       }
-      $('counts').textContent=stats.status==='fulfilled' ?
-        '共 '+stats.value.doc_total+' 篇 · '+stats.value.chunk_total+' 个切片 · '+(stats.value.remote_embedding?'语义向量':'本地检索') : '统计暂未读到';
+      const statVal = stats.status === 'fulfilled' && stats.value && typeof stats.value === 'object' ? stats.value : null;
+      const docTotal = statVal?.doc_total ?? statVal?.documents ?? result.total ?? 0;
+      const chunkTotal = statVal?.chunk_total ?? statVal?.chunks ?? 0;
+      $('counts').textContent = statVal
+        ? ('共 ' + docTotal + ' 篇 · ' + chunkTotal + ' 个切片 · ' + (statVal.remote_embedding ? '语义向量' : '本地检索'))
+        : '统计暂未读到';
       syncSourcePills();
       if ($('empty')) {
         $('empty').replaceChildren();

@@ -830,7 +830,8 @@
       );
       box.append(top);
 
-      if (data.can_write) {
+      const canWrite = data.can_write === true || (data.can_write == null && window.prismRoleRights?.super_admin === true);
+      if (canWrite) {
         const presetBar = el('div', null, 'prism-filter-bar');
         presetBar.append(el('span', '切换防护预设（超级管理员）：'));
         for (const [preset, caption] of [

@@ -129,7 +129,12 @@
     const rev = screen('companies', '企业知识库');
     enterprise = null;
     try {
-      companies = await invoke({ action: 'companies' });
+      const rawCompanies = await invoke({ action: 'companies' });
+      companies = Array.isArray(rawCompanies)
+        ? rawCompanies
+        : (Array.isArray(rawCompanies?.companies)
+          ? rawCompanies.companies
+          : (Array.isArray(rawCompanies?.items) ? rawCompanies.items : []));
       if (!live(rev)) return;
       const select = (row) => {
         enterprise = row.id;
@@ -138,7 +143,7 @@
         void list();
       };
       if (preferred != null) {
-        const row = companies.find((c) => c.id === String(preferred));
+        const row = Array.isArray(companies) ? companies.find((c) => String(c.id) === String(preferred)) : null;
         if (!row) throw Error('没有此企业的知识库权限。');
         select(row);
         return;
@@ -331,9 +336,10 @@
     }
   }
   async function list(notice = '') {
+    const entTitle = (Array.isArray(companies) ? companies.find((c) => String(c.id) === String(enterprise))?.name : '') || '企业';
     const rev = screen(
       'list',
-      companies.find((c) => c.id === enterprise)?.name + ' · 企业知识库',
+      entTitle + ' · 企业知识库',
     );
     try {
       const result = await invoke({

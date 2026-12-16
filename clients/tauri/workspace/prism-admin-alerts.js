@@ -418,6 +418,21 @@
     renderDrawer();
   });
 
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && drawerOpen && !drawer.hidden) {
+      ev.preventDefault();
+      closeDrawer();
+      bellBtn.focus({ preventScroll: true });
+    }
+  });
+
+  const chatPanelEl = document.getElementById('assistant-chat-panel');
+  if (chatPanelEl) {
+    new MutationObserver(() => {
+      if (!chatPanelEl.hidden && drawerOpen) closeDrawer();
+    }).observe(chatPanelEl, { attributes: true, attributeFilter: ['hidden'] });
+  }
+
   async function refresh(manual = false) {
     const scope = window.prismAccount?.scope?.();
     if (!scope || !isAdmin(rights) || polling) return;

@@ -1196,9 +1196,9 @@ dialog::backdrop {
   padding: 6px;
   display: grid;
   gap: 3px;
-  z-index: 20;
-  max-height: 220px;
-  overflow: auto;
+  z-index: 60;
+  max-height: min(220px, 38vh);
+  overflow-y: auto;
 }
 .prism-slash-item {
   display: flex;
@@ -1572,13 +1572,14 @@ dialog.prism-action-modal select {
 
 #assistant-chat-panel .assistant-chat-turns {
   flex: 1 1 0%;
-  min-height: 56px;
+  min-height: 120px;
   overflow-y: auto;
 }
 
 #assistant-chat-panel .assistant-chat-compose {
   flex: none;
   margin-top: auto;
+  overflow: visible;
 }
 
 #assistant-chat-panel .assistant-chat-compose textarea {
@@ -3209,8 +3210,14 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
 }
 
 #assistant-chat-panel .app-sheet-header {
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+#assistant-chat-panel .app-sheet-header :is(#assistant-window-expand, #close-assistant-chat) {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .prism-runtime-pill {
@@ -3218,6 +3225,8 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
   align-items: center;
   gap: 6px;
   min-height: 26px;
+  min-width: 0;
+  max-width: 112px;
   padding: 2px 10px;
   border-radius: 999px;
   border: 1px solid var(--prism-border);
@@ -3226,6 +3235,12 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.prism-runtime-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .prism-runtime-pill.is-active {
@@ -3758,6 +3773,15 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+
+.assistant-chat-turns .prism-md-list > li {
+  display: list-item;
+}
+
+.assistant-chat-turns .prism-md-list > li :is(code, .prism-md-code, kbd, strong, button.prism-md-route-link) {
+  display: inline;
+  vertical-align: baseline;
 }
 
 .prism-md-code {
@@ -4622,7 +4646,10 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
 #assistant-tools-content {
   position: absolute;
   z-index: 3;
-  inset: 94px 12px auto;
+  inset: 92px 8px auto;
+  max-width: calc(100% - 16px);
+  width: auto;
+  box-sizing: border-box;
   max-height: calc(100% - 108px);
   overflow: auto;
   overscroll-behavior: contain;
@@ -4635,15 +4662,20 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
 #assistant-tools-content > * + * { margin-top: 8px; }
 #assistant-chat-panel #assistant-tools-content .assistant-kb-bar,
 #assistant-chat-panel #assistant-tools-content .assistant-team-composer {
+  max-width: 100%;
   max-height: none;
-  overflow: visible;
+  overflow: hidden;
+}
+#assistant-chat-panel .prism-quick-chips {
+  max-width: 100%;
+  box-sizing: border-box;
 }
 #assistant-chat-panel .assistant-chat-controls { align-items: center; }
 #assistant-chat-panel .assistant-chat-controls select { flex: 1 1 0; min-width: 0; }
 #assistant-chat-panel .assistant-chat-status,
 #assistant-chat-panel #assistant-chat-error { max-height: 4em; overflow-y: auto; }
 #assistant-chat-panel #assistant-runtime-viz { max-height: 23%; overflow: auto; }
-#assistant-chat-panel .assistant-chat-turns { min-height: 0; }
+#assistant-chat-panel .assistant-chat-turns { min-height: 120px; flex: 1 1 0; overflow-y: auto; }
 @media (max-height: 540px) {
   #assistant-chat-panel .assistant-chat-compose textarea { min-height: 32px; max-height: 48px; }
   #assistant-chat-panel .assistant-chat-compose { gap: 3px; }
@@ -5605,6 +5637,8 @@ body.is-zen-mode .workbench-grid {
   gap: 8px;
   padding: 10px;
   margin-bottom: 6px;
+  max-height: 180px;
+  overflow-y: auto;
   border-radius: 10px;
   border: 1px solid var(--prism-border);
   background: var(--prism-bg-elevated);

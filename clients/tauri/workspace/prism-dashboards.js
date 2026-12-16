@@ -622,7 +622,7 @@
       const opsChatBtn = el('button', 'prism-mini-chip is-primary', '对话派发运维/监控任务');
       opsChatBtn.type = 'button';
       opsChatBtn.addEventListener('click', () => {
-        window.prismAssistantRich?.openOpsPrompt?.('');
+        window.prismAssistantRich?.openOpsPrompt?.('', { clearStale: true });
       });
       topBar.append(refreshBtn, opsChatBtn);
       body.append(topBar);
@@ -828,7 +828,7 @@
         const cmd = quickInput.value.trim();
         if (!cmd) return;
         quickInput.value = '';
-        window.prismAssistantRich?.openOpsPrompt?.(cmd);
+        window.prismAssistantRich?.openOpsPrompt?.(cmd, { autoSubmit: true });
       });
       opsSection.append(quickForm);
 

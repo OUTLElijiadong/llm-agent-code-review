@@ -543,8 +543,10 @@
   function syncActiveNav() {
     const pageActive = document.body.classList.contains('prism-page-active');
     const activePageKey = pageActive ? window.prismPageHost?.currentNavKey?.() : null;
-    const onRoleHome = !pageActive && document.body.classList.contains('on-role-home');
-    const onLocalWorkspace = !pageActive && !onRoleHome && document.body.classList.contains('has-role-account');
+    const adminStage = document.getElementById('prism-admin-stage');
+    const onAdminStage = !pageActive && Boolean(adminStage && !adminStage.hidden);
+    const onRoleHome = !pageActive && !onAdminStage && document.body.classList.contains('on-role-home');
+    const onLocalWorkspace = !pageActive && !onAdminStage && !onRoleHome && document.body.classList.contains('has-role-account');
     for (const b of [
       ...rail.querySelectorAll('.prism-nav-item[data-nav-key]'),
       ...topTabs.querySelectorAll('.prism-top-tab[data-nav-key]'),
@@ -552,10 +554,17 @@
       const k = b.dataset.navKey;
       const active = pageActive
         ? k === activePageKey
-        : (onRoleHome ? k === 'home' : (onLocalWorkspace && k === 'local'));
+        : (onAdminStage ? k === 'butler-council' : (onRoleHome ? k === 'home' : (onLocalWorkspace && k === 'local')));
       if (active) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     }
+  }
+  const adminStageSyncTarget = document.getElementById('prism-admin-stage');
+  if (adminStageSyncTarget) {
+    new MutationObserver(syncActiveNav).observe(adminStageSyncTarget, {
+      attributes: true,
+      attributeFilter: ['hidden'],
+    });
   }
 
   // Local Project Quick Switcher inside #project-rail (Local <-> Local & Local -> Cloud Projects)

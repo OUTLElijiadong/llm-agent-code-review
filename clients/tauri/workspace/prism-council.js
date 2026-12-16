@@ -336,7 +336,8 @@
       chip.append(dot, labelSpan);
       chip.addEventListener('click', () => {
         const inp = stage.querySelector('#council-msg-input');
-        const tag = `@${p.owner_name}`;
+        const mentionName = p.butler_name || p.owner_name;
+        const tag = `@${mentionName}`;
         if (selectedMentions.has(p.butler_key)) {
           selectedMentions.delete(p.butler_key);
           if (inp) {
@@ -551,11 +552,11 @@
             (p) => p.butler_key === msg.sender_butler_key || p.butler_name === msg.sender_butler_name,
           );
           const inp = document.getElementById('council-msg-input');
-          const ownerName = match ? match.owner_name : msg.sender_butler_name;
+          const butlerName = (match && (match.butler_name || match.owner_name)) || msg.sender_butler_name;
           const key = match ? match.butler_key : '';
           if (key) selectedMentions.add(key);
           const cur = String(inp?.value ?? readDraft());
-          const tag = `@${ownerName}`;
+          const tag = `@${butlerName}`;
           const nextVal = cur.includes(tag)
             ? cur
             : `${cur}${cur && !cur.endsWith(' ') ? ' ' : ''}${tag} `;
@@ -694,7 +695,7 @@
     msgInput.type = 'text';
     msgInput.maxLength = 2000;
     msgInput.value = readDraft();
-    msgInput.placeholder = '以我的小菱身份发送协同提醒或指令（点击发送者 @ 成员，⌘/Ctrl+Enter 发送）…';
+    msgInput.placeholder = '以我的小菱身份发送协同指令（⌘/Ctrl+Enter 发送）…';
     msgInput.addEventListener('input', () => writeDraft(msgInput.value));
     msgInput.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing) {

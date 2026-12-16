@@ -878,6 +878,18 @@
   let activePanelRef = null;
   let forceRepaintFn = null;
 
+  function clearSyntheticTurns(sessionId = null) {
+    if (sessionId === null) {
+      syntheticTurnsBySession.delete('__local_rich__');
+      if (activePanelRef?.sessionId) syntheticTurnsBySession.delete(activePanelRef.sessionId);
+    } else {
+      syntheticTurnsBySession.delete(sessionId || '__local_rich__');
+    }
+    if (activePanelRef) {
+      activePanelRef.turns = (activePanelRef.turns || []).filter((t) => !richTurnsMeta.has(t.id));
+    }
+  }
+
   function mergeSyntheticTurns(panel) {
     if (!panel || panel.mode !== 'main') return;
     const sessionKey = panel.sessionId || '__local_rich__';
@@ -1966,10 +1978,16 @@
       return true;
     }
 
-    // 0. Local Codex-grade Butler workflows (/audit-changes, /scan-project, /find, /fix)
+    // 0. Local Codex-grade Butler workflows (/audit-changes, /scan-project, /find, /fix, /clear, /review)
     if (window.prismButler?.interceptSlash) {
       const butlerRes = await window.prismButler.interceptSlash(text);
       if (butlerRes) {
+        if (butlerRes.clearChat) {
+          clearSyntheticTurns(panel?.sessionId ?? null);
+          panelCallbacks.startNewSession?.();
+          window.prismUX?.hud?.('check', butlerRes.answer || '已清空当前对话');
+          return true;
+        }
         if (butlerRes.handled) {
           appendSyntheticRichTurn(text, {
             answer: butlerRes.answer,
@@ -2147,7 +2165,7 @@
     renderRuntimeStatusUI();
   }
 
-  function openOpsPrompt(promptText) {
+  function openOpsPrompt(promptText, opts = {}) {
     const prev = surfaceMode;
     surfaceMode = 'admin';
     const chatBtn = document.getElementById('workspace-chat');
@@ -2160,10 +2178,20 @@
       updateQuickChips();
       renderKbBar();
       const inp = document.getElementById('assistant-chat-input');
-      if (inp && promptText) {
-        inp.value = promptText;
-        inp.dispatchEvent(new Event('input', { bubbles: true }));
-        inp.focus();
+      const form = document.getElementById('assistant-chat-compose');
+      const sendBtn = document.getElementById('assistant-chat-send');
+      if (inp) {
+        if (promptText) {
+          inp.value = String(promptText).slice(0, inp.maxLength > 0 ? inp.maxLength : 4096);
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        } else if (opts.clearStale !== false && inp.value) {
+          inp.value = '';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (!inp.disabled) inp.focus();
+        if (opts.autoSubmit && promptText && form && sendBtn && !sendBtn.disabled) {
+          form.requestSubmit(sendBtn);
+        }
       }
     }, 120);
   }
@@ -2487,6 +2515,8 @@
       { cmd: '/find', desc: '全项目全文检索关键词（如 /find token）', fill: '/find ' },
       { cmd: '/fix', desc: '读取当前源码并让小菱生成修复代码', fill: '/fix' },
       { cmd: '/help', desc: '查看小菱原生端全部能力与快捷键', fill: '/help' },
+      { cmd: '/clear', desc: '清空当前小菱对话视图并开启新会话', fill: '/clear' },
+      { cmd: '/review', desc: '审查本地 Git 未提交改动风险', fill: '/review' },
       { cmd: '/审查', desc: '审查当前文件或项目代码风险', fill: '请重点审查当前代码的注入、鉴权越权与边界异常风险，并给出修复建议：' },
       { cmd: '/解释', desc: '逐步讲解核心逻辑与调用链路', fill: '请清晰梳理当前文件或模块的核心流程、关键状态流转与潜在注意点：' },
       { cmd: '/修安全', desc: '给出可落地的安全修复代码', fill: '请针对当前安全风险给出可直接应用替换的完整安全修复代码：' },
@@ -2592,7 +2622,7 @@
     const renderSlash = () => {
       window.clearTimeout(atQueryTimer);
       const val = inp.value;
-      if (val.startsWith('/') && !val.includes('\n')) {
+      if (val.startsWith('/') && !/\s/.test(val.slice(1))) {
         const q = val.slice(1).trim().toLowerCase();
         const all = [...SLASH_PRESETS, ...readPinned().map((p, idx) => ({ cmd: `/收藏${idx + 1}`, desc: p.title || p.fill.slice(0, 18), fill: p.fill }))];
         currentMatches = all.filter(it => !q || it.cmd.toLowerCase().includes(q) || it.desc.toLowerCase().includes(q));
@@ -2610,12 +2640,39 @@
     };
     inp.addEventListener('input', () => { renderSlash(); syncFileChip(); });
     inp.addEventListener('keydown', (e) => {
-      if (menu.hidden || !currentMatches.length) return;
-      if (e.key === 'ArrowDown') { e.preventDefault(); slashActive = (slashActive + 1) % currentMatches.length; paintMenuRows(applySlash); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); slashActive = (slashActive - 1 + currentMatches.length) % currentMatches.length; paintMenuRows(applySlash); }
-      else if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') { e.preventDefault(); applySlash(currentMatches[slashActive]); }
-      else if (e.key === 'Escape') { e.preventDefault(); closeSlash(); }
-    });
+      if (menu.hidden || !currentMatches.length || e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        slashActive = (slashActive + 1) % currentMatches.length;
+        paintMenuRows(applySlash);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        slashActive = (slashActive - 1 + currentMatches.length) % currentMatches.length;
+        paintMenuRows(applySlash);
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        applySlash(currentMatches[slashActive]);
+      } else if (e.key === 'Enter' && !e.shiftKey) {
+        const picked = currentMatches[slashActive];
+        const typed = inp.value.trim().toLowerCase();
+        const exactCmd = picked && typed === picked.cmd.toLowerCase();
+        if (picked?.action || !exactCmd) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          applySlash(picked);
+        } else {
+          // Command already fully typed (e.g. /help): close menu and let form submit cleanly.
+          closeSlash();
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closeSlash();
+      }
+    }, true);
     inp.addEventListener('blur', () => window.setTimeout(closeSlash, 150));
   }
 
@@ -2627,6 +2684,7 @@
     prepareSend,
     interceptSend,
     mergeSyntheticTurns,
+    clearSyntheticTurns,
     onTurnsPainted,
     openOpsPrompt,
     stripGroundedPrefix,

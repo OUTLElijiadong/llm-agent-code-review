@@ -1245,6 +1245,7 @@
         startNewSession: () => {
           if (visible(panel) && panel.mode === 'main') {
             stopTeamPolling();
+            window.prismAssistantRich?.clearSyntheticTurns?.(panel.sessionId || null);
             selectSession(panel, null, true);
             input.focus({ preventScroll: true });
           }
@@ -1473,9 +1474,11 @@
         if (!visible(panel) || panel.sessionId !== originalSession) return;
         if (handled) {
           persistDraft(panel.sessionId, '');
+          sessionDrafts(chat).delete(panel.sessionId);
           if (typeof handled === 'object' && handled.rewrittenPrompt) {
             input.value = input.maxLength > 0 ? handled.rewrittenPrompt.slice(0, input.maxLength) : handled.rewrittenPrompt;
           } else {
+            input.value = '';
             present(current);
             return;
           }
@@ -2162,22 +2165,29 @@
     configureModelField();
     modeDialog.showModal();
   });
-  modeMain.addEventListener('change', configureModelField);
-  modeLocal.addEventListener('change', configureModelField);
-  modelInput.addEventListener('input', () => modelInput.setCustomValidity(''));
+  modeMain.addEventListener('change', () => { modeNotice(''); configureModelField(); });
+  modeLocal.addEventListener('change', () => { modeNotice(''); configureModelField(); });
+  modelInput.addEventListener('input', () => { modelInput.setCustomValidity(''); modeNotice(''); });
   byId('assistant-mode-cancel').addEventListener('click', () => modeDialog.close());
   modeDialog.addEventListener('close', () => {
     if (visible(current)) modeButton.focus({ preventScroll: true });
   });
+  modeForm.noValidate = true;
   modeForm.addEventListener('submit', event => {
     event.preventDefault();
-    if (!memberPanel() || !modeDialog.open || !modeForm.reportValidity()) return;
+    if (!memberPanel() || !modeDialog.open) return;
     const model = modelInput.value.trim();
     if (modeLocal.checked && !validLocalModel(model)) {
-      modelInput.setCustomValidity('请输入有效的模型名称。');
+      const msg = '请输入有效的本机 Ollama 模型名称（例如 qwen2.5-coder:7b）。';
+      modeNotice(msg);
+      modelInput.setCustomValidity(msg);
       modelInput.reportValidity();
+      modelInput.focus({ preventScroll: true });
       return;
     }
+    modelInput.setCustomValidity('');
+    modeNotice('');
+    if (!modeForm.reportValidity()) return;
     preferredMode = modeLocal.checked ? 'local' : 'main';
     if (modeLocal.checked) localModelName = model;
     if (current.mode !== preferredMode || (preferredMode === 'local' && current.model !== model)) {
@@ -2337,7 +2347,16 @@
     if (current.chat && current.sessionId) void readSession(current);
     else void initialize(current);
   });
+  let lastPlainEnterAt = 0;
+  input.addEventListener('beforeinput', event => {
+    if (event.inputType === 'insertLineBreak' && Date.now() - lastPlainEnterAt < 150) {
+      event.preventDefault();
+    }
+  });
   input.addEventListener('input', () => {
+    if (Date.now() - lastPlainEnterAt < 150 && input.value.endsWith('\n')) {
+      input.value = input.value.replace(/\n+$/, '');
+    }
     if (visible(current) && current.mode === 'local') {
       const binding = current.binding;
       if (binding?.project && ownsLocal(current, binding) && !input.disabled) {
@@ -2386,6 +2405,7 @@
       }
     }
     if (event.key === 'Enter' && !event.shiftKey) {
+      lastPlainEnterAt = Date.now();
       event.preventDefault();
       if (!send.disabled) byId('assistant-chat-compose').requestSubmit(send);
     }

@@ -549,13 +549,14 @@
   async function open(trigger, kind = 'grant', prefill = null) {
     const seq = ++turn;
     const current = await window.prismAccount.current();
+    const uid = current?.id ?? current?.user_id;
     if (
       seq !== turn ||
-      !current?.id ||
+      !uid ||
       current.scope !== window.prismAccount.scope()
     )
       return;
-    who = current;
+    who = { ...current, id: uid };
     origin = trigger;
     sheet.showModal();
     busy(false);

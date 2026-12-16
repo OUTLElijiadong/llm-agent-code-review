@@ -137,11 +137,13 @@
     ask.className = 'primary';
     ask.textContent = '问小菱修复';
     ask.addEventListener('click', () => {
+      const hostDlg = ask.closest('dialog[open]');
+      if (hostDlg) hostDlg.close();
       const activePath = window.prismLocalWorkspace?.activeFilePath?.() || '';
       const panel = document.getElementById('assistant-chat-panel');
       if (panel?.hidden) document.getElementById('workspace-chat')?.click();
       const question = `请针对 ${activePath} 第 ${finding.line} 行的发现（规则：${finding.rule || '本地规则'}，提示：${finding.message}）给出修复建议和改动方案。`;
-      window.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: question } }));
+      window.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: question, replaceDraft: true } }));
       hideFindingPopover();
     });
     actions.append(ask);

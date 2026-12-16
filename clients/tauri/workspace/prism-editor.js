@@ -762,15 +762,20 @@
     fixBtn.className = 'primary';
     fixBtn.textContent = '问小菱修复';
     fixBtn.addEventListener('click', () => {
+      const hostDlg = fixBtn.closest('dialog[open]');
+      if (hostDlg) hostDlg.close();
       const panel = document.getElementById('assistant-chat-panel');
       if (panel?.hidden) document.getElementById('workspace-chat')?.click();
       const q = `请针对 ${currentPath} 第 ${lineNum} 行（规则 ${finding.rule || '本地规则'}：${finding.message}）给出修复后的完整代码块，方便我直接在工作台对比 Hunk Diff。`;
-      root.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: q } }));
+      root.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: q, replaceDraft: true } }));
     });
     const inlineDiffBtn = document.createElement('button');
     inlineDiffBtn.type = 'button';
     inlineDiffBtn.textContent = '⌘I 对比应用';
     inlineDiffBtn.addEventListener('click', () => {
+      const hostDlg = inlineDiffBtn.closest('dialog[open]');
+      if (hostDlg) hostDlg.close();
+      activeLineNumber = lineNum;
       openInlineButler(`修复第 ${lineNum} 行：${finding.message || finding.rule || '代码隐患'}`);
     });
     actions.append(fixBtn, inlineDiffBtn);

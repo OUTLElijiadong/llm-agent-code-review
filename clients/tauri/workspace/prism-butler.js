@@ -327,7 +327,11 @@
     const lines = [
       `在当前工作区找到 ${hits.length} 处包含 \`${keyword}\` 的位置：`,
       '',
-      ...hits.slice(0, 12).map((h) => `- \`${h.path || h.relative}:${h.line}\`：${String(h.line_text || h.snippet || h.text || '').trim().slice(0, 100)}`),
+      ...hits.slice(0, 12).map((h) => {
+        const snippet = String(h.preview ?? h.line_text ?? h.snippet ?? h.text ?? '').trim().slice(0, 100);
+        const loc = `\`${h.path || h.relative}:${h.line}\``;
+        return snippet ? `- ${loc}：${snippet}` : `- ${loc}`;
+      }),
     ];
     return { handled: true, timeline, answer: lines.join('\n') };
   }
@@ -839,7 +843,18 @@
       if (cmd === '/verify') return await runVerifyCommand(arg);
       if (cmd === '/apply-batch') return await runApplyBatchCommand();
       if (cmd === '/escalations') return await runMyEscalationsCommand();
-      if (cmd === '/audit-changes') return await runAuditChanges();
+      if (cmd === '/clear') {
+        return { handled: true, clearChat: true, timeline: [], answer: '已清空当前对话视图。' };
+      }
+      if (cmd === '/review' || cmd === '/audit-changes') return await runAuditChanges();
+      if (cmd === '/看报告') {
+        root.prismLibrary?.openContent?.('reports');
+        return {
+          handled: true,
+          timeline: [{ title: '打开审查报告中心', status: 'completed', detail: '已切换至审查报告中心' }],
+          answer: '已为你打开审查报告中心。',
+        };
+      }
       if (cmd === '/scan-project') return await runScanProject(arg);
       if (cmd === '/find') return await runFindCommand(arg);
       if (cmd === '/fix') return await buildFixPrompt(arg);
@@ -852,11 +867,12 @@
             '- `/codex <问题或目标>`：多步检索 Git 改动、跨文件引用与源码上下文并交给小菱深度排查',
             '- `/verify [detect|pytest|npm_test|cargo_test|node_test|go_test] [子目录] [过滤词]`：探测并经确认后运行本地白名单测试，自动分析失败日志',
             '- `/escalations`：查看你已转交管理员小菱协同群处理的权限协助回执',
-            '- `/audit-changes`：批量检查当前 Git 未提交改动中的静态安全隐患',
+            '- `/audit-changes` / `/review`：批量检查当前 Git 未提交改动中的静态安全隐患',
             '- `/scan-project [关键词]`：递归抽检工作区核心文件',
             '- `/find <关键词>`：工作区全文精确检索',
             '- `/fix [路径[:行号]]`：定位问题上下文并准备 Hunk Diff 修复建议（L2 档位自动直连 `⌘I`）',
             '- `/apply-batch`：从最近小菱回复提取多文件补丁，打开原子批量 Diff 审阅与一键回滚面板',
+            '- `/clear`：清空当前对话视图；`/看报告`：打开审查报告中心',
             '- 快捷键：`⌘I` 行内改写闭环 · `⌘E` 就地编辑 · `⌘P` 跳文件 · `⌘K` 全局命令面板',
           ].join('\n'),
         };

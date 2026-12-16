@@ -253,8 +253,8 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
     padding-bottom: 0 !important;
   }
 
-  /* Hide redundant bottom-right floating Xiaoling FAB whenever docked Xiaoling is expanded */
-  body:has(#assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) #workspace-chat {
+  /* Hide bottom-right floating Xiaoling FAB whenever Xiaoling panel is open (docked or enlarged) */
+  body:has(#assistant-chat-panel:not([hidden])) #workspace-chat {
     display: none !important;
   }
 
@@ -331,8 +331,8 @@ body:has(#workspace:not([hidden])) .prism-breadcrumb-bar::-webkit-scrollbar {
   display: none;
 }
 body:has(#workspace:not([hidden])) .source-header {
-  flex-wrap: nowrap !important;
-  gap: 8px;
+  flex-wrap: wrap !important;
+  gap: 6px 8px;
   min-height: 38px;
   padding: 5px 12px;
 }
@@ -341,7 +341,7 @@ body:has(#workspace:not([hidden])) .source-header .source-caption {
   align-items: center;
   flex-wrap: wrap;
   gap: 2px 8px;
-  flex: 1 1 auto;
+  flex: 1 1 200px;
   min-width: 0;
   overflow: hidden;
 }
@@ -356,13 +356,12 @@ body:has(#workspace:not([hidden])) .source-header .source-caption .workspace-fac
   white-space: nowrap;
 }
 body:has(#workspace:not([hidden])) .source-header .actions {
-  flex: 0 1 auto;
-  max-width: 68%;
+  flex: 1 1 auto;
+  max-width: none;
   min-width: 0;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: visible;
   gap: 4px;
 }
 body:has(#workspace:not([hidden])) .source-header .actions::-webkit-scrollbar {
@@ -376,7 +375,7 @@ body:has(#workspace:not([hidden])) .prism-editor-toolbar-extras button {
   font-size: 11.5px;
 }
 body:has(#workspace:not([hidden])) .prism-editor-toolbar-extras {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 4px;
 }
 .prism-tab-dirty {

@@ -475,6 +475,11 @@
   if (editorCanvas) editorCanvas.prepend(breadcrumbBar);
 
   function currentBreadcrumbLeaf() {
+    if (breadcrumbBar.hidden) {
+      const adminStage = document.getElementById('prism-admin-stage');
+      if (adminStage && !adminStage.hidden) return '小菱协同指挥台';
+      return document.body.classList.contains('has-role-account') ? '工作台' : '';
+    }
     const items = [...breadcrumbBar.querySelectorAll('.prism-crumb-current, .prism-crumb-link')];
     return items.length ? items[items.length - 1].textContent.trim() : '';
   }
@@ -515,6 +520,7 @@
     const signed = document.body.classList.contains('has-role-account');
     if (!signed) {
       breadcrumbBar.hidden = true;
+      breadcrumbBar.replaceChildren();
       syncNativeWindowMeta('');
       return;
     }
@@ -570,6 +576,7 @@
       }
     } else {
       breadcrumbBar.hidden = true;
+      breadcrumbBar.replaceChildren();
       const adminStage = document.getElementById('prism-admin-stage');
       const leafLabel = (adminStage && !adminStage.hidden) ? '小菱协同指挥台' : '工作台';
       syncNativeWindowMeta(leafLabel);
@@ -588,14 +595,29 @@
   window.addEventListener('prism:page-changed', () => {
     renderBreadcrumbs();
     queueMicrotask(renderBreadcrumbs);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(renderBreadcrumbs);
   });
   window.addEventListener('prism:workspace-updated', renderBreadcrumbs);
-  window.addEventListener('prism:space-changed', renderBreadcrumbs);
+  window.addEventListener('prism:space-changed', () => {
+    renderBreadcrumbs();
+    queueMicrotask(renderBreadcrumbs);
+  });
   window.addEventListener('prism:role-rights', renderBreadcrumbs);
+  document.addEventListener('close', () => {
+    renderBreadcrumbs();
+    queueMicrotask(renderBreadcrumbs);
+  }, true);
   new MutationObserver(renderBreadcrumbs).observe(document.body, {
     attributes: true,
     attributeFilter: ['class'],
   });
+  const adminStageObsEl = document.getElementById('prism-admin-stage');
+  if (adminStageObsEl) {
+    new MutationObserver(renderBreadcrumbs).observe(adminStageObsEl, {
+      attributes: true,
+      attributeFilter: ['hidden'],
+    });
+  }
   window.addEventListener('prism:account-changed', () => {
     renderBreadcrumbs();
     const scope = window.prismAccount?.scope?.();
@@ -623,9 +645,11 @@
   const headingObserver = new MutationObserver(() => {
     if (window.prismPageHost?.activePage?.()) renderBreadcrumbs();
   });
-  const libHeadingEl = document.getElementById('library-heading');
+  for (const headingId of ['library-heading', 'prism-ops-title', 'prism-rbac-title', 'sections-title']) {
+    const hEl = document.getElementById(headingId);
+    if (hEl) headingObserver.observe(hEl, { childList: true, characterData: true, subtree: true });
+  }
   const libBodyEl = document.getElementById('library-body');
-  if (libHeadingEl) headingObserver.observe(libHeadingEl, { childList: true, characterData: true, subtree: true });
   if (libBodyEl) headingObserver.observe(libBodyEl, { childList: true });
 
   /* =========================================================

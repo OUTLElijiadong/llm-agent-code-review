@@ -138,8 +138,11 @@
   function buildStaticItems(term) {
     const out = [];
     const isAdmin = isAdminRole();
+    const canCouncil = isAdmin
+      || root.prismRoleRights?.enterprise_admin === true
+      || (Array.isArray(root.prismRoleRights?.companies) && root.prismRoleRights.companies.some((c) => ['owner', 'admin'].includes(c?.role)));
     const commands = [
-      { id: 'cmd-council', group: '协同与指令', title: '打开小菱协同群与审批流', run: () => root.prismCouncil?.openStage?.() },
+      ...(canCouncil ? [{ id: 'cmd-council', group: '协同与指令', title: '打开小菱协同群与审批流', run: () => root.prismCouncil?.openStage?.() }] : []),
       { id: 'cmd-butler', group: '协同与指令', title: '展开 / 收起小菱专属管家', run: () => document.getElementById('workspace-chat')?.click() },
       { id: 'cmd-theme', group: '偏好', title: '切换浅色 / 深色 / 跟随系统外观', run: () => document.getElementById('theme-cycle-btn')?.click() },
       { id: 'cmd-settings', group: '偏好', title: '打开工作区设置', run: () => document.getElementById('workspace-options')?.click() },
@@ -251,7 +254,9 @@
           const panelEl = document.getElementById('assistant-chat-panel');
           if (panelEl?.hidden) document.getElementById('workspace-chat')?.click();
           if (routed.term) {
-            root.dispatchEvent(new CustomEvent('prism:open-report-question', { detail: { text: routed.term } }));
+            root.dispatchEvent(new CustomEvent('prism:open-report-question', {
+              detail: { text: routed.term, replaceDraft: true, autoSubmit: true },
+            }));
           }
         },
       }];
