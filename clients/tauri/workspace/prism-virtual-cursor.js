@@ -124,14 +124,18 @@
     svg.setAttribute('viewBox', `0 0 ${Math.max(1, window.innerWidth)} ${Math.max(1, window.innerHeight)}`);
   }
 
-  function stop() {
-    aborted = true;
+  function cleanupOverlay() {
     running = false;
     svg.setAttribute('hidden', '');
     banner.hidden = true;
     halo.setAttribute('width', '0');
     halo.setAttribute('height', '0');
     ripple.setAttribute('r', '0');
+  }
+
+  function stop() {
+    aborted = true;
+    cleanupOverlay();
   }
 
   function isVisibleControl(el) {
@@ -163,11 +167,16 @@
       for (const el of document.querySelectorAll(sel)) {
         if (seen.has(el) || !isVisibleControl(el) || isSensitiveOrDestructive(el)) continue;
         seen.add(el);
-        const label = (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim();
+        const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        const title = (el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+        const label = aria || text || title;
         if (!label) continue;
         out.push({
           el,
           label,
+          text,
+          title,
           navKey: el.dataset?.navKey || '',
           id: el.id || '',
         });
@@ -183,8 +192,13 @@
     return (
       list.find((c) => c.id && c.id.toLowerCase() === query) ||
       list.find((c) => c.navKey && c.navKey.toLowerCase() === query) ||
-      list.find((c) => c.label.toLowerCase() === query) ||
-      list.find((c) => c.label.toLowerCase().includes(query) || query.includes(c.label.toLowerCase())) ||
+      list.find((c) => c.label.toLowerCase() === query || (c.text && c.text.toLowerCase() === query)) ||
+      list.find((c) =>
+        c.label.toLowerCase().includes(query) ||
+        query.includes(c.label.toLowerCase()) ||
+        (c.text && (c.text.toLowerCase().includes(query) || query.includes(c.text.toLowerCase()))) ||
+        (c.title && c.title.toLowerCase().includes(query))
+      ) ||
       null
     );
   }
@@ -343,10 +357,12 @@
     const query = String(hint || '').trim().toLowerCase();
     const list = resolveInputCandidates();
     if (!query) return list[0] || null;
+    const isSearchQuery = /^(搜索|检索|查找|筛选)$/.test(query);
     return (
       list.find((c) => c.id && c.id.toLowerCase() === query) ||
       list.find((c) => c.label && c.label.toLowerCase() === query) ||
       list.find((c) => c.label && (c.label.toLowerCase().includes(query) || query.includes(c.label.toLowerCase()))) ||
+      (isSearchQuery && list.find((c) => c.el instanceof HTMLInputElement && (c.el.type === 'search' || /(搜索|检索|查找|筛选)/.test(c.label)))) ||
       list[0] ||
       null
     );
@@ -434,6 +450,7 @@
     if (autonomy === 'L0' && !opts.confirmed) {
       return [{ ok: false, reason: '当前小菱自主档位为 L0（仅分析建议），请切至 L1/L2 后再允许界面代操作' }];
     }
+    aborted = false;
     const results = [];
     const list = Array.isArray(steps) ? steps.slice(0, 6) : [];
     for (let i = 0; i < list.length; i++) {
@@ -460,7 +477,7 @@
       if (!res.ok) break;
       await new Promise((r) => setTimeout(r, getMode() === 'silent' ? 75 : 170));
     }
-    stop();
+    cleanupOverlay();
     return results;
   }
 

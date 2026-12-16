@@ -13,10 +13,46 @@
     ['系统全景大屏', '系统全景大屏'],
     ['全景大屏', '系统全景大屏'],
     ['admin大屏', '系统全景大屏'],
+    ['审查报告中心', '审查报告中心'],
+    ['审查报告', '审查报告中心'],
+    ['报告中心', '审查报告中心'],
+    ['报告', '审查报告中心'],
+    ['钱包与积分账单', '钱包与积分账单'],
+    ['积分账单', '钱包与积分账单'],
+    ['钱包', '钱包与积分账单'],
+    ['积分', '钱包与积分账单'],
+    ['账单', '钱包与积分账单'],
+    ['工作区选项', '工作区选项'],
+    ['偏好设置', '工作区选项'],
+    ['设置', '工作区选项'],
+    ['治理与审批中心', '治理与审批中心'],
+    ['审批中心', '治理与审批中心'],
+    ['审批', '治理与审批中心'],
+    ['待审', '治理与审批中心'],
+    ['企业内部论坛', '企业内部论坛'],
+    ['企业论坛', '企业内部论坛'],
+    ['论坛', '企业内部论坛'],
+    ['企业公告栏', '企业公告栏'],
+    ['企业公告', '企业公告栏'],
+    ['公告', '企业公告栏'],
+    ['企业协作会话', '企业协作会话'],
+    ['企业聊天', '企业协作会话'],
+    ['协作会话', '企业协作会话'],
+    ['小菱协同指挥台', '小菱协同指挥台'],
+    ['协同指挥台', '小菱协同指挥台'],
+    ['指挥台', '小菱协同指挥台'],
+    ['企业小菱协同群', '企业小菱协同群'],
+    ['小菱协同群', '企业小菱协同群'],
+    ['协同群', '企业小菱协同群'],
+    ['模型费率目录', '模型费率目录'],
+    ['模型费率', '模型费率目录'],
+    ['Copilot 安全策略', 'Copilot 安全策略'],
+    ['安全策略', 'Copilot 安全策略'],
     ['token用量', '我的 Token 用量'],
     ['token', '我的 Token 用量'],
     ['我的用量', '我的 Token 用量'],
     ['企业用量', '企业与小组用量'],
+    ['任务进度中心', '任务进度中心'],
     ['任务进度', '任务进度中心'],
     ['正在执行', '任务进度中心'],
     ['云端项目', '云端项目列表'],
@@ -992,7 +1028,21 @@
       if (tok.startsWith('**') && tok.endsWith('**')) {
         parent.append(el('strong', '', tok.slice(2, -2)));
       } else if (tok.startsWith('`') && tok.endsWith('`')) {
-        parent.append(el('code', 'prism-md-code', tok.slice(1, -1)));
+        const innerCode = tok.slice(1, -1);
+        const fileLoc = innerCode.match(/^([A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,12}):(\d+)$/);
+        if (fileLoc && !/^https?$/i.test(fileLoc[1])) {
+          const btn = el('button', 'prism-md-file-link', innerCode);
+          btn.type = 'button';
+          btn.dataset.filePath = fileLoc[1];
+          btn.dataset.fileLine = fileLoc[2];
+          btn.title = `在编辑器中打开 ${fileLoc[1]} 第 ${fileLoc[2]} 行`;
+          btn.addEventListener('click', () => {
+            void openLocalFileTarget(fileLoc[1], Number(fileLoc[2]) || 1);
+          });
+          parent.append(btn);
+        } else {
+          parent.append(el('code', 'prism-md-code', innerCode));
+        }
       } else if (tok.startsWith('[') && tok.includes('](/')) {
         const inner = tok.match(/^\[([^\]]+)\]\((\/[a-z0-9/_-]+)\)$/);
         if (inner) {
@@ -1683,6 +1733,9 @@
 
     // 5. Pending Tool / Action Approvals from Live Agent Runtime
     const approvals = Array.isArray(turn.approvals) ? turn.approvals : [];
+    if (approvals.length && answerNode && answerNode.classList.contains('status') && turn.status === 'waiting_approval') {
+      answerNode.hidden = true;
+    }
     for (const ap of approvals) {
       const card = el('section', 'prism-ops-confirm-card prism-approval-card');
       const operation = ap.operation || ap.tool_name || ap.name || ap.tool || '需要确认的操作';
@@ -1943,6 +1996,58 @@
     return null;
   }
 
+  async function openLocalFileTarget(rawTarget, line = 1) {
+    const clean = String(rawTarget || '').trim().replace(/^['"`「]|['"`」]$/g, '');
+    if (!clean) return { ok: false, reason: '未指定本地文件名或相对路径。' };
+    const wsLabel = window.prismLocalWorkspace?.currentLabel?.() || '';
+    if (!wsLabel || !window.prismLocalWorkspace?.openFileAtLine) {
+      window.prismUX?.hud?.('info', '请先打开一个本地项目目录');
+      return { ok: false, reason: `当前尚未打开本地源码项目目录，请先点击「选择文件夹」打开项目后再打开 \`${clean}\`。` };
+    }
+    const lineNum = Math.max(1, Number(line) || 1);
+    const basename = clean.split('/').pop() || clean;
+    let resolvedPath = clean;
+    try {
+      const listed = await window.__TAURI__?.core?.invoke?.('workspace_list_files', { query: basename, limit: 30 });
+      const files = Array.isArray(listed?.files) ? listed.files : [];
+      const lower = clean.toLowerCase();
+      const baseLower = basename.toLowerCase();
+      const match = files.find((f) => f?.path && f.path.toLowerCase() === lower)
+        || files.find((f) => f?.path && f.path.toLowerCase().endsWith('/' + lower))
+        || files.find((f) => f?.path && f.path.split('/').pop().toLowerCase() === baseLower);
+      if (match?.path) {
+        resolvedPath = match.path;
+      } else if (!clean.includes('/')) {
+        return { ok: false, reason: `未在当前项目「${wsLabel}」中找到 \`${clean}\`，可以试试 \`/find ${basename}\` 或 按 \`⌘P\` 搜索。` };
+      }
+    } catch {
+      /* fallback to raw path when directory listing IPC is unavailable */
+    }
+    window.prismPageHost?.closeAllPages?.();
+    if (document.body.classList.contains('on-role-home')) {
+      if (window.prismRoleHome?.leaveHome) {
+        window.prismRoleHome.leaveHome();
+      } else {
+        const wsEl = document.getElementById('workspace');
+        if (wsEl && !wsEl.hidden) document.getElementById('role-open-project')?.click();
+      }
+    }
+    const opened = await window.prismLocalWorkspace.openFileAtLine(resolvedPath, lineNum);
+    if (opened === false) {
+      return { ok: false, reason: `未能打开文件 \`${resolvedPath}\`，请确认文件路径位于当前已打开的项目中。` };
+    }
+    window.prismUX?.hud?.('sparkles', `已打开 ${resolvedPath}:${lineNum}`);
+    return { ok: true, path: resolvedPath, line: lineNum };
+  }
+
+  function matchLocalFileCommand(text) {
+    const m = String(text || '').trim().match(
+      /^(?:帮我|请)?(?:打开|查看|跳转到|定位到|跳到)(?:一下|到)?\s*(?:本地)?(?:源码|文件)?\s*[「"'`]?([A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,12})[」"'`]?(?:(?:\s*[:：#]|\s*第\s*)(\d+)\s*行?)?\s*[。！!？?]*$/i,
+    );
+    if (!m) return null;
+    return { target: m[1], line: m[2] ? Number(m[2]) : 1 };
+  }
+
   function matchVirtualCursorTarget(text) {
     const trimmed = text.trim();
     const m = trimmed.match(/^(?:帮我|请)?(?:用鼠标)?(?:打开|切到|切换到|点开|点击|带我去|跳转|进入)(?:一下|到)?\s*(.+)$/);
@@ -2005,7 +2110,26 @@
       }
     }
 
-    // 1. Structured Multi-Step Virtual Cursor Navigation / UI Operation
+    // 1a. Local Workspace File Open / Jump (e.g. 打开 workspace.js, 查看 main.py:42)
+    const fileCmd = matchLocalFileCommand(text);
+    if (fileCmd) {
+      const openedRes = await openLocalFileTarget(fileCmd.target, fileCmd.line);
+      appendSyntheticRichTurn(text, {
+        answer: openedRes.ok
+          ? `已在编辑器中为你打开本地文件 \`${openedRes.path}:${openedRes.line}\`。`
+          : openedRes.reason,
+        status: openedRes.ok ? 'completed' : 'failed',
+        tool_calls: [{
+          name: 'open_local_file',
+          label: `打开本地文件 ${fileCmd.target}`,
+          status: openedRes.ok ? 'completed' : 'failed',
+          summary: openedRes.ok ? `${openedRes.path}:${openedRes.line}` : openedRes.reason,
+        }],
+      });
+      return true;
+    }
+
+    // 1b. Structured Multi-Step Virtual Cursor Navigation / UI Operation
     const uiPlan = window.prismVirtualCursor?.parseNaturalUiPlan?.(text, NAV_ALIASES) || [];
     if (uiPlan.length && window.prismVirtualCursor?.executePlan) {
       const results = await window.prismVirtualCursor.executePlan(uiPlan);
@@ -2014,10 +2138,14 @@
       const summaryLines = results.map((r, idx) =>
         `${idx + 1}. ${r?.ok ? `已执行「${r.label || uiPlan[idx]?.stepLabel || '界面操作'}」${r.value ? `（${r.value}）` : ''}` : `未完成：${r?.reason || '目标控件不可用'}`}`
       );
-      appendSyntheticRichTurn(text, {
-        answer: failed && !okSteps.length
+      const answer = !results.length
+        ? '未能执行该界面操作，请确认目标功能在当前界面可用（可按 Esc 重置接管状态）。'
+        : (failed && !okSteps.length
           ? failed.reason
-          : `已协同完成 ${okSteps.length}/${results.length} 步界面操作（随时可按 Esc 停止接管）：\n${summaryLines.join('\n')}`,
+          : `已协同完成 ${okSteps.length}/${results.length} 步界面操作（随时可按 Esc 停止接管）：\n${summaryLines.join('\n')}`);
+      appendSyntheticRichTurn(text, {
+        answer,
+        status: okSteps.length ? 'completed' : 'failed',
         tool_calls: results.map((r, idx) => ({
           name: `virtual_cursor_${uiPlan[idx]?.action || 'click'}`,
           label: uiPlan[idx]?.stepLabel || '界面协同操作',
@@ -2343,10 +2471,12 @@
         } else {
           const vw = window.innerWidth;
           const vh = window.innerHeight;
-          const top = Math.min(44, Math.max(8, Math.floor(vh * 0.04)));
-          const w = Math.min(760, Math.max(320, vw - 32));
-          const h = Math.min(760, Math.max(340, vh - top - 16));
-          applyXlBounds(panelEl, { left: Math.max(16, (vw - w) / 2), top, width: w, height: h }, true);
+          const minTop = 72;
+          const w = Math.min(720, Math.max(460, Math.round(vw * 0.56)));
+          const h = Math.min(680, Math.max(440, Math.round(vh * 0.78)));
+          const top = Math.max(minTop, Math.min(Math.max(minTop, vh - h - 24), Math.round((vh - h) / 2)));
+          const left = Math.max(16, Math.round((vw - w) / 2));
+          applyXlBounds(panelEl, { left, top, width: w, height: h }, true);
           expandBtn.textContent = '复原';
         }
       });
@@ -2521,7 +2651,7 @@
       { cmd: '/解释', desc: '逐步讲解核心逻辑与调用链路', fill: '请清晰梳理当前文件或模块的核心流程、关键状态流转与潜在注意点：' },
       { cmd: '/修安全', desc: '给出可落地的安全修复代码', fill: '请针对当前安全风险给出可直接应用替换的完整安全修复代码：' },
       { cmd: '/补单测', desc: '设计核心分支与异常单测', fill: '请为当前函数和边界路径补充高覆盖率单元测试用例：' },
-      { cmd: '/看报告', desc: '打开审查报告中心', action: () => window.prismLibrary?.openContent?.('reports', inp) },
+      { cmd: '/看报告', desc: '打开审查报告中心', fill: '/看报告' },
     ];
     const readPinned = () => {
       try {

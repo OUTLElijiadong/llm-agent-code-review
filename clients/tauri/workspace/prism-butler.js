@@ -848,7 +848,19 @@
       }
       if (cmd === '/review' || cmd === '/audit-changes') return await runAuditChanges();
       if (cmd === '/看报告') {
-        root.prismLibrary?.openContent?.('reports');
+        await new Promise((r) => setTimeout(r, 30));
+        if (root.prismVirtualCursor?.moveToAndClick) {
+          const res = await root.prismVirtualCursor.moveToAndClick('审查报告中心', { stepLabel: '打开审查报告中心' });
+          if (res?.ok) {
+            return {
+              handled: true,
+              timeline: [{ title: '打开审查报告中心', status: 'completed', detail: '已切换至审查报告中心' }],
+              answer: '已为你打开审查报告中心。',
+            };
+          }
+        }
+        root.prismPageHost?.prepareSwitch?.('reports', { stayOnStage: true });
+        void root.prismLibrary?.openContent?.('reports', document.body);
         return {
           handled: true,
           timeline: [{ title: '打开审查报告中心', status: 'completed', detail: '已切换至审查报告中心' }],

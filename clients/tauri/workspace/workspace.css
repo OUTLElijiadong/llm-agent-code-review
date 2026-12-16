@@ -399,7 +399,11 @@ dialog::backdrop { background: var(--backdrop); }
 .diff pre:focus-visible { outline-offset: -2px; }
 
 #file-actions-dialog, #workspace-options-dialog, #memory-dialog, #device-dialog {
-  width: min(420px, calc(100% - 28px));
+  width: min(520px, calc(100% - 32px));
+}
+
+#assistant-mode-dialog {
+  width: min(500px, calc(100% - 32px));
 }
 
 .file-menu { display: grid; gap: 5px; }

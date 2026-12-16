@@ -595,6 +595,19 @@
     showOverSource = true; visibility(); title.focus({ preventScroll: true }); void load();
   }
 
+  function leaveHome() {
+    if (!showOverSource) return false;
+    showOverSource = false;
+    visibility();
+    return true;
+  }
+
+  window.prismRoleHome = Object.freeze({
+    preferHome,
+    leaveHome,
+    isHomeVisible: () => !home.hidden,
+  });
+
   workspace.addEventListener('prism:project-opened', () => { showOverSource = false; visibility(); });
   byId('role-home-link').addEventListener('click', preferHome);
   byId('role-open-project').addEventListener('click', () => {
