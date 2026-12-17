@@ -41,7 +41,8 @@
       if (clickMatch) {
         const target = resolveAliasTarget(clickMatch[1], aliases);
         if (target) {
-          steps.push({ action: 'click', target, stepLabel: target });
+          const readable = String(target).split('|')[0].trim() || target;
+          steps.push({ action: 'click', target, stepLabel: readable });
         }
       }
     }
@@ -186,21 +187,24 @@
   }
 
   function findTarget(hint) {
-    const query = String(hint || '').trim().toLowerCase();
-    if (!query) return null;
+    const rawParts = String(hint || '').split('|').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (!rawParts.length) return null;
     const list = resolveCandidates();
-    return (
-      list.find((c) => c.id && c.id.toLowerCase() === query) ||
-      list.find((c) => c.navKey && c.navKey.toLowerCase() === query) ||
-      list.find((c) => c.label.toLowerCase() === query || (c.text && c.text.toLowerCase() === query)) ||
-      list.find((c) =>
-        c.label.toLowerCase().includes(query) ||
-        query.includes(c.label.toLowerCase()) ||
-        (c.text && (c.text.toLowerCase().includes(query) || query.includes(c.text.toLowerCase()))) ||
-        (c.title && c.title.toLowerCase().includes(query))
-      ) ||
-      null
-    );
+    for (const query of rawParts) {
+      const hit = (
+        list.find((c) => c.id && c.id.toLowerCase() === query) ||
+        list.find((c) => c.navKey && c.navKey.toLowerCase() === query) ||
+        list.find((c) => c.label.toLowerCase() === query || (c.text && c.text.toLowerCase() === query)) ||
+        list.find((c) =>
+          c.label.toLowerCase().includes(query) ||
+          query.includes(c.label.toLowerCase()) ||
+          (c.text && (c.text.toLowerCase().includes(query) || query.includes(c.text.toLowerCase()))) ||
+          (c.title && c.title.toLowerCase().includes(query))
+        )
+      );
+      if (hit) return hit;
+    }
+    return null;
   }
 
   function animateGlide(targetX, targetY, durationMs) {
@@ -265,7 +269,10 @@
         const retried = typeof targetOrHint === 'string' ? findTarget(targetOrHint) : null;
         if (retried) return moveToAndClick(retried.el, opts);
       }
-      return { ok: false, reason: `未在当前可交互界面找到「${targetOrHint}」` };
+      const displayTarget = (opts.stepLabel && !String(opts.stepLabel).includes('|'))
+        ? opts.stepLabel
+        : (String(targetOrHint || '').split('|')[0].trim() || String(targetOrHint || ''));
+      return { ok: false, reason: `未在当前可交互界面找到「${displayTarget}」` };
     }
     if (isSensitiveOrDestructive(candidate.el)) {
       return { ok: false, reason: `涉及敏感或破坏性操作「${candidate.label}」，已交由用户确认` };

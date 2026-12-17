@@ -29,9 +29,12 @@
     ['审批中心', '治理与审批中心'],
     ['审批', '治理与审批中心'],
     ['待审', '治理与审批中心'],
+    ['开发者社区论坛', '开发者社区论坛'],
+    ['开发者论坛', '开发者社区论坛'],
+    ['社区论坛', '开发者社区论坛'],
     ['企业内部论坛', '企业内部论坛'],
     ['企业论坛', '企业内部论坛'],
-    ['论坛', '企业内部论坛'],
+    ['论坛', '开发者社区论坛|企业内部论坛'],
     ['企业公告栏', '企业公告栏'],
     ['企业公告', '企业公告栏'],
     ['公告', '企业公告栏'],
@@ -48,6 +51,25 @@
     ['模型费率', '模型费率目录'],
     ['Copilot 安全策略', 'Copilot 安全策略'],
     ['安全策略', 'Copilot 安全策略'],
+    ['技术支持工单', '技术支持工单'],
+    ['支持工单', '技术支持工单'],
+    ['工单', '技术支持工单'],
+    ['共享资产市场', '共享资产市场'],
+    ['资产市场', '共享资产市场'],
+    ['智能体工坊', '智能体工坊'],
+    ['缺陷与问题追踪', '缺陷与问题追踪'],
+    ['问题追踪', '缺陷与问题追踪'],
+    ['缺陷', '缺陷与问题追踪'],
+    ['安全态势与规则库', '安全态势与规则库'],
+    ['安全态势', '安全态势与规则库'],
+    ['规则库', '安全态势与规则库'],
+    ['操作审计日志', '操作审计日志'],
+    ['操作审计', '操作审计日志'],
+    ['审计日志', '操作审计日志'],
+    ['发起云端审查', '发起云端审查'],
+    ['发起审查', '发起云端审查'],
+    ['云端审查任务', '云端审查任务'],
+    ['审查任务', '云端审查任务'],
     ['token用量', '我的 Token 用量'],
     ['token', '我的 Token 用量'],
     ['我的用量', '我的 Token 用量'],
@@ -58,6 +80,7 @@
     ['云端项目', '云端项目列表'],
     ['个人知识库', '个人知识库'],
     ['企业知识库', '企业知识库'],
+    ['知识库', '个人知识库|企业知识库'],
     ['用户与权限', '用户与权限中心'],
     ['角色与权限', '角色与权限树配置'],
     ['本地源码', '本地源码审查'],
@@ -953,7 +976,7 @@
       user_text: userText,
       answer: meta.answer || '已完成处理。',
       status: meta.status || 'completed',
-      error: null,
+      error: meta.error || (meta.status === 'failed' ? (meta.answer || '操作未完成。') : null),
       knowledge_hits: meta.knowledge_hits || null,
       applied_scopes: meta.applied_scopes || null,
       timeline: Array.isArray(meta.timeline) ? meta.timeline : null,
@@ -2118,7 +2141,7 @@
         answer: openedRes.ok
           ? `已在编辑器中为你打开本地文件 \`${openedRes.path}:${openedRes.line}\`。`
           : openedRes.reason,
-        status: openedRes.ok ? 'completed' : 'failed',
+        status: 'completed',
         tool_calls: [{
           name: 'open_local_file',
           label: `打开本地文件 ${fileCmd.target}`,
@@ -2145,12 +2168,12 @@
           : `已协同完成 ${okSteps.length}/${results.length} 步界面操作（随时可按 Esc 停止接管）：\n${summaryLines.join('\n')}`);
       appendSyntheticRichTurn(text, {
         answer,
-        status: okSteps.length ? 'completed' : 'failed',
+        status: 'completed',
         tool_calls: results.map((r, idx) => ({
           name: `virtual_cursor_${uiPlan[idx]?.action || 'click'}`,
-          label: uiPlan[idx]?.stepLabel || '界面协同操作',
+          label: (results[idx]?.label || uiPlan[idx]?.stepLabel || '界面协同操作').split('|')[0],
           status: r?.ok ? 'completed' : 'failed',
-          summary: r?.ok ? `命中「${r.label || uiPlan[idx]?.target || ''}」` : (r?.reason || '未完成'),
+          summary: r?.ok ? `命中「${r.label || String(uiPlan[idx]?.target || '').split('|')[0]}」` : (r?.reason || '未完成'),
         })),
       });
       return true;
@@ -2444,7 +2467,9 @@
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (parsed && Number.isFinite(parsed.left) && Number.isFinite(parsed.top) && Number.isFinite(parsed.width) && Number.isFinite(parsed.height)) {
-        applyXlBounds(panelEl, parsed, false);
+        const safeTop = Math.max(54, Number(parsed.top) || 72);
+        const safeHeight = Math.min(Number(parsed.height) || 620, Math.max(380, window.innerHeight - safeTop - 16));
+        applyXlBounds(panelEl, { ...parsed, top: safeTop, height: safeHeight }, false);
         const btn = document.getElementById('assistant-window-expand');
         if (btn) btn.textContent = '复原';
       }
