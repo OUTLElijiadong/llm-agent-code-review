@@ -272,3 +272,26 @@ def test_wallet_overview_counts_payments_in_the_same_window_as_debits(db):
     assert result["payments"] == {"gross_fen": 0, "refunds_fen": 0, "net_fen": 0, "paid_count": 0}
     assert result["wallet"]["paid_count"] == 2
     assert result["wallet"]["wallet_charge_milli"] == 29_500_000
+
+
+def test_admin_wallet_topup_receipt_lookup_is_idempotent(db, monkeypatch):
+    """原生客户端 POST 前会先 GET .../receipt：未发放返回 data=None，已发放返回回执。"""
+    admin = User(username="wallet-receipt-admin", password="x", role="admin", status=1)
+    customer = User(username="wallet-receipt-customer", password="x", role="user", status=1)
+    db.add_all([admin, customer])
+    db.commit()
+    monkeypatch.setattr("app.services.rbac_service.is_super_admin_user", lambda _db, uid: uid == admin.id)
+    payload = billing.AdminWalletTopUpInput(
+        owner_type="user", owner_id=customer.id, amount_milli=1_000,
+        reason="回执查询测试", client_request_id="receipt-test-request",
+    )
+    assert billing.admin_wallet_topup_receipt("receipt-test-request", db=db, admin=admin).data is None
+    issued = billing.admin_wallet_top_up(payload, db=db, admin=admin).data
+    receipt = billing.admin_wallet_topup_receipt("receipt-test-request", db=db, admin=admin).data
+    assert receipt["batch_id"] == issued["batch_id"]
+    assert receipt["wallet_id"] == issued["wallet_id"]
+    assert (receipt["owner_type"], receipt["owner_id"], receipt["amount_milli"]) == (
+        "user", customer.id, 1_000,
+    )
+    assert receipt["issued_at"]
+    assert billing.admin_wallet_topup_receipt("unknown-request", db=db, admin=admin).data is None

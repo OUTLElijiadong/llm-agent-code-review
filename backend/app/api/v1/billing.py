@@ -727,6 +727,33 @@ def admin_wallet_top_up(payload: AdminWalletTopUpInput, db: Session = Depends(ge
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/admin/wallet-topups/{client_request_id}/receipt")
+def admin_wallet_topup_receipt(client_request_id: str, db: Session = Depends(get_db),
+                               admin: User = Depends(require_super_admin)):
+    """原生客户端幂等核对：按 client_request_id 返回已发放回执；未发放返回 data=None。"""
+    import hashlib
+
+    key = client_request_id.strip()
+    if not key or len(key) > 80:
+        return Resp(data=None)
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    batch = (db.query(BillingCreditBatch)
+             .filter_by(grant_key=f"{billing_admin_wallet_service._SOURCE}:{digest}").first())
+    if batch is None:
+        return Resp(data=None)
+    wallet = db.get(BillingWallet, int(batch.wallet_id))
+    if wallet is None:
+        return Resp(data=None)
+    return Resp(data={
+        "batch_id": int(batch.id),
+        "wallet_id": int(batch.wallet_id),
+        "owner_type": wallet.owner_type,
+        "owner_id": int(wallet.owner_id),
+        "amount_milli": int(batch.issued_milli),
+        "issued_at": batch.created_at,
+    })
+
+
 @router.get("/enterprises/{enterprise_id}/wallet")
 def enterprise_wallet(enterprise_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     enterprise_org_service.require_enterprise_admin(db, enterprise_id, user.id)
