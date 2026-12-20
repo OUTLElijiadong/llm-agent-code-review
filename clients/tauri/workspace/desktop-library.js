@@ -692,7 +692,32 @@
       });
     }));
   }
+  let taskPollTimer = 0;
+  function stopTaskPoll() {
+    if (taskPollTimer) { window.clearTimeout(taskPollTimer); taskPollTimer = 0; }
+  }
+  function taskStillRunning(row) {
+    const state = (Array.isArray(row?.facts) ? row.facts : []).find(([label]) => label === '状态')?.[1];
+    return !['success', 'failed', 'partial', 'cancelled', 'deleted'].includes(String(state || ''));
+  }
+  function scheduleTaskPoll(row, step) {
+    stopTaskPoll();
+    if (!taskStillRunning(row)) return;
+    taskPollTimer = window.setTimeout(async () => {
+      if (!current(step)) { stopTaskPoll(); return; }
+      try {
+        const next = await call({ action: 'task_status', id: row.id });
+        if (!current(step)) { stopTaskPoll(); return; }
+        if (taskStillRunning(next)) { scheduleTaskPoll(next, step); return; }
+        stopTaskPoll();
+        await taskStatus(row.id);
+      } catch (error) {
+        if (current(step)) scheduleTaskPoll(row, step);
+      }
+    }, 2000);
+  }
   async function taskStatus(id) {
+    stopTaskPoll();
     const step = reset('审查任务进度', 'progress');
     returnFocus = id;
     awaitRead();
@@ -702,7 +727,9 @@
       if (!row || row.id !== id || !Array.isArray(row.facts)) throw new Error('任务回执无法核对。');
       ready();
       body.append(el('h3', row.title), recordFacts(row), button('刷新任务状态', () => taskStatus(id)));
+      if (taskStillRunning(row)) body.append(el('p', '正在自动刷新任务状态（每 2 秒）…', 'role-note'));
       addTaskReport(row, step);
+      scheduleTaskPoll(row, step);
       title.focus({ preventScroll: true });
     } catch (error) {
       fail(step, error, () => taskStatus(id));
@@ -781,6 +808,10 @@
     try {
       const row = await call({ action: 'detail', section: key, id });
       if (!current(step)) return;
+      if (key === 'projects') {
+        // 发起云端审查时优先带出「最近查看的项目」，而不是上次发起过的项目。
+        try { localStorage.setItem('prism.desktop.lastQualityProject', String(id)); } catch { /* ignore */ }
+      }
       ready();
       if (key === 'forum') {
         const factMap = new Map(Array.isArray(row.facts) ? row.facts : []);

@@ -6029,3 +6029,12 @@ mark.prism-ed-find-hit.is-current {
   #assistant-chat-panel #assistant-chat-error { max-height: 2.6em; }
   #assistant-chat-panel .assistant-kb-bar { max-height: 18%; }
 }
+
+/* 侧栏滚动时「搜索全部分区」固定在顶部，避免随列表滚出视野 */
+#prism-nav-rail > .prism-nav-cmd {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  flex: none;
+  background: var(--prism-bg-elevated);
+}

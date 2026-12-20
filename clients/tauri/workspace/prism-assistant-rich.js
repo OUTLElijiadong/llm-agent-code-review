@@ -85,7 +85,8 @@
     ['角色与权限', '角色与权限树配置'],
     ['本地源码', '本地源码审查'],
     ['本地项目', '本地源码审查'],
-    ['首页', '角色首页总览'],
+    ['首页', '审查工作台'],
+    ['工作台', '审查工作台'],
     // 管理端入口（原表把「报告」「审批」等短别名排在前面，且缺少这些管理页名）
     ['报告模板', '报告模板'],
     ['财务复核与退款', '财务复核与退款'],
@@ -1637,7 +1638,7 @@
       details.open = thinkingOpenByTurn.get(turn.id) === true;
       details.addEventListener('toggle', () => thinkingOpenByTurn.set(turn.id, details.open));
       const summarySuffix = problems.length
-        ? ` · ${problems.length} 项未完成：${problems.slice(0, 2).map(e => e.title).join('、')}` : '';
+        ? ` · ${problems.length} 项未完成：${problems.slice(0, 2).map(e => e.title).join('、')}${turn.status === 'completed' ? '（不影响已给出的回答）' : ''}` : '';
       details.append(el('summary', '', `处理记录（${entries.length}）${summarySuffix}`));
       const list = el('ul', 'prism-thinking-steps');
       for (const entry of entries) list.append(el('li', '', `${entry.title} · ${entry.detail}`));
@@ -1696,7 +1697,7 @@
           if (finalText) renderMarkdownInto(answerNode, finalText, citations, openCitationFn);
           else answerNode.replaceChildren();
           if (partial) answerNode.prepend(el('strong', 'prism-turn-result-status', finalText
-            ? '部分完成，以下为已核验的结果。' : '部分完成，可在团队详情查看已交付的任务。'));
+            ? '部分完成，以下为已核验的结果。' : '部分完成：已交付的结果可在团队详情查看，未完成部分可重新发起。'));
         } else {
           const failedText = turn.status === 'failed' ? (turn.error || '本轮未完成。') : '运行状态待核对。';
           answerNode.textContent = failedText;
@@ -1706,7 +1707,7 @@
           }
         }
         if (partial || turn.status === 'failed' || turn.status === 'unconfirmed' || turn.unconfirmed) {
-          const refresh = el('button', 'prism-mini-chip', '重新读取服务端状态');
+          const refresh = el('button', 'prism-mini-chip', '刷新状态');
           refresh.type = 'button';
           refresh.dataset.reviewRecovery = 'refresh';
           refresh.addEventListener('click', () => panelCallbacks.reloadSession?.());

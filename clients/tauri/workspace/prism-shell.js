@@ -39,16 +39,16 @@
     const specs = isAdmin
       ? [
           { key: 'butler-council', label: '小菱协同指挥台', onOpen: () => window.prismCouncil?.openStage?.() },
-          { key: 'admin-panorama', label: '全景大屏', onOpen: b => window.prismDashboards?.openAdminCommandCenter?.(b) },
-          { key: 'rbac-users', label: '用户权限', onOpen: b => window.prismRbacCenter?.open?.(b, 'users') },
-          { key: 'ops-approvals', label: '治理审批', onOpen: b => window.prismParityOps?.open?.(b, 'approvals') },
-          { key: 'admin-refunds', label: '财务复核', onOpen: b => window.openPrismAdminActions?.(b, 'refunds') },
+          { key: 'admin-panorama', label: '系统全景大屏', onOpen: b => window.prismDashboards?.openAdminCommandCenter?.(b) },
+          { key: 'rbac-users', label: '用户与权限中心', onOpen: b => window.prismRbacCenter?.open?.(b, 'users') },
+          { key: 'ops-approvals', label: '治理与审批中心', onOpen: b => window.prismParityOps?.open?.(b, 'approvals') },
+          { key: 'admin-refunds', label: '财务复核与退款', onOpen: b => window.openPrismAdminActions?.(b, 'refunds') },
         ]
       : [
-          { key: 'home', label: '工作台' },
-          { key: 'projects', label: '项目管理' },
-          { key: 'tasks-progress', label: '任务进度' },
-          { key: 'reports', label: '审查报告' },
+          { key: 'home', label: '审查工作台' },
+          { key: 'projects', label: '云端项目列表' },
+          { key: 'tasks-progress', label: '任务进度中心' },
+          { key: 'reports', label: '审查报告中心' },
         ];
     for (const spec of specs) {
       const tab = document.createElement('button');
@@ -387,7 +387,7 @@
         return item;
       };
       const entItems = [
-        navItem('角色首页总览', 'layers', () => {
+        navItem('审查工作台', 'layers', () => {
           if (window.prismRoleHome?.preferHome) {
             window.prismRoleHome.preferHome();
           } else {
@@ -415,7 +415,7 @@
     } else {
       // Personal Space Groups (1:1 with Web AppSidebar.vue)
       const coreItems = platformAdmin ? [] : [
-        navItem('角色首页总览', 'layers', () => {
+        navItem('审查工作台', 'layers', () => {
           if (window.prismRoleHome?.preferHome) {
             window.prismRoleHome.preferHome();
           } else {
@@ -483,11 +483,13 @@
       if (gPersonal) rail.append(gPersonal);
     }
 
-    // 3. Admin Navigation Groups (1:1 with Web ADMIN_NAVIGATION_GROUPS)
+    // 3. Admin Navigation Groups — 按用户问题域分组（总览 / 权限 / 治理 / 运行 / 钱）
     if (isAdmin) {
-      const adminItems = [
+      const overviewItems = [
         navItem('小菱协同指挥台', 'chat', () => window.prismCouncil?.openStage?.(), { navKey: 'butler-council', stayOnStage: false }),
         navItem('系统全景大屏', 'grid', b => window.prismDashboards?.openAdminCommandCenter?.(b), { navKey: 'admin-panorama' }),
+      ];
+      const peopleItems = [
         navItem('用户与权限中心', 'shield', b =>
           window.prismRbacCenter ? window.prismRbacCenter.open(b, 'users') : window.prismSections?.open?.(b, '/admin/access?section=users'),
         { navKey: 'rbac-users' }),
@@ -497,33 +499,45 @@
         navItem('权限点字典', 'layers', b =>
           window.prismRbacCenter ? window.prismRbacCenter.open(b, 'permissions') : window.prismSections?.open?.(b, '/admin/access?section=permissions'),
         { navKey: 'rbac-permissions' }),
+      ];
+      const governanceItems = [
         navItem('治理与审批中心', 'tasks', b =>
           window.prismParityOps ? window.prismParityOps.open(b, 'approvals') : window.prismSections?.open?.(b, '/admin/governance?section=approvals'),
         { navKey: 'ops-approvals' }),
-        navItem('运行态势与审计', 'history', b => window.prismSections?.open?.(b, '/admin/operations?section=overview'), { navKey: 'ops-overview' }),
-        navItem('工单与反馈处理', 'chat', b => window.openPrismAdminActions?.(b, 'tickets'), { navKey: 'admin-tickets' }),
       ];
-      if (r.report_templates) adminItems.push(navItem('报告模板', 'report', b => window.prismReportTemplates?.open?.(b), { navKey: 'templates' }));
-      if (r.refund_review) adminItems.push(navItem('财务复核与退款', 'wallet', b => window.openPrismAdminActions?.(b, 'refunds'), { navKey: 'admin-refunds' }));
-      if (window.prismRateGovernance) adminItems.push(navItem('模型费率目录', 'settings', b => window.prismRateGovernance?.open?.(b), { navKey: 'rates' }));
       if (hasPerm('agent_asset:approve') && window.prismParityOps) {
-        adminItems.push(navItem('Agent 资产审批', 'sparkles', b => window.prismParityOps?.open?.(b, 'agent-releases'), { navKey: 'ops-agent-releases' }));
+        governanceItems.push(navItem('Agent 资产审批', 'sparkles', b => window.prismParityOps?.open?.(b, 'agent-releases'), { navKey: 'ops-agent-releases' }));
       }
-      const gAdmin = navGroup('平台管理后台', adminItems);
-      if (gAdmin) rail.append(gAdmin);
+      if (platformOwner && window.prismParityOps) {
+        governanceItems.push(navItem('企业资产发布审批', 'enterprise', b => window.prismParityOps?.open?.(b, 'enterprise-publications'), { navKey: 'ops-enterprise-publications' }));
+      }
+      if (r.report_templates) governanceItems.push(navItem('报告模板', 'report', b => window.prismReportTemplates?.open?.(b), { navKey: 'templates' }));
 
+      const opsItems = [
+        navItem('运行态势与审计', 'history', b => window.prismSections?.open?.(b, '/admin/operations?section=overview'), { navKey: 'ops-overview' }),
+      ];
       if (platformOwner) {
-        const superItems = [
-          navItem('钱包人工充值', 'plus', b => window.prismWalletAdmin?.open?.(b), { badge: '直充', navKey: 'wallet-admin' }),
-          ...(window.prismFinance ? [navItem('计费与退款流水', 'wallet', b => window.prismFinance.open(b), { navKey: 'finance' })] : []),
-          navItem('7×24 自动运维', 'sparkles', b => window.prismDashboards?.openAdminCommandCenter?.(b, { focusAutoLoop: true }), { badge: 'AutoLoop', navKey: 'admin-autoloop' }),
-        ];
-        if (window.prismParityOps) superItems.push(
-          navItem('企业资产发布审批', 'enterprise', b => window.prismParityOps?.open?.(b, 'enterprise-publications'), { navKey: 'ops-enterprise-publications' }),
-          navItem('Copilot 安全策略', 'shield', b => window.prismParityOps?.open?.(b, 'copilot-policy'), { navKey: 'ops-copilot-policy' }),
-        );
-        const gSuper = navGroup('最高平台治理', superItems);
-        if (gSuper) rail.append(gSuper);
+        opsItems.push(navItem('7×24 自动运维', 'sparkles', b => window.prismDashboards?.openAdminCommandCenter?.(b, { focusAutoLoop: true }), { badge: 'AutoLoop', navKey: 'admin-autoloop' }));
+        if (window.prismParityOps) opsItems.push(navItem('Copilot 安全策略', 'shield', b => window.prismParityOps?.open?.(b, 'copilot-policy'), { navKey: 'ops-copilot-policy' }));
+      }
+      opsItems.push(navItem('工单与反馈处理', 'chat', b => window.openPrismAdminActions?.(b, 'tickets'), { navKey: 'admin-tickets' }));
+
+      const moneyItems = [];
+      if (r.refund_review) moneyItems.push(navItem('财务复核与退款', 'wallet', b => window.openPrismAdminActions?.(b, 'refunds'), { navKey: 'admin-refunds' }));
+      if (window.prismRateGovernance) moneyItems.push(navItem('模型费率目录', 'settings', b => window.prismRateGovernance?.open?.(b), { navKey: 'rates' }));
+      if (platformOwner) {
+        moneyItems.push(navItem('钱包人工充值', 'plus', b => window.prismWalletAdmin?.open?.(b), { badge: '直充', navKey: 'wallet-admin' }));
+        if (window.prismFinance) moneyItems.push(navItem('计费与退款流水', 'wallet', b => window.prismFinance.open(b), { navKey: 'finance' }));
+      }
+      for (const [title, items] of [
+        ['总览与协同', overviewItems],
+        ['用户与权限', peopleItems],
+        ['治理与审批', governanceItems],
+        ['运行与安全', opsItems],
+        ['钱与账', moneyItems],
+      ]) {
+        const g = navGroup(title, items);
+        if (g) rail.append(g);
       }
     }
 
