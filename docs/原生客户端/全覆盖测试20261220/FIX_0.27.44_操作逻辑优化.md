@@ -48,3 +48,9 @@
 ## 4. 部署
 
 （待 4.10.62 部署后补）
+
+## 4. 部署（4.10.62）
+
+- `发布完成 2026-12-20T15:54:00Z`（DEPLOYED_AT_UTC 15:53:31Z，sha 5313687c…），备份 `code_review_20261220T154357Z_5313687c1a06.sql.gz`，独立恢复验证 188 表 / 128_butler_council，`ops-check.sh` EXIT=0 `status=ok`。
+- readyz：4.10.62 / 5313687c；buildInfo 4.10.62 / 5313687c / 15:43:55Z；cr_backend 234.5MiB / 768MiB；executors active。
+- 下载：`https://lijiadong.cn/downloads/latest-macos.json` → 0.27.44 / sha `2a6b65a2…` / 9804062 B；GET DMG → 200，sha256 一致。`/Applications/Prism.app` 已安装 0.27.44（本轮已复测后再装）。
