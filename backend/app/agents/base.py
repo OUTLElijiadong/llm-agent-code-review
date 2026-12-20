@@ -515,7 +515,9 @@ class BaseAgent:
                 elif isinstance(e, ledger.BillingError):
                     # A billing error may occur before send or while validating usage;
                     # the metering gate keeps any issued reservation frozen for review.
-                    last_error = "模型计费校验失败，调用已停止"
+                    _detail = str(e).strip().replace("\n", " ")[:160] or type(e).__name__
+                    _status = getattr(resp, "status_code", None) if resp is not None else None
+                    last_error = f"模型计费校验失败，调用已停止〔{_detail}；HTTP {_status}〕"
                     last_failure_kind = "billing_error"
                 else:
                     last_error = f"模型响应处理异常（类型：{type(e).__name__}）"
