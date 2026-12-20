@@ -312,6 +312,30 @@ def _ctx(message: dict[str, Any]) -> AgentContext:
     )
 
 
+def normalize_review_issue_titles(data: Any) -> None:
+    """给 code_reviewer 的 issues 补上 title（缺失时用 issue_type 兜底）。
+
+    code_reviewer 的输出契约为 severity/issue_type/line/description/suggestion，并不要求
+    title；而团队汇总校验会把无 title 的 finding 判成 bounded（finding_coverage_incomplete），
+    令任何带 issue 的 code_reviewer 团队任务都「部分完成」。这里只补标题，不改其它字段。
+    """
+    if not isinstance(data, dict):
+        return
+    issues = data.get("issues")
+    if not isinstance(issues, list):
+        return
+    for item in issues:
+        if not isinstance(item, dict):
+            continue
+        title = item.get("title")
+        if isinstance(title, str) and title.strip():
+            continue
+        fallback = str(item.get("issue_type") or "").strip()
+        if not fallback:
+            fallback = str(item.get("description") or "").strip().replace("\n", " ")[:60]
+        item["title"] = fallback or "未命名问题"
+
+
 def _as_mesh_result(result: AgentResult, *, action: str) -> dict[str, Any]:
     if result.success:
         return _result(
@@ -869,6 +893,7 @@ def _runtime_handler(
             ctx=ctx,
         )
         if result.success:
+            normalize_review_issue_titles(result.data)
             from app.ai.exceptions import ResultParseError
             from app.ai.result_parser import parse as parse_review_result
 

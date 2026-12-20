@@ -28,6 +28,26 @@ def test_mesh_line_offset_rejects_invalid_values(value):
         agent_mesh_dispatcher._validated_line_offset(value)
 
 
+def test_code_reviewer_issues_get_title_fallback_for_team_summary():
+    """code_reviewer 的 issue 契约没有 title；不补则团队汇总会判 finding_coverage_incomplete。"""
+    data = {"issues": [
+        {"severity": "info", "issue_type": "out_of_scope", "line": 1,
+         "description": "纯文本不是可分析代码", "suggestion": "无需修复"},
+        {"severity": "高", "issue_type": "SQL 注入", "line": 9,
+         "description": "拼接 SQL", "suggestion": "参数化", "title": "已有标题"},
+        {"severity": "低", "line": 2, "description": "没有任何类型字段的问题"},
+    ]}
+    agent_mesh_dispatcher.normalize_review_issue_titles(data)
+    assert [item["title"] for item in data["issues"]] == [
+        "out_of_scope", "已有标题", "没有任何类型字段的问题",
+    ]
+    # 非 issues 形状不报错；重复调用幂等。
+    agent_mesh_dispatcher.normalize_review_issue_titles({"ok": True})
+    agent_mesh_dispatcher.normalize_review_issue_titles(None)
+    agent_mesh_dispatcher.normalize_review_issue_titles(data)
+    assert data["issues"][1]["title"] == "已有标题"
+
+
 @pytest.mark.parametrize("value", [0, 1, 10_000_000])
 def test_mesh_line_offset_accepts_supported_values(value):
     assert agent_mesh_dispatcher._validated_line_offset(value) == value
