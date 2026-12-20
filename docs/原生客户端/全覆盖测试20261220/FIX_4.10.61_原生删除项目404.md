@@ -34,3 +34,11 @@ POST /api/projects/180/confirmed-deletion HTTP/1.1" 404 Not Found
 ## 部署与复测
 
 （部署完成后补。）
+
+## 部署与复测（2026-12-20 23:00 CST）
+
+- 4.10.61 发布：`发布完成 2026-12-20T14:58:09Z`（DEPLOYED_AT_UTC 14:57:40Z，sha e2325192…），备份 `code_review_20261220T144803Z_e2325192f1ca.sql.gz`，隔离恢复 188 表 / 128_butler_council，ops-check EXIT=0 ok，readyz 4.10.61，cr_backend ~245.7MiB/768MiB，executors active。
+- 复测：云端项目列表 → E2E 项目 → 删除项目 → 输入全名 → 确认删除 → **直接回到 云端项目列表，E2E 不再出现**；`POST /api/projects/180/confirmed-deletion` → **200**；DB project 180 `status=deleted`（14:58:32）。
+- 删除后：审查报告中心 22→21 条（E2E 报告消失）、问题中心 117→115 条（e2e 两条消失）、云端审查任务无 E2E。
+- 另新建第二个自建项目 **E2E-编辑测试-20261220-2300**（id 181）→ 编辑项目资料（改描述）→ 保存 → 详情显示新描述 → 走同一删除流程 → 列表消失（status deleted）。
+- 两个自建项目 180/181 均已删；未动任何原有数据（既有项目/报告/问题计数回到原样）。
