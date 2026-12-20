@@ -39,7 +39,7 @@ tags:
 
 - 复测步骤：登录 lijiadong → 本地源码审查 → 选择本地文件夹（/tmp/prism-native-click-fixture）→ app.js 打开 → omnibar `?/find token` → 点 `src/app.js:2` → omnibar `?打开审查报告中心` → 读 heading bounds / pill / 截图。
 - 未复验：失败文案去重（需再触发一次团队失败，本轮未重复）与 Esc 焦点兜底（见上）。这两项是纯展示/焦点小修，未发现副作用。
-- **待跟进（非本版修复）**：reviewer 团队任务成员模型调用 `billing_error`（`模型计费校验失败，调用已停止`；ai_call_log 23404/23411、team 490/491），admin 团队正常。详见巡检报告 §4；本轮未改后端计费代码。
+- **待跟进（非本版修复，后由 4.10.59 修复，见 FIX_4.10.59_团队billing修复.md）**：reviewer 团队任务成员模型调用 `billing_error`（`模型计费校验失败，调用已停止`；ai_call_log 23404/23411、team 490/491），admin 团队正常。详见巡检报告 §4；本轮未改后端计费代码。
 
 ## 4. 发布（v4.10.58）
 
