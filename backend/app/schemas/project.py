@@ -33,6 +33,11 @@ class ProjectIn(BaseModel):
         return normalize_plain_text(value, field_name="项目字段", allow_empty=True) if value is not None else None
 
 
+class ProjectConfirmedDeletionIn(BaseModel):
+    """原生客户端 deletion confirmation: must repeat the current project name."""
+    expected_name: str = Field(min_length=1, max_length=100)
+
+
 class ProjectUpdateIn(BaseModel):
     """更新项目请求体"""
     project_name: Optional[str] = Field(default=None, min_length=1, max_length=100)

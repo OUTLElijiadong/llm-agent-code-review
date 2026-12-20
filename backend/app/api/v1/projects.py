@@ -22,6 +22,7 @@ from app.core.rbac_dependency import require_permission
 from app.models.user import User
 from app.schemas.common import PageOut, Resp
 from app.schemas.project import (
+    ProjectConfirmedDeletionIn,
     ProjectDetailOut,
     ProjectIn,
     ProjectOut,
@@ -363,5 +364,22 @@ def delete_project(project_id: int, db: Session = Depends(get_db),
         db, user, "project_delete",
         target_type="project", target_id=str(project_id),
         detail="删除项目(软删, 含审查历史入口)",
+    )
+    return Resp(data=None)
+
+
+@router.post("/{project_id}/confirmed-deletion", response_model=Resp[None],
+             dependencies=[Depends(require_permission(PermissionCode.PROJECT_DELETE))])
+def confirm_delete_project(project_id: int, payload: ProjectConfirmedDeletionIn,
+                           db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """原生客户端确认删除项目：项目名与 expected_name 一致时软删除（再读会 404）。"""
+    detail = project_service.get_project(db, user, project_id)
+    if str(detail.get("project_name") or "") != payload.expected_name:
+        raise ConflictError("项目名称不一致，请刷新后重试")
+    project_service.delete_project(db, user, project_id)
+    audit_service.log(
+        db, user, "project_delete",
+        target_type="project", target_id=str(project_id),
+        detail="原生客户端确认删除项目(软删, 含审查历史入口)",
     )
     return Resp(data=None)
