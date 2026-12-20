@@ -2111,7 +2111,26 @@
     return rawTarget;
   }
 
+  // 纯能力介绍/自我介绍：本地秒回，不启动团队（避免「你能做什么」也组队 25 秒、并防止临时成员把自身限制说成小菱的限制）。
+  const CAPABILITY_INTRO_RE = /^(?:你好[，,\s]*)?(?:请问[，,\s]*)?(?:小菱|你)(?:是(?:谁|做什么的)?|能(?:帮我)?做(?:些)?什么|能干什么|会(?:做|干)(?:些)?什么|有什么(?:功能|能力|用处)|有哪些(?:功能|能力)|可以帮我做什么|能为我做什么)[？?。.!！\s]*$/;
+  function capabilityIntroAnswer() {
+    return [
+      '小菱是 Prism 平台上的智能助手，可以帮你：',
+      '',
+      '· 查看云端项目、审查任务和审查报告；',
+      '· 发起代码审查（选项目/文件 → 看进度 → 看报告与问题详情）；',
+      '· 组织多成员专家团队做只读复核并汇总核验；',
+      '· 查看安全态势与规则库、渗透测试与双人授权、操作审计等（按你的权限）。',
+      '',
+      '把具体问题或项目名直接发我，我来处理。',
+    ].join('\n');
+  }
+
   async function interceptSend(panel, text) {
+    if (CAPABILITY_INTRO_RE.test(String(text || '').trim())) {
+      appendSyntheticRichTurn(text, { answer: capabilityIntroAnswer(), status: 'completed' });
+      return true;
+    }
     // 0. 微信扫码绑定优先于页面点击/团队编排，确保「绑定微信」始终直接出二维码
     if (surfaceMode === 'admin' && /微信/.test(text) && /(绑定|配置|二维码|推送)/.test(text)) {
       try {
