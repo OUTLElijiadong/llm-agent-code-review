@@ -792,7 +792,7 @@
         await call(request);
         window.prismCache?.invalidate('library:');
         if(!current(step))return;
-        if(deleting)await showList('projects',1);else await detail(row.id);
+        if(deleting){ window.prismUX?.toast?.(`已删除项目「${row.title}」`); await showList('projects',1); } else await detail(row.id);
       } catch(error) {
         if(!current(step))return;
         message.textContent=String(error?.message || error)+' 请先重新读取项目。';

@@ -335,35 +335,35 @@
       if (list.includes(key)) tiles.push(button(label, icon, b => window.prismLibrary.openContent(key, b)));
     };
     if (admin) {
-      tiles.push(button('用户与权限', 'shield', b =>
+      tiles.push(button('用户与权限中心', 'shield', b =>
         window.prismRbacCenter ? window.prismRbacCenter.open(b, 'users') : window.prismSections.open(b, '/admin/access?section=users'),
       ));
-      tiles.push(button('角色权限分配', 'key', b =>
+      tiles.push(button('角色与权限树配置', 'key', b =>
         window.prismRbacCenter ? window.prismRbacCenter.open(b, 'roles') : window.prismSections.open(b, '/admin/access?section=roles'),
       ));
-      tiles.push(button('审批中心', 'tasks', b =>
+      tiles.push(button('治理与审批中心', 'tasks', b =>
         window.prismParityOps ? window.prismParityOps.open(b, 'approvals') : window.prismSections.open(b, '/admin/governance?section=approvals'),
       ));
-      dest('运行与审计', 'history', '/admin/operations?section=overview');
-      if (rights.refund_review === true) tiles.push(button('财务复核', 'wallet', b => window.openPrismAdminActions(b, 'refunds')));
-      tiles.push(button('支持工单', 'chat', b => window.openPrismAdminActions(b, 'tickets')));
+      dest('运行态势与审计', 'history', '/admin/operations?section=overview');
+      if (rights.refund_review === true) tiles.push(button('财务复核与退款', 'wallet', b => window.openPrismAdminActions(b, 'refunds')));
+      tiles.push(button('工单与反馈处理', 'chat', b => window.openPrismAdminActions(b, 'tickets')));
     } else {
-      if (reviewer) { library('tasks', '审查任务', 'tasks'); library('reports', '审查报告', 'report'); }
-      library('projects', '我的项目', 'folder');
-      if (!reviewer) { library('tasks', '审查任务', 'tasks'); library('reports', '审查报告', 'report'); }
+      if (reviewer) { library('tasks', '云端审查任务', 'tasks'); library('reports', '审查报告中心', 'report'); }
+      library('projects', '云端项目列表', 'folder');
+      if (!reviewer) { library('tasks', '云端审查任务', 'tasks'); library('reports', '审查报告中心', 'report'); }
       if (perms.has('review:start') && window.prismQualityReview) {
         tiles.push(button('发起云端审查', 'sparkles', b => window.prismQualityReview.open(b)));
       }
       if (perms.has('security:view') && window.prismParityOps) {
-        tiles.push(button('安全态势与规则', 'shield', b => window.prismParityOps.open(b, 'security')));
+        tiles.push(button('安全态势与规则库', 'shield', b => window.prismParityOps.open(b, 'security')));
       }
       if (perms.has('pentest:view') && window.prismParityOps) {
-        tiles.push(button('渗透测试与授权', 'globe', b => window.prismParityOps.open(b, 'pentest')));
+        tiles.push(button('渗透测试与双人授权', 'globe', b => window.prismParityOps.open(b, 'pentest')));
       }
-      tiles.push(button('我的钱包', 'wallet', b => window.prismAccountWallet.open(b)));
-      if (rights.audit) tiles.push(button('操作审计', 'history', b => window.prismRecords.open('audit', b)));
-      if (rights.agent_studio) dest('Agent 工坊', 'grid', '/agents?section=studio');
-      if (rights.enterprise_member === false) library('forum', '开发者论坛', 'chat');
+      tiles.push(button('钱包与积分账单', 'wallet', b => window.prismAccountWallet.open(b)));
+      if (rights.audit) tiles.push(button('操作审计日志', 'history', b => window.prismRecords.open('audit', b)));
+      if (rights.agent_studio) dest('智能体工坊', 'grid', '/agents?section=studio');
+      if (rights.enterprise_member === false) library('forum', '开发者社区论坛', 'chat');
     }
     if (rights.enterprise_member === true) {
       const companyList = Array.isArray(rights.companies) ? rights.companies : [];

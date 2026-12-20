@@ -1638,7 +1638,7 @@
       details.open = thinkingOpenByTurn.get(turn.id) === true;
       details.addEventListener('toggle', () => thinkingOpenByTurn.set(turn.id, details.open));
       const summarySuffix = problems.length
-        ? ` · ${problems.length} 项未完成：${problems.slice(0, 2).map(e => e.title).join('、')}${turn.status === 'completed' ? '（不影响已给出的回答）' : ''}` : '';
+        ? ` · ${problems.length} 项未完成：${Array.from(new Set(problems.map(e => e.title))).slice(0, 2).join('、')}${turn.status === 'completed' ? '（不影响已给出的回答）' : ''}` : '';
       details.append(el('summary', '', `处理记录（${entries.length}）${summarySuffix}`));
       const list = el('ul', 'prism-thinking-steps');
       for (const entry of entries) list.append(el('li', '', `${entry.title} · ${entry.detail}`));

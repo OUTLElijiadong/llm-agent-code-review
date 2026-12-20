@@ -68,6 +68,8 @@
       const project = el('select');
       project.setAttribute('aria-label', '云端项目');
       project.add(new Option('选择云端项目', ''));
+      const recentHint = el('p');
+      recentHint.className = 'role-note';
       const name = el('input');
       name.maxLength = 100;
       const nameLabel = el('label', '任务名称（选填）');
@@ -118,6 +120,7 @@
       let projectPage = 0;
       let filePage = 0;
       let fileTurn = 0;
+      let recentHintShown = false;
       let posting = false;
       const moreProjects = button('读取更多项目', () => loadProjects());
       const moreFiles = button('读取更多文件', () => loadFiles());
@@ -164,6 +167,10 @@
           })();
           if (!project.value && desired && Array.from(project.options).some(o => o.value === String(desired))) {
             project.value = String(desired);
+            if (!preselectProjectId && !recentHintShown) {
+              recentHint.textContent = '已带入最近查看的项目（可改选）。';
+              recentHintShown = true;
+            }
             project.dispatchEvent(new Event('change'));
           } else if (!project.value) {
             status.textContent = project.options.length > 1 ? '' : '当前没有可审查的项目。';
@@ -230,7 +237,7 @@
       files.append(fileToolbar, rows, moreFiles);
       const panel = el('fieldset');
       panel.className = 'library-form';
-      panel.append(project, moreProjects, nameLabel, files, submit);
+      panel.append(project, recentHint, moreProjects, nameLabel, files, submit);
       body.replaceChildren(panel);
       status.textContent = '正在读取项目…';
       await loadProjects();

@@ -379,6 +379,8 @@
     });
     rail.append(cmdBtn);
 
+    let deferredPersonalGroup = null;
+
     if (inEnterprise) {
       const selected = window.prismEnterpriseHome?.selected();
       const companyLink = (label, glyph, action, navKey) => {
@@ -480,7 +482,9 @@
         personalItems.push(navItem('操作审计日志', 'history', b => window.prismRecords?.open?.('audit', b), { navKey: 'audit' }));
       }
       const gPersonal = navGroup('社区与账户', personalItems);
-      if (gPersonal) rail.append(gPersonal);
+      // 管理员：管理分组在前（总览→权限→治理→运行→钱），社区与账户放最后。
+      if (gPersonal && !isAdmin) rail.append(gPersonal);
+      deferredPersonalGroup = isAdmin ? gPersonal : null;
     }
 
     // 3. Admin Navigation Groups — 按用户问题域分组（总览 / 权限 / 治理 / 运行 / 钱）
@@ -539,6 +543,7 @@
         const g = navGroup(title, items);
         if (g) rail.append(g);
       }
+      if (deferredPersonalGroup) rail.append(deferredPersonalGroup);
     }
 
     syncVisibility();
