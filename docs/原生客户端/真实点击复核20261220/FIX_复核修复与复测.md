@@ -74,3 +74,17 @@ tags:
 - **P1-2 长链路**：本轮做了状态对账与延迟重读的代码修复及自动化测试，但没有再次跑一遍完整的「backup_database → 等待补充 → 团队失败 → 再读」真机长链路（模型耗时较长，且上一轮该链路的「团队未完成」经 DB 核对是 team 488 真失败 + team 487 已完成两轮混排）。建议下一轮用 admin 触发 waiting_input 时重点看顶部状态是否随最新一轮收敛。
 - 真机 1024×768 / 560×400 仅无头量测；未用真机窗口缩放验证。
 - `browser_actions` 形状不匹配、审批卡片等静态候选未改（无真机可复现路径，未擅自重构）。
+
+## 5. 生产发布（v4.10.57）
+
+- 发布提交（代码）：`b679ae5a25fcbf080b6b0492df8cfb6503754827`
+- 发布方式：增量 Git bundle（23,887,848 B，SHA256 `fd69b734a62b0ddfca30a6afadb19599d5dbb9ac983d2e7445b68444d89c30c9`，前置 `b8d0a32b`）→ `/opt/code-review` 精确 checkout → `deploy.sh all --revision b679ae5… --confirm-no-external-chat-writers`。
+- 走 119 门：先 `systemctl stop prism-ops-executor prism-sandbox-executor`（均为 active→inactive），再带确认开关发布。第一次因未带开关在 `chat_authority_preflight` 被拦（尚未改动任何状态）；停写后第二次成功。
+- 发布完成：`2026-12-20T12:30:03Z`（`current.env` DEPLOYED_AT_UTC `12:29:32Z`）；回退点 previous = `b8d0a32b` / 4.10.56。
+- 迁移：无新增，`alembic=128_butler_council`；隔离恢复验证通过（cr_testdb，tables=188）。
+- 备份：`/opt/code-review/backups/code_review_20261220T121935Z_b679ae5a25fc.sql.gz`（约 956 MB，gzip/checksum ok；ops-check 读取）。
+- 镜像：`prism-backend:b679ae5a…`、`prism-frontend:b679ae5a…`、`prism-decoy:4.10.57`；cr_backend / cr_frontend / cr_mysql / cr_clamav healthy。
+- 公网：`/readyz` → `{"status":"ready","version":"4.10.57","release":"b679ae5a…"}`；`/healthz` status ok；前端 buildInfo：`4.10.57` / `b679ae5a…` / 构建时间 2026-12-20T12:19:34Z；`/downloads/latest-macos.json` version `0.27.42`、sha256 `94b7582d…`、size 9,146,704，DMG HEAD 200。
+- 发布后恢复：`systemctl start prism-ops-executor prism-sandbox-executor` → 两者 active。
+- `./ops-check.sh` → EXIT=0，`status=ok`，`can_continue=true`，summary「全部生产关键检查通过」：release/containers/disk(73%)/memory(33%)/backup/restore/alembic/https 全 ok。
+- 本文件在发布之后另有一次 docs-only 提交（不影响生产 RELEASE_SHA=b679ae5a…）。
