@@ -170,7 +170,7 @@ describe('AppSidebar ordinary member navigation', () => {
     await nextTick()
     const personalToggle = wrapper.findAll('.nav-group-toggle').find(item => item.text().includes('个人空间'))!
     expect(personalToggle.attributes('aria-expanded')).toBe('true')
-    expect(wrapper.get('[data-route="/billing"]').text()).toBe('我的钱包')
+    expect(wrapper.get('[data-route="/billing"]').text()).toBe('钱包与积分账单')
     wrapper.unmount()
   })
 

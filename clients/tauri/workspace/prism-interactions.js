@@ -699,10 +699,9 @@
     if (!shouldTrackField(el)) return;
     const val = String(el.value || '');
     if (el.required && !val.trim()) {
-      // 只是 Tab 经过空字段不应立刻报红（新手会被「此项为必填内容」吓到）；
-      // 编辑过或已尝试提交后再提示。
-      if (!fieldWasTouched(el)) { showFieldError(el, ''); return; }
-      showFieldError(el, '此项为必填内容');
+      // 空必填字段不在 blur 时报红：只是 Tab 经过或刚打开弹窗时不应被「此项为必填内容」吓到。
+      // 提交时由 form.reportValidity() 的原生校验提示负责。
+      showFieldError(el, '');
       return;
     }
     if (el.minLength > 0 && val.length > 0 && val.length < el.minLength) {
