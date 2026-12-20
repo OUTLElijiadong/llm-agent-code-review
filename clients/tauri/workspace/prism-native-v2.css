@@ -1396,3 +1396,40 @@ dialog#workspace-search-dialog input[type="search"] {
     animation: none;
   }
 }
+
+/* 1024×768（980–1160 停靠）小菱头部与快捷 chip 防挤压：标题单行、按钮收窄、chip 换行 */
+@media (min-width: 980px) and (max-width: 1160px) {
+  #assistant-chat-panel:not([hidden]) .app-sheet-header {
+    padding: 6px 10px;
+    gap: 4px;
+    min-height: 42px;
+  }
+  #assistant-chat-panel #assistant-chat-title {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    font-size: 15px;
+    letter-spacing: 0;
+  }
+  #assistant-chat-panel .app-sheet-header :is(#assistant-window-expand, #close-assistant-chat) {
+    padding: 4px 8px;
+    font-size: 12px;
+    min-height: 28px;
+  }
+  #assistant-chat-panel .prism-runtime-pill {
+    max-width: 76px;
+    padding-inline: 7px;
+    gap: 4px;
+  }
+  #assistant-chat-panel .prism-quick-chips.is-composer-bar {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    row-gap: 4px;
+  }
+}
+
+/* 停靠态窄列的快捷 chip 允许换行，避免最后一个 chip 被截在窗口外（1240/1280 本地源码） */
+#assistant-chat-panel:not(.is-custom-bounds) .prism-quick-chips.is-composer-bar {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  row-gap: 4px;
+}

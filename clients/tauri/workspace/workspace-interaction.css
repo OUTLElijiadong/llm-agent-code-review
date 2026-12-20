@@ -65,6 +65,7 @@ dialog:has(> #assistant-chat-panel:not([hidden])) { max-width:calc(100vw - var(-
     margin-right:0; padding-bottom:0; grid-template-columns:minmax(95px,22%) minmax(0,1fr); }
   .workbench-grid:has(> #assistant-chat-panel:not([hidden])) > :not(.assistant-chat-sheet) { display:revert; }
   .workbench-grid:has(> #assistant-chat-panel:not([hidden])) > .project-rail { display:flex; }
+  body.on-role-home .workbench-grid:has(> #assistant-chat-panel:not([hidden])) > .project-rail { display:none !important; }
   dialog:has(> #assistant-chat-panel:not([hidden])) { max-width:calc(100vw - 16px); margin-inline:auto; max-height:40dvh; margin-top:8px; }
   .bar .actions { flex-wrap:wrap; gap:4px; }
   #close-assistant-chat.wide-control { display:inline-flex; }

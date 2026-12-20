@@ -86,6 +86,25 @@
     ['本地源码', '本地源码审查'],
     ['本地项目', '本地源码审查'],
     ['首页', '角色首页总览'],
+    // 管理端入口（原表把「报告」「审批」等短别名排在前面，且缺少这些管理页名）
+    ['报告模板', '报告模板'],
+    ['财务复核与退款', '财务复核与退款'],
+    ['财务复核', '财务复核与退款'],
+    ['退款复核', '财务复核与退款'],
+    ['角色与权限树配置', '角色与权限树配置'],
+    ['权限点字典', '权限点字典'],
+    ['Agent 资产审批', 'Agent 资产审批'],
+    ['Agent 发布审批', 'Agent 发布审批'],
+    ['企业资产发布审批', '企业资产发布审批'],
+    ['企业共享资产审批', '企业共享资产审批'],
+    ['钱包人工充值', '钱包人工充值'],
+    ['计费与退款流水', '计费与退款流水'],
+    ['7×24 自动运维', '7×24 自动运维'],
+    ['自动运维', '7×24 自动运维'],
+    ['AutoLoop', '7×24 自动运维'],
+    ['运行态势与审计', '运行态势与审计'],
+    ['工单与反馈处理', '工单与反馈处理'],
+    ['数据大屏', '系统全景大屏'],
   ];
 
   let kbContext = null;
@@ -2078,7 +2097,10 @@
     const rawTarget = m[1].replace(/[。！!？?]+$/, '').trim();
     if (!rawTarget) return null;
     const lower = rawTarget.toLowerCase();
-    for (const [alias, canonical] of NAV_ALIASES) {
+    // 长别名优先：「报告模板」不应被更早登记的短别名「报告」抢先命中，
+    // 「Agent 资产审批」也不应被「审批」抢先命中。
+    const ordered = [...NAV_ALIASES].sort((a, b) => String(b[0]).length - String(a[0]).length);
+    for (const [alias, canonical] of ordered) {
       if (lower.includes(alias.toLowerCase())) return canonical;
     }
     return rawTarget;
@@ -2438,7 +2460,10 @@
     panelEl.classList.add('is-custom-bounds');
     if (save) {
       try {
-        localStorage.setItem(XL_BOUNDS_KEY, JSON.stringify({ left: l, top: t, width: w, height: h }));
+        // 自定义拖拽/缩放只在本会话保留：重启后回到默认停靠，避免上次拖出来的
+        // 493×730 之类尺寸在新会话里直接盖住主区（真机复核反馈）。
+        sessionStorage.setItem(XL_BOUNDS_KEY, JSON.stringify({ left: l, top: t, width: w, height: h }));
+        localStorage.removeItem(XL_BOUNDS_KEY);
       } catch {
         /* ignore */
       }
@@ -2449,6 +2474,7 @@
     if (!panelEl) return;
     panelEl.classList.remove('is-custom-bounds');
     try {
+      sessionStorage.removeItem(XL_BOUNDS_KEY);
       localStorage.removeItem(XL_BOUNDS_KEY);
     } catch {
       /* ignore */
@@ -2463,7 +2489,7 @@
       return;
     }
     try {
-      const raw = localStorage.getItem(XL_BOUNDS_KEY);
+      const raw = sessionStorage.getItem(XL_BOUNDS_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (parsed && Number.isFinite(parsed.left) && Number.isFinite(parsed.top) && Number.isFinite(parsed.width) && Number.isFinite(parsed.height)) {
@@ -2482,6 +2508,8 @@
     const panelEl = document.getElementById('assistant-chat-panel');
     if (!panelEl || xlWindowBound) return;
     xlWindowBound = true;
+    // 旧版把自定义 bounds 写进 localStorage，会跨启动恢复成奇怪尺寸；升级时清掉。
+    try { localStorage.removeItem(XL_BOUNDS_KEY); } catch { /* ignore */ }
 
     const header = panelEl.querySelector('.app-sheet-header');
     const closeBtn = document.getElementById('close-assistant-chat');

@@ -189,7 +189,36 @@
       }
       groups.get(section.group).append(action(section.title, () => detail(section)));
     }
-    if (!groups.size) status.textContent = term ? '没有匹配的分区，可直接让小菱处理。' : '此账户暂无可用分区。';
+    // 主导航入口（侧栏）也纳入「搜索全部分区」：此前这里只检索 sections 分区，
+    // 用户搜「钱包」「报告」时找不到侧栏里真实存在的 钱包与积分账单 / 审查报告中心。
+    const railNav = [...document.querySelectorAll('#prism-nav-rail .prism-nav-item')]
+      .map((btn, index) => ({
+        key: `mainnav:${index}`,
+        title: String(btn.querySelector('span')?.textContent || btn.textContent || '').replace(/[▾▸]/g, '').trim(),
+        btn,
+      }))
+      .filter(item => item.title && !item.btn.hidden);
+    let navHits = [];
+    if (term && railNav.length) {
+      navHits = window.prismPinyin
+        ? window.prismPinyin.rankWithFrecency(railNav, rawValue, {}, item => ({ key: item.key, title: item.title, extra: '主导航' }))
+        : railNav.filter(item => item.title.toLocaleLowerCase().includes(term));
+      if (navHits.length) {
+        const navGroup = element('section');
+        navGroup.append(element('h3', '主导航'));
+        const navList = element('div');
+        navList.className = 'sections-options';
+        for (const item of navHits.slice(0, 8)) {
+          navList.append(action(item.title, () => {
+            dialog.close();
+            item.btn.click();
+          }));
+        }
+        navGroup.append(navList);
+        body.append(navGroup);
+      }
+    }
+    if (!groups.size && !navHits.length) status.textContent = term ? '没有匹配的分区，可直接让小菱处理。' : '此账户暂无可用分区。';
     if (term) {
       const butlerBox = element('section');
       butlerBox.className = 'prism-sections-butler-fallback';

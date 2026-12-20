@@ -4038,15 +4038,6 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
   box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24), 0 4px 16px rgba(15, 23, 42, 0.08) !important;
 }
 
-body:has(#assistant-chat-panel.is-custom-bounds:not([hidden]))::after {
-  content: '';
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.14);
-  pointer-events: none;
-  z-index: 36;
-}
-
 @media (max-width: 820px) {
   #assistant-chat-panel.assistant-chat-sheet.is-custom-bounds:not([hidden]) {
     left: 8px;
@@ -6028,3 +6019,13 @@ mark.prism-ed-find-hit.is-current {
 }
 
 
+/* 560×400（≤820 宽且 ≤480 高）：先保输入框可达 —— 隐藏快捷 chip、压缩对话区最小高 */
+@media (max-width: 820px) and (max-height: 480px) {
+  #assistant-chat-panel #assistant-quick-prompts { display: none !important; }
+  #assistant-chat-panel .assistant-chat-turns { min-height: 44px; }
+  #assistant-chat-panel .assistant-chat-compose { padding: 4px 8px; gap: 3px; }
+  #assistant-chat-panel .assistant-chat-compose textarea { min-height: 30px; max-height: 44px; }
+  #assistant-chat-panel .assistant-chat-status,
+  #assistant-chat-panel #assistant-chat-error { max-height: 2.6em; }
+  #assistant-chat-panel .assistant-kb-bar { max-height: 18%; }
+}

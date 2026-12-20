@@ -23,9 +23,9 @@ body.on-role-home .editor-canvas {display:block;overflow:auto;min-width:0;backgr
 .role-links {display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 22px}
 .role-links svg,.role-rows svg {width:17px;height:17px;flex:none;vertical-align:middle;margin-right:7px;color:#646087}
 .role-block {margin:14px 0;padding:clamp(16px,2.6vw,28px);border:1px solid #dcdae5;background:#fff;border-radius:18px}
-.role-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:12px 18px;min-height:65px;margin:0}
+.role-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(168px,100%),1fr));gap:12px 18px;min-height:65px;margin:0}
 .role-metrics dt {font-size:13px;color:#605e72}
-.role-metrics dd {margin:6px 0 0;font-weight:580;font-variant-numeric:tabular-nums;line-height:1.2;font-size:clamp(20px,2.1vw,31px);overflow-wrap:anywhere}
+.role-metrics dd {margin:6px 0 0;font-weight:580;font-variant-numeric:tabular-nums;line-height:1.2;font-size:clamp(18px,1.8vw,26px);overflow-wrap:normal;word-break:keep-all}
 .role-values[aria-busy="true"] {min-height:64px}
 .role-values>h3 {border-top:1px solid #e9e8ef;padding-top:18px;margin-top:16px!important}
 .role-rows {list-style:none;padding:0;margin:0}

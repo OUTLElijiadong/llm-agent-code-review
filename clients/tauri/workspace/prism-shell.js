@@ -622,6 +622,11 @@
       }
     }
     syncActiveNav();
+    // 切页后把侧栏定位到当前项，没有当前项时回到顶部；否则上一页的侧栏滚动位置会残留，
+    // 用户会找不到「切换空间 / 搜索全部分区」等顶部入口（真机复核发现）。
+    const currentNav = rail.querySelector('.prism-nav-item[aria-current="page"]');
+    if (currentNav) currentNav.scrollIntoView({ block: 'nearest' });
+    else rail.scrollTop = 0;
   });
 
   new MutationObserver(() => {

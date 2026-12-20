@@ -171,7 +171,7 @@
     clearChallenge();
     const registering = view === 'register';
     const signed = view === 'signed';
-    byId('desktop-account-title').textContent = signed ? '登录账户' : registering ? '注册 Prism 账户' : '登录 Prism';
+    byId('desktop-account-title').textContent = signed ? '当前账户' : registering ? '注册 Prism 账户' : '登录 Prism';
     if (inlineActive()) {
       const emptyTitle = byId('workspace-empty-title');
       if (emptyTitle) emptyTitle.textContent = registering ? '创建 Prism 账户' : '登录工作台';

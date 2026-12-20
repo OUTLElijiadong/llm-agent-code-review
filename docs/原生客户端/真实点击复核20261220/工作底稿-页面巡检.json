@@ -1,0 +1,94 @@
+[
+  {
+    "name": "角色首页总览",
+    "heading": [
+      "Prism",
+      "审查工作台",
+      "数据总览",
+      "正在执行的任务 (0)"
+    ],
+    "err": false,
+    "title": ""
+  },
+  {
+    "name": "本地源码审查",
+    "heading": [
+      "Prism",
+      "本地源码审查工作区",
+      "选择本地源码目录",
+      "云端项目同步与发起"
+    ],
+    "err": false,
+    "title": ""
+  },
+  {
+    "name": "云端项目列表",
+    "heading": [
+      "Prism",
+      "云端项目",
+      "小菱"
+    ],
+    "err": false,
+    "title": ""
+  },
+  {
+    "name": "发起云端审查",
+    "heading": [
+      "发起云端代码审查"
+    ],
+    "err": false,
+    "title": ""
+  },
+  {
+    "name": "云端审查任务",
+    "error": "button not found"
+  },
+  {
+    "name": "任务进度中心",
+    "error": "button not found"
+  },
+  {
+    "name": "审查报告中心",
+    "error": "button not found"
+  },
+  {
+    "name": "缺陷与问题追踪",
+    "error": "button not found"
+  },
+  {
+    "name": "安全态势与规则库",
+    "error": "button not found"
+  },
+  {
+    "name": "智能体工坊",
+    "error": "button not found"
+  },
+  {
+    "name": "个人知识库",
+    "error": "button not found"
+  },
+  {
+    "name": "共享资产市场",
+    "error": "button not found"
+  },
+  {
+    "name": "开发者社区论坛",
+    "error": "button not found"
+  },
+  {
+    "name": "我的 Token 用量",
+    "error": "button not found"
+  },
+  {
+    "name": "钱包与积分账单",
+    "error": "button not found"
+  },
+  {
+    "name": "技术支持工单",
+    "error": "button not found"
+  },
+  {
+    "name": "操作审计日志",
+    "error": "button not found"
+  }
+]

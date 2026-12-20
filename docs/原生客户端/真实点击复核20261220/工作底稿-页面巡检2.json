@@ -1,0 +1,78 @@
+[
+  {
+    "name": "安全态势与规则库",
+    "hs": [
+      "Prism",
+      "安全态势扫描与自定义审查规则库",
+      "发起项目级深度安全扫描",
+      "审查规则列表 (116)"
+    ],
+    "err": false,
+    "win": "安全态势扫描与自定义审查规则库 — Prism"
+  },
+  {
+    "name": "智能体工坊",
+    "hs": [
+      "Prism",
+      "创建与测试"
+    ],
+    "err": false,
+    "win": "创建与测试 — Prism"
+  },
+  {
+    "name": "个人知识库",
+    "hs": [
+      "Prism",
+      "个人知识库"
+    ],
+    "err": false,
+    "win": "个人知识库 — Prism"
+  },
+  {
+    "name": "共享资产市场",
+    "hs": [
+      "Prism",
+      "开源 Agent"
+    ],
+    "err": false,
+    "win": "开源 Agent — Prism"
+  },
+  {
+    "name": "开发者社区论坛",
+    "hs": [
+      "Prism",
+      "开发者论坛",
+      "开发者社区讨论区"
+    ],
+    "err": false,
+    "win": "开发者论坛 — Prism"
+  },
+  {
+    "name": "我的 Token 用量",
+    "hs": [
+      "Prism",
+      "各层级账户与企业 Token 消耗详情",
+      "每日 Token 消耗波形 (2026-11-21 至 2026-12-20 · UTC)"
+    ],
+    "err": false,
+    "win": "各层级账户与企业 Token 消耗详情 — Prism"
+  },
+  {
+    "name": "技术支持工单",
+    "hs": [
+      "Prism",
+      "我的工单"
+    ],
+    "err": false,
+    "win": "我的工单 — Prism"
+  },
+  {
+    "name": "操作审计日志",
+    "hs": [
+      "Prism",
+      "操作审计"
+    ],
+    "err": false,
+    "win": "操作审计 — Prism"
+  }
+]

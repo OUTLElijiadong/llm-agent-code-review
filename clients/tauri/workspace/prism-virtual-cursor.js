@@ -5,7 +5,9 @@
     const clean = String(raw || '').replace(/[。！!？?]+$/, '').trim();
     if (!clean) return '';
     const lower = clean.toLowerCase();
-    for (const entry of aliases || []) {
+    // 长别名优先，避免「报告模板」被短词「报告」抢先截走。
+    const ordered = [...(aliases || [])].sort((a, b) => String(b?.[0] || '').length - String(a?.[0] || '').length);
+    for (const entry of ordered) {
       if (!Array.isArray(entry) || entry.length < 2) continue;
       if (lower.includes(String(entry[0] || '').toLowerCase())) {
         return String(entry[1] || clean);
@@ -17,33 +19,47 @@
   function parseNaturalUiPlan(text, aliases = []) {
     const trimmed = String(text || '').trim();
     if (!trimmed) return [];
-    const hasUiLead = /^(?:帮我|请)?(?:用鼠标)?(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|搜索|查找|筛选|在.+?(?:输入|搜索|填入))/.test(trimmed);
+    const lead = trimmed.match(/^(?:(?:请|麻烦|可以|能否|你能|我想|我要|帮我|帮忙)\s*)*(?:用鼠标)?\s*/);
+    const body = trimmed.slice(lead ? lead[0].length : 0).trim();
+    const hasUiLead = /^(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|查看|看看|看一下|去|搜索|查找|筛选|在.+?(?:输入|搜索|填入))/.test(body);
     if (!hasUiLead) return [];
 
-    const chunks = trimmed
-      .replace(/^(?:帮我|请)?(?:用鼠标)?\s*/, '')
-      .split(/\s*(?:然后|接着|之后|并且|再|，|,)\s*/)
+    const chunks = body
+      .split(/\s*(?:然后|接着|之后|并且|再|，|,|、|；|;|\s+和\s*(?=(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|查看|看看|去|搜索|查找)))\s*/)
       .map((s) => s.trim())
       .filter(Boolean);
 
     const steps = [];
-    for (const chunk of chunks) {
-      const fillMatch = chunk.match(/^(?:在\s*(.+?)\s*(?:里|中)?\s*)?(?:搜索|查找|输入|填入|筛选)(?:一下)?\s*[「"'`]?(.+?)[」"'`]?$/);
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
+      const fillMatch = chunk.match(/^(?:在\s*(.+?)\s*(?:里|中)?\s*)?(搜索|查找|输入|填入|筛选)(?:一下)?\s*[「"'`]?(.+?)[」"'`]?$/);
       if (fillMatch) {
         const target = fillMatch[1] ? resolveAliasTarget(fillMatch[1], aliases) : '搜索';
-        const val = String(fillMatch[2] || '').replace(/[。！!？?]+$/, '').trim();
+        const verb = fillMatch[2] || '';
+        const val = String(fillMatch[3] || '').replace(/[。！!？?]+$/, '').trim();
         if (val) {
-          steps.push({ action: 'fill', target, value: val, stepLabel: `填入「${val}」` });
+          steps.push({
+            action: 'fill', target, value: val,
+            // 「搜索/查找/筛选」是查询意图，填完值后还要提交所属表单；「输入/填入」只是赋值。
+            submit: /^(搜索|查找|筛选)$/.test(verb),
+            stepLabel: `填入「${val}」`,
+          });
           continue;
         }
       }
-      const clickMatch = chunk.match(/^(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|查看|点)(?:一下|到)?\s*(.+)$/);
+      const clickMatch = chunk.match(/^(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|查看|看看|看一下|去|点)(?:一下|到)?\s*(.+)$/);
       if (clickMatch) {
         const target = resolveAliasTarget(clickMatch[1], aliases);
         if (target) {
           const readable = String(target).split('|')[0].trim() || target;
           steps.push({ action: 'click', target, stepLabel: readable });
         }
+        continue;
+      }
+      // 「打开 A、B」/「打开 A 和 B」拆分后，后续 chunk 常只剩裸目标名（B）。
+      if (i > 0) {
+        const target = resolveAliasTarget(chunk, aliases);
+        if (target) steps.push({ action: 'click', target, stepLabel: String(target).split('|')[0].trim() || target });
       }
     }
     return steps.slice(0, 6);
@@ -125,6 +141,13 @@
     svg.setAttribute('viewBox', `0 0 ${Math.max(1, window.innerWidth)} ${Math.max(1, window.innerHeight)}`);
   }
 
+  // 顶部导航高 38–66px；横幅固定居中在 top:14 会盖住页签，改为贴到顶栏下方。
+  function placeBanner() {
+    const bar = document.querySelector('header.bar, .bar');
+    const bottom = bar ? bar.getBoundingClientRect().bottom : 0;
+    banner.style.top = `${Math.max(8, Math.round(bottom + 10))}px`;
+  }
+
   function cleanupOverlay() {
     running = false;
     svg.setAttribute('hidden', '');
@@ -150,7 +173,7 @@
     if (!(el instanceof HTMLElement)) return true;
     if (el instanceof HTMLInputElement && el.type === 'password') return true;
     const txt = `${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`.trim();
-    return /(回滚|恢复|重启|停止服务|清理磁盘|注销|退出账户|删除|清空|退款通过|批准删除)/.test(txt);
+    return /(回滚|恢复|重启|停止服务|清理磁盘|注销|退出账户|删除|清空|退款通过|批准删除|批准生效|批准发布|批准上架|驳回|通过审批)/.test(txt);
   }
 
   function resolveCandidates() {
@@ -297,6 +320,7 @@
     aborted = false;
     running = true;
     bannerLabel.textContent = `小菱正在点击「${opts.stepLabel || candidate.label}」…`;
+    placeBanner();
     banner.hidden = false;
     svg.removeAttribute('hidden');
 
@@ -370,7 +394,7 @@
       list.find((c) => c.label && c.label.toLowerCase() === query) ||
       list.find((c) => c.label && (c.label.toLowerCase().includes(query) || query.includes(c.label.toLowerCase()))) ||
       (isSearchQuery && list.find((c) => c.el instanceof HTMLInputElement && (c.el.type === 'search' || /(搜索|检索|查找|筛选)/.test(c.label)))) ||
-      list[0] ||
+      (isSearchQuery ? list[0] : null) ||
       null
     );
   }
@@ -393,6 +417,7 @@
     aborted = false;
     running = true;
     bannerLabel.textContent = `小菱正在执行「${stepLabel}」…`;
+    placeBanner();
     banner.hidden = false;
     svg.removeAttribute('hidden');
     const rect = el.getBoundingClientRect();
@@ -427,6 +452,16 @@
     candidate.el.value = String(value ?? '');
     candidate.el.dispatchEvent(new Event('input', { bubbles: true }));
     candidate.el.dispatchEvent(new Event('change', { bubbles: true }));
+    // 搜索/查找/筛选：只赋值不会触发列表过滤（库表只监听 submit），填完再提交所属表单。
+    if (opts.submit) {
+      const form = candidate.el.form || candidate.el.closest('form');
+      if (form) {
+        if (typeof form.requestSubmit === 'function') form.requestSubmit();
+        else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      } else {
+        candidate.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+      }
+    }
     return { ok: true, action: 'fill', label: candidate.label || '输入框', value: String(value ?? '') };
   }
 
@@ -470,7 +505,7 @@
       };
       let res;
       if (act === 'fill') {
-        res = await fillField(step.target || step.label, step.value ?? step.text ?? '', stepOpts);
+        res = await fillField(step.target || step.label, step.value ?? step.text ?? '', { ...stepOpts, submit: Boolean(step.submit) });
       } else if (act === 'select') {
         res = await selectOption(step.target || step.label, step.value ?? step.label ?? '', stepOpts);
       } else if (act === 'wait') {

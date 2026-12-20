@@ -871,6 +871,10 @@
   }
 
   dialog.addEventListener('close', () => {
+    // 同一对话框在治理页之间切换时会被 prepareSwitch 关闭后立刻 showModal 重开；
+    // close 事件是排队派发的。若此时已被新的 open() 重开，这次迟到事件不能
+    // 清空刚渲染的新页面，也不能递增 turn 让新请求失效（否则侧栏切换像“没反应”）。
+    if (dialog.open) return;
     turn++;
     scope = null;
     body.replaceChildren();

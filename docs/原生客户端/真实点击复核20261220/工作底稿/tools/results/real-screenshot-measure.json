@@ -1,0 +1,106 @@
+{
+  "scale": {
+    "screenshot_w": 1624,
+    "window_w_pt": 1240,
+    "px_per_pt": 1.3097
+  },
+  "scale_check": {
+    "nav_right_boundary_px_at_y300": 292,
+    "nav_width_css_px": 223.0,
+    "css_source": "clients/tauri/workspace/prism-ux.css:472 #prism-nav-rail { width: 224px }",
+    "match": "截图 292px / 1.3097 = 223.0 CSS px ≈ 224px → 1.31 倍换算成立"
+  },
+  "screenshot_02": {
+    "file": "02-小菱面板-默认.webp",
+    "screenshot_px": {
+      "w": 1624,
+      "h": 1048
+    },
+    "interior_px": {
+      "left": 595,
+      "top": 72,
+      "right": 1237,
+      "bottom": 1011
+    },
+    "edge_bbox_px": {
+      "left": 594,
+      "top": 72,
+      "right_edge": 1238,
+      "bottom_edge": 1013
+    },
+    "edge_bbox_css": {
+      "left": 453.5,
+      "top": 55.0,
+      "width": 491.7,
+      "height": 718.5,
+      "right_margin": 294.7,
+      "bottom_margin": 26.7
+    },
+    "ratios_pct": {
+      "width": 39.7,
+      "height": 89.8,
+      "area": 35.6
+    },
+    "tolerance": "edge detection ±2px ≈ ±1.5 CSS px (圆角/阴影边界)"
+  },
+  "screenshot_04": {
+    "file": "04-本地源码审查-空态.webp",
+    "screenshot_px": {
+      "w": 1624,
+      "h": 1048
+    },
+    "interior_px": {
+      "left": 595,
+      "top": 72,
+      "right": 1237,
+      "bottom": 1011
+    },
+    "edge_bbox_px": {
+      "left": 594,
+      "top": 72,
+      "right_edge": 1238,
+      "bottom_edge": 1013
+    },
+    "edge_bbox_css": {
+      "left": 453.5,
+      "top": 55.0,
+      "width": 491.7,
+      "height": 718.5,
+      "right_margin": 294.7,
+      "bottom_margin": 26.7
+    },
+    "ratios_pct": {
+      "width": 39.7,
+      "height": 89.8,
+      "area": 35.6
+    },
+    "tolerance": "edge detection ±2px ≈ ±1.5 CSS px (圆角/阴影边界)"
+  },
+  "same_bbox_02_04": true,
+  "labels": {
+    "02_header_button": "复原（说明处于 is-custom-bounds 自定义 bounds 状态，不是默认停靠）",
+    "04_header_button": "复原（同样）"
+  },
+  "compare_1240x800": {
+    "default_docked_expected": {
+      "x": 917.6,
+      "y": 38,
+      "w": 322.4,
+      "h": 762
+    },
+    "enlarge_preset_formula": {
+      "x": 273,
+      "y": 88,
+      "w": 694,
+      "h": 624
+    },
+    "screenshot_observed": {
+      "x": 453.5,
+      "y": 55.0,
+      "w": 491.7,
+      "h": 718.5
+    },
+    "conclusion": "截图实测既非停靠态(322.4x762@918,38)也非「放大」公式(694x624@273,88)；是之前拖拽/缩放写入 prism.ux.xiaolingBounds 的自定义 bounds。"
+  },
+  "method": "Pillow 灰度>=235 的行/列计数 → 最长连续段 → 含边框包围盒；再用 01 截图导航栏 224px 交叉校验 1.31 倍。"
+}

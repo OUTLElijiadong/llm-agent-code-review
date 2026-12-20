@@ -770,6 +770,35 @@
       panel.chat.attempts.delete(attempt.sessionId);
     }
     paint(panel);
+    syncRuntimeStateFromTurns(panel);
+  }
+
+  // 重新读取服务端状态后，顶部状态也要跟着最新一轮走；否则团队失败留下的
+  // 「团队未完成」会一直挂在已完成/等待补充的最新会话上。
+  function syncRuntimeStateFromTurns(panel) {
+    if (activeTrackerFor(panel)) return;
+    const last = panel.turns?.[panel.turns.length - 1];
+    if (!last) {
+      setRuntimeState({ phase: 'idle', activeLabel: '空闲', activeAgents: 0, toolCount: 0, stepText: '' });
+      return;
+    }
+    if (last.status === 'waiting_input') {
+      setRuntimeState({ phase: 'idle', activeLabel: '等待补充信息', activeAgents: 0, stepText: '' });
+    } else if (last.status === 'waiting_approval') {
+      setRuntimeState({ phase: 'idle', activeLabel: '等待审批', activeAgents: 0, stepText: '' });
+    } else if (last.status === 'running') {
+      setRuntimeState({ phase: 'thinking', activeLabel: '运行进行中', activeAgents: 0, stepText: '' });
+    } else if (last.status === 'failed') {
+      setRuntimeState({ phase: 'failed', activeLabel: '运行未完成', activeAgents: 0, stepText: last.error || '' });
+    } else if (last.status === 'cancelled') {
+      setRuntimeState({ phase: 'idle', activeLabel: '已停止', activeAgents: 0, stepText: '' });
+    } else if (last.status === 'not_submitted') {
+      setRuntimeState({ phase: 'failed', activeLabel: '尚未提交', activeAgents: 0, stepText: last.error || '' });
+    } else if (last.status === 'unconfirmed') {
+      setRuntimeState({ phase: 'idle', activeLabel: '运行状态待核对', activeAgents: 0, stepText: '' });
+    } else {
+      setRuntimeState({ phase: 'completed', activeLabel: '回答完成', activeAgents: 0, toolCount: last.tool_calls?.length || 0, stepText: '' });
+    }
   }
 
   function schedule(panel) {
@@ -1466,7 +1495,14 @@
       if (visible(panel) && panel.sessionId === sessionId) error(problem, true);
     } finally {
       panel.answering = false;
-      if (visible(panel) && panel.sessionId === sessionId) present(panel);
+      if (visible(panel) && panel.sessionId === sessionId) {
+        present(panel);
+        // answer_run 返回后服务端仍可能在收尾（团队汇总另有运行）。补一次延迟读取，
+        // 避免界面停在「等待补充信息」，等用户手动点“重新读取服务端状态”。
+        window.setTimeout(() => {
+          if (visible(panel) && panel.sessionId === sessionId && panel.chat === chat) void readSession(panel, true);
+        }, 1200);
+      }
     }
   }
 
@@ -1514,6 +1550,11 @@
           } else {
             input.value = '';
             present(current);
+            // 切页/斜杠等“真实操作”会重建页面，浏览器常把焦点移到新页面的关闭按钮或标题；
+            // 操作结束后把焦点还给小菱输入框（真机复核：否则要 Tab 数十次才能回去）。
+            window.setTimeout(() => {
+              if (visible(current) && !modalOpen() && !input.disabled) input.focus({ preventScroll: true });
+            }, 0);
             return;
           }
         } else {

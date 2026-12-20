@@ -72,11 +72,43 @@ test('parseNaturalUiPlan breaks multi-step UI command into click and fill steps'
   );
   assert.equal(plan.length, 3);
   assert.deepEqual(plan[0], { action: 'click', target: '全部分区', stepLabel: '全部分区' });
-  assert.deepEqual(plan[1], { action: 'fill', target: '搜索', value: 'approval_service', stepLabel: '填入「approval_service」' });
+  assert.deepEqual(plan[1], { action: 'fill', target: '搜索', value: 'approval_service', submit: true, stepLabel: '填入「approval_service」' });
   assert.deepEqual(plan[2], { action: 'click', target: '任务进度中心', stepLabel: '任务进度中心' });
   assert.deepEqual(virtualCursor.parseNaturalUiPlan('这段代码有什么安全隐患？', []), []);
   const forumPlan = virtualCursor.parseNaturalUiPlan('帮我打开论坛', [['论坛', '开发者社区论坛|企业内部论坛']]);
   assert.deepEqual(forumPlan, [{ action: 'click', target: '开发者社区论坛|企业内部论坛', stepLabel: '开发者社区论坛' }]);
+});
+
+test('parseNaturalUiPlan accepts polite leads, enumeration targets and marks search submits', () => {
+  assert.deepEqual(
+    virtualCursor.parseNaturalUiPlan('请帮我打开钱包'),
+    [{ action: 'click', target: '钱包', stepLabel: '钱包' }],
+  );
+  assert.deepEqual(
+    virtualCursor.parseNaturalUiPlan('打开审查报告中心、钱包与积分账单'),
+    [
+      { action: 'click', target: '审查报告中心', stepLabel: '审查报告中心' },
+      { action: 'click', target: '钱包与积分账单', stepLabel: '钱包与积分账单' },
+    ],
+  );
+  const fillPlan = virtualCursor.parseNaturalUiPlan('打开云端项目列表，然后搜索 demo');
+  assert.equal(fillPlan[1].action, 'fill');
+  assert.equal(fillPlan[1].submit, true);
+  const inputPlan = virtualCursor.parseNaturalUiPlan('在任务名称输入 演示任务');
+  assert.equal(inputPlan[0].action, 'fill');
+  assert.equal(inputPlan[0].submit, false);
+});
+
+test('resolveAliasTarget prefers the longest alias so 报告模板 is not stolen by 报告', () => {
+  const aliases = [
+    ['报告', '审查报告中心'],
+    ['报告模板', '报告模板'],
+    ['审批', '治理与审批中心'],
+    ['Agent 资产审批', 'Agent 资产审批'],
+  ];
+  assert.equal(virtualCursor.resolveAliasTarget('报告模板', aliases), '报告模板');
+  assert.equal(virtualCursor.resolveAliasTarget('Agent 资产审批', aliases), 'Agent 资产审批');
+  assert.equal(virtualCursor.resolveAliasTarget('报告中心', aliases), '审查报告中心');
 });
 
 test('parseVerifyCommand splits runner, optional subdir, and filter cleanly', () => {
