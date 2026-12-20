@@ -1,0 +1,370 @@
+[
+ {
+  "p": "/dashboard",
+  "t": "工作台 - 棱镜 Prism",
+  "h": "仪表盘",
+  "f": false,
+  "len": 1254,
+  "s": "跳到主内容 Prism CODE REVIEW 个人空间 切换到企业空间 工作区 工作台 项目管理 代码中心 智能审查与审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-12-20 13:57:45 UTC PR"
+ },
+ {
+  "p": "/usage",
+  "t": "我的 Token 用量 - 棱镜 Prism",
+  "h": "我的 Token 用量",
+  "f": false,
+  "len": 1040,
+  "s": "跳到主内容 Prism CODE REVIEW 个人空间 切换到企业空间 工作区 智能审查与审计 Agent 与安全 社区与支持 个人空间 个人知识库 我的 Token 用量 我的钱包 个人中心 v4.10.60 · PRISM 构建 2026-12-20 1"
+ },
+ {
+  "p": "/billing",
+  "t": "我的钱包 - 棱镜 Prism",
+  "h": "我的钱包",
+  "f": false,
+  "len": 612,
+  "s": "跳到主内容 Prism CODE REVIEW 个人空间 切换到企业空间 工作区 智能审查与审计 Agent 与安全 社区与支持 个人空间 个人知识库 我的 Token 用量 我的钱包 个人中心 v4.10.60 · PRISM 构建 2026-12-20 1"
+ },
+ {
+  "p": "/enterprise",
+  "t": "企业空间 - 棱镜 Prism",
+  "h": "企业空间",
+  "f": false,
+  "len": 224,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 社区与支持 企业空间 小菱协同群 支持中心 个人空间 v4.10.60 · PRISM 构建 2026-12-20 13:57:45 UTC "
+ },
+ {
+  "p": "/agent-assets",
+  "t": "共享 Agent 与 Skill - 棱镜 Prism",
+  "h": "共享 Agent 与 Skill",
+  "f": false,
+  "len": 300,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 Agent 工作台 共享 Agent 与 Skill 代码沙箱 安全与规则 社区与支持 个人空间 v4.10.60 · PRISM 构建 20"
+ },
+ {
+  "p": "/projects",
+  "t": "项目管理 - 棱镜 Prism",
+  "h": "项目管理",
+  "f": false,
+  "len": 1335,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 项目管理 代码中心 智能审查与审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-12-20 13:57:45 UTC PRISM "
+ },
+ {
+  "p": "/reviews",
+  "t": "审查任务 - 棱镜 Prism",
+  "h": "审查任务",
+  "f": false,
+  "len": 2186,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 审查任务 渗透测试 远程网站评估 问题追踪 审查报告 操作审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-12-"
+ },
+ {
+  "p": "/reviews/start",
+  "t": "发起审查 - 棱镜 Prism",
+  "h": "发起审查",
+  "f": false,
+  "len": 444,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 审查任务 渗透测试 远程网站评估 问题追踪 审查报告 操作审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-12-"
+ },
+ {
+  "p": "/pentests",
+  "t": "渗透测试 - 棱镜 Prism",
+  "h": "渗透测试",
+  "f": false,
+  "len": 610,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 审查任务 渗透测试 远程网站评估 问题追踪 审查报告 操作审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-12-"
+ },
+ {
+  "p": "/pentests/start",
+  "t": "发起渗透测试 - 棱镜 Prism",
+  "h": "发起项目沙箱渗透测试",
+  "f": false,
+  "len": 728,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 审查任务 渗透测试 远程网站评估 问题追踪 审查报告 操作审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-12-"
+ },
+ {
+  "p": "/remote-pentests",
+  "t": "远程网站评估 - 棱镜 Prism",
+  "h": "远程网站评估",
+  "f": false,
+  "len": 267,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 审查任务 渗透测试 远程网站评估 问题追踪 审查报告 操作审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-12-"
+ },
+ {
+  "p": "/remote-pentests/start",
+  "t": "发起远程网站评估 - 棱镜 Prism",
+  "h": "远程网站评估",
+  "f": false,
+  "len": 566,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 审查任务 渗透测试 远程网站评估 问题追踪 审查报告 操作审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-12-"
+ },
+ {
+  "p": "/security?section=rules",
+  "t": "安全与审查规则 - 棱镜 Prism",
+  "h": "安全与审查规则",
+  "f": false,
+  "len": 17826,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 Agent 工作台 共享 Agent 与 Skill 代码沙箱 安全与规则 社区与支持 个人空间 v4.10.60 · PRISM 构建 20"
+ },
+ {
+  "p": "/security",
+  "t": "安全与审查规则 - 棱镜 Prism",
+  "h": "安全与审查规则",
+  "f": false,
+  "len": 11780,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 Agent 工作台 共享 Agent 与 Skill 代码沙箱 安全与规则 社区与支持 个人空间 v4.10.60 · PRISM 构建 20"
+ },
+ {
+  "p": "/reports",
+  "t": "审查报告 - 棱镜 Prism",
+  "h": "审查报告列表",
+  "f": false,
+  "len": 2424,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 审查任务 渗透测试 远程网站评估 问题追踪 审查报告 操作审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-12-"
+ },
+ {
+  "p": "/audit",
+  "t": "操作审计 - 棱镜 Prism",
+  "h": "操作审计",
+  "f": false,
+  "len": 1631,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 审查任务 渗透测试 远程网站评估 问题追踪 审查报告 操作审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-12-"
+ },
+ {
+  "p": "/403",
+  "t": "无权限 - 棱镜 Prism",
+  "h": "403",
+  "f": true,
+  "len": 37,
+  "s": "403 访问被拒绝 抱歉，您没有权限访问此页面 返回首页 返回上一页"
+ },
+ {
+  "p": "/issues",
+  "t": "问题追踪 - 棱镜 Prism",
+  "h": "问题追踪中心",
+  "f": false,
+  "len": 5908,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 审查任务 渗透测试 远程网站评估 问题追踪 4 审查报告 操作审计 Agent 与安全 社区与支持 个人空间 v4.10.60 · PRISM 构建 2026-1"
+ },
+ {
+  "p": "/agents",
+  "t": "Agent 工作台 - 棱镜 Prism",
+  "h": "Agent 工作台",
+  "f": false,
+  "len": 2139,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 Agent 工作台 共享 Agent 与 Skill 代码沙箱 安全与规则 社区与支持 个人空间 v4.10.60 · PRISM 构建 20"
+ },
+ {
+  "p": "/enterprise",
+  "t": "企业空间 - 棱镜 Prism",
+  "h": "企业空间",
+  "f": false,
+  "len": 224,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 社区与支持 企业空间 小菱协同群 支持中心 个人空间 v4.10.60 · PRISM 构建 2026-12-20 13:57:45 UTC "
+ },
+ {
+  "p": "/sandboxes",
+  "t": "代码沙箱 - 棱镜 Prism",
+  "h": "代码沙箱",
+  "f": false,
+  "len": 572,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 Agent 工作台 共享 Agent 与 Skill 代码沙箱 安全与规则 社区与支持 个人空间 v4.10.60 · PRISM 构建 20"
+ },
+ {
+  "p": "/agents?section=studio",
+  "t": "Agent 工作台 - 棱镜 Prism",
+  "h": "Agent 工作台",
+  "f": false,
+  "len": 506,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 Agent 工作台 共享 Agent 与 Skill 代码沙箱 安全与规则 社区与支持 个人空间 v4.10.60 · PRISM 构建 20"
+ },
+ {
+  "p": "/enterprise",
+  "t": "企业空间 - 棱镜 Prism",
+  "h": "企业空间",
+  "f": false,
+  "len": 224,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 社区与支持 企业空间 小菱协同群 支持中心 个人空间 v4.10.60 · PRISM 构建 2026-12-20 13:57:45 UTC "
+ },
+ {
+  "p": "/enterprise",
+  "t": "企业空间 - 棱镜 Prism",
+  "h": "企业空间",
+  "f": false,
+  "len": 224,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 社区与支持 企业空间 小菱协同群 支持中心 个人空间 v4.10.60 · PRISM 构建 2026-12-20 13:57:45 UTC "
+ },
+ {
+  "p": "/support",
+  "t": "支持中心 - 棱镜 Prism",
+  "h": "支持中心",
+  "f": false,
+  "len": 341,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 社区与支持 企业空间 小菱协同群 支持中心 个人空间 v4.10.60 · PRISM 构建 2026-12-20 13:57:45 UTC "
+ },
+ {
+  "p": "/support/maintenance",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/support/feedback",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/butler-council",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/profile",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/profile/personalization",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/profile/password",
+  "t": "修改密码 - 棱镜 Prism",
+  "h": "修改密码",
+  "f": false,
+  "len": 258,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 社区与支持 个人空间 我的钱包 个人中心 v4.10.60 · PRISM 构建 2026-12-20 13:57:45 UTC PRISM "
+ },
+ {
+  "p": "/profile/api-config",
+  "t": "API 配置 - 棱镜 Prism",
+  "h": "API 配置",
+  "f": false,
+  "len": 462,
+  "s": "跳到主内容 Prism CODE REVIEW 企业空间 切换到个人空间 工作区 智能审查与审计 Agent 与安全 社区与支持 个人空间 我的钱包 个人中心 v4.10.60 · PRISM 构建 2026-12-20 13:57:45 UTC PRISM "
+ },
+ {
+  "p": "/admin/operations",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/403",
+  "t": "无权限 - 棱镜 Prism",
+  "h": "403",
+  "f": true,
+  "len": 37,
+  "s": "403 访问被拒绝 抱歉，您没有权限访问此页面 返回首页 返回上一页"
+ },
+ {
+  "p": "/admin/billing-entitlements",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/403",
+  "t": "无权限 - 棱镜 Prism",
+  "h": "403",
+  "f": true,
+  "len": 37,
+  "s": "403 访问被拒绝 抱歉，您没有权限访问此页面 返回首页 返回上一页"
+ },
+ {
+  "p": "/403",
+  "t": "无权限 - 棱镜 Prism",
+  "h": "403",
+  "f": true,
+  "len": 37,
+  "s": "403 访问被拒绝 抱歉，您没有权限访问此页面 返回首页 返回上一页"
+ },
+ {
+  "p": "/admin/billing-reservations",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/admin/billing-reviews",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/admin/billing-rate-reviews",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/admin/billing-refund-reviews",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/admin/billing-pricing",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/admin/enterprise-asset-publications",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/admin/access",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/admin/platform",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ },
+ {
+  "p": "/admin/governance",
+  "t": "棱镜 Prism · 智能代码审查平台",
+  "h": "",
+  "f": false,
+  "len": 0,
+  "s": ""
+ }
+]

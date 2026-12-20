@@ -1,0 +1,203 @@
+[
+ {
+  "label": "我的 Token 用量",
+  "wt": "各层级账户与企业 Token 消耗详情 — Prism",
+  "hs": [
+   "Prism",
+   "各层级账户与企业 Token 消耗详情",
+   "每日 Token 消耗波形 (2026-11-21 至 2026-12-20 · UTC)"
+  ],
+  "err": false
+ },
+ {
+  "label": "钱包与积分账单",
+  "wt": "个人钱包 — Prism",
+  "hs": [
+   "Prism",
+   "个人钱包"
+  ],
+  "err": true
+ },
+ {
+  "label": "技术支持工单",
+  "wt": "我的工单 — Prism",
+  "hs": [
+   "Prism",
+   "我的工单",
+   "暂无记录"
+  ],
+  "err": true
+ },
+ {
+  "label": "操作审计日志",
+  "wt": "操作审计 — Prism",
+  "hs": [
+   "Prism",
+   "操作审计"
+  ],
+  "err": true
+ },
+ {
+  "label": "小菱协同指挥台",
+  "wt": "小菱协同指挥台 — Prism",
+  "hs": [
+   "Prism",
+   "管理数据全景 · 小菱协同与动态运维指挥台",
+   "小菱协同拓扑（点击节点 @ / 取消 @）",
+   "可见审批队列 (0)"
+  ],
+  "err": false
+ },
+ {
+  "label": "系统全景大屏",
+  "wt": "系统全景控制大屏 — Prism",
+  "hs": [
+   "Prism",
+   "系统全景控制大屏",
+   "平台收益与模型消耗总览（近 30 天）",
+   "渠道收支明细"
+  ],
+  "err": false
+ },
+ {
+  "label": "用户与权限中心",
+  "wt": "用户与权限中心 — Prism",
+  "hs": [
+   "Prism",
+   "用户与权限中心"
+  ],
+  "err": false
+ },
+ {
+  "label": "角色与权限树配置",
+  "wt": "用户与权限中心 — Prism",
+  "hs": [
+   "Prism",
+   "用户与权限中心"
+  ],
+  "err": false
+ },
+ {
+  "label": "权限点字典",
+  "wt": "用户与权限中心 — Prism",
+  "hs": [
+   "Prism",
+   "用户与权限中心"
+  ],
+  "err": false
+ },
+ {
+  "label": "治理与审批中心",
+  "wt": "平台治理与自演化提案审批中心 — Prism",
+  "hs": [
+   "Prism",
+   "平台治理与自演化提案审批中心",
+   "智能体自演化提案 (0)"
+  ],
+  "err": true
+ },
+ {
+  "label": "运行态势与审计",
+  "wt": "运行总览 — Prism",
+  "hs": [
+   "Prism",
+   "运行总览"
+  ],
+  "err": true
+ },
+ {
+  "label": "工单与反馈处理",
+  "wt": "工单处理 — Prism",
+  "hs": [
+   "Prism",
+   "工单处理"
+  ],
+  "err": true
+ },
+ {
+  "label": "报告模板",
+  "wt": "报告模板 — Prism",
+  "hs": [
+   "Prism",
+   "报告模板"
+  ],
+  "err": true
+ },
+ {
+  "label": "财务复核与退款",
+  "wt": "退款复核 — Prism",
+  "hs": [
+   "Prism",
+   "退款复核"
+  ],
+  "err": true
+ },
+ {
+  "label": "模型费率目录",
+  "wt": "模型费率 — Prism",
+  "hs": [
+   "Prism",
+   "模型费率"
+  ],
+  "err": true
+ },
+ {
+  "label": "Agent 资产审批",
+  "wt": "智能体发布审批台 (agent_asset:approve / publish) — Prism",
+  "hs": [
+   "Prism",
+   "智能体发布审批台 (agent_asset:approve / publish)",
+   "Agent 发布申请 (10)"
+  ],
+  "err": true
+ },
+ {
+  "label": "钱包人工充值 直充",
+  "wt": "赠送积分 — Prism",
+  "hs": [
+   "Prism",
+   "赠送积分"
+  ],
+  "err": true
+ },
+ {
+  "label": "计费与退款流水",
+  "wt": "退款申请 — Prism",
+  "hs": [
+   "Prism",
+   "退款申请"
+  ],
+  "err": true
+ },
+ {
+  "label": "7×24 自动运维 AutoLoop",
+  "wt": "系统全景控制大屏 — Prism",
+  "hs": [
+   "Prism",
+   "系统全景控制大屏",
+   "平台收益与模型消耗总览（近 30 天）",
+   "渠道收支明细"
+  ],
+  "err": false
+ },
+ {
+  "label": "企业资产发布审批",
+  "wt": "企业全局共享资产发布审批 (超级管理员) — Prism",
+  "hs": [
+   "Prism",
+   "企业全局共享资产发布审批 (超级管理员)",
+   "待审批企业全局发布 (0)"
+  ],
+  "err": true
+ },
+ {
+  "label": "Copilot 安全策略",
+  "wt": "小菱 Copilot 安全防护策略中心 — Prism",
+  "hs": [
+   "Prism",
+   "小菱 Copilot 安全防护策略中心",
+   "当前生效防护态势"
+  ],
+  "err": true
+ }
+]
