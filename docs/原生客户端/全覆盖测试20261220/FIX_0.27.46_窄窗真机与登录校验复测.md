@@ -42,3 +42,9 @@
 
 - 客户端 0.27.46（含上面的登录校验尝试，其余同 0.27.45）；平台 4.10.64（仅带新下载，无后端逻辑变化）。
 - DMG `Prism-0.27.46-macOS-arm64.dmg` sha256 `98423ae0…` 9,804,441 B；latest-macos.json 0.27.46。
+
+## 6. 部署（4.10.64）
+
+- `发布完成 2026-12-20T16:48:58Z`（DEPLOYED_AT_UTC 16:48:29Z，sha b5009a8b…），备份 `code_review_20261220T163856Z_b5009a8be6a9.sql.gz`；恢复验证 188 表 / 128_butler_council；ops-check EXIT=0 ok。
+- readyz 4.10.64；cr_backend 249.7MiB/768；executors active。
+- manifest：0.27.46 / sha `98423ae0…` / 9804441 B；GET DMG 200 且 sha 一致。
