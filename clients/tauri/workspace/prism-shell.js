@@ -169,7 +169,7 @@
 
   function navItem(label, glyphCode, action, opts = '') {
     const cfg = typeof opts === 'string' ? { badge: opts } : (opts || {});
-    const { badge: badgeText = '', navKey = '', stayOnStage = true } = cfg;
+    const { badge: badgeText = '', navKey = '', stayOnStage = true, skipSwitch = false } = cfg;
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'prism-nav-item';
@@ -186,7 +186,7 @@
     }
     b.addEventListener('click', () => {
       if (window.prismPageHost?.hasTrueModal?.()) return;
-      if (navKey && window.prismPageHost) {
+      if (navKey && window.prismPageHost && !skipSwitch) {
         const ok = stayOnStage
           ? window.prismPageHost.prepareSwitch(navKey, { stayOnStage: true })
           : window.prismPageHost.closeAllPages();
@@ -437,7 +437,7 @@
         coreItems.push(navItem('发起云端审查', 'sparkles', b => {
           if (window.prismQualityReview?.open) window.prismQualityReview.open(b);
           else window.prismParityOps.open(b, 'start-review');
-        }, { navKey: 'ops-start-review' }));
+        }, { navKey: 'ops-start-review', skipSwitch: true }));
       }
       if (sections.has('tasks')) {
         coreItems.push(navItem('云端审查任务', 'tasks', b => window.prismLibrary?.openContent?.('tasks', b), { navKey: 'tasks' }));

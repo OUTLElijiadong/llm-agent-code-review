@@ -2,7 +2,7 @@
   {
     "key": "/admin/operations?section=overview",
     "group": "运行与审计",
-    "title": "运行总览",
+    "title": "运行态势与审计",
     "access": "admin",
     "panels": [
         {

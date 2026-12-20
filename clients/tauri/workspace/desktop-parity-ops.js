@@ -668,7 +668,7 @@
   // ==================== 6. ADMIN GOVERNANCE & PROPOSALS ====================
   async function renderGovernanceApprovals() {
     const v = ++turn;
-    titleEl.textContent = '平台治理与自演化提案审批中心';
+    titleEl.textContent = '治理与审批中心';
     body.replaceChildren(statusEl);
     statusEl.textContent = '正在读取待办审批与自演化提案…';
     try {

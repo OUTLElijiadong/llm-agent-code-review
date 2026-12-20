@@ -118,7 +118,8 @@
       }
       selected = new Set();
       lastCheckedIdx = -1;
-      note.textContent = message || '共 ' + data.total + ' 条';
+      const filtered = filters.status !== 'all' || filters.severity || filters.issue_type || String(filters.keyword || '').trim();
+      note.textContent = message || (filtered ? '当前筛选 ' + data.total + ' 条' : '共 ' + data.total + ' 条');
       const tools = el('div');
       tools.className = 'dialog-actions prism-issue-tools';
       const searchForm = el('form');
@@ -489,7 +490,7 @@
         expected && item.status !== expected
           ? '当前状态与提交值不同，请核对处理记录。'
           : expected
-            ? '已读取当前状态。'
+            ? `已更新为「${names[expected] || expected}」。`
             : uncertain
               ? '请核对最新处理记录。'
               : '';
@@ -523,7 +524,7 @@
           await req({ action: 'set_status', id: item.id, status: nextStatus });
           if (!valid(v)) return;
           await detail(item.id, nextStatus);
-          window.prismUX?.toast?.(`已标记为${names[nextStatus] || nextStatus}`, {
+          window.prismUX?.toast?.(`已标记为${names[nextStatus] || nextStatus}，可在「${names[nextStatus] || nextStatus}」筛选中查看`, {
             undoLabel: '撤销',
             onUndo: async () => {
               await req({ action: 'set_status', id: item.id, status: prevStatus });
@@ -631,7 +632,7 @@
     }
     try {
       await req({ action: 'set_status', id, status: nextStatus });
-      window.prismUX?.toast?.(`问题 #${id} 已标记为${names[nextStatus] || nextStatus}`, {
+      window.prismUX?.toast?.(`问题 #${id} 已标记为${names[nextStatus] || nextStatus}，可在「${names[nextStatus] || nextStatus}」筛选中查看`, {
         undoLabel: '撤销',
         onUndo: async () => {
           await req({ action: 'set_status', id, status: prevStatus || 'unfixed' });

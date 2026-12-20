@@ -62,18 +62,22 @@
             if (!current()) return;
             if (result.status === 'cancelled') status.textContent = '已取消。';
             else if (action === 'upload' && result.status === 'uploaded') {
-              status.textContent =
-                '已上传并读取「' +
-                result.name +
-                '」，版本 ' +
-                result.version +
-                '。';
+              const notice =
+                '已上传「' + result.name + '」，当前版本 ' + result.version + '。';
+              status.textContent = notice;
+              window.prismUX?.toast?.(notice);
               operations.replaceChildren();
               back.textContent = '刷新文件列表';
+              // 上传成功后直接重读文件列表，避免继续显示旧的「这个项目暂无文件。」
+              refresh();
+              return;
             } else if (action === 'upload' && result.status === 'quarantined') {
               status.textContent = '服务器已将上传文件隔离。';
+              window.prismUX?.toast?.('上传文件已被隔离，请刷新列表核对。');
               operations.replaceChildren();
               back.textContent = '刷新文件列表';
+              refresh();
+              return;
             } else if (action === 'download' && result.status === 'saved')
               status.textContent = '已保存并核对文件摘要。';
             else throw Error('传输回执无法核对，请刷新文件列表。');

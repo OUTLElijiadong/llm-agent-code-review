@@ -1433,3 +1433,34 @@ dialog#workspace-search-dialog input[type="search"] {
   overflow-x: visible;
   row-gap: 4px;
 }
+
+/* 0.27.48: 窄窗（≤959）不隐藏「主页面」切换：折到第二行、可横向滑动；浮球缩一点并给底部留白 */
+@media (max-width: 959px) {
+  body.has-prism-sidebar header.bar {
+    flex-wrap: wrap;
+    height: auto;
+    row-gap: 4px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  body.has-prism-sidebar header.bar #prism-top-tabs {
+    display: flex !important;
+    order: 30;
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    margin: 0;
+    -webkit-overflow-scrolling: touch;
+  }
+  body.has-prism-sidebar header.bar #prism-top-tabs .prism-top-tab {
+    flex: 1 0 auto;
+    min-height: 26px;
+  }
+  #workspace-chat {
+    min-height: 38px;
+    padding: 0 12px 0 8px;
+    font-size: 12px;
+  }
+  #role-home { padding-bottom: 110px !important; }
+}

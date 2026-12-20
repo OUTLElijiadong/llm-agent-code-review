@@ -564,7 +564,7 @@
 
   async function openAdminDashboardPage(trigger, { focusJobs = false, focusAutoLoop = false } = {}) {
     if (window.prismPageHost && !window.prismPageHost.prepareSwitch('admin-panorama', { stayOnStage: true })) return;
-    const dialog = makeDialogPage('prism-admin-dashboard-page', '系统全景控制大屏', '全局算力、财务收支、安全态势、运维调度与区域 Agent 自动固化中心');
+    const dialog = makeDialogPage('prism-admin-dashboard-page', '系统全景大屏', '全局算力、财务收支、安全态势、运维调度与区域 Agent 自动固化中心');
     const body = dialog.querySelector('.prism-modal-body');
     const status = dialog.querySelector('.prism-page-status');
     dialog.showModal();

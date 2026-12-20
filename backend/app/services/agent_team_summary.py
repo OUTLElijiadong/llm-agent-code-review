@@ -517,14 +517,14 @@ def summarize_dependencies(dependencies: dict[str, Any], *, _depth: int = 0) -> 
         "coverage_summary": coverage_summary, "business_results": business_results,
         "claim_checks": checks, "scope": scope,
     }
-    note = (f"保留业务结果 {len(business_results)} 组；" if business_results
-            else f"汇总保留成员返回的问题 {len(findings)} 条；" if finding_data_available
-            else "未提供问题明细，不能推断无问题；")
-    message = (f"汇总已完成：已核对 {len(outcomes)} 个子任务的结构化终态；{note}"
-               "逐项结论的来源及核验范围见核验明细，成员原文未逐项核验。" if complete else
-               f"部分完成：{len(delivered)} 个子任务已交付（{', '.join(delivered)}），"
-               f"{len(failed)} 个未完成（{', '.join(failed)}），未完成部分的结论缺失、不能视为已核验；{note}"
-               "已交付部分的来源见核验明细。" if partial else
+    note = (f"包含业务结果 {len(business_results)} 组；" if business_results
+            else f"成员共返回 {len(findings)} 条问题；" if finding_data_available
+            else "未返回问题明细，不能推断无问题；")
+    message = (f"已汇总 {len(outcomes)} 项成员结果；{note}"
+               "每条结论的来源与核对范围可在明细查看；成员原文未逐条核实。" if complete else
+               f"部分完成：已收到 {len(delivered)} 项（{', '.join(delivered)}），"
+               f"另有 {len(failed)} 项未完成（{', '.join(failed)}）；未完成部分没有结论；{note}"
+               "已收到部分的来源可在明细查看。" if partial else
                "团队结果未完整覆盖；" + ("无成员输出；" if not outcomes else "") +
                f"待处理节点：{', '.join(failed) or '无'}；明细或覆盖不完整的节点：{', '.join(bounded_tasks) or '无'}；"
                f"证据冲突节点：{', '.join(conflicts) or '无'}。已保留可用证据。")

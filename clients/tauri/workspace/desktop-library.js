@@ -958,7 +958,7 @@
         if (replyId && !row.replies.some(reply => reply.own_id === replyId)) {
           message.textContent = '回复已提交，尚未在帖子内读到该回复。';
           body.append(button('重新读取回复', () => detail(id, true, false, replyId)));
-        } else if (created) message.textContent = '已提交并读取服务器记录。';
+        } else if (created) message.textContent = section === 'projects' ? '云端项目已创建，已读回最新记录。' : '已提交，已读回最新记录。';
         title.focus({ preventScroll: true });
         return;
       }
@@ -1108,7 +1108,7 @@
       if (replyId && !row.replies.some(reply => reply.own_id === replyId)) {
         message.textContent = '回复已提交，尚未在帖子内读到该回复。';
         body.append(button('重新读取回复', () => detail(id, true, false, replyId)));
-      } else if (created) message.textContent = '已提交并读取服务器记录。';
+      } else if (created) message.textContent = section === 'projects' ? '云端项目已创建，已读回最新记录。' : '已提交，已读回最新记录。';
       (focusFiles && filesButton ? filesButton : title).focus({ preventScroll: true });
     } catch (error) {
       fail(step, error, () => detail(id, created, focusFiles, replyId));

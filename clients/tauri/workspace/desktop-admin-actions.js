@@ -428,7 +428,7 @@
   }
   async function list() {
     const refund = mode === 'refunds',
-      seq = start(refund ? '退款复核' : '工单处理', '正在读取…');
+      seq = start(refund ? '财务复核与退款' : '工单与反馈处理', '正在读取…');
     const req = refund
       ? { action: 'refunds', before_id: refundCursor }
       : { action: 'tickets', page: ticketPage, status: ticketFilter || null };

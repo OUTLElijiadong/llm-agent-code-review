@@ -960,9 +960,24 @@
     return turns;
   }
 
+  // 服务端的团队「汇总已完成：…」只是对账说明，不是用户要的答案；
+  // 顶层答复优先用成员给出的可读结论，找不到再回退到原汇总文本。
+  const TEAM_META_ANSWER = /^(?:汇总已完成[：:]|部分完成[：:]|团队结果未完整覆盖)/;
+
+  function teamReadableAnswer(team, summaryText) {
+    const raw = typeof summaryText === 'string' ? summaryText.trim() : '';
+    if (raw && !TEAM_META_ANSWER.test(raw)) return raw;
+    for (const task of Array.isArray(team?.tasks) ? team.tasks : []) {
+      if (task?.status !== 'completed') continue;
+      const text = typeof task?.result?.summary === 'string' ? task.result.summary.trim() : '';
+      if (text && !TEAM_META_ANSWER.test(text)) return text;
+    }
+    return raw;
+  }
+
   function applyTeamReceipt(turn, team) {
     const final = team.summary?.final_result;
-    const verifiedText = typeof final === 'string' ? final : final?.summary || final?.output_text || final?.answer;
+    const verifiedText = teamReadableAnswer(team, typeof final === 'string' ? final : final?.summary || final?.output_text || final?.answer);
     const settled = TEAM_TERMINAL.has(team.status);
     const result = {...turn, team, team_pending_synthesis:!settled,
       steering_notes:recordedSteering(team.events, turn.steering_notes)};
