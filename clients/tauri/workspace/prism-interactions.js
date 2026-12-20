@@ -690,10 +690,18 @@
     errEl.textContent = msg;
   }
 
+  function fieldWasTouched(el) {
+    const form = el.closest('form');
+    return Boolean(form && (form.dataset.prismDirty === 'true' || form.dataset.prismSubmitted === 'true'));
+  }
+
   function validateFieldOnBlur(el) {
     if (!shouldTrackField(el)) return;
     const val = String(el.value || '');
     if (el.required && !val.trim()) {
+      // 只是 Tab 经过空字段不应立刻报红（新手会被「此项为必填内容」吓到）；
+      // 编辑过或已尝试提交后再提示。
+      if (!fieldWasTouched(el)) { showFieldError(el, ''); return; }
       showFieldError(el, '此项为必填内容');
       return;
     }
@@ -732,6 +740,7 @@
   const clearDirtyOnFormEvent = (e) => {
     const form = e.target instanceof HTMLFormElement ? e.target : e.target?.closest?.('form');
     if (form) {
+      form.dataset.prismSubmitted = 'true';
       delete form.dataset.prismDirty;
       form.querySelectorAll('.prism-field-error').forEach((n) => n.remove());
       form.querySelectorAll('[aria-invalid]').forEach((n) => n.removeAttribute('aria-invalid'));
