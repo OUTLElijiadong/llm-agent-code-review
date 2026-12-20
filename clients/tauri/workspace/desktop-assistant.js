@@ -962,17 +962,20 @@
 
   // 服务端的团队「汇总已完成：…」只是对账说明，不是用户要的答案；
   // 顶层答复优先用成员给出的可读结论，找不到再回退到原汇总文本。
-  const TEAM_META_ANSWER = /^(?:汇总已完成[：:]|部分完成[：:]|团队结果未完整覆盖)/;
+  const TEAM_META_ANSWER = /^(?:汇总已完成[：:]|已汇总\s*\d+\s*项成员结果|部分完成[：:]|团队结果未完整覆盖)/;
 
   function teamReadableAnswer(team, summaryText) {
     const raw = typeof summaryText === 'string' ? summaryText.trim() : '';
     if (raw && !TEAM_META_ANSWER.test(raw)) return raw;
-    for (const task of Array.isArray(team?.tasks) ? team.tasks : []) {
-      if (task?.status !== 'completed') continue;
-      const text = typeof task?.result?.summary === 'string' ? task.result.summary.trim() : '';
-      if (text && !TEAM_META_ANSWER.test(text)) return text;
+    const texts = (Array.isArray(team?.tasks) ? team.tasks : [])
+      .filter(task => task?.status === 'completed' && typeof task?.result?.summary === 'string')
+      .map(task => task.result.summary.trim())
+      .filter(text => text && !TEAM_META_ANSWER.test(text));
+    for (const text of texts) {
+      const suggested = text.match(/建议的最终可汇报版本[：:]\s*([\s\S]+)$/);
+      if (suggested && suggested[1].trim()) return suggested[1].trim();
     }
-    return raw;
+    return texts[0] || raw;
   }
 
   function applyTeamReceipt(turn, team) {

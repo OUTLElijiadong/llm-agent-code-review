@@ -1463,4 +1463,5 @@ dialog#workspace-search-dialog input[type="search"] {
     font-size: 12px;
   }
   #role-home { padding-bottom: 110px !important; }
+  #role-home .prism-bento-controls { padding-right: 108px; }
 }
