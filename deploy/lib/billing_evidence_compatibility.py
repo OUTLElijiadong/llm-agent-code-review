@@ -317,6 +317,12 @@ REVIEWED_BUTLER_COUNCIL_PROFILE = {
     **REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE,
     'models/__init__.py': '3f9fe39ef83fc9f3b00cd6b36cec2b4a498908ed99da2b93f8fc0a5fe91271dd',
 }
+# 4.10.60 fills missing code_reviewer issue titles so team verification can accept findings.
+# Only agent_mesh_dispatcher.py changed; billing readers/writers are untouched.
+REVIEWED_TEAM_FINDING_TITLES_PROFILE = {
+    **REVIEWED_BUTLER_COUNCIL_PROFILE,
+    MESH_DISPATCHER_MODULE: '686c82bef8dbb8e6c3bc47c5c4df9177d8a0b8500c163ad7dd82f7c1fa6c1141',
+}
 REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
     REVIEWED_ENTERPRISE_RENEWAL_PROFILE,
     REVIEWED_ENTERPRISE_HISTORY_PROFILE,
@@ -333,6 +339,7 @@ REVIEWED_ENTERPRISE_RENEWAL_GENERATIONS = (
     REVIEWED_GENERIC_VERIFIER_PROFILE,
     REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE,
     REVIEWED_BUTLER_COUNCIL_PROFILE,
+    REVIEWED_TEAM_FINDING_TITLES_PROFILE,
 )
 
 
@@ -340,6 +347,7 @@ def _renewal_profile_present(digests: dict[str, str]) -> bool:
     return (digests.get(MESH_DISPATCHER_MODULE) in {
                 REVIEWED_STATIC_VERIFIER_PROFILE[MESH_DISPATCHER_MODULE],
                 REVIEWED_GENERIC_VERIFIER_PROFILE[MESH_DISPATCHER_MODULE],
+                REVIEWED_TEAM_FINDING_TITLES_PROFILE[MESH_DISPATCHER_MODULE],
             }
             or digests.get('services/billing_rate_catalog_service.py')
                == REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE['services/billing_rate_catalog_service.py']

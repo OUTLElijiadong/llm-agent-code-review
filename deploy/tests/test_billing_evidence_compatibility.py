@@ -409,14 +409,15 @@ def test_enterprise_renewal_reader_requires_complete_release_generation(tmp_path
     reader_gate.REVIEWED_STATIC_VERIFIER_PROFILE,
     reader_gate.REVIEWED_GENERIC_VERIFIER_PROFILE,
     reader_gate.REVIEWED_SUPER_ADMIN_RATE_APPROVAL_PROFILE,
+    reader_gate.REVIEWED_BUTLER_COUNCIL_PROFILE,
 ], ids=["renewal", "enterprise-history", "personal-receipt", "refund-receipt", "history-refresh", "fee-cancellation",
         "mention-receipt", "renewal-attempt", "wallet-grants", "wallet-order-history", "reconciliation-proposal", "static-verifier",
-        "generic-verifier", "super-admin-rate-approval"])
+        "generic-verifier", "super-admin-rate-approval", "butler-council"])
 def test_current_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, prior_profile):
     _copy_reviewed_reader(tmp_path)
     assert probe(tmp_path)
     original = reader_gate.module_digest
-    current = reader_gate.REVIEWED_BUTLER_COUNCIL_PROFILE
+    current = reader_gate.REVIEWED_TEAM_FINDING_TITLES_PROFILE
     changed = {path for path in current if current[path] != prior_profile[path]}
     assert changed
     checkout = tmp_path / "services/billing_checkout_service.py"
