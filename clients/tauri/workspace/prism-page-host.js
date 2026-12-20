@@ -442,6 +442,11 @@
     pushHistory(fromBeforeEnter, nextKey);
     settledNavKey = nextKey;
     stage.scrollTop = 0;
+    stage.scrollLeft = 0;
+    // 从本地源码视图切到页时，外层 editor-canvas 可能还留着代码行的横向滚动
+    // （例如刚点了 /find 的 src/app.js:2）。此时页面占的是恢复侧栏后的主区，
+    // 不清零会让整页左移 100+px、被侧栏裁掉（真机 0.27.42 /看报告 复现）。
+    stage.parentElement?.scrollTo?.({ top: 0, left: 0 });
     emitPageChanged(d);
     pendingNavKey = null;
   }

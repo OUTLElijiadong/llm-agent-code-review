@@ -1425,6 +1425,9 @@
         panel.reportQuestion = null;
       }
       present(panel);
+      // 打开小菱时输入框尚未就绪（初始化中 disabled），focusAssistant 会退到
+      // 「收起小菱」；会话加载完成后若焦点还留在该按钮上，把它还给输入框。
+      if (visible(panel) && document.activeElement === closeAssistant && !input.disabled && !modalOpen()) focusAssistant();
     }
   }
 
@@ -1555,6 +1558,9 @@
             window.setTimeout(() => {
               if (visible(current) && !modalOpen() && !input.disabled) input.focus({ preventScroll: true });
             }, 0);
+            // 斜杠/切页等合成回合也要让顶部状态跟最新一轮走；否则上一轮失败的
+            // 「运行未完成」会一直挂在成功的 /help、/find 等回合上。
+            syncRuntimeStateFromTurns(current);
             return;
           }
         } else {

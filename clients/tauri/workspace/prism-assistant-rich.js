@@ -1698,8 +1698,12 @@
           if (partial) answerNode.prepend(el('strong', 'prism-turn-result-status', finalText
             ? '部分完成，以下为已核验的结果。' : '部分完成，可在团队详情查看已交付的任务。'));
         } else {
-          answerNode.textContent = turn.status === 'failed' ? turn.error || '本轮未完成。' : '运行状态待核对。';
-          if (turn.status === 'failed') answerNode.prepend(el('strong', 'prism-turn-result-status', '未完成'));
+          const failedText = turn.status === 'failed' ? (turn.error || '本轮未完成。') : '运行状态待核对。';
+          answerNode.textContent = failedText;
+          // 后端错误已以「未完成」开头时不要重复前置，避免「未完成本次运行未完成。…」
+          if (turn.status === 'failed' && !/^(未完成|本次运行未完成)/.test(failedText)) {
+            answerNode.prepend(el('strong', 'prism-turn-result-status', '未完成'));
+          }
         }
         if (partial || turn.status === 'failed' || turn.status === 'unconfirmed' || turn.unconfirmed) {
           const refresh = el('button', 'prism-mini-chip', '重新读取服务端状态');
@@ -2854,6 +2858,8 @@
         e.preventDefault();
         e.stopImmediatePropagation();
         closeSlash();
+        // 若 Esc 只关闭了补全菜单（未触发 surface 的 Esc 收起），把焦点留在输入框。
+        window.setTimeout(() => { if (inp.getClientRects().length && document.activeElement !== inp) inp.focus({ preventScroll: true }); }, 0);
       }
     }, true);
     inp.addEventListener('blur', () => window.setTimeout(closeSlash, 150));
