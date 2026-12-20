@@ -417,7 +417,7 @@ def test_current_and_prior_billing_use_whole_profiles(tmp_path, monkeypatch, pri
     _copy_reviewed_reader(tmp_path)
     assert probe(tmp_path)
     original = reader_gate.module_digest
-    current = reader_gate.REVIEWED_TEAM_FINDING_TITLES_PROFILE
+    current = reader_gate.REVIEWED_WALLET_TOPUP_RECEIPT_PROFILE
     changed = {path for path in current if current[path] != prior_profile[path]}
     assert changed
     checkout = tmp_path / "services/billing_checkout_service.py"
