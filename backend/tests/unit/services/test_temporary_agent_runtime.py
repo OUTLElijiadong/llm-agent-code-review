@@ -149,6 +149,10 @@ def test_plain_question_runs_as_scoped_team_member_without_tools_or_network(db, 
     prompt = model[0][0]["prompt"]
     assert "临时普通问答成员" in prompt
     assert "没有工具、网络、命令、浏览器或写入能力" in prompt
+    # DeepSeek 的 response_format=json_object 要求 prompt 中出现 json 字样；
+    # answer_question 分支曾漏掉这句，导致 reviewer 团队任务 HTTP 400。
+    assert "json" in prompt.lower()
+    assert "严格输出符合以下 Schema 的 JSON 对象" in prompt
     assert db.query(CustomAgent).count() == db.query(CustomAgentVersion).count() == 0
 
 

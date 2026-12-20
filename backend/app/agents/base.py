@@ -517,13 +517,7 @@ class BaseAgent:
                     # the metering gate keeps any issued reservation frozen for review.
                     _detail = str(e).strip().replace("\n", " ")[:160] or type(e).__name__
                     _status = getattr(resp, "status_code", None) if resp is not None else None
-                    _body = ""
-                    if resp is not None and _status not in (None, 200):
-                        try:
-                            _body = (resp.text or "").strip().replace("\n", " ")[:240]
-                        except Exception:
-                            _body = ""
-                    last_error = f"模型计费校验失败，调用已停止〔{_detail}；HTTP {_status}；{_body}〕"
+                    last_error = f"模型计费校验失败，调用已停止〔{_detail}；HTTP {_status}〕"
                     last_failure_kind = "billing_error"
                 else:
                     last_error = f"模型响应处理异常（类型：{type(e).__name__}）"

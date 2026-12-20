@@ -762,6 +762,7 @@ def run_temporary_agent(db: Session, user: User, message: dict, definition: dict
             "请把直接回答或核对结论写在 summary 中，findings 默认输出空数组 []，limitations 按需说明限制。"
             "只有确实需要列出发现时才填写 findings，且每条 evidence_refs 只能选 Schema 枚举值，"
             "evidence_quote 必须逐字复制自所引用 sources 原文（不少于 8 字，来源本身不足 8 字时需完整原文），不得改写。"
+            "严格输出符合以下 Schema 的 JSON 对象（json_object），不要输出额外文字。"
             "Schema：\n"
             + _json(output_schema)
         )
