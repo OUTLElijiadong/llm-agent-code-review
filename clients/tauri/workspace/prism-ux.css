@@ -6043,3 +6043,17 @@ mark.prism-ed-find-hit.is-current {
   flex: none;
   background: var(--prism-bg-elevated);
 }
+
+
+/* 0.27.72: 搜索结果关键词高亮 + 趋势图抽稀后的数据点命中区 */
+.library-search-hit {
+  background: color-mix(in srgb, var(--prism-brand) 20%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+.prism-chart-hit {
+  fill: transparent;
+  stroke: transparent;
+  cursor: pointer;
+}

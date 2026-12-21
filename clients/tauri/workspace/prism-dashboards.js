@@ -1703,7 +1703,22 @@
       const ctrl = el('div', 'prism-page-controls');
       const rf = el('button', 'prism-mini-chip', '刷新任务队列');
       rf.type = 'button';
-      rf.addEventListener('click', () => void load(true));
+      rf.addEventListener('click', async () => {
+        if (rf.disabled) return;
+        rf.disabled = true;
+        rf.textContent = '正在刷新…';
+        rf.setAttribute('aria-busy', 'true');
+        try {
+          await load(true);
+        } finally {
+          // load() 成功会重绘整个 body（旧按钮已断开），失败则恢复按钮可点
+          if (rf.isConnected) {
+            rf.disabled = false;
+            rf.textContent = '刷新任务队列';
+            rf.removeAttribute('aria-busy');
+          }
+        }
+      });
       ctrl.append(rf);
       body.append(ctrl);
 

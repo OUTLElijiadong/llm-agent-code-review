@@ -5,6 +5,30 @@
   const back = byId('library-back');
   const body = byId('library-body');
   const message = byId('library-message');
+  // 0.27.72: 搜索结果里把命中的关键词标出来（<mark>），一眼知道为什么匹配。
+  function highlightSearchText(node, term) {
+    const q = String(term || '').trim();
+    if (!q || !node) return node;
+    const text = node.textContent || '';
+    const lower = text.toLowerCase();
+    const needle = q.toLowerCase();
+    if (!needle || !lower.includes(needle)) return node;
+    const frag = document.createDocumentFragment();
+    let i = 0;
+    while (i < text.length) {
+      const j = lower.indexOf(needle, i);
+      if (j < 0) { frag.append(text.slice(i)); break; }
+      if (j > i) frag.append(text.slice(i, j));
+      const mark = document.createElement('mark');
+      mark.className = 'library-search-hit';
+      mark.textContent = text.slice(j, j + needle.length);
+      frag.append(mark);
+      i = j + needle.length;
+    }
+    node.replaceChildren(frag);
+    return node;
+  }
+
   const names = {
     projects: '云端项目',
     tasks: '云端审查任务',
@@ -622,7 +646,7 @@
         item.dataset.recordKind = key;
         if (row.id != null) item.dataset.recordId = String(row.id);
         item.dataset.recordTitle = String(row.title || '');
-        const caption = row.readable
+        const caption = highlightSearchText(row.readable
           ? button(row.title, () => statusOnly ? taskStatus(row.id) : detail(row.id), 'library-row-button')
           : row.domain_report
             ? button(row.title + '（领域报告）', () => {
@@ -633,7 +657,7 @@
                   back: () => showList('reports', page), openImmediately: true,
                 });
               }, 'library-row-button')
-            : el('strong', row.title);
+            : el('strong', row.title), keyword);
         item.append(caption);
         if (key === 'tasks' && row.readable && !statusOnly) {
           const status = button('查看进度', () => taskStatus(row.id));

@@ -137,7 +137,8 @@
     }
     if (currentSeg.length) segments.push(currentSeg);
 
-    const readout = dom('p', 'prism-chart-readout', opts.defaultReadout || `共 ${list.length} 个观测点`);
+    const readout = dom('p', 'prism-chart-readout', opts.defaultReadout || `共 ${list.length} 个观测点 · 悬停或聚焦数据点看读数`);
+    readout.setAttribute('aria-live', 'polite');
 
     for (const seg of segments) {
       if (seg.length >= 2) {
@@ -150,13 +151,18 @@
       }
     }
 
-    for (const pt of mapped) {
+    // 0.27.72: 点太多时（如 30 天 Token 趋势）视觉圆点抽稀，但每个点仍可悬停/聚焦读读数。
+    const denseSeries = mapped.length > 16;
+    const dotStep = denseSeries ? Math.ceil(mapped.length / 12) : 1;
+    for (let pi = 0; pi < mapped.length; pi += 1) {
+      const pt = mapped[pi];
       if (pt.y === null) continue;
+      const sampledDot = !denseSeries || pi % dotStep === 0 || pi === mapped.length - 1;
       const dot = svgEl('circle', {
         cx: pt.x.toFixed(1),
         cy: pt.y.toFixed(1),
-        r: list.length <= 14 ? '4' : '2.8',
-        class: 'prism-chart-dot',
+        r: sampledDot ? (list.length <= 14 ? '4' : '2.8') : '8',
+        class: sampledDot ? 'prism-chart-dot' : 'prism-chart-hit',
         tabindex: '0',
       });
       const tip = `${pt.label} · ${opts.unit ? `${fmtNum(pt.raw)} ${opts.unit}` : fmtNum(pt.raw)}`;
