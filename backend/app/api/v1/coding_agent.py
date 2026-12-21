@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.schemas.common import Resp
 from app.core.dependencies import get_current_user
 from app.models.user import User
 
@@ -41,9 +42,13 @@ class CodingAgentStepOut(BaseModel):
     model: str = ""
 
 
-@router.post("/step", response_model=CodingAgentStepOut)
+@router.post("/step", response_model=Resp[CodingAgentStepOut])
+def _reply(**kwargs) -> Resp[CodingAgentStepOut]:
+    return Resp(data=CodingAgentStepOut(**kwargs))
+
+
 async def coding_agent_step(payload: CodingAgentStepIn, user: User = Depends(get_current_user)):
-    """单步模型调用：返回编程智能体下一步的 JSON 决策文本。"""
+    """单步模型调用：返回编程智能体下一步的 JSON 决策文本（统一 Resp 信封）。"""
     messages = payload.messages or []
     if not messages:
         raise HTTPException(status_code=400, detail="messages 不能为空")
@@ -57,7 +62,7 @@ async def coding_agent_step(payload: CodingAgentStepIn, user: User = Depends(get
     base_url = str(getattr(settings, "deepseek_base_url", "") or "").strip().rstrip("/")
     model = str(getattr(settings, "deepseek_model", "") or "deepseek-chat").strip() or "deepseek-chat"
     if not api_key or not base_url:
-        return CodingAgentStepOut(ok=False, error="模型未配置（缺少 DeepSeek API 配置）。")
+        return _reply(ok=False, error="模型未配置（缺少 DeepSeek API 配置）。")
     endpoint = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
 
     clean_messages = [
@@ -84,15 +89,15 @@ async def coding_agent_step(payload: CodingAgentStepIn, user: User = Depends(get
             except Exception:  # noqa: BLE001
                 detail = resp.text[:200]
             logger.warning("[coding-agent] upstream %s: %s", resp.status_code, detail)
-            return CodingAgentStepOut(ok=False, error=f"模型调用失败（HTTP {resp.status_code}）：{detail}", model=model)
+            return _reply(ok=False, error=f"模型调用失败（HTTP {resp.status_code}）：{detail}", model=model)
         data = resp.json()
         choices = data.get("choices") or []
         if not choices:
-            return CodingAgentStepOut(ok=False, error="模型没有返回 choices。", model=model)
+            return _reply(ok=False, error="模型没有返回 choices。", model=model)
         content = str(((choices[0] or {}).get("message") or {}).get("content") or "").strip()
-        return CodingAgentStepOut(ok=True, content=content, model=model)
+        return _reply(ok=True, content=content, model=model)
     except httpx.TimeoutException:
-        return CodingAgentStepOut(ok=False, error="模型调用超时（150s）。", model=model)
+        return _reply(ok=False, error="模型调用超时（150s）。", model=model)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[coding-agent] step failed: %s", exc)
-        return CodingAgentStepOut(ok=False, error=f"模型调用异常：{exc}", model=model)
+        return _reply(ok=False, error=f"模型调用异常：{exc}", model=model)
