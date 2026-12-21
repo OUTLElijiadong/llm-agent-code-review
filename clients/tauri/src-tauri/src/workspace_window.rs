@@ -3231,15 +3231,40 @@ async fn workspace_computer_action(
                 .join(format!("prism-screenshot-{}.png", Uuid::new_v4().simple()));
             #[cfg(target_os = "macos")]
             {
-                let out = std::process::Command::new("/usr/sbin/screencapture")
-                    .arg("-x")
-                    .arg(&path)
-                    .output()
-                    .map_err(|_| "无法调用系统截图。".to_string())?;
-                if !out.status.success() || !path.is_file() {
-                    return Err("截图失败（可能尚未授予屏幕录制权限）。".to_string());
+                // 2026-12-21: 不再 spawn /usr/sbin/screencapture —— 子进程 screencapture 的 TCC
+                // 与 Prism 本体无关，即使勾选 Prism 屏幕录制仍会被拒。改用本进程内
+                // CGDisplayCreateImage（TCC 授权给 Prism 即生效），再由 image 编码 PNG。
+                use core_graphics::display::CGDisplay;
+                let Some(image) = CGDisplay::main().image() else {
+                    return Err(
+                        "截图失败：未能取得屏幕图像。请确认 系统设置 → 隐私与安全性 → 屏幕录制 已勾选 Prism，并重启 Prism 后再试。"
+                            .to_string(),
+                    );
+                };
+                let width = image.width() as u32;
+                let height = image.height() as u32;
+                let image_data = image.data();
+                let bytes = image_data.bytes();
+                let bpr = image.bytes_per_row();
+                let row_len = width as usize * 4;
+                if width == 0 || height == 0 || bpr < row_len || bytes.len() < bpr * height as usize {
+                    return Err("截图失败：屏幕图像尺寸异常。".to_string());
                 }
-                Ok(serde_json::json!({"action":"screenshot","path": path.to_string_lossy()}))
+                let mut rgba: Vec<u8> = Vec::with_capacity(row_len * height as usize);
+                for y in 0..height as usize {
+                    let row = &bytes[y * bpr..y * bpr + row_len];
+                    for px in row.chunks_exact(4) {
+                        // CGDisplayCreateImage: little-endian ARGB = 内存 BGRA
+                        rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                    }
+                }
+                match image::RgbaImage::from_raw(width, height, rgba) {
+                    Some(img) if img.save(&path).is_ok() => Ok(serde_json::json!({
+                        "action":"screenshot", "path": path.to_string_lossy(),
+                        "width": width, "height": height
+                    })),
+                    _ => Err("截图失败：PNG 编码或保存失败。".to_string()),
+                }
             }
             #[cfg(not(target_os = "macos"))]
             {

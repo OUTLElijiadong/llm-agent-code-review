@@ -2147,7 +2147,7 @@
     if (/(?:屏幕录制|录屏权限|录屏设置).*(?:设置|权限|打开)|(?:打开|去|查看).*(?:屏幕录制|录屏权限|录屏设置)/.test(t) && t.length <= 40) {
       return { action: 'open_screen_recording_settings' };
     }
-    if (/(?:截图|截屏|截个图|屏幕截图)/.test(t) && t.length <= 30) return { action: 'screenshot' };
+    if (/(?:截图|截屏|截个图|屏幕截图|截一张|再截|截一下|截个屏|给我截)/.test(t) && t.length <= 30) return { action: 'screenshot' };
     if (/(?:全屏|最大化窗口|窗口最大化|退出全屏)/.test(t) && t.length <= 30) return { action: 'window_fullscreen' };
     if (/(?:最小化)/.test(t) && t.length <= 30) return { action: 'window_minimize' };
     const m = t.match(/(?:打开|启动|开一下)(?:应用|程序|软件)?\s*[「"']?(.+?)[」"']?(?:应用|程序|软件)?[。!！\s]*$/);
@@ -2185,7 +2185,7 @@
         let answer;
         if (computer.action === 'open_url') answer = `已在系统浏览器中打开：${computer.target}`;
         else if (computer.action === 'open_app') answer = `已打开应用「${computer.target}」。`;
-        else if (computer.action === 'screenshot') answer = `已截屏，保存到：${res?.path || '临时目录'}`;
+        else if (computer.action === 'screenshot') answer = `已截屏${res?.width ? `（${res.width}×${res.height}）` : ''}，保存到：${res?.path || '临时目录'}`;
         else if (computer.action === 'window_fullscreen') answer = res?.fullscreen ? '已切换为全屏。' : '已退出全屏。';
         else if (computer.action === 'window_minimize') answer = '已最小化窗口（可从程序坞重新打开）。';
         else if (computer.action === 'open_screen_recording_settings') answer = '已打开系统设置的「屏幕录制」权限页：在列表里勾选 Prism，然后回到这里再说一次「截图」。';

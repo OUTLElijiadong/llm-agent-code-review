@@ -1873,6 +1873,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
+ "png",
 ]
 
 [[package]]
@@ -2988,13 +2989,15 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
 name = "prism-client"
-version = "0.27.58"
+version = "0.27.60"
 dependencies = [
  "base64 0.23.1",
  "cap-fs-ext",
  "cap-std",
+ "core-graphics",
  "getrandom 0.4.3",
  "hex",
+ "image",
  "libc",
  "qrcode",
  "reqwest",

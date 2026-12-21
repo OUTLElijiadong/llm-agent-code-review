@@ -1,6 +1,6 @@
 [package]
 name = "prism-client"
-version = "0.27.58"
+version = "0.27.60"
 edition = "2021"
 
 [lib]
@@ -31,6 +31,8 @@ wasmi = { version = "=2.0.2", default-features = false, features = ["std", "vali
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-opener = "=2.7.3"
 tauri-plugin-notification = "=2.8.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+core-graphics = "0.25"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
