@@ -86,9 +86,13 @@
         case 'read_file': {
           const path = String(a.path || '').trim();
           if (!path) return { ok: false, text: '缺 path' };
-          const content = await window.__TAURI__.core.invoke('workspace_read', { relative: path });
-          ctx.read.add(path);
-          return { ok: true, text: clip(content, 20000) };
+          try {
+            const content = await window.__TAURI__.core.invoke('workspace_read', { relative: path });
+            ctx.read.add(path);
+            return { ok: true, text: clip(content, 20000) };
+          } catch (e) {
+            return { ok: false, text: '读取失败：' + String(e?.message || e) + '。若这是新文件，不需要先 read_file，可直接 write_file 创建。' };
+          }
         }
         case 'search_text': {
           const r = await window.__TAURI__.core.invoke('workspace_search_text', { query: String(a.query || ''), maxResults: 20 });
@@ -97,12 +101,15 @@
         case 'write_file': {
           const path = String(a.path || '').trim();
           if (!path) return { ok: false, text: '缺 path' };
-          if (!ctx.read.has(path)) return { ok: false, text: `请先 read_file ${path} 再写入。` };
-          const old = await window.__TAURI__.core.invoke('workspace_read', { relative: path });
+          let exists = true;
+          let old = '';
+          try { old = await window.__TAURI__.core.invoke('workspace_read', { relative: path }); } catch { exists = false; }
+          if (exists && !ctx.read.has(path)) return { ok: false, text: `文件已存在：请先 read_file ${path} 再写入。` };
           const next = String(a.content ?? '');
-          const receipt = await window.__TAURI__.core.invoke('workspace_apply_edit', { relative: path, expected: old, replacement: next });
+          await call({ action: 'write_file', path, content: next });
+          if (exists && ctx.backups) ctx.backups[path] = old;
           ctx.changed.add(path);
-          return { ok: true, text: `已写入 ${path}（${next.length} 字符）。` + (receipt?.edit_id ? ` edit_id=${receipt.edit_id}` : '') };
+          return { ok: true, text: `已${exists ? '写入' : '创建'} ${path}（${next.length} 字符）。` };
         }
         case 'apply_edit': {
           const path = String(a.path || '').trim();
@@ -115,9 +122,10 @@
           if (first < 0) return { ok: false, text: 'old 片段在文件中未找到（可能已被改过）。请重新 read_file 查看当前内容。' };
           if (cur.indexOf(oldText, first + 1) >= 0) return { ok: false, text: 'old 片段出现多次，请提供更长的唯一定位片段。' };
           const next = cur.slice(0, first) + newText + cur.slice(first + oldText.length);
-          const receipt = await window.__TAURI__.core.invoke('workspace_apply_edit', { relative: path, expected: cur, replacement: next });
+          await call({ action: 'write_file', path, content: next });
+          if (ctx.backups) ctx.backups[path] = cur;
           ctx.changed.add(path);
-          return { ok: true, text: `已修改 ${path}。` + (receipt?.edit_id ? ` edit_id=${receipt.edit_id}` : '') };
+          return { ok: true, text: `已修改 ${path}。` };
         }
         case 'run_command': {
           const res = await exec(String(a.command || ''), Number(a.timeout_ms) || 60000);
@@ -186,6 +194,7 @@
         ],
         steps: [],
         changed: [],
+        backups: {},
         status: 'running',
         created_at: Date.now(),
         snapshot: { total: snapshot.total, files: (snapshot.files || []).slice(0, 200) },
@@ -195,7 +204,7 @@
 
     if (running) return { answer: '已有一个编程任务在运行中，请稍候。', status: 'completed', tool_calls: [] };
     running = true;
-    const ctx = { snapshot: state.snapshot ? { files: state.snapshot.files, total: state.snapshot.total, truncated: false } : null, read: new Set(), changed: new Set(state.changed || []) };
+    const ctx = { snapshot: state.snapshot ? { files: state.snapshot.files, total: state.snapshot.total, truncated: false } : null, read: new Set(), changed: new Set(state.changed || []), backups: state.backups || (state.backups = {}) };
     // 让 read 集合包含已读过的路径（续跑时从消息里恢复不了，就允许重新 read）
     try {
       for (const step of state.steps || []) if (step.tool === 'read_file' && step.args?.path) ctx.read.add(step.args.path);
@@ -238,6 +247,7 @@
         state.steps.push(rec);
         if (outcome.ok && (tool === 'write_file' || tool === 'apply_edit')) ctx.changed.add(String(args.path || ''));
         state.changed = Array.from(ctx.changed);
+        state.backups = ctx.backups;
         state.messages.push({ role: 'user', content: `[工具 ${tool} ${outcome.ok ? '成功' : '失败'}]\n${outcome.text}` });
         writeState(state);
         state.snapshot = null;

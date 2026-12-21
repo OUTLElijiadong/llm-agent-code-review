@@ -3443,6 +3443,26 @@ async fn workspace_coding_agent(
                 "command": command,
             }))
         }
+        "write_file" => {
+            let (_epoch, directory) = state.current()?;
+            let root = directory.root_path().to_path_buf();
+            let rel = request.get("path").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let content = request.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if rel.is_empty() || rel.len() > 500 { return Err("文件路径无效。".into()); }
+            if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0')
+                || rel.split('/').any(|part| part.is_empty() || part == ".." || part == ".") {
+                return Err("只允许工作区内的相对路径。".into());
+            }
+            if content.len() > 2_000_000 { return Err("文件过大（>2MB）。".into()); }
+            let target = root.join(&rel);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目录：{e}"))?;
+                if !parent.starts_with(&root) { return Err("只允许工作区内的相对路径。".into()); }
+            }
+            let existed = target.exists();
+            std::fs::write(&target, content.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
+            Ok(serde_json::json!({"ok": true, "path": rel, "bytes": content.len(), "created": !existed}))
+        }
         "step" => {
             let scope = request.get("scope").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let messages = request.get("messages").cloned().unwrap_or(serde_json::json!([]));
