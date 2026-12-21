@@ -21,7 +21,7 @@
     if (!trimmed) return [];
     const lead = trimmed.match(/^(?:(?:请|麻烦|可以|能否|你能|我想|我要|帮我|帮忙)\s*)*(?:用鼠标)?\s*/);
     const body = trimmed.slice(lead ? lead[0].length : 0).trim();
-    const hasUiLead = /^(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|查看|看看|看一下|去|搜索|查找|筛选|在.+?(?:输入|搜索|填入))/.test(body);
+    const hasUiLead = /^(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|查看|看看|看一下|去|搜索|查找|筛选|滚动|滚到|滑到|滑一下|滚一下|往下滚|往上滚|向下滚|向上滚|在.+?(?:输入|搜索|填入))/.test(body);
     if (!hasUiLead) return [];
 
     if (trimmed.length <= 40 && /(?:滚动|滚到|滑到|滑一下|滚一下|往下滚|往上滚|向下滚|向上滚)/.test(trimmed)
@@ -534,6 +534,22 @@
     return { ok: true, action: 'select', label: candidate.label || '选择器', value: opt.text };
   }
 
+  async function waitForTarget(hint, tries = 12) {
+    for (let i = 0; i < tries; i++) {
+      if (findTarget(hint)) return true;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return false;
+  }
+
+  async function waitForInputTarget(hint, tries = 12) {
+    for (let i = 0; i < tries; i++) {
+      if (findInputTarget(hint)) return true;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return false;
+  }
+
   async function executePlan(steps, opts = {}) {
     const autonomy = root.prismButler?.getPrefs?.()?.autonomy_level || 'L1';
     if (autonomy === 'L0' && !opts.confirmed) {
@@ -554,19 +570,25 @@
       if (act === 'scroll') {
         res = await scrollPage(String(step.direction || 'down'));
       } else if (act === 'fill') {
+        if (typeof (step.target || step.label) === 'string') await waitForInputTarget(step.target || step.label);
         res = await fillField(step.target || step.label, step.value ?? step.text ?? '', { ...stepOpts, submit: Boolean(step.submit) });
       } else if (act === 'select') {
+        if (typeof (step.target || step.label) === 'string') await waitForInputTarget(step.target || step.label);
         res = await selectOption(step.target || step.label, step.value ?? step.label ?? '', stepOpts);
       } else if (act === 'wait') {
         const ms = Math.min(1200, Math.max(80, Number(step.ms) || 180));
         await new Promise((r) => setTimeout(r, ms));
         res = { ok: true, action: 'wait', label: `等待 ${ms}ms` };
       } else {
+        // 多步计划里，上一步切换页面后目标可能需要一点时间渲染：最多等 2.4s
+        if (typeof (step.target || step.label) === 'string' && i > 0) {
+          await waitForTarget(step.target || step.label);
+        }
         res = await moveToAndClick(step.target || step.label || step, stepOpts);
       }
       results.push(res);
       if (!res.ok) break;
-      await new Promise((r) => setTimeout(r, getMode() === 'silent' ? 75 : 170));
+      await new Promise((r) => setTimeout(r, list.length > 1 ? (getMode() === 'silent' ? 280 : 360) : (getMode() === 'silent' ? 75 : 170)));
     }
     cleanupOverlay();
     return results;

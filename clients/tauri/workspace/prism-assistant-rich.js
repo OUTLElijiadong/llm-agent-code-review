@@ -2144,6 +2144,9 @@
     if (!t || t.length > 120) return null;
     const url = t.match(/https?:\/\/[^\s，。""'<>]+/i);
     if (url && /(?:打开|访问|浏览|看看|去|进入)/.test(t)) return { action: 'open_url', target: url[0] };
+    if (/(?:屏幕录制|录屏权限|录屏设置).*(?:设置|权限|打开)|(?:打开|去|查看).*(?:屏幕录制|录屏权限|录屏设置)/.test(t) && t.length <= 40) {
+      return { action: 'open_screen_recording_settings' };
+    }
     if (/(?:截图|截屏|截个图|屏幕截图)/.test(t) && t.length <= 30) return { action: 'screenshot' };
     if (/(?:全屏|最大化窗口|窗口最大化|退出全屏)/.test(t) && t.length <= 30) return { action: 'window_fullscreen' };
     if (/(?:最小化)/.test(t) && t.length <= 30) return { action: 'window_minimize' };
@@ -2185,14 +2188,25 @@
         else if (computer.action === 'screenshot') answer = `已截屏，保存到：${res?.path || '临时目录'}`;
         else if (computer.action === 'window_fullscreen') answer = res?.fullscreen ? '已切换为全屏。' : '已退出全屏。';
         else if (computer.action === 'window_minimize') answer = '已最小化窗口（可从程序坞重新打开）。';
+        else if (computer.action === 'open_screen_recording_settings') answer = '已打开系统设置的「屏幕录制」权限页：在列表里勾选 Prism，然后回到这里再说一次「截图」。';
         else answer = '已完成电脑操作。';
+        if (computer.action === 'window_fullscreen') {
+          // 全屏切换会夺走输入框焦点：切回后把光标还回小菱输入框
+          window.setTimeout(() => {
+            const input = document.querySelector('#prism-assistant-input, textarea[placeholder*="给小菱"], textarea[aria-label="给小菱发消息"]');
+            if (input && typeof input.focus === 'function') { try { input.focus(); } catch (_) {} }
+          }, 500);
+        }
         appendSyntheticRichTurn(text, {
           answer, status: 'completed',
           tool_calls: [{ name: `computer_${computer.action}`, label: '电脑操作', status: 'completed', summary: answer }],
         });
       } catch (err) {
         appendSyntheticRichTurn(text, {
-          answer: `电脑操作未完成：${String(err?.message || err || '请稍后重试')}`, status: 'failed',
+          answer: computer.action === 'screenshot'
+            ? `电脑操作未完成：${String(err?.message || err || '请稍后重试')} 可对我说「打开屏幕录制设置」去授权。`
+            : `电脑操作未完成：${String(err?.message || err || '请稍后重试')}`,
+          status: 'failed',
           tool_calls: [{ name: `computer_${computer.action}`, label: '电脑操作', status: 'failed' }],
         });
       }

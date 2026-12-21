@@ -3183,13 +3183,12 @@ async fn workspace_computer_action(
         }
         "open_app" => {
             let name = target.trim();
-            let allowed = [
-                "计算器", "Calculator", "备忘录", "Notes", "访达", "Finder", "Safari",
-                "文本编辑", "TextEdit", "系统设置", "System Settings", "日历", "Calendar",
-                "提醒事项", "Reminders", "预览", "Preview",
-            ];
-            if name.is_empty() || !allowed.iter().any(|a| a.eq_ignore_ascii_case(name)) {
-                return Err(format!("暂不支持直接打开应用「{name}」。可尝试：{}", allowed.join("、")));
+            if name.is_empty()
+                || name.len() > 64
+                || name.contains('/')
+                || name.chars().any(|c| c.is_control())
+            {
+                return Err("应用名称无效。".to_string());
             }
             #[cfg(target_os = "macos")]
             {
@@ -3199,13 +3198,32 @@ async fn workspace_computer_action(
                     .status()
                     .map_err(|_| "无法启动系统应用。".to_string())?;
                 if !status.success() {
-                    return Err(format!("未能打开应用「{name}」。"));
+                    return Err(format!(
+                        "未找到可打开的应用「{name}」。请确认应用名（如 Calculator、Safari、TextEdit、Finder）。"
+                    ));
                 }
                 Ok(serde_json::json!({"action":"open_app","opened": name}))
             }
             #[cfg(not(target_os = "macos"))]
             {
                 Err("当前系统暂不支持打开应用。".to_string())
+            }
+        }
+        "open_screen_recording_settings" => {
+            #[cfg(target_os = "macos")]
+            {
+                let status = std::process::Command::new("/usr/bin/open")
+                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                    .status()
+                    .map_err(|_| "无法打开系统设置。".to_string())?;
+                if !status.success() {
+                    return Err("无法打开系统设置。".to_string());
+                }
+                Ok(serde_json::json!({"action":"open_screen_recording_settings"}))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Err("当前系统暂不支持该设置页。".to_string())
             }
         }
         "screenshot" => {
