@@ -19,7 +19,7 @@
   function parseNaturalUiPlan(text, aliases = []) {
     const trimmed = String(text || '').trim();
     if (!trimmed) return [];
-    const lead = trimmed.match(/^(?:(?:请|麻烦|可以|能否|你能|我想|我要|帮我|帮忙)\s*)*(?:用鼠标)?\s*/);
+    const lead = trimmed.match(/^(?:(?:小菱|你|请|麻烦|可以|能否|能不能|可不可以|麻烦你|请你|我想|我要|想要|想|帮我|帮忙|替我|给我|你来|请帮我)\s*[，,：:]?\s*)*(?:用鼠标)?\s*/);
     const body = trimmed.slice(lead ? lead[0].length : 0).trim();
     const hasUiLead = /^(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|查看|看看|看一下|去|搜索|查找|筛选|滚动|滚到|滑到|滑一下|滚一下|往下滚|往上滚|向下滚|向上滚|在.+?(?:输入|搜索|填入))/.test(body);
     if (!hasUiLead) return [];
@@ -137,6 +137,7 @@
 
   let aborted = false;
   let running = false;
+  let pendingPlan = null;
   let curX = Math.max(80, window.innerWidth - 110);
   let curY = Math.max(80, window.innerHeight - 110);
 
@@ -251,6 +252,14 @@
     return out;
   }
 
+  function normTarget(value) {
+    return String(value || '')
+      .replace(/[\s\u00a0]+/g, '')
+      .replace(/[「」『』"“”'‘’《》()（）\[\]【】]/g, '')
+      .toLowerCase()
+      .replace(/(?:这个|那个)?(?:按钮|选项|链接|入口|页签|标签|菜单项|菜单|项)$/u, '');
+  }
+
   function findTarget(hint) {
     const rawParts = String(hint || '').split('|').map((s) => s.trim().toLowerCase()).filter(Boolean);
     if (!rawParts.length) return null;
@@ -267,6 +276,15 @@
           (c.title && c.title.toLowerCase().includes(query))
         )
       );
+      if (hit) return hit;
+    }
+    // 归一化兜底：去掉空白/引号/「按钮 选项 入口」等尾巴再比一次
+    for (const raw of rawParts) {
+      const nq = normTarget(raw);
+      if (!nq) continue;
+      const hit = list.find((c) => normTarget(c.label) === nq)
+        || list.find((c) => { const nl = normTarget(c.label); return Boolean(nl) && (nl.includes(nq) || nq.includes(nl)); })
+        || list.find((c) => { const nt = normTarget(c.text); return Boolean(nt) && nt.includes(nq); });
       if (hit) return hit;
     }
     return null;
@@ -534,7 +552,7 @@
     return { ok: true, action: 'select', label: candidate.label || '选择器', value: opt.text };
   }
 
-  async function waitForTarget(hint, tries = 12) {
+  async function waitForTarget(hint, tries = 25) {
     for (let i = 0; i < tries; i++) {
       if (findTarget(hint)) return true;
       await new Promise((r) => setTimeout(r, 200));
@@ -542,7 +560,7 @@
     return false;
   }
 
-  async function waitForInputTarget(hint, tries = 12) {
+  async function waitForInputTarget(hint, tries = 25) {
     for (let i = 0; i < tries; i++) {
       if (findInputTarget(hint)) return true;
       await new Promise((r) => setTimeout(r, 200));
@@ -558,39 +576,49 @@
     aborted = false;
     const results = [];
     const list = Array.isArray(steps) ? steps.slice(0, 6) : [];
+    const MAX_ATTEMPTS = 3;
+    let failedAt = -1;
     for (let i = 0; i < list.length; i++) {
       if (aborted) break;
       const step = typeof list[i] === 'string' ? { action: 'click', target: list[i] } : (list[i] || {});
       const act = String(step.action || 'click').toLowerCase();
-      const stepOpts = {
-        stepLabel: step.stepLabel || step.label,
-        keepOpen: i < list.length - 1,
-      };
-      let res;
-      if (act === 'scroll') {
-        res = await scrollPage(String(step.direction || 'down'));
-      } else if (act === 'fill') {
-        if (typeof (step.target || step.label) === 'string') await waitForInputTarget(step.target || step.label);
-        res = await fillField(step.target || step.label, step.value ?? step.text ?? '', { ...stepOpts, submit: Boolean(step.submit) });
-      } else if (act === 'select') {
-        if (typeof (step.target || step.label) === 'string') await waitForInputTarget(step.target || step.label);
-        res = await selectOption(step.target || step.label, step.value ?? step.label ?? '', stepOpts);
-      } else if (act === 'wait') {
-        const ms = Math.min(1200, Math.max(80, Number(step.ms) || 180));
-        await new Promise((r) => setTimeout(r, ms));
-        res = { ok: true, action: 'wait', label: `等待 ${ms}ms` };
-      } else {
-        // 多步计划里，上一步切换页面后目标可能需要一点时间渲染：最多等 2.4s
-        if (typeof (step.target || step.label) === 'string' && i > 0) {
-          await waitForTarget(step.target || step.label);
+      const stepOpts = { stepLabel: step.stepLabel || step.label, keepOpen: i < list.length - 1 };
+      let res = null;
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        if (attempt > 1) {
+          // 上一步的页面/弹窗可能晚一点才渲染：等待后重找目标再试
+          await new Promise((r) => setTimeout(r, 300 + attempt * 450));
+          if (act === 'fill' || act === 'select') await waitForInputTarget(step.target || step.label, 10);
+          else if (act !== 'scroll' && act !== 'wait') await waitForTarget(step.target || step.label, 10);
         }
-        res = await moveToAndClick(step.target || step.label || step, stepOpts);
+        if (act === 'scroll') {
+          res = await scrollPage(String(step.direction || 'down'));
+        } else if (act === 'fill') {
+          if (typeof (step.target || step.label) === 'string') await waitForInputTarget(step.target || step.label);
+          res = await fillField(step.target || step.label, step.value ?? step.text ?? '', { ...stepOpts, submit: Boolean(step.submit) });
+        } else if (act === 'select') {
+          if (typeof (step.target || step.label) === 'string') await waitForInputTarget(step.target || step.label);
+          res = await selectOption(step.target || step.label, step.value ?? step.label ?? '', stepOpts);
+        } else if (act === 'wait') {
+          const ms = Math.min(1200, Math.max(80, Number(step.ms) || 180));
+          await new Promise((r) => setTimeout(r, ms));
+          res = { ok: true, action: 'wait', label: `等待 ${ms}ms` };
+        } else {
+          // 后续步骤：目标可能还在渲染，最多等 5s（重试的等待在上面统一做）
+          if (typeof (step.target || step.label) === 'string' && i > 0) {
+            await waitForTarget(step.target || step.label);
+          }
+          res = await moveToAndClick(step.target || step.label || step, stepOpts);
+        }
+        if (res?.ok) break;
+        if (aborted) break;
       }
-      results.push(res);
-      if (!res.ok) break;
+      results.push(res || { ok: false, reason: '未执行' });
+      if (!res?.ok) { failedAt = i; break; }
       await new Promise((r) => setTimeout(r, list.length > 1 ? (getMode() === 'silent' ? 280 : 360) : (getMode() === 'silent' ? 75 : 170)));
     }
     cleanupOverlay();
+    pendingPlan = failedAt >= 0 ? list.slice(failedAt) : null;
     return results;
   }
 
@@ -609,6 +637,9 @@
     fillField,
     selectOption,
     executePlan,
+    hasPendingPlan: () => Array.isArray(pendingPlan) && pendingPlan.length > 0,
+    getPendingPlan: () => (Array.isArray(pendingPlan) ? pendingPlan.slice() : []),
+    retryPendingPlan: () => executePlan(pendingPlan || []),
     parseNaturalUiPlan,
     stop,
     isRunning: () => running,

@@ -2371,9 +2371,17 @@
     }
 
     // 1b. Structured Multi-Step Virtual Cursor Navigation / UI Operation
-    const uiPlan = window.prismVirtualCursor?.parseNaturalUiPlan?.(text, NAV_ALIASES) || [];
+    let uiPlan = window.prismVirtualCursor?.parseNaturalUiPlan?.(text, NAV_ALIASES) || [];
+    let retryUiPlan = false;
+    if (!uiPlan.length && /^(?:重试|再试一次|重试未完成|继续完成|继续|继续刚才的)[。!！?？\s]*$/.test(quickText)
+        && window.prismVirtualCursor?.hasPendingPlan?.()) {
+      uiPlan = window.prismVirtualCursor.getPendingPlan?.() || [];
+      retryUiPlan = true;
+    }
     if (uiPlan.length && window.prismVirtualCursor?.executePlan) {
-      const results = await window.prismVirtualCursor.executePlan(uiPlan);
+      const results = retryUiPlan
+        ? await window.prismVirtualCursor.retryPendingPlan()
+        : await window.prismVirtualCursor.executePlan(uiPlan);
       const okSteps = results.filter((r) => r?.ok);
       const failed = results.find((r) => !r?.ok);
       // UI 里点不到时：如果是「打开 X」，可能是应用名 → 试着启动已安装的应用
@@ -2396,8 +2404,9 @@
       const answer = !results.length
         ? '未能执行该界面操作，请确认目标功能在当前界面可用（可按 Esc 重置接管状态）。'
         : (failed && !okSteps.length
-          ? failed.reason
-          : `已协同完成 ${okSteps.length}/${results.length} 步界面操作（随时可按 Esc 停止接管）：\n${summaryLines.join('\n')}`);
+          ? `${failed.reason}\n\n已自动重试 3 次仍未完成。可以调整说法再说一次，或检查目标在当前界面是否可见。`
+          : `已协同完成 ${okSteps.length}/${results.length} 步界面操作（随时可按 Esc 停止接管）：\n${summaryLines.join('\n')}`
+            + (failed ? '\n\n未完成的那一步已自动重试 3 次；可以再说「重试」接着完成剩余步骤。' : ''));
       appendSyntheticRichTurn(text, {
         answer,
         status: 'completed',
