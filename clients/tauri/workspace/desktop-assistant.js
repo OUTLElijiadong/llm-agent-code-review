@@ -1265,6 +1265,12 @@
       options.push(new Option(title, id));
       listedIds.add(id);
     }
+    // 只有本地秒回/界面操作、没在服务端建过 run 的会话（重启后从 localStorage 恢复）
+    for (const extra of (window.prismAssistantRich?.listSyntheticSessions?.() || [])) {
+      if (!extra?.id || listedIds.has(extra.id)) continue;
+      options.push(new Option(extra.title || '本地会话', extra.id));
+      listedIds.add(extra.id);
+    }
     if (panel.sessionId && !listedIds.has(panel.sessionId)) {
       options.push(new Option('当前会话', panel.sessionId));
     }
@@ -2545,6 +2551,7 @@
 
   window.prismAssistantActions = Object.freeze({
     getTurns: () => (Array.isArray(current?.turns) ? current.turns.slice() : []),
+    refreshSelector: () => { if (current) renderSelector(current); },
     stopStream: () => cancelMessage(),
     regenerateLast: () => {
       if (!current || !Array.isArray(current.turns) || pendingTurn(current) || input.disabled) return false;

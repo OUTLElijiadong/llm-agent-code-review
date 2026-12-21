@@ -139,6 +139,49 @@
 
   const richTurnsMeta = new Map();
   const syntheticTurnsBySession = new Map();
+
+  // 本地秒回/界面操作的回执只存在内存里会随重启/切会话消失 → 按会话持久化到 localStorage。
+  function syntheticTurnsStorageKey() {
+    try {
+      // scope 是每次登录随机 Uuid → 重启后对不上；id（用户 id）才是稳定账号标识。
+      const account = window.prismAccount?.identity?.() || null;
+      const accountId = account?.id || account?.username || 'anon';
+      return `prism:assistant:synthetic-turns:${accountId}:v1`;
+    } catch (_) { return 'prism:assistant:synthetic-turns:anon:v1'; }
+  }
+  function loadSyntheticTurnsFromStorage() {
+    try {
+      const raw = window.localStorage.getItem(syntheticTurnsStorageKey());
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+      for (const [key, list] of Object.entries(data)) {
+        if (key && key !== '__local_rich__' && Array.isArray(list) && list.length) syntheticTurnsBySession.set(key, list.slice(-60));
+      }
+    } catch (_) { /* 本地缓存损坏时忽略 */ }
+  }
+  function persistSyntheticTurns() {
+    try {
+      const out = {};
+      const entries = [...syntheticTurnsBySession.entries()].filter(([key, list]) => key && key !== '__local_rich__' && Array.isArray(list) && list.length);
+      for (const [key, list] of entries.slice(-20)) out[key] = list.slice(-60);
+      window.localStorage.setItem(syntheticTurnsStorageKey(), JSON.stringify(out));
+    } catch (_) { /* 存储已满/禁用时忽略 */ }
+  }
+  function clearPersistedSyntheticTurns() {
+    try { window.localStorage.removeItem(syntheticTurnsStorageKey()); } catch (_) {}
+  }
+  loadSyntheticTurnsFromStorage();
+
+  function listSyntheticSessions() {
+    const out = [];
+    for (const [id, list] of syntheticTurnsBySession.entries()) {
+      if (!id || !Array.isArray(list) || !list.length) continue;
+      const title = String(list[0]?.user_text || '本地会话').slice(0, 40);
+      out.push({ id, title });
+    }
+    return out;
+  }
   const teamDrafts = new Map();
   const pendingDecisions = new Set();
   const TEAM_STATUS_LABELS = {
@@ -230,6 +273,7 @@
     ['Token 用量', '帮我查看我的 Token 用量'],
     ['任务进度', '带我去看任务进度中心'],
     ['团队复核', '请小菱组织团队，只读检查当前项目的代码可维护性'],
+    ['页面操作', '当前页面有什么能点的'],
   ];
 
   const ADMIN_QUICK_CHIPS = [
@@ -967,6 +1011,7 @@
     if (activePanelRef) {
       activePanelRef.turns = (activePanelRef.turns || []).filter((t) => !richTurnsMeta.has(t.id));
     }
+    persistSyntheticTurns();
   }
 
   function mergeSyntheticTurns(panel) {
@@ -989,6 +1034,18 @@
 
   function appendSyntheticRichTurn(userText, meta) {
     if (!activePanelRef) return;
+    // 0.27.63: 之前所有「新会话」的本地秒回都共用 __local_rich__ 桶 → 点「新会话」会把上一段
+    // 本地对话带过来。现在第一次本地回执就给这个会话分配独立 id（local_…），并可被
+    // 会话下拉看到 / 重启后从 localStorage 恢复。
+    if (!activePanelRef.sessionId) {
+      const raw = (crypto.randomUUID && crypto.randomUUID().replace(/-/g, ''))
+        || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+      activePanelRef.sessionId = `local_${raw.slice(0, 20)}`;
+      // 会话 id 从 null 改成 local_… 后，发送路径的 draft 清理会早退 → 清掉旧「新会话」草稿，
+      // 否则重启后 新会话 输入框里还留着刚才发过的文字（真机：变成 你好你好）。
+      try { window.localStorage.removeItem('prism:assistant:draft::default'); } catch (_) {}
+      try { window.prismAssistantActions?.refreshSelector?.(); } catch (_) {}
+    }
     const sessionKey = activePanelRef.sessionId || '__local_rich__';
     const id = (crypto.randomUUID && crypto.randomUUID()) || `rich-${Date.now()}`;
     const turn = {
@@ -1008,6 +1065,8 @@
     list.push(turn);
     syntheticTurnsBySession.set(sessionKey, list);
     mergeSyntheticTurns(activePanelRef);
+    persistSyntheticTurns();
+    try { window.prismAssistantActions?.refreshSelector?.(); } catch (_) {}
     forceRepaintFn?.(activePanelRef);
   }
 
@@ -2527,6 +2586,8 @@
     pendingDecisions.clear();
     richTurnsMeta.clear();
     syntheticTurnsBySession.clear();
+    // 账户切换/登录完成：按新 scope 重新载入本地快答（不要删持久化，否则重启即丢）
+    loadSyntheticTurnsFromStorage();
     surfaceMode = 'user';
     foldedExpanded = false;
     teamComposerOpen = false;
@@ -3021,6 +3082,7 @@
     interceptSend,
     mergeSyntheticTurns,
     clearSyntheticTurns,
+    listSyntheticSessions,
     onTurnsPainted,
     openOpsPrompt,
     stripGroundedPrefix,
