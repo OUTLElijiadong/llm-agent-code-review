@@ -3209,6 +3209,32 @@ async fn workspace_computer_action(
                 Err("当前系统暂不支持打开应用。".to_string())
             }
         }
+        "open_screenshot" | "reveal_screenshot" => {
+            let path = std::path::PathBuf::from(target.trim());
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if !(name.starts_with("prism-screenshot-") && name.ends_with(".png")) || !path.is_file() {
+                return Err("没有找到可打开的截图文件。".to_string());
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let mut cmd = std::process::Command::new("/usr/bin/open");
+                if action == "reveal_screenshot" {
+                    cmd.arg("-R");
+                }
+                let status = cmd
+                    .arg(&path)
+                    .status()
+                    .map_err(|_| "无法打开截图文件。".to_string())?;
+                if !status.success() {
+                    return Err("无法打开截图文件。".to_string());
+                }
+                Ok(serde_json::json!({"action": action, "path": path.to_string_lossy()}))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Err("当前系统暂不支持打开截图。".to_string())
+            }
+        }
         "open_screen_recording_settings" => {
             #[cfg(target_os = "macos")]
             {

@@ -2123,8 +2123,11 @@
       '· 查看云端项目、审查任务和审查报告；',
       '· 发起代码审查（选项目/文件 → 看进度 → 看报告与问题详情）；',
       '· 组织多成员专家团队做只读复核并汇总核验；',
-      '· 查看安全态势与规则库、渗透测试与双人授权、操作审计等（按你的权限）。',
+      '· 查看安全态势与规则库、渗透测试与双人授权、操作审计等（按你的权限）；',
+      '· 直接在客户端里替你操作：点击按钮、填写输入框、滚动页面、列出当前页面可点控件；',
+      '· 电脑级操作：截图、全屏/最小化窗口、打开应用或网址。',
       '',
+      '比如可以直接说：「点击云端项目列表」「在项目名称输入 xxx」「滚动到底部」「截图」「打开计算器」。',
       '把具体问题或项目名直接发我，我来处理。',
     ].join('\n');
   }
@@ -2138,6 +2141,7 @@
     '计算器': 'Calculator', '备忘录': 'Notes', '访达': 'Finder', '文本编辑': 'TextEdit',
     '系统设置': 'System Settings', '日历': 'Calendar', '提醒事项': 'Reminders', '预览': 'Preview',
   };
+  let lastScreenshotPath = '';
 
   function parseComputerCommand(text) {
     const t = String(text || '').trim();
@@ -2146,6 +2150,9 @@
     if (url && /(?:打开|访问|浏览|看看|去|进入)/.test(t)) return { action: 'open_url', target: url[0] };
     if (/(?:屏幕录制|录屏权限|录屏设置).*(?:设置|权限|打开)|(?:打开|去|查看).*(?:屏幕录制|录屏权限|录屏设置)/.test(t) && t.length <= 40) {
       return { action: 'open_screen_recording_settings' };
+    }
+    if (/(?:打开|查看|看看|看).*(?:截图|截屏)|(?:刚才|刚刚).*(?:截图|截屏)/.test(t) && t.length <= 40) {
+      return { action: /访达|文件夹|显示/.test(t) ? 'reveal_screenshot' : 'open_screenshot' };
     }
     if (/(?:截图|截屏|截个图|屏幕截图|截一张|再截|截一下|截个屏|给我截)/.test(t) && t.length <= 30) return { action: 'screenshot' };
     if (/(?:全屏|最大化窗口|窗口最大化|退出全屏)/.test(t) && t.length <= 30) return { action: 'window_fullscreen' };
@@ -2178,10 +2185,19 @@
     // 0.45 电脑级操作（打开应用/网址、截图、窗口全屏/最小化）——按提示代用户操作。
     const computer = parseComputerCommand(quickText);
     if (computer) {
+      const wantsScreenshotFile = computer.action === 'open_screenshot' || computer.action === 'reveal_screenshot';
+      if (wantsScreenshotFile && !lastScreenshotPath) {
+        appendSyntheticRichTurn(text, {
+          answer: '还没有截图。先对我说「截图」，再让我打开。', status: 'completed',
+        });
+        return true;
+      }
       try {
         const res = await window.__TAURI__.core.invoke('workspace_computer_action', {
-          action: computer.action, target: computer.target || null,
+          action: computer.action,
+          target: wantsScreenshotFile ? lastScreenshotPath : (computer.target || null),
         });
+        if (computer.action === 'screenshot' && res?.path) lastScreenshotPath = res.path;
         let answer;
         if (computer.action === 'open_url') answer = `已在系统浏览器中打开：${computer.target}`;
         else if (computer.action === 'open_app') answer = `已打开应用「${computer.target}」。`;
@@ -2189,6 +2205,8 @@
         else if (computer.action === 'window_fullscreen') answer = res?.fullscreen ? '已切换为全屏。' : '已退出全屏。';
         else if (computer.action === 'window_minimize') answer = '已最小化窗口（可从程序坞重新打开）。';
         else if (computer.action === 'open_screen_recording_settings') answer = '已打开系统设置的「屏幕录制」权限页：在列表里勾选 Prism，然后回到这里再说一次「截图」。';
+        else if (computer.action === 'open_screenshot') answer = '已打开刚才的截图。';
+        else if (computer.action === 'reveal_screenshot') answer = '已在访达中显示刚才的截图。';
         else answer = '已完成电脑操作。';
         if (computer.action === 'window_fullscreen') {
           // 全屏切换会夺走输入框焦点：切回后把光标还回小菱输入框
@@ -2299,6 +2317,20 @@
       const results = await window.prismVirtualCursor.executePlan(uiPlan);
       const okSteps = results.filter((r) => r?.ok);
       const failed = results.find((r) => !r?.ok);
+      // UI 里点不到时：如果是「打开 X」，可能是应用名 → 试着启动已安装的应用
+      if (!okSteps.length && failed && /^(?:请|麻烦|帮我|帮忙)?\s*(?:打开|启动|开一下)/.test(quickText)) {
+        const appName = quickText.replace(/^(?:请|麻烦|帮我|帮忙)?\s*(?:打开|启动|开一下)(?:应用|程序|软件)?\s*[「"']?/, '').replace(/[」"']?(?:应用|程序|软件)?[。!！\s]*$/, '').trim();
+        if (appName && appName.length <= 40) {
+          try {
+            await window.__TAURI__.core.invoke('workspace_computer_action', { action: 'open_app', target: appName });
+            appendSyntheticRichTurn(text, {
+              answer: `已打开应用「${appName}」。`, status: 'completed',
+              tool_calls: [{ name: 'computer_open_app', label: '电脑操作', status: 'completed', summary: `已打开应用「${appName}」` }],
+            });
+            return true;
+          } catch (_) { /* fall through to UI failure answer */ }
+        }
+      }
       const summaryLines = results.map((r, idx) =>
         `${idx + 1}. ${r?.ok ? `已执行「${r.label || uiPlan[idx]?.stepLabel || '界面操作'}」${r.value ? `（${r.value}）` : ''}` : `未完成：${r?.reason || '目标控件不可用'}`}`
       );
