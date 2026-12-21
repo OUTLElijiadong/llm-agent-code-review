@@ -675,8 +675,12 @@
   function reportIssueLink(task) {
     const scope = session.scope;
     return (id) => {
-      if (window.prismAccount.scope() === scope)
-        exitTo(trigger => window.prismIssueActions.open(trigger, { id, task, scope }));
+      if (window.prismAccount.scope() !== scope) return;
+      const returnTo = () => {
+        const el = document.activeElement && document.activeElement !== document.body ? document.activeElement : document.body;
+        window.prismLibrary?.openContent?.('reports', el, task);
+      };
+      exitTo(trigger => window.prismIssueActions.open(trigger, { id, task, scope, returnTo }));
     };
   }
   function addTaskReport(row, step) {

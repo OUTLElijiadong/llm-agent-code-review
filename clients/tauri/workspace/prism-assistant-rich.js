@@ -2112,7 +2112,10 @@
   }
 
   // 纯能力介绍/自我介绍：本地秒回，不启动团队（避免「你能做什么」也组队 25 秒、并防止临时成员把自身限制说成小菱的限制）。
-  const CAPABILITY_INTRO_RE = /^(?:你好[，,\s]*)?(?:请问[，,\s]*)?(?:小菱|你)(?:是(?:谁|做什么的)?|能(?:帮我)?做(?:些)?什么|能干什么|会(?:做|干)(?:些)?什么|有什么(?:功能|能力|用处)|有哪些(?:功能|能力)|可以帮我做什么|能为我做什么)[？?。.!！\s]*$/;
+  const CAPABILITY_INTRO_RE = /^(?:你好[，,\s]*)?(?:请问[，,\s]*)?(?:小菱|你)(?:是(?:谁|做什么的)?|(?:能|可以|会)(?:帮我)?(?:做|干)(?:些)?什么|能干什么|有什么(?:功能|能力|用处)|有哪些(?:功能|能力)|能为我做什么)[？?。.!！\s]*$/;
+  const SELF_INTRO_RE = /^(?:请)?(?:你)?(?:介绍|说说|讲讲|说一下)(?:一下)?(?:你|小菱)(?:自己)?[？?。.!！\s]*$|^(?:你|小菱)(?:叫什么名字|叫什么|的名字是什么)[？?。.!！\s]*$/;
+  const GREETING_RE = /^(?:你好|您好|hi|hello|嗨|哈啰|哈喽|在吗|在不在|早上好|上午好|下午好|晚上好)[\s！!。.~～,，]*$/i;
+  const THANKS_RE = /^(?:谢谢|多谢|感谢|thanks|thank you|多谢啦|谢啦)[\s！!。.~～,，]*$/i;
   function capabilityIntroAnswer() {
     return [
       '小菱是 Prism 平台上的智能助手，可以帮你：',
@@ -2127,8 +2130,17 @@
   }
 
   async function interceptSend(panel, text) {
-    if (CAPABILITY_INTRO_RE.test(String(text || '').trim())) {
+    const quickText = String(text || '').trim();
+    if (CAPABILITY_INTRO_RE.test(quickText) || SELF_INTRO_RE.test(quickText)) {
       appendSyntheticRichTurn(text, { answer: capabilityIntroAnswer(), status: 'completed' });
+      return true;
+    }
+    if (GREETING_RE.test(quickText)) {
+      appendSyntheticRichTurn(text, { answer: '你好！我是小菱。\n\n' + capabilityIntroAnswer(), status: 'completed' });
+      return true;
+    }
+    if (THANKS_RE.test(quickText)) {
+      appendSyntheticRichTurn(text, { answer: '不客气！还有需要就直接告诉我。', status: 'completed' });
       return true;
     }
     // 0. 微信扫码绑定优先于页面点击/团队编排，确保「绑定微信」始终直接出二维码

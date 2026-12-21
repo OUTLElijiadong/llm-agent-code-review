@@ -41,6 +41,7 @@
     selected,
     lastCheckedIdx = -1,
     returnTo,
+    afterClose = null,
     lastRow;
   const req = (request) =>
     window.__TAURI__.core.invoke('workspace_issue_actions', { scope, request });
@@ -718,9 +719,13 @@
   }
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
+    const finish = afterClose;
+    afterClose = null;
     clear();
     if (!document.querySelector('dialog[open]') && trigger?.isConnected)
       trigger.focus();
+    // 从审查报告「打开问题详情」而来：关闭后回到原报告页，而不是掉回工作台。
+    if (typeof finish === 'function') window.setTimeout(() => { try { finish(); } catch { /* ignore */ } }, 0);
   });
   window.addEventListener('prism:account-changed', () => {
     clear();
@@ -730,6 +735,7 @@
     async open(origin, issue = null) {
       if (dialog.open || (window.prismPageHost ? window.prismPageHost.hasTrueModal() : document.querySelector('dialog[open]'))) return;
       trigger = origin || document.activeElement;
+      afterClose = typeof issue?.returnTo === 'function' ? issue.returnTo : null;
       filters = defaults();
       page = 1;
       size = 20;
