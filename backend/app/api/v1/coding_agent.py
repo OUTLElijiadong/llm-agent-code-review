@@ -42,11 +42,11 @@ class CodingAgentStepOut(BaseModel):
     model: str = ""
 
 
-@router.post("/step", response_model=Resp[CodingAgentStepOut])
 def _reply(**kwargs) -> Resp[CodingAgentStepOut]:
     return Resp(data=CodingAgentStepOut(**kwargs))
 
 
+@router.post("/step", response_model=Resp[CodingAgentStepOut])
 async def coding_agent_step(payload: CodingAgentStepIn, user: User = Depends(get_current_user)):
     """单步模型调用：返回编程智能体下一步的 JSON 决策文本（统一 Resp 信封）。"""
     messages = payload.messages or []
