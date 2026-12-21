@@ -1,0 +1,5 @@
+- gen_qa_xlsx.py：生成 02-完整测试用例.xlsx（36 条）
+- gen_defects_xlsx.py：生成 05-缺陷清单.xlsx（21 条）
+- gen_final_pdf.py：生成 10-最终验收报告.pdf（reportlab + STHeiti）
+- 本轮真实点击序列在 DSH CUA REPL 中执行（AX 树 + window click / app 键盘 + getScreenshot 存盘），详见 Logs/qa-run-log.md 与 Screenshots/。
+- 快速复核：`curl -s https://lijiadong.cn/readyz`；`pgrep -fl prism-client`；`defaults read /Applications/Prism.app/Contents/Info.plist CFBundleShortVersionString`
