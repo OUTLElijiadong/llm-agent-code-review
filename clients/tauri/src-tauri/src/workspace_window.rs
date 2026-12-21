@@ -3318,6 +3318,145 @@ async fn workspace_computer_action(
     }
 }
 
+fn coding_walk_files(root: &std::path::Path, limit: usize) -> (Vec<String>, usize) {
+    let mut stack = vec![root.to_path_buf()];
+    let mut out: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    while let Some(dir) = stack.pop() {
+        if out.len() >= limit { break; }
+        let Ok(read_dir) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = read_dir.filter_map(|e| e.ok()).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for ent in entries {
+            let path = ent.path();
+            let name = ent.file_name().to_string_lossy().to_string();
+            let Ok(ft) = ent.file_type() else { continue };
+            if ft.is_dir() {
+                if matches!(name.as_str(),
+                    "node_modules" | ".git" | "target" | "dist" | "build" | ".venv" | "venv"
+                    | "__pycache__" | ".next" | ".idea" | ".pytest_cache" | ".mypy_cache") {
+                    continue;
+                }
+                stack.push(path);
+            } else if ft.is_file() {
+                if name == ".DS_Store" { continue; }
+                total += 1;
+                if out.len() < limit {
+                    if let Ok(rel) = path.strip_prefix(root) {
+                        out.push(rel.to_string_lossy().replace('\\', "/"));
+                    }
+                }
+            }
+        }
+    }
+    (out, total)
+}
+
+/// 编程智能体的本地工具入口：
+/// - snapshot: 工作区文件快照（相对路径列表）
+/// - exec: 在当前工作区运行一条命令（白名单 + 禁危险命令 + 输出落临时文件避免管道阻塞）
+/// - step: 把 messages 交给后端 /api/coding-agent/step 做一次模型调用
+#[tauri::command]
+async fn workspace_coding_agent(
+    window: Webview,
+    state: State<'_, WorkspaceState>,
+    account: State<'_, DesktopAccount>,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let action = request.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    match action {
+        "snapshot" => {
+            let (_epoch, directory) = state.current()?;
+            let root = directory.root_path().to_path_buf();
+            let limit = request.get("limit").and_then(|v| v.as_u64()).unwrap_or(400).min(2000) as usize;
+            let (files, total) = coding_walk_files(&root, limit);
+            Ok(serde_json::json!({
+                "root": root.to_string_lossy(),
+                "files": files,
+                "total": total,
+                "truncated": total > files.len(),
+            }))
+        }
+        "exec" => {
+            let (epoch, directory) = state.current()?;
+            let _ = epoch;
+            let root = directory.root_path().to_path_buf();
+            let command = request.get("command").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if command.is_empty() { return Err("command 不能为空。".into()); }
+            if command.len() > 2000 { return Err("命令过长。".into()); }
+            let lower = command.to_lowercase();
+            let banned = ["rm -rf /", "rm -rf ~", "sudo ", "shutdown", "reboot", "mkfs", ":(){", "chmod -r 777 /",
+                "> /dev/sd", "| sh", "| bash", "curl | sh", "drop table", "drop database", "truncate table",
+                "launchctl", "diskutil", "killall ", "pkill -9 -f"];
+            for b in banned { if lower.contains(b) { return Err(format!("命令被安全策略拦截：包含「{}」。", b.trim())); } }
+            let first = command.split_whitespace().next().unwrap_or("").to_string();
+            let allowed = ["python", "python3", "pytest", "node", "npm", "npx", "pnpm", "cargo", "rustc", "go",
+                "git", "ls", "pwd", "cat", "head", "tail", "wc", "echo", "grep", "find", "rg", "sort", "uniq",
+                "diff", "file", "which", "printf", "mkdir", "touch", "cp", "mv", "sed", "awk", "env", "time",
+                "true", "test", "jq", "make", "tsc"];
+            let allowed_ok = allowed.iter().any(|a| *a == first)
+                || (first == "sh" && command.starts_with("sh -c"))
+                || first.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '/' || c == '-');
+            if !allowed_ok {
+                return Err(format!("命令「{}」不在编程智能体允许的命令列表中。", first));
+            }
+            let timeout_ms = request.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(60_000).min(300_000);
+            let out_path = std::env::temp_dir().join(format!("prism-coding-out-{}.txt", Uuid::new_v4().simple()));
+            let (out_file, err_file) = match std::fs::File::create(&out_path) {
+                Ok(f) => (f.try_clone().ok(), Some(f)),
+                Err(_) => (None, None),
+            };
+            let started = Instant::now();
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-lc").arg(&command).current_dir(&root);
+            if let Some(f) = out_file { cmd.stdout(std::process::Stdio::from(f)); }
+            if let Some(f) = err_file { cmd.stderr(std::process::Stdio::from(f)); }
+            let mut child = cmd.spawn().map_err(|e| format!("无法启动命令：{e}"))?;
+            let mut timed_out = false;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {
+                        if started.elapsed() > Duration::from_millis(timeout_ms) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            timed_out = true;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(40));
+                    }
+                    Err(e) => return Err(format!("命令执行异常：{e}")),
+                }
+            }
+            let exit_code = child.try_wait().ok().flatten().and_then(|s| s.code()).unwrap_or(-1);
+            let raw = std::fs::read_to_string(&out_path).unwrap_or_default();
+            let _ = std::fs::remove_file(&out_path);
+            let mut output = raw;
+            if output.chars().count() > 16_000 { output = output.chars().take(16_000).collect::<String>() + "\n…（输出过长，已截断）"; }
+            Ok(serde_json::json!({
+                "ok": exit_code == 0 && !timed_out,
+                "exit_code": exit_code,
+                "output": output,
+                "timed_out": timed_out,
+                "duration_ms": started.elapsed().as_millis() as u64,
+                "command": command,
+            }))
+        }
+        "step" => {
+            let scope = request.get("scope").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let messages = request.get("messages").cloned().unwrap_or(serde_json::json!([]));
+            let step = request.get("step").cloned().unwrap_or(serde_json::json!(0));
+            let body = serde_json::json!({"messages": messages, "step": step, "max_steps": 12});
+            let value = account
+                .authorized::<serde_json::Value>(&scope, reqwest::Method::POST, "/api/coding-agent/step", Some(body), 2 * 1024 * 1024)
+                .await?;
+            Ok(value.get("data").cloned().unwrap_or(value))
+        }
+        other => Err(format!("不支持的编程智能体操作：{other}")),
+    }
+}
+
 #[tauri::command]
 async fn workspace_notify(
     window: Webview,
@@ -4056,6 +4195,7 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             workspace_open_path,
             workspace_open_url,
             workspace_computer_action,
+            workspace_coding_agent,
             workspace_notify,
             workspace_set_window_status,
             workspace_confirm_dialog,

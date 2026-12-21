@@ -2232,6 +2232,13 @@
 
   async function interceptSend(panel, text) {
     const quickText = String(text || '').trim();
+
+    // Coding Agent（0.27.78）：/code <任务>、编程任务：<任务>、继续编程任务
+    if (window.prismCodingAgent?.matches?.(quickText)) {
+      const outcome = await window.prismCodingAgent.run(quickText);
+      appendSyntheticRichTurn(text, outcome);
+      return true;
+    }
     if (CAPABILITY_INTRO_RE.test(quickText) || SELF_INTRO_RE.test(quickText)) {
       appendSyntheticRichTurn(text, { answer: capabilityIntroAnswer(), status: 'completed' });
       return true;

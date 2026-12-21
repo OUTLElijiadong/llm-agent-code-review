@@ -30,6 +30,7 @@ from app.api.v1 import (
     billing,
     butler_council,
     code_files,
+    coding_agent,
     copilot_security,
     secops,
     copilot_security_analytics,
@@ -125,6 +126,7 @@ api_router.include_router(admin_overview.router, prefix="/admin", tags=["管理�
 api_router.include_router(admin_security_center.router, prefix="/admin/security-center", tags=["管理员安全中心"])
 api_router.include_router(agent_studio.router, prefix="/agent-studio", tags=["Agent 工坊"], dependencies=[Depends(require_code_user)])
 api_router.include_router(agent_responses.router, prefix="/agent-responses", tags=["Responses Agent"])
+api_router.include_router(coding_agent.router, prefix="/coding-agent", tags=["编程智能体"])
 api_router.include_router(agent_browser.router, prefix="/agent-browser", tags=["小菱受控页面操作"])
 api_router.include_router(agent_mesh.router, prefix="/agent-mesh", tags=["小菱 Agent Mesh"])
 api_router.include_router(agent_teams.router, prefix="/agent-teams", tags=["小菱动态子 Agent 团队"])

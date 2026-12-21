@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-coding-agent"
+description = "Enables the workspace_coding_agent command without any pre-configured scope."
+commands.allow = ["workspace_coding_agent"]
+
+[[permission]]
+identifier = "deny-workspace-coding-agent"
+description = "Denies the workspace_coding_agent command without any pre-configured scope."
+commands.deny = ["workspace_coding_agent"]
