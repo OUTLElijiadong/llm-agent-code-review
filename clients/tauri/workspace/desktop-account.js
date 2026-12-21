@@ -273,7 +273,7 @@
       if (register) void refreshChallenge(false);
     } finally { pending = false; updateControls(); }
   });
-  byId('desktop-account-logout').addEventListener('click', async () => {
+  async function logout() {
     if (pending || !identity) return;
     pending = true; updateControls(); note('正在退出…');
     try {
@@ -284,6 +284,12 @@
       if (!identity) show('login');
       note(typeof error === 'string' ? error : '退出状态无法核对，请重试。');
     } finally { pending = false; updateControls(); }
+  }
+  byId('desktop-account-logout').addEventListener('click', logout);
+  // 0.27.76: 从右上角「设置 → 工作区选项」也能退出登录（不用先找到工作台的账号设置）
+  byId('workspace-options-logout')?.addEventListener('click', () => {
+    document.getElementById('workspace-options-dialog')?.close();
+    void logout();
   });
   byId('desktop-account-refresh').addEventListener('click', () => { if (!pending && !captchaBusy) void refreshChallenge(); });
   swap.addEventListener('click', () => { if (!pending) { show(mode === 'register' ? 'login' : 'register'); name.focus(); } });

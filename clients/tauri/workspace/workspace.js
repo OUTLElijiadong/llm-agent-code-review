@@ -2242,6 +2242,8 @@ function changeRememberedView(remember) {
 workspaceOptions.addEventListener('click', () => {
   resumeStatus.textContent = '';
   refreshResumeControls();
+  const logoutBtn = document.getElementById('workspace-options-logout');
+  if (logoutBtn) logoutBtn.hidden = !window.prismAccount?.scope?.();
   workspaceOptionsDialog.showModal();
 });
 closeWorkspaceOptions.addEventListener('click', () => workspaceOptionsDialog.close());
