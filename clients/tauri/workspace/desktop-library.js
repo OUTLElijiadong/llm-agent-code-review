@@ -570,7 +570,18 @@
       body.append(list);
       if (!result.items.length) {
         if (window.prismUX?.emptyState) {
-          const cta = key === 'projects'
+          // 0.27.70: 有搜索词时不要显示「暂无云端项目 / 打开本地项目」的首次空态，
+          // 否则 15 条项目搜不到时会被误以为一条都没有。
+          const searchCta = keyword ? {
+            icon: key === 'projects' ? 'folder' : key === 'reports' ? 'report' : key === 'tasks' ? 'tasks' : 'grid',
+            title: key === 'projects' ? `没有找到匹配「${keyword}」的云端项目`
+              : key === 'reports' ? `没有找到匹配「${keyword}」的审查报告`
+                : key === 'tasks' ? `没有找到匹配「${keyword}」的审查任务` : `没有找到匹配「${keyword}」的记录`,
+            description: '换个关键词试试，或清空搜索查看全部。',
+            primaryLabel: '清空搜索',
+            onPrimary: () => { keyword = ''; void showList(key, 1); },
+          } : null;
+          const cta = searchCta || (key === 'projects'
             ? {
                 icon: 'folder',
                 title: '暂无云端项目',
@@ -599,7 +610,7 @@
                   description: keyword ? `未找到匹配「${keyword}」的记录，试试清空搜索关键词。` : '当前分组下暂时没有内容。',
                   primaryLabel: keyword ? '清空筛选' : '',
                   onPrimary: keyword ? () => { keyword = ''; void showList(key, 1); } : null,
-                };
+                });
           list.append(el('li', undefined, 'library-empty'));
           list.lastElementChild.append(window.prismUX.emptyState(cta));
         } else {

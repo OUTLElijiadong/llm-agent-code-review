@@ -72,15 +72,23 @@
 
     const w = 520;
     const h = 168;
-    const padL = 36;
+    let padL = 36;
     const padR = 14;
     const padT = 16;
     const padB = 28;
-    const plotW = w - padL - padR;
     const plotH = h - padT - padB;
     const minVal = opts.minZero ? 0 : Math.min(...valid.map((p) => Number(p.value)));
     const maxRaw = Math.max(...valid.map((p) => Number(p.value)));
     const maxVal = maxRaw <= minVal ? minVal + 1 : maxRaw;
+    // 0.27.70: 轴标签按实际字数留白，避免 2107.3k 被裁成 107.3k（大用量账号真机复现）。
+    const fmtTick = (tickVal) => (opts.compact
+      ? (tickVal >= 1000000
+        ? `${Math.round(tickVal / 100000) / 10}M`
+        : tickVal >= 1000 ? `${Math.round(tickVal / 100) / 10}k` : String(Math.round(tickVal)))
+      : String(Math.round(tickVal)));
+    const tickLabels = [0, 1, 2, 3].map((g) => fmtTick(maxVal - ((maxVal - minVal) * g) / 3));
+    padL = Math.max(36, Math.ceil(Math.max(...tickLabels.map((t) => String(t).length)) * 6.4 + 12));
+    const plotW = w - padL - padR;
 
     const uid = `prism-grad-${Math.random().toString(36).slice(2, 8)}`;
     const svg = svgEl('svg', {
@@ -102,9 +110,8 @@
     for (let g = 0; g <= 3; g++) {
       const yy = padT + (plotH * g) / 3;
       svg.append(svgEl('line', { x1: padL, y1: yy.toFixed(1), x2: w - padR, y2: yy.toFixed(1), class: 'prism-chart-gridline' }));
-      const tickVal = maxVal - ((maxVal - minVal) * g) / 3;
       const lbl = svgEl('text', { x: padL - 6, y: (yy + 3).toFixed(1), 'text-anchor': 'end', class: 'prism-chart-axis-text' });
-      lbl.textContent = opts.compact ? (tickVal >= 1000 ? `${Math.round(tickVal / 100) / 10}k` : String(Math.round(tickVal))) : String(Math.round(tickVal));
+      lbl.textContent = tickLabels[g];
       svg.append(lbl);
     }
 

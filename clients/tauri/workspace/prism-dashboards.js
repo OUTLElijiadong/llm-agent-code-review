@@ -1756,7 +1756,7 @@
           for (const t of recItems) {
             hUl.append(C().renderProgressRow({
               status: t.status === 'success' ? 'completed' : t.status === 'failed' ? 'danger' : t.status === 'running' ? 'running' : 'pending',
-              statusLabel: t.status || 'completed',
+              statusLabel: ({ success: '已完成', completed: '已完成', failed: '失败', running: '运行中', pending: '待处理', queued: '排队中', cancelled: '已取消' })[t.status] || t.status || '已完成',
               title: `${t.project_name || '项目'} · ${t.task_name || `任务 #${t.id}`}`,
               processed: t.processed_files || 0,
               total: t.total_files || 0,
