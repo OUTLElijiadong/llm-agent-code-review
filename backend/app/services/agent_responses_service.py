@@ -4179,6 +4179,21 @@ class AgentResponsesService:
         tools = await executor.tool_schemas()
         instructions = (static_plan.INSTRUCTIONS if static_review_plan
                         else _instructions(self._surface, self._user, self._is_super_admin))
+        _latest_knowledge_text = _latest_user_message_text(
+            [{"role": item.get("role", "user"), "content": item.get("content")} for item in prepared_messages]
+        )
+        knowledge_only_turn = bool(
+            not static_review_plan and not coordinator_has_images
+            and _is_direct_knowledge_question(_latest_knowledge_text)
+        )
+        if knowledge_only_turn:
+            # 纯知识问答不提供组队/工具：直接文字作答即可，避免 20+ 秒的团队编排。
+            tools = []
+            instructions += (
+                "\n【本轮已判定为纯知识问答】这个问题不需要读取或操作平台数据。"
+                "请直接用中文回答，不要调用任何工具、不要组建团队；"
+                "涉及实时信息或账号数据时说明无法核实即可。"
+            )
         if self._page_context and not static_review_plan:
             instructions += f"\n\n{self._page_context}\n"
         if getattr(executor, "_tool_scope", "") == "release_health":
@@ -4650,26 +4665,7 @@ class AgentResponsesService:
             (call, outputs[call_id]) for call_id, call in calls.items() if call_id in outputs
         ]
 
-        def _looks_like_direct_knowledge_question(text: str) -> bool:
-            """不需要平台数据的纯知识问答：允许直接文字回答，不强制组队。"""
-            value = str(text or '').strip()
-            if not value or len(value) > 120:
-                return False
-            business = re.search(
-                r'(?:我的|我们|当前|这个项目|这个文件|项目|任务|文件|报告|工单|审批|退款|钱包|积分|账号|账户|'
-                r'登录|权限|安全态势|规则库|扫描|审计|审查|页面|点击|创建|删除|修改|发送|提交|查询|'
-                r'查一下|帮我查|看一下|进度|状态)', value,
-            )
-            if business:
-                return False
-            knowledge = re.search(
-                r'(?:什么是|什么叫|为什么|为何|怎么理解|如何理解|什么意思|含义|原理|区别|是什么|'
-                r'怎么(?:做|办|用|写|理解)|如何(?:做|用|写|理解)|解释|科普|举例|翻译|帮我写|写一封|写一首|写一段|改写成|润色)',
-                value,
-            )
-            return bool(knowledge) or value.endswith(('？', '?'))
-
-        if not successful and _looks_like_direct_knowledge_question(latest_user_text):
+        if not successful and _is_direct_knowledge_question(latest_user_text):
             return None
 
         cancel_call = next(
@@ -5804,6 +5800,26 @@ def _latest_user_message_text(transcript: Sequence[Mapping[str, Any]]) -> str:
             for part in content if isinstance(part, Mapping)
         )
     return ""
+
+
+def _is_direct_knowledge_question(text: str) -> bool:
+    """不需要平台数据的纯知识问答：允许直接文字回答，不强制组队。"""
+    value = str(text or "").strip()
+    if not value or len(value) > 120:
+        return False
+    business = re.search(
+        r"(?:我的|我们|当前|这个项目|这个文件|项目|任务|文件|报告|工单|审批|退款|钱包|积分|账号|账户|"
+        r"登录|权限|安全态势|规则库|扫描|审计|审查|页面|点击|创建|删除|修改|发送|提交|查询|"
+        r"查一下|帮我查|看一下|进度|状态)", value,
+    )
+    if business:
+        return False
+    knowledge = re.search(
+        r"(?:什么是|什么叫|为什么|为何|怎么理解|如何理解|什么意思|含义|原理|区别|是什么|"
+        r"怎么(?:做|办|用|写|理解)|如何(?:做|用|写|理解)|解释|科普|举例|翻译|帮我写|写一封|写一首|写一段|改写成|润色)",
+        value,
+    )
+    return bool(knowledge) or value.endswith(("？", "?"))
 
 
 def _coordinator_transcript_without_images(
