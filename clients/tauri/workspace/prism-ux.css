@@ -2175,6 +2175,24 @@ dialog.prism-action-modal select {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  position: relative;
+}
+
+/* 0.27.73: 数据点浮动读数（悬停/聚焦时贴着点显示） */
+.prism-chart-tooltip {
+  position: absolute;
+  transform: translateX(-50%);
+  z-index: 6;
+  max-width: 280px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--prism-text);
+  color: var(--prism-bg);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .18);
 }
 
 .prism-svg-chart {

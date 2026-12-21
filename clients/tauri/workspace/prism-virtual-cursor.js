@@ -138,6 +138,7 @@
   let aborted = false;
   let running = false;
   let pendingPlan = null;
+  let lastUndo = null;
   let curX = Math.max(80, window.innerWidth - 110);
   let curY = Math.max(80, window.innerHeight - 110);
 
@@ -513,10 +514,12 @@
     const label = opts.stepLabel || `填入 ${candidate.label || '表单字段'}`;
     const ok = await focusAndAnimateTarget(candidate.el, label, opts);
     if (!ok) return { ok: false, reason: '已由用户停止操作' };
+    const previousValue = candidate.el.value;
     candidate.el.focus();
     candidate.el.value = String(value ?? '');
     candidate.el.dispatchEvent(new Event('input', { bubbles: true }));
     candidate.el.dispatchEvent(new Event('change', { bubbles: true }));
+    lastUndo = { kind: 'fill', el: candidate.el, label: candidate.label || '输入框', previous: previousValue };
     // 搜索/查找/筛选：只赋值不会触发列表过滤（库表只监听 submit），填完再提交所属表单。
     if (opts.submit) {
       const form = candidate.el.form || candidate.el.closest('form');
@@ -546,10 +549,33 @@
     }
     const ok = await focusAndAnimateTarget(candidate.el, opts.stepLabel || `选择「${opt.text}」`, opts);
     if (!ok) return { ok: false, reason: '已由用户停止操作' };
+    const previousValue = candidate.el.value;
     candidate.el.focus();
     candidate.el.value = opt.value;
     candidate.el.dispatchEvent(new Event('change', { bubbles: true }));
+    lastUndo = { kind: 'select', el: candidate.el, label: candidate.label || '选择器', previous: previousValue };
     return { ok: true, action: 'select', label: candidate.label || '选择器', value: opt.text };
+  }
+
+  function undoLast() {
+    const undo = lastUndo;
+    if (!undo) return { ok: false, reason: '没有可撤销的上一步（只支持撤销刚才填入或选择的值）。' };
+    lastUndo = null;
+    const el = undo.el;
+    if (!el || !el.isConnected) return { ok: false, reason: '上一步的输入框已不在当前界面，无法撤销。' };
+    try {
+      el.focus();
+      el.value = undo.previous;
+      if (undo.kind === 'select') {
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return { ok: true, label: undo.label, previous: undo.previous };
+    } catch (error) {
+      return { ok: false, reason: '撤销失败：' + String(error?.message || error) };
+    }
   }
 
   async function waitForTarget(hint, tries = 25) {
@@ -637,6 +663,7 @@
     fillField,
     selectOption,
     executePlan,
+    undoLast,
     hasPendingPlan: () => Array.isArray(pendingPlan) && pendingPlan.length > 0,
     getPendingPlan: () => (Array.isArray(pendingPlan) ? pendingPlan.slice() : []),
     retryPendingPlan: () => executePlan(pendingPlan || []),

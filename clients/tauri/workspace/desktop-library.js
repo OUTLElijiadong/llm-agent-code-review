@@ -70,6 +70,7 @@
   let canCreateProject = false,
     keyword = '',
     taskStatusFilter = '',
+    reportStatusFilter = '',
     forumCategory = '',
     forumSort = 'default';
   const FORUM_CATS = [
@@ -502,7 +503,7 @@
       const actions = el('div', undefined, 'library-paging');
       const total = el('span', result.total + ' 条记录', 'path');
       actions.append(total);
-      if (['projects', 'forum', 'issues'].includes(key)) {
+      if (['projects', 'forum', 'issues', 'reports'].includes(key)) {
         const filter = el('form', undefined, 'library-search');
         filter.setAttribute('role', 'search');
         const input = el('input');
@@ -514,6 +515,19 @@
         const submit = el('button', '搜索');
         submit.type = 'submit';
         filter.append(input, submit);
+        if (key === 'reports') {
+          const statusSel = el('select');
+          statusSel.setAttribute('aria-label', '筛选报告状态');
+          for (const [val, textLabel] of [['', '全部状态'], ['success', '已完成'], ['partial', '部分完成'], ['failed', '失败']]) {
+            statusSel.add(new Option(textLabel, val));
+          }
+          statusSel.value = reportStatusFilter;
+          statusSel.addEventListener('change', () => {
+            reportStatusFilter = statusSel.value;
+            void showList(key, 1);
+          });
+          filter.append(statusSel);
+        }
         actions.append(filter);
         filter.addEventListener('submit', (e) => {
           e.preventDefault();
@@ -669,7 +683,7 @@
             ([label]) =>
               !['反馈内容', '问题描述', '描述', '问题说明', '修复建议', '处理回复'].includes(label),
           )
-          .slice(0, row.readable ? 2 : 4);
+          .slice(0, key === 'reports' ? 6 : (row.readable ? 2 : 4));
         if (brief.length)
           item.append(
             el('small', brief.map(([label, v]) => label + ' ' + value(label, v)).join(' · ')),
@@ -692,6 +706,7 @@
         section: key,
         page: next,
         keyword,
+        ...(key === 'reports' ? { status: reportStatusFilter } : {}),
         ...(key === 'forum' ? { category: forumCategory, sort: forumSort } : {}),
       });
       const result = window.prismCache?.swr
@@ -1573,7 +1588,7 @@
       const rights = await call({action:'menu'});
       if (!current(step)) return;
       if (!rights.sections.includes(key)) throw new Error('此账号没有该栏目的权限。');
-      section = key; keyword = ''; forumCategory = ''; forumSort = 'default'; page = 1; returnFocus = null;
+      section = key; keyword = ''; reportStatusFilter = ''; forumCategory = ''; forumSort = 'default'; page = 1; returnFocus = null;
       canCreateProject = rights.create_project === true;
       canViewFiles = rights.view_files === true;
       currentPermissions = new Set(rights.permissions || []);

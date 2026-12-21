@@ -518,7 +518,8 @@ def get_readable_report_task(db: Session, user: User, task_id: int) -> ReviewTas
 def list_reports(db: Session, user: User, project_id: int = None,
                  start_date: str = "", end_date: str = "",
                  page: int = 1, page_size: int = 20,
-                 include_history: bool = False) -> dict:
+                 include_history: bool = False,
+                 keyword: str = "", status: str = "") -> dict:
     """查询报告列表
 
     Args:
@@ -580,6 +581,19 @@ def list_reports(db: Session, user: User, project_id: int = None,
         q = q.filter(ReviewTask.create_time >= start_date)
     if end_date:
         q = q.filter(ReviewTask.create_time <= end_date + " 23:59:59")
+    keyword_value = str(keyword or "").strip()
+    if keyword_value:
+        # 0.27.73: 报告列表支持关键词（任务名 / 项目名）与状态筛选。
+        pattern = f"%{keyword_value}%"
+        q = q.filter(or_(
+            ReviewTask.task_name.ilike(pattern),
+            ReviewTask.project_id.in_(
+                db.query(Project.id).filter(Project.project_name.ilike(pattern))
+            ),
+        ))
+    status_value = str(status or "").strip()
+    if status_value:
+        q = q.filter(ReviewTask.status == status_value)
 
     if not rbac_service.check_permission(db, int(user.id), PermissionCode.SECURITY_VIEW):
         q = q.filter(ReviewTask.review_type.notin_(("security_scan", "fullchain_audit")))

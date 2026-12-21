@@ -1675,6 +1675,8 @@
     const status = dialog.querySelector('.prism-page-status');
     dialog.showModal();
     dialog.querySelector('h2')?.focus({ preventScroll: true });
+    let lastTaskUpdated = '';
+    let taskAutoTimer = 0;
 
     const load = async (force = false) => {
       const cacheKey = 'analytics:running_tasks';
@@ -1690,6 +1692,7 @@
           },
         });
         if (!dialog.open || !data) return;
+        lastTaskUpdated = new Date().toLocaleTimeString('zh-CN', { hour12: false });
         renderRunningBody(data);
       } catch (err) {
         status.textContent = String(err?.message || err || '加载任务进度失败。');
@@ -1720,6 +1723,7 @@
         }
       });
       ctrl.append(rf);
+      if (lastTaskUpdated) ctrl.append(el('span', 'prism-muted-note', `上次更新 ${lastTaskUpdated} · 每 12 秒自动刷新`));
       body.append(ctrl);
 
       const activeCard = el('section', 'prism-bento-card prism-span-wide');
@@ -1784,6 +1788,13 @@
         }
     };
     await load(false);
+    // 0.27.73: 任务中心打开期间每 12s 自动刷新（关窗即停），配「上次更新 hh:mm:ss」
+    taskAutoTimer = window.setInterval(() => {
+      if (dialog.open && !dialog.hidden) void load(true);
+    }, 12000);
+    dialog.addEventListener('close', () => {
+      if (taskAutoTimer) { window.clearInterval(taskAutoTimer); taskAutoTimer = 0; }
+    }, { once: true });
   }
 
   // =========================================================================

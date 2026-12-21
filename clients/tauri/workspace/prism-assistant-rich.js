@@ -2374,6 +2374,25 @@
       return true;
     }
 
+    // 1a.5 撤销上一步界面操作（只回滚最近一次填入 / 下拉选择）
+    if (/^(?:请|麻烦|帮我)?\s*(?:撤销|撤回)(?:上一步|刚才的?(?:操作|输入|修改|填写|选择)?)?[。!！?？\s]*$/.test(quickText)
+        && window.prismVirtualCursor?.undoLast) {
+      const undone = window.prismVirtualCursor.undoLast();
+      appendSyntheticRichTurn(text, {
+        answer: undone.ok
+          ? `已撤销上一步：把「${undone.label}」改回「${undone.previous || '（空）'}」。`
+          : (undone.reason || '没有可撤销的上一步。'),
+        status: 'completed',
+        tool_calls: [{
+          name: 'virtual_cursor_undo',
+          label: '撤销上一步',
+          status: undone.ok ? 'completed' : 'failed',
+          summary: undone.ok ? `恢复为「${undone.previous || '（空）'}」` : (undone.reason || '没有可撤销的步骤'),
+        }],
+      });
+      return true;
+    }
+
     // 1b. Structured Multi-Step Virtual Cursor Navigation / UI Operation
     let uiPlan = window.prismVirtualCursor?.parseNaturalUiPlan?.(text, NAV_ALIASES) || [];
     let retryUiPlan = false;

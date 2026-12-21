@@ -209,7 +209,7 @@
     try {
       if (localStorage.getItem('prism:onboarding:dismissed') === '1') return;
     } catch { /* ignore */ }
-    if (body.querySelector('#prism-onboarding-card')) return;
+    if (home.querySelector('#prism-onboarding-card')) return;
     const step1Done = Boolean(document.getElementById('workspace') && !document.getElementById('workspace').hidden)
       || Boolean(window.prismLocalWorkspace?.currentLabel?.());
     const step2Done = (window.prismLocalWorkspace?.getOpenTabs?.()?.length || 0) > 0;
@@ -248,7 +248,16 @@
       if (panel?.hidden) document.getElementById('workspace-chat')?.click();
     });
     card.append(head, list);
-    body.prepend(card);
+    // 0.27.73: 放在页面顶部（role-links 之前），新用户不用滚到 Token 图下面才看见
+    const roleLinks = home.querySelector('.role-links');
+    if (roleLinks) home.insertBefore(card, roleLinks);
+    else body.prepend(card);
+  }
+
+  function showOnboarding() {
+    try { localStorage.removeItem('prism:onboarding:dismissed'); } catch { /* ignore */ }
+    document.getElementById('workspace-options-dialog')?.close();
+    mountOnboardingChecklist();
   }
 
   function visibility() {
@@ -606,7 +615,10 @@
     preferHome,
     leaveHome,
     isHomeVisible: () => !home.hidden,
+    showOnboarding,
   });
+
+  document.getElementById('show-onboarding-again')?.addEventListener('click', showOnboarding);
 
   workspace.addEventListener('prism:project-opened', () => { showOverSource = false; visibility(); });
   byId('role-home-link').addEventListener('click', preferHome);

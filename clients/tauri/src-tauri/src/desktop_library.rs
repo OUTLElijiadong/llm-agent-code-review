@@ -70,6 +70,8 @@ pub(crate) enum LibraryRequest {
         category: String,
         #[serde(default)]
         sort: String,
+        #[serde(default)]
+        status: String,
     },
     Detail {
         section: Section,
@@ -236,8 +238,10 @@ fn project_row(section: Section, record: &Value, detail: bool) -> Result<Value, 
         Reports => &[
             ("项目", "/project_name"),
             ("状态", "/status"),
+            ("评分", "/score"),
             ("问题数", "/total_issues"),
             ("创建时间", "/create_time"),
+            ("任务号", "/task_id"),
         ],
         Issues => &[
             ("严重度", "/severity"),
@@ -661,21 +665,31 @@ pub(crate) async fn handle(
             keyword,
             category,
             sort,
+            status,
         } => {
             let mut path = section.list(page)?;
             let keyword = keyword.trim();
             let category = category.trim();
             let sort = sort.trim();
+            let status = status.trim();
             let mut params: Vec<(&str, &str)> = Vec::new();
             if !keyword.is_empty() {
                 if !matches!(
                     section,
-                    Section::Projects | Section::Issues | Section::Forum
+                    Section::Projects | Section::Issues | Section::Forum | Section::Reports
                 ) || keyword.chars().count() > 128
                 {
                     return Err("此查询条件无效。".into());
                 }
                 params.push(("keyword", keyword));
+            }
+            if !status.is_empty() {
+                if section != Section::Reports
+                    || !matches!(status, "success" | "partial" | "failed")
+                {
+                    return Err("报告状态筛选参数无效。".into());
+                }
+                params.push(("status", status));
             }
             if !category.is_empty() {
                 if section != Section::Forum

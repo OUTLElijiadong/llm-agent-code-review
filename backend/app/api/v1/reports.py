@@ -553,6 +553,8 @@ def list_reports(
     project_id: int = Query(None),
     start: str = Query(""),
     end: str = Query(""),
+    keyword: str = Query(""),
+    status: str = Query(""),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     include_history: bool = Query(False),
@@ -562,6 +564,7 @@ def list_reports(
     """报告列表"""
     result = report_service.list_reports(
         db, user, project_id, start, end, page, page_size, include_history=include_history,
+        keyword=keyword, status=status,
     )
     return Resp(data=PageOut(**result))
 

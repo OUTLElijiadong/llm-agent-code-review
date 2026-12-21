@@ -139,6 +139,8 @@
 
     const readout = dom('p', 'prism-chart-readout', opts.defaultReadout || `共 ${list.length} 个观测点 · 悬停或聚焦数据点看读数`);
     readout.setAttribute('aria-live', 'polite');
+    const chartTip = dom('div', 'prism-chart-tooltip');
+    chartTip.hidden = true;
 
     for (const seg of segments) {
       if (seg.length >= 2) {
@@ -169,10 +171,21 @@
       const titleNode = svgEl('title');
       titleNode.textContent = tip;
       dot.append(titleNode);
-      const announce = () => { readout.textContent = tip; };
-      dot.addEventListener('mouseenter', announce);
-      dot.addEventListener('focus', announce);
-      dot.addEventListener('click', announce);
+      const showTip = () => {
+        readout.textContent = tip;
+        chartTip.textContent = tip;
+        chartTip.hidden = false;
+        const dr = dot.getBoundingClientRect();
+        const wr = wrap.getBoundingClientRect();
+        chartTip.style.left = `${Math.round(dr.left - wr.left + dr.width / 2)}px`;
+        chartTip.style.top = `${Math.max(0, Math.round(dr.top - wr.top - 30))}px`;
+      };
+      const hideTip = () => { chartTip.hidden = true; };
+      dot.addEventListener('mouseenter', showTip);
+      dot.addEventListener('mouseleave', hideTip);
+      dot.addEventListener('focus', showTip);
+      dot.addEventListener('blur', hideTip);
+      dot.addEventListener('click', showTip);
       svg.append(dot);
     }
 
@@ -192,7 +205,7 @@
     }
 
     const wrap = dom('div', 'prism-chart-wrap');
-    wrap.append(svg, readout);
+    wrap.append(svg, readout, chartTip);
     container.replaceChildren(wrap);
   }
 
