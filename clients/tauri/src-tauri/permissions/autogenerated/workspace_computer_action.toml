@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-computer-action"
+description = "Enables the workspace_computer_action command without any pre-configured scope."
+commands.allow = ["workspace_computer_action"]
+
+[[permission]]
+identifier = "deny-workspace-computer-action"
+description = "Denies the workspace_computer_action command without any pre-configured scope."
+commands.deny = ["workspace_computer_action"]

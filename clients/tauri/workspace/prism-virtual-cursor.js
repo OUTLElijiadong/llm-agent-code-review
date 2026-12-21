@@ -24,6 +24,14 @@
     const hasUiLead = /^(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|查看|看看|看一下|去|搜索|查找|筛选|在.+?(?:输入|搜索|填入))/.test(body);
     if (!hasUiLead) return [];
 
+    if (trimmed.length <= 40 && /(?:滚动|滚到|滑到|滑一下|滚一下|往下滚|往上滚|向下滚|向上滚)/.test(trimmed)
+        && !/(?:点击|打开|输入|删除|关闭|填入|选择)/.test(trimmed)) {
+      const dir = /(?:顶部|顶端|最上|上面|往上|向上|上滚)/.test(trimmed) ? 'top'
+        : /(?:底部|底端|最下|下面|往下|向下|下滚)/.test(trimmed) ? 'bottom'
+          : /上/.test(trimmed) ? 'up' : 'down';
+      return [{ action: 'scroll', direction: dir, stepLabel: { top: '滚动到顶部', bottom: '滚动到底部', up: '向上滚动一屏', down: '向下滚动一屏' }[dir] }];
+    }
+
     const chunks = body
       .split(/\s*(?:然后|接着|之后|并且|再|，|,|、|；|;|\s+和\s*(?=(?:打开|切到|切换到|点开|点击|带我去|跳转|进入|查看|看看|去|搜索|查找)))\s*/)
       .map((s) => s.trim())
@@ -162,6 +170,32 @@
     cleanupOverlay();
   }
 
+  function findScrollTarget() {
+    const all = [document.scrollingElement, document.documentElement, document.body, ...document.querySelectorAll('*')];
+    let best = null;
+    let bestGap = 24;
+    for (const el of all) {
+      if (!(el instanceof HTMLElement) && el !== document.scrollingElement) continue;
+      const gap = Number(el.scrollHeight || 0) - Number(el.clientHeight || 0);
+      if (gap > bestGap && Number(el.clientHeight || 0) > 120) { best = el; bestGap = gap; }
+    }
+    return best;
+  }
+
+  async function scrollPage(direction = 'down') {
+    const target = findScrollTarget();
+    if (!target) return { ok: false, reason: '当前页面没有可滚动的内容' };
+    const size = Math.max(240, Math.round(Number(target.clientHeight || 480) * 0.85));
+    const opts = { behavior: 'smooth' };
+    if (direction === 'top') target.scrollTo({ top: 0, ...opts });
+    else if (direction === 'bottom') target.scrollTo({ top: target.scrollHeight, ...opts });
+    else if (direction === 'up') target.scrollTo({ top: Math.max(0, Number(target.scrollTop || 0) - size), ...opts });
+    else target.scrollTo({ top: Number(target.scrollTop || 0) + size, ...opts });
+    await new Promise((r) => setTimeout(r, 420));
+    const labels = { top: '滚动到顶部', bottom: '滚动到底部', up: '向上滚动一屏', down: '向下滚动一屏' };
+    return { ok: true, action: 'scroll', label: labels[direction] || '滚动页面' };
+  }
+
   function isVisibleControl(el) {
     if (!(el instanceof HTMLElement)) return false;
     if (el.hidden || el.closest('[hidden]') || el.matches(':disabled,[aria-disabled="true"]')) return false;
@@ -186,6 +220,14 @@
       '#prism-admin-stage button:not(:disabled)',
       '#role-home button:not(:disabled)',
       '#project-rail button:not(:disabled)',
+      // 0.27.53: 原生客户端任意可见可交互内容都能被小菱点：弹窗/对话框/正文/折叠项/链接
+      'dialog[open] button:not(:disabled)',
+      '[role="dialog"] button:not(:disabled)',
+      'main button:not(:disabled)',
+      'button:not(:disabled)',
+      'summary',
+      '[role="button"]:not([aria-disabled="true"])',
+      'a[href]',
     ];
     for (const sel of selectors) {
       for (const el of document.querySelectorAll(sel)) {
@@ -371,13 +413,18 @@
       '#prism-admin-stage input:not(:disabled), #prism-admin-stage select:not(:disabled), #prism-admin-stage textarea:not(:disabled)',
       '#role-home input:not(:disabled), #role-home select:not(:disabled)',
       '.bar input:not(:disabled), .bar select:not(:disabled)',
+      // 0.27.53: 任意弹窗/对话框/正文里的输入框
+      'dialog[open] input:not(:disabled), dialog[open] select:not(:disabled), dialog[open] textarea:not(:disabled)',
+      'input:not(:disabled), select:not(:disabled), textarea:not(:disabled)',
     ];
     for (const sel of selectors) {
       for (const el of document.querySelectorAll(sel)) {
         if (seen.has(el) || !isVisibleControl(el) || isSensitiveOrDestructive(el)) continue;
         if (el instanceof HTMLInputElement && ['hidden', 'file', 'checkbox', 'radio'].includes(el.type)) continue;
         seen.add(el);
-        const label = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || el.id || '').replace(/\s+/g, ' ').trim();
+        const wrappedLabel = (el.closest('label')?.textContent || (el.labels && el.labels[0] ? el.labels[0].textContent : '') || '')
+          .replace(/\s+/g, ' ').trim();
+        const label = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || wrappedLabel || el.name || el.id || '').replace(/\s+/g, ' ').trim();
         out.push({ el, label, id: el.id || '' });
       }
     }
@@ -504,7 +551,9 @@
         keepOpen: i < list.length - 1,
       };
       let res;
-      if (act === 'fill') {
+      if (act === 'scroll') {
+        res = await scrollPage(String(step.direction || 'down'));
+      } else if (act === 'fill') {
         res = await fillField(step.target || step.label, step.value ?? step.text ?? '', { ...stepOpts, submit: Boolean(step.submit) });
       } else if (act === 'select') {
         res = await selectOption(step.target || step.label, step.value ?? step.label ?? '', stepOpts);
@@ -534,6 +583,7 @@
     observe: () => resolveCandidates().map(({ label, navKey, id }) => ({ label, navKey, id })),
     observeInputs: () => resolveInputCandidates().map(({ label, id }) => ({ label, id })),
     moveToAndClick,
+    scrollPage,
     fillField,
     selectOption,
     executePlan,

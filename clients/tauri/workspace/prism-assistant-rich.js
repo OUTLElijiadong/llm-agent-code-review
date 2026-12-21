@@ -2129,6 +2129,34 @@
     ].join('\n');
   }
 
+  const COMPUTER_APPS = [
+    '计算器', 'Calculator', '备忘录', 'Notes', '访达', 'Finder', 'Safari',
+    '文本编辑', 'TextEdit', '系统设置', 'System Settings', '日历', 'Calendar',
+    '提醒事项', 'Reminders', '预览', 'Preview',
+  ];
+  const COMPUTER_APP_ALIASES = {
+    '计算器': 'Calculator', '备忘录': 'Notes', '访达': 'Finder', '文本编辑': 'TextEdit',
+    '系统设置': 'System Settings', '日历': 'Calendar', '提醒事项': 'Reminders', '预览': 'Preview',
+  };
+
+  function parseComputerCommand(text) {
+    const t = String(text || '').trim();
+    if (!t || t.length > 120) return null;
+    const url = t.match(/https?:\/\/[^\s，。""'<>]+/i);
+    if (url && /(?:打开|访问|浏览|看看|去|进入)/.test(t)) return { action: 'open_url', target: url[0] };
+    if (/(?:截图|截屏|截个图|屏幕截图)/.test(t) && t.length <= 30) return { action: 'screenshot' };
+    if (/(?:全屏|最大化窗口|窗口最大化|退出全屏)/.test(t) && t.length <= 30) return { action: 'window_fullscreen' };
+    if (/(?:最小化)/.test(t) && t.length <= 30) return { action: 'window_minimize' };
+    const m = t.match(/(?:打开|启动|开一下)(?:应用|程序|软件)?\s*[「"']?(.+?)[」"']?(?:应用|程序|软件)?[。!！\s]*$/);
+    if (m) {
+      const name = String(m[1] || '').trim();
+      if (COMPUTER_APPS.some((app) => app.toLowerCase() === name.toLowerCase())) {
+        return { action: 'open_app', target: COMPUTER_APP_ALIASES[name] || name };
+      }
+    }
+    return null;
+  }
+
   async function interceptSend(panel, text) {
     const quickText = String(text || '').trim();
     if (CAPABILITY_INTRO_RE.test(quickText) || SELF_INTRO_RE.test(quickText)) {
@@ -2141,6 +2169,47 @@
     }
     if (THANKS_RE.test(quickText)) {
       appendSyntheticRichTurn(text, { answer: '不客气！还有需要就直接告诉我。', status: 'completed' });
+      return true;
+    }
+
+    // 0.45 电脑级操作（打开应用/网址、截图、窗口全屏/最小化）——按提示代用户操作。
+    const computer = parseComputerCommand(quickText);
+    if (computer) {
+      try {
+        const res = await window.__TAURI__.core.invoke('workspace_computer_action', {
+          action: computer.action, target: computer.target || null,
+        });
+        let answer;
+        if (computer.action === 'open_url') answer = `已在系统浏览器中打开：${computer.target}`;
+        else if (computer.action === 'open_app') answer = `已打开应用「${computer.target}」。`;
+        else if (computer.action === 'screenshot') answer = `已截屏，保存到：${res?.path || '临时目录'}`;
+        else if (computer.action === 'window_fullscreen') answer = res?.fullscreen ? '已切换为全屏。' : '已退出全屏。';
+        else if (computer.action === 'window_minimize') answer = '已最小化窗口（可从程序坞重新打开）。';
+        else answer = '已完成电脑操作。';
+        appendSyntheticRichTurn(text, {
+          answer, status: 'completed',
+          tool_calls: [{ name: `computer_${computer.action}`, label: '电脑操作', status: 'completed', summary: answer }],
+        });
+      } catch (err) {
+        appendSyntheticRichTurn(text, {
+          answer: `电脑操作未完成：${String(err?.message || err || '请稍后重试')}`, status: 'failed',
+          tool_calls: [{ name: `computer_${computer.action}`, label: '电脑操作', status: 'failed' }],
+        });
+      }
+      return true;
+    }
+
+    // 0.46 「当前页面有什么能点的」——基于真实可见控件观察回答
+    if (/(?:这个|当前|现在)?(?:页面|界面|屏幕).*(?:有(?:什么|哪些)|能(?:点|操作|做)(?:什么|哪些))|(?:有(?:什么|哪些)(?:按钮|入口|可以点)|能(?:看到|操作)(?:什么|哪些)(?:按钮|入口)?)/.test(quickText)) {
+      const opts = window.prismVirtualCursor?.observe?.() || [];
+      const inputs = window.prismVirtualCursor?.observeInputs?.() || [];
+      const labels = [...new Set(opts.map((o) => String(o.label || '').trim()).filter(Boolean))].slice(0, 30);
+      const inputLabels = [...new Set(inputs.map((o) => String(o.label || '输入框').trim()).filter(Boolean))].slice(0, 12);
+      const lines = labels.map((label, i) => `${i + 1}. ${label}`);
+      const answer = labels.length
+        ? `当前能点到的控件（${labels.length} 个）：\n${lines.join('\n')}` + (inputLabels.length ? `\n\n可填写：${inputLabels.join('、')}` : '') + '\n\n直接说「点击 xxx」或「在 xxx 输入 …」我就来操作。'
+        : '当前页面没有看到可操作的按钮或输入框。';
+      appendSyntheticRichTurn(text, { answer, status: 'completed' });
       return true;
     }
     // 0. 微信扫码绑定优先于页面点击/团队编排，确保「绑定微信」始终直接出二维码

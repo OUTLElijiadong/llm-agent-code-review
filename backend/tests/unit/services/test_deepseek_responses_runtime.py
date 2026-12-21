@@ -2861,3 +2861,23 @@ async def test_creation_notice_waits_for_checkpoint_commit_and_precedes_model() 
     result = await task
     assert noticed == ["committed"]
     assert result.status == COMPLETED
+
+
+def test_transcript_output_items_strips_upstream_phase_fields():
+    """上游 assistant message 的 phase/annotations 不能进入下一轮付费输入（否则被门禁拒绝）。"""
+    from app.services.deepseek_responses_runtime import _transcript_output_items
+
+    raw = [{
+        "type": "message", "id": "m1", "role": "assistant", "status": "completed",
+        "phase": "final_answer",
+        "content": [{
+            "type": "output_text", "annotations": [], "logprobs": [], "text": "直接答案",
+        }],
+    }]
+    out = _transcript_output_items(raw)
+    assert out == [{
+        "type": "message", "role": "assistant",
+        "content": [{"type": "output_text", "text": "直接答案"}],
+    }]
+    assert "phase" not in out[0]
+    assert all(set(part) == {"type", "text"} for part in out[0]["content"])

@@ -50,6 +50,7 @@
             "allow-workspace-choose",
             "allow-workspace-clear-shared-agent",
             "allow-workspace-company-knowledge",
+            "allow-workspace-computer-action",
             "allow-workspace-context",
             "allow-workspace-device-cancel",
             "allow-workspace-device-poll",

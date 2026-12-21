@@ -1803,7 +1803,7 @@ class DeepSeekResponsesRuntime:
                         for item in output_items
                         if str(item.get("type") or "") != "message"
                     ]
-                checkpoint.transcript.extend(copy.deepcopy(persisted_items))
+                checkpoint.transcript.extend(_transcript_output_items(persisted_items))
                 await self._store.save(checkpoint)
                 paused = await self._process_calls(checkpoint, calls)
                 if paused:
@@ -1867,7 +1867,7 @@ class DeepSeekResponsesRuntime:
                     output_items = [
                         item for item in output_items if str(item.get("type") or "") != "message"
                     ] + [_assistant_message_item(candidate_text)]
-                    checkpoint.transcript.extend(copy.deepcopy(output_items))
+                    checkpoint.transcript.extend(_transcript_output_items(output_items))
                     checkpoint.output_text = candidate_text
                     checkpoint.status = COMPLETED
                     await self._store.save(checkpoint)
@@ -1886,7 +1886,7 @@ class DeepSeekResponsesRuntime:
                 output_items = [
                     item for item in output_items if str(item.get("type") or "") != "message"
                 ] + [_assistant_message_item(candidate_text)]
-            checkpoint.transcript.extend(copy.deepcopy(output_items))
+            checkpoint.transcript.extend(_transcript_output_items(output_items))
             checkpoint.output_text = candidate_text
             checkpoint.status = COMPLETED
             await self._store.save(checkpoint)
@@ -3104,6 +3104,27 @@ def _assistant_message_item(text: str) -> Dict[str, Any]:
         "role": "assistant",
         "content": [{"type": "output_text", "text": text}],
     }
+
+
+def _transcript_output_items(items: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Normalize model output items before writing them to the transcript.
+
+    Upstream Responses message items may include `phase` / `annotations` / `logprobs`
+    fields which are not part of the billable-input whitelist used by the prepaid
+    runtime gate.  Leaving them in causes the next turn to fail with
+    "Responses 消息字段未知，禁止付费调用".  Rebuild message items as clean
+    assistant messages and copy other items unchanged.
+    """
+    cleaned: List[Dict[str, Any]] = []
+    for raw in items:
+        if not isinstance(raw, Mapping):
+            continue
+        if str(raw.get("type") or "message") == "message":
+            text = _extract_output_text([raw])
+            cleaned.append(_assistant_message_item(text))
+        else:
+            cleaned.append(copy.deepcopy(dict(raw)))
+    return cleaned
 
 
 def _extract_tool_calls(output_items: Sequence[Mapping[str, Any]]) -> List[ToolCall]:

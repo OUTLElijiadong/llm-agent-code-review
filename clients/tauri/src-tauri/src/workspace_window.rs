@@ -3160,6 +3160,96 @@ async fn workspace_open_url(window: Webview, url: String) -> Result<(), String> 
 }
 
 #[tauri::command]
+async fn workspace_computer_action(
+    window: Webview,
+    action: String,
+    target: Option<String>,
+) -> Result<serde_json::Value, String> {
+    require_workspace(&window)?;
+    let app = window.app_handle();
+    let target = target.unwrap_or_default().trim().to_string();
+    match action.as_str() {
+        "open_url" => {
+            let parsed = Url::parse(&target).map_err(|_| "网址格式无效。".to_string())?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || target.len() > 2048
+            {
+                return Err("仅支持打开 http(s) 网址。".to_string());
+            }
+            tauri_plugin_opener::open_url(parsed.as_str(), None::<&str>)
+                .map_err(|_| "无法在系统浏览器中打开链接。".to_string())?;
+            Ok(serde_json::json!({"action":"open_url","opened": parsed.as_str()}))
+        }
+        "open_app" => {
+            let name = target.trim();
+            let allowed = [
+                "计算器", "Calculator", "备忘录", "Notes", "访达", "Finder", "Safari",
+                "文本编辑", "TextEdit", "系统设置", "System Settings", "日历", "Calendar",
+                "提醒事项", "Reminders", "预览", "Preview",
+            ];
+            if name.is_empty() || !allowed.iter().any(|a| a.eq_ignore_ascii_case(name)) {
+                return Err(format!("暂不支持直接打开应用「{name}」。可尝试：{}", allowed.join("、")));
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let status = std::process::Command::new("/usr/bin/open")
+                    .arg("-a")
+                    .arg(name)
+                    .status()
+                    .map_err(|_| "无法启动系统应用。".to_string())?;
+                if !status.success() {
+                    return Err(format!("未能打开应用「{name}」。"));
+                }
+                Ok(serde_json::json!({"action":"open_app","opened": name}))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Err("当前系统暂不支持打开应用。".to_string())
+            }
+        }
+        "screenshot" => {
+            let path = std::env::temp_dir()
+                .join(format!("prism-screenshot-{}.png", Uuid::new_v4().simple()));
+            #[cfg(target_os = "macos")]
+            {
+                let out = std::process::Command::new("/usr/sbin/screencapture")
+                    .arg("-x")
+                    .arg(&path)
+                    .output()
+                    .map_err(|_| "无法调用系统截图。".to_string())?;
+                if !out.status.success() || !path.is_file() {
+                    return Err("截图失败（可能尚未授予屏幕录制权限）。".to_string());
+                }
+                Ok(serde_json::json!({"action":"screenshot","path": path.to_string_lossy()}))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = path;
+                Err("当前系统暂不支持截图。".to_string())
+            }
+        }
+        "window_minimize" => {
+            let win = app
+                .get_webview_window(WINDOW_LABEL)
+                .ok_or_else(|| "主窗口不可用。".to_string())?;
+            win.minimize().map_err(|_| "最小化窗口失败。".to_string())?;
+            Ok(serde_json::json!({"action":"window_minimize","done":true}))
+        }
+        "window_fullscreen" => {
+            let win = app
+                .get_webview_window(WINDOW_LABEL)
+                .ok_or_else(|| "主窗口不可用。".to_string())?;
+            let next = !win.is_fullscreen().unwrap_or(false);
+            win.set_fullscreen(next)
+                .map_err(|_| "切换全屏失败。".to_string())?;
+            Ok(serde_json::json!({"action":"window_fullscreen","fullscreen":next}))
+        }
+        other => Err(format!("不支持的电脑操作：{other}")),
+    }
+}
+
+#[tauri::command]
 async fn workspace_notify(
     window: Webview,
     title: String,
@@ -3896,6 +3986,7 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
             workspace_local_assistant_proposal,
             workspace_open_path,
             workspace_open_url,
+            workspace_computer_action,
             workspace_notify,
             workspace_set_window_status,
             workspace_confirm_dialog,
