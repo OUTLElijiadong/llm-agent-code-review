@@ -230,6 +230,17 @@ body.prism-role-member #prism-admin-stage[data-mode="platform-admin"] {
   body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail :is(.prism-nav-group-title, .prism-nav-badge, .prism-nav-unread-badge, .prism-space-button > :not(svg:first-child), .prism-nav-cmd kbd, .prism-nav-item span, .prism-nav-cmd span > :not(svg)) {
     display: none !important;
   }
+  /* 0.27.80: text nodes (「个人空间」「搜索全部分区」) aren't elements so display:none on children can't hide them → font-size:0 stops them wrapping vertically in the 52px slim rail. */
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail :is(.prism-space-button, .prism-nav-cmd) {
+    font-size: 0;
+    line-height: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail :is(.prism-space-button, .prism-nav-cmd) svg {
+    flex: none;
+    display: block;
+  }
   body.has-prism-sidebar:not(.prism-sidebar-collapsed):not(.on-role-home):not(.prism-page-active):has(#workspace:not([hidden])) .workbench-grid:has(> #prism-nav-rail:not([hidden])):has(> #project-rail:not([hidden])):has(> #assistant-chat-panel:not([hidden]):not(.is-custom-bounds)) > #prism-nav-rail :is(.prism-space-button, .prism-nav-cmd, .prism-nav-item) {
     width: 38px;
     min-height: 36px;
