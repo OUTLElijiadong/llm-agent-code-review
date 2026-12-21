@@ -311,6 +311,17 @@ def test_every_human_request_requires_team_and_same_team_readback():
     )
 
 
+
+def test_simple_knowledge_question_can_be_answered_without_team():
+    """纯知识问答（不碰平台数据）允许直接回答；业务类仍必须组队。"""
+    guard = service.AgentResponsesService._validate_xiaoling_completion
+    assert guard(_team_checkpoint([], user_text="什么是 SQL 注入？"), "SQL 注入是把用户输入拼进 SQL 语句带来的风险。") is None
+    assert guard(_team_checkpoint([], user_text="为什么 Python 字典保留插入顺序？"), "Python 3.7 起保证保持插入顺序。") is None
+    assert "Agent 团队" in guard(_team_checkpoint([], user_text="帮我查一下项目 12 有几个文件"), "有 3 个。")
+    assert "Agent 团队" in guard(_team_checkpoint([], user_text="为什么我的任务失败了？"), "不知道。")
+    assert "Agent 团队" in guard(_team_checkpoint([], user_text="普通问答"), "直接答案")
+
+
 def test_non_terminal_team_forces_server_progress_text_instead_of_failing():
     """verifying/running 不能因模型措辞差异整轮失败；运行时用服务端固定文本替换。"""
     from app.services.deepseek_responses_runtime import COMPLETION_GUARD_FORCED_OUTPUT_KEY

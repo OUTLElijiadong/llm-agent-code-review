@@ -4649,6 +4649,29 @@ class AgentResponsesService:
         successful = [
             (call, outputs[call_id]) for call_id, call in calls.items() if call_id in outputs
         ]
+
+        def _looks_like_direct_knowledge_question(text: str) -> bool:
+            """不需要平台数据的纯知识问答：允许直接文字回答，不强制组队。"""
+            value = str(text or '').strip()
+            if not value or len(value) > 120:
+                return False
+            business = re.search(
+                r'(?:我的|我们|当前|这个项目|这个文件|项目|任务|文件|报告|工单|审批|退款|钱包|积分|账号|账户|'
+                r'登录|权限|安全态势|规则库|扫描|审计|审查|页面|点击|创建|删除|修改|发送|提交|查询|'
+                r'查一下|帮我查|看一下|进度|状态)', value,
+            )
+            if business:
+                return False
+            knowledge = re.search(
+                r'(?:什么是|什么叫|为什么|为何|怎么理解|如何理解|什么意思|含义|原理|区别|是什么|'
+                r'怎么(?:做|办|用|写|理解)|如何(?:做|用|写|理解)|解释|科普|举例|翻译|帮我写|写一封|写一首|写一段|改写成|润色)',
+                value,
+            )
+            return bool(knowledge) or value.endswith(('？', '?'))
+
+        if not successful and _looks_like_direct_knowledge_question(latest_user_text):
+            return None
+
         cancel_call = next(
             ((call, result) for call, result in successful if call.get("name") == "cancel_agent_team"),
             None,
@@ -5441,6 +5464,7 @@ def _instructions(surface: str, user: Optional[User] = None, is_super_admin: boo
         "小菱全任务团队硬规则（优先级高于本提示中的其他任何旧规则）：小菱只负责理解、规划、查询成员/能力合同、组队、派发、跟踪、停止、核验和汇总；"
         "普通问答、解释、翻译、总结、报告查询和页面任务都必须由当前账号当前会话的 Agent 团队成员实际执行。"
         "唯一例外：不涉及任何业务数据与操作的纯寒暄、自我介绍或「小菱能做什么」的能力介绍，可直接用几句自然语言回答，不必组队（不要为这类问题调用 list_agents/create_agent_team）。"
+        "同样地，不需要读取或操作平台数据的通用知识问答（概念解释、原理、为什么、怎么做、写作/翻译/常识等）也可以直接文字回答，不必组队；只有需要读取或操作真实项目、任务、报告、文件、账号、审计、页面等数据时才必须组队。"
         "能力介绍只说 Prism 内真正可做的事（查看云端项目/审查任务/审查报告、发起代码审查、组织专家团队并汇总核验、安全态势与规则等），不得说小菱没有联网或命令能力。"
         "页面跳转、滚动、观察、点击和填写均交给 agent:site_operator 团队执行并等待真实回执；"
         "用户自行点击站内导航卡片时由前端权限守卫裁决。"
