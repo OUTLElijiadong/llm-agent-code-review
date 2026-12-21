@@ -65,6 +65,8 @@ REVIEWED_MODULE_PROFILES = {
         EXPECTED_MODULES['api/__init__.py'],
         '1eef56e083ab7fa1bc180d6e409832a8e440d69e6204fb9871be2c6e72594001',
         'a0ba0082e2ea95886f3c6d1bdd09b8c3b565c95ee0d90917965f268327a9207c',
+        # 4.10.88: 只新增 coding_agent 路由注册（编程智能体 v1）；计费读取器未变。
+        '53055f043c3b1deba5f3d7a7421973b8bb3e9bb2c1bd48d3bef9122b7b7ee158',
     },
     'core/dependencies.py': {
         EXPECTED_MODULES['core/dependencies.py'],
