@@ -1693,11 +1693,15 @@
       const details = document.createElement('details');
       details.className = 'prism-thinking-box';
       const problems = entries.filter(e => e.state === 'error');
-      if (problems.length) details.classList.add('has-problem');
+      // 只有整轮失败（进程停止/无法输出）才用红色警告；回答已给出、只是某一步没成功 → 中性提示。
+      const fatalProblem = problems.length > 0 && ['failed', 'not_submitted', 'unconfirmed'].includes(String(turn.status || ''));
+      if (fatalProblem) details.classList.add('has-problem');
+      else if (problems.length) details.classList.add('has-note');
       details.open = thinkingOpenByTurn.get(turn.id) === true;
       details.addEventListener('toggle', () => thinkingOpenByTurn.set(turn.id, details.open));
+      const problemWord = fatalProblem ? '未完成' : '未成功';
       const summarySuffix = problems.length
-        ? ` · ${problems.length} 项未完成：${Array.from(new Set(problems.map(e => e.title))).slice(0, 2).join('、')}${turn.status === 'completed' ? '（不影响已给出的回答）' : ''}` : '';
+        ? ` · ${problems.length} 项${problemWord}：${Array.from(new Set(problems.map(e => e.title))).slice(0, 2).join('、')}${turn.status === 'completed' ? '（不影响已给出的回答）' : ''}` : '';
       details.append(el('summary', '', `处理记录（${entries.length}）${summarySuffix}`));
       const list = el('ul', 'prism-thinking-steps');
       for (const entry of entries) list.append(el('li', '', `${entry.title} · ${entry.detail}`));

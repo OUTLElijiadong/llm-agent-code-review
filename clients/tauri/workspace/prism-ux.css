@@ -4111,6 +4111,11 @@ body .bar #prism-top-tabs .prism-top-tab[aria-current="page"] {
   color: var(--danger, #c33d4d);
 }
 
+/* 回答已给出、只是某步没成功：中性文案，不用红色警告 */
+.prism-thinking-box.has-note > summary {
+  color: var(--prism-text);
+}
+
 .workbench-grid:has(> #assistant-chat-panel.is-custom-bounds:not([hidden])) {
   margin-right: 0 !important;
 }
