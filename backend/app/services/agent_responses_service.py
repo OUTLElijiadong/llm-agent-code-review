@@ -4220,6 +4220,8 @@ class AgentResponsesService:
             except Exception:  # noqa: BLE001 - 记忆检索降级不能阻断小菱主链路
                 self._db.rollback()
         context_metadata: dict[str, Any] = {"static_review_plan": True} if static_review_plan else {}
+        if knowledge_only_turn:
+            context_metadata["knowledge_only_turn"] = True
         if static_review_source:
             context_metadata["static_review_source"] = dict(static_review_source)
             instructions += ("本轮 worker 读取服务端绑定的文本文件。项目与文件编号为 "

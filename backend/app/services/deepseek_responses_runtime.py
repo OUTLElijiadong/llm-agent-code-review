@@ -1949,6 +1949,17 @@ class DeepSeekResponsesRuntime:
                 await self._store.save(checkpoint)
                 continue
 
+            if checkpoint.context_metadata.get("knowledge_only_turn") and call.name != "ask_user":
+                # 本轮已判定为纯知识问答（无业务数据）：不允许调用任何工具，直接回答。
+                checkpoint.transcript.append(
+                    _function_call_output(
+                        call.call_id,
+                        {"status": "error", "error": "本轮为纯知识问答，不需要组队或查询平台数据；请直接回答用户问题，不要再调用任何工具。"},
+                    )
+                )
+                await self._store.save(checkpoint)
+                continue
+
             if call.name == "ask_user":
                 question = str(call.arguments.get("question") or "").strip()
                 options = _normalize_ask_user_options(call.arguments.get("options"))
