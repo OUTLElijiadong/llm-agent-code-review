@@ -1,6 +1,6 @@
 [package]
 name = "prism-client"
-version = "0.27.80"
+version = "0.27.83"
 edition = "2021"
 
 [lib]

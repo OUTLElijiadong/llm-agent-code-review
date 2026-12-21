@@ -940,14 +940,37 @@ async function applyOpenedWorkspace(nextScope, opener = null, showWaiting = null
   return true;
 }
 
+function b03log(entry) {
+  try {
+    const key = 'prism:debug:workspace-choose';
+    const cur = JSON.parse(localStorage.getItem(key) || '[]');
+    cur.push({ t: Date.now(), ...entry });
+    localStorage.setItem(key, JSON.stringify(cur.slice(-40)));
+  } catch { /* ignore */ }
+}
 function chooseWorkspace() {
   return run(async (showWaiting) => {
     const revision = resumeRevision;
     const opener = document.activeElement;
     const accountBefore = window.prismAccount?.scope();
-    const nextScope = await projectRequest('workspace_choose');
-    if (!nextScope || revision !== resumeRevision || window.prismAccount?.scope() !== accountBefore) return;
-    await applyOpenedWorkspace(nextScope, opener, showWaiting);
+    b03log({ stage: 'before', revision, accountBefore });
+    try {
+      const nextScope = await projectRequest('workspace_choose');
+      b03log({ stage: 'after-choose', hasNext: !!nextScope, label: nextScope?.label || null,
+        keys: nextScope ? Object.keys(nextScope).slice(0, 20) : null,
+        revisionNow: resumeRevision, scopeNow: window.prismAccount?.scope(),
+        sameRev: revision === resumeRevision, sameScope: window.prismAccount?.scope() === accountBefore });
+      if (!nextScope || revision !== resumeRevision || window.prismAccount?.scope() !== accountBefore) {
+        b03log({ stage: 'early-return' });
+        return;
+      }
+      b03log({ stage: 'calling-apply' });
+      const applied = await applyOpenedWorkspace(nextScope, opener, showWaiting);
+      b03log({ stage: 'applied', applied, title: document.title });
+    } catch (e) {
+      b03log({ stage: 'error', err: String(e?.message || e).slice(0, 300) });
+      throw e;
+    }
   });
 }
 choose.addEventListener('click', () => void chooseWorkspace());

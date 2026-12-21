@@ -13,5 +13,11 @@
       </array>
     </dict>
   </array>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Prism 需要读取你选择的本地项目文件夹（文稿），用于代码浏览、审查与编程任务。</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Prism 需要读取你选择的本地项目文件夹（桌面），用于代码浏览、审查与编程任务。</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Prism 需要读取你选择的本地项目文件夹（下载），用于代码浏览、审查与编程任务。</string>
 </dict>
 </plist>

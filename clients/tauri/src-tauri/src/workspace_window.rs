@@ -233,15 +233,27 @@ pub(crate) fn require_code_workspace(window: &Webview) -> Result<(), String> {
     Ok(())
 }
 
+fn b03_log(stage: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/prism-b03.log") {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let _ = writeln!(f, "{} {}", ts, stage);
+    }
+}
+
 #[tauri::command]
 async fn workspace_choose(
     window: Webview,
     state: State<'_, WorkspaceState>,
 ) -> Result<Option<ChosenWorkspace>, String> {
+    b03_log("enter");
     require_code_workspace(&window)?;
+    b03_log("code-workspace-ok");
     let epoch = state.session()?.begin_selection()?;
+    b03_log("epoch-ok");
     let app = window.app_handle().clone();
     let identity = review_identity(&app)?;
+    b03_log("identity-ok");
     let app_for_pick = app.clone();
     let dialog = window
         .dialog()
@@ -249,25 +261,43 @@ async fn workspace_choose(
         .set_parent(&window.window())
         .set_title("选择本地工作区")
         .set_can_create_directories(false);
-    let opened = spawn_blocking(move || -> Result<Option<(Workspace, Option<RestoredWorkspaceView>)>, String> {
+    b03_log("spawn-start");
+    let wait = spawn_blocking(move || -> Result<Option<(Workspace, Option<RestoredWorkspaceView>)>, String> {
+        b03_log("dialog-show");
         let Some(selected) = dialog.blocking_pick_folder() else {
+            b03_log("dialog-none");
             return Ok(None);
         };
+        b03_log("dialog-some");
         let path = selected
             .into_path()
             .map_err(|_| "请选择一个本机目录。".to_string())?;
+        b03_log("path-ok");
         let directory = Workspace::open(&path)?;
+        b03_log("workspace-open-ok");
         check_review_identity(&app_for_pick, identity)?;
+        b03_log("check-id-1-ok");
         let resume = open_workspace_snapshot(&app_for_pick, identity.0).ok().and_then(|store| store.resume(&directory));
         check_review_identity(&app_for_pick, identity)?;
+        b03_log("resume-ok");
         Ok(Some((directory, resume)))
-    })
-    .await
-    .map_err(|_| "无法打开工作区目录。".to_string());
+    });
+    let opened = match tokio::time::timeout(std::time::Duration::from_secs(25), wait).await {
+        Ok(joined) => joined.map_err(|_| "无法打开工作区目录。".to_string()),
+        Err(_) => {
+            b03_log("timeout");
+            return Err("打开工作区超时：如果 macOS 正在等待你确认访问「文稿 / 桌面 / 下载」文件夹的权限，请先在弹窗点「允许」，然后再试一次。".into());
+        }
+    };
+    b03_log(if opened.is_ok() { "spawn-await-ok" } else { "spawn-await-err" });
 
+    b03_log("session-lock-request");
     let mut session = state.session()?;
+    b03_log("session-lock-ok");
     session.finish_selection(epoch)?;
+    b03_log("finish-selection-ok");
     let Some((directory, resume)) = opened?? else {
+        b03_log("none-return");
         return Ok(None);
     };
     let label = directory.label().to_owned();
@@ -280,6 +310,7 @@ async fn workspace_choose(
     session.pending_shared = None;
     drop(session);
     record_recent_workspace(&app, &dir_ref);
+    b03_log("return-ok");
     Ok(Some(ChosenWorkspace { identity, label, resume }))
 }
 
