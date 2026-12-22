@@ -2233,10 +2233,40 @@
   async function interceptSend(panel, text) {
     const quickText = String(text || '').trim();
 
-    // Coding Agent（0.27.78）：/code <任务>、编程任务：<任务>、继续编程任务
+    // Coding Agent（0.27.78+）：/code <任务>、编程任务：<任务>、继续编程任务
     if (window.prismCodingAgent?.matches?.(quickText)) {
-      const outcome = await window.prismCodingAgent.run(quickText);
-      appendSyntheticRichTurn(text, outcome);
+      const statusEl = document.getElementById('assistant-chat-status');
+      const stopBtn = document.getElementById('assistant-chat-stop');
+      const onProgress = (ev) => {
+        if (statusEl && ev?.detail?.message) statusEl.textContent = String(ev.detail.message);
+      };
+      const onStopClick = (ev) => {
+        if (window.prismCodingAgent?.isRunning?.()) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          window.prismCodingAgent.stop();
+        }
+      };
+      const prevStopHidden = stopBtn ? stopBtn.hidden : true;
+      const prevStopLabel = stopBtn ? stopBtn.textContent : '停止回答';
+      window.addEventListener('prism:coding-agent-progress', onProgress);
+      if (stopBtn) {
+        stopBtn.hidden = false;
+        stopBtn.disabled = false;
+        stopBtn.textContent = '停止编程任务';
+        stopBtn.addEventListener('click', onStopClick, true);
+      }
+      try {
+        const outcome = await window.prismCodingAgent.run(quickText);
+        appendSyntheticRichTurn(text, outcome);
+      } finally {
+        window.removeEventListener('prism:coding-agent-progress', onProgress);
+        if (stopBtn) {
+          stopBtn.removeEventListener('click', onStopClick, true);
+          stopBtn.hidden = prevStopHidden;
+          stopBtn.textContent = prevStopLabel;
+        }
+      }
       return true;
     }
     if (CAPABILITY_INTRO_RE.test(quickText) || SELF_INTRO_RE.test(quickText)) {

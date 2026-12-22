@@ -40,7 +40,11 @@
         input.type = 'password';
         syncEye();
       });
-      row.append(eye);
+      const inputWrap = document.createElement('span');
+      inputWrap.className = 'prism-pwd-input-wrap';
+      input.parentElement.insertBefore(inputWrap, input);
+      inputWrap.append(input);
+      inputWrap.append(eye);
       return row;
     };
 

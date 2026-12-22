@@ -434,7 +434,7 @@
       exportBtn.addEventListener('click', async () => {
         const statusEl = document.getElementById('workspace-resume-status');
         const payload = {
-          app_version: '0.27.43',
+          app_version: window.__PRISM_CLIENT_VERSION__ || document.getElementById('prism-client-version')?.textContent?.trim() || '0.27.89',
           exported_at: new Date().toISOString(),
           account_scope: window.prismAccount?.scope?.() || null,
           role: window.prismRoleRights?.role || 'guest',

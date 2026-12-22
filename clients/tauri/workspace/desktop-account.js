@@ -279,6 +279,11 @@
     try {
       await invoke({action:'logout', scope:identity.scope});
       sync(null); show('login'); note('已退出账户。');
+      const chatPanel = document.getElementById('assistant-chat-panel');
+      if (chatPanel && !chatPanel.hidden) {
+        document.getElementById('close-assistant-chat')?.click();
+        if (!chatPanel.hidden) chatPanel.hidden = true;
+      }
       // 0.27.77: 退出后直接把用户名/密码表单放回登录页（之前只显示「登录 Prism」按钮，要先点再填）
       window.setTimeout(() => {
         if (identity) return;

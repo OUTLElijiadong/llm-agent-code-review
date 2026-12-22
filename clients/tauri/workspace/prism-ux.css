@@ -904,13 +904,20 @@ dialog::backdrop {
   position: relative;
   display: block;
 }
+.prism-pwd-input-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+}
 .prism-pwd-row input {
   padding-right: 42px !important;
 }
 .prism-pwd-eye {
   position: absolute;
   right: 6px;
-  bottom: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  bottom: auto;
   min-height: 30px !important;
   height: 30px;
   width: 30px;
@@ -4896,8 +4903,11 @@ body:has(#workspace:not([hidden])) #code-paper {
 .prism-open-tab-close {
   border: 0 !important;
   background: transparent !important;
+  min-width: 20px !important;
   min-height: 20px !important;
-  padding: 0 6px 0 2px !important;
+  padding: 0 4px !important;
+  display: inline-grid !important;
+  place-items: center !important;
   font-size: 13px !important;
   color: var(--prism-faint) !important;
 }
@@ -5925,6 +5935,10 @@ body.is-zen-mode .workbench-grid {
   align-items: center;
   gap: 8px;
   font-size: 12.5px;
+}
+.prism-onboarding-label {
+  flex: 1;
+  min-width: 0;
 }
 .prism-onboarding-list li.is-done .prism-onboarding-label {
   text-decoration: line-through;

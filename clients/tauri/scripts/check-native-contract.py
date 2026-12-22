@@ -79,9 +79,38 @@ def check_workspace_gates(commands: list[str]) -> None:
         raise SystemExit("read_workspace 缺少管理员门禁")
 
 
+def check_client_version_sync() -> None:
+    cargo_toml = (SRC / "Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'^version\s*=\s*"([^"]+)"', cargo_toml, re.M)
+    if m is None:
+        raise SystemExit("Cargo.toml 缺少 package version")
+    cargo_version = m.group(1)
+    workspace = ROOT / "workspace"
+    checked = [
+        workspace / "index.html",
+        workspace / "tray-popover.html",
+        workspace / "tray-popover.js",
+        workspace / "prism-particles.js",
+    ]
+    stale: list[str] = []
+    for path in checked:
+        text = path.read_text(encoding="utf-8")
+        # Ignore comment lines when scanning for hardcoded fallback versions.
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith(("//", "/*", "*", "<!--")):
+                continue
+            for found in re.findall(r"\b0\.27\.\d+\b", line):
+                if found != cargo_version:
+                    stale.append(f"{path.name}:{lineno} has {found} != {cargo_version}")
+    if stale:
+        raise SystemExit("客户端硬编码版本与 Cargo.toml 不一致:\n  " + "\n  ".join(stale))
+
+
 def main() -> int:
     commands = read_commands()
     check_workspace_gates(commands)
+    check_client_version_sync()
     perms = permission_identifiers()
     config = json.loads((SRC / "tauri.conf.json").read_text(encoding="utf-8"))
     capabilities = config["app"]["security"]["capabilities"]

@@ -376,6 +376,12 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
+    if (e.key === 'Escape' && !backdrop.hidden) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      close();
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'k' || e.code === 'KeyK')) {
       e.preventDefault();
       e.stopImmediatePropagation();

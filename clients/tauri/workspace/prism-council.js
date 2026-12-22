@@ -281,7 +281,8 @@
 
     if (!overview) return;
 
-    const pendingSorted = [...(overview.pending_approvals || [])].sort((a, b) => {
+    const pendingList = Array.isArray(overview?.pending_approvals) ? overview.pending_approvals : [];
+    const pendingSorted = [...pendingList].sort((a, b) => {
       const ra = RISK_ORDER[String(a.risk_level || '').toLowerCase()] ?? 9;
       const rb = RISK_ORDER[String(b.risk_level || '').toLowerCase()] ?? 9;
       return ra - rb;
@@ -374,13 +375,14 @@
         const top = document.createElement('div');
         top.className = 'prism-council-msg-head';
         const t = document.createElement('strong');
-        t.textContent = `${item.title} (${item.risk_level})`;
+        const riskLbl = item.risk_level || item.risk || 'medium';
+        t.textContent = `${item.title || '待批复事项'} (${riskLbl})`;
         const b = document.createElement('span');
         b.className = 'prism-council-badge';
         b.textContent = item.requires_super_admin ? '需最高管理员' : '待批复';
         top.append(t, b);
         const resText = document.createElement('small');
-        resText.textContent = `${item.action} · ${item.resource}`;
+        resText.textContent = [item.action || item.requester || '', item.resource || item.status || ''].filter(Boolean).join(' · ') || '待处理';
         card.append(top, resText);
 
         const canDecide = typeof item.can_decide === 'boolean'
@@ -546,7 +548,7 @@
         who.type = 'button';
         who.className = 'prism-council-sender-btn';
         who.title = '点击 @ 该协同成员';
-        who.textContent = `${msg.sender_butler_name} ${formatClock(msg.create_time)}`;
+        who.textContent = `${msg.sender_butler_name || msg.sender || '协同小菱'} ${formatClock(msg.create_time || msg.created_at)}`;
         who.addEventListener('click', () => {
           const participants = overview.participants || [];
           const match = participants.find(

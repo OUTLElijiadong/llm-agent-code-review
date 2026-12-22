@@ -90,8 +90,7 @@ header.bar .bar-divider {
 }
 
 @media (max-width: 900px) {
-  header.bar .prism-top-tabs,
-  header.bar #theme-cycle-btn {
+  header.bar .prism-top-tabs {
     display: none;
   }
 }
@@ -1787,14 +1786,19 @@ dialog#workspace-search-dialog input[type="search"] {
   gap: 8px !important;
 }
 
-/* 0.27.48: 窄窗（≤959）不隐藏「主页面」切换：折到第二行、可横向滑动；浮球缩一点并给底部留白 */
-@media (max-width: 959px) {
+/* 0.27.48 / 0.27.89: ≤1160px 不隐藏「主页面」切换：折到第二行、可横向滑动，彻底消除 960–1120px 顶栏按钮与导航胶囊重叠 */
+@media (max-width: 1160px) {
   body.has-prism-sidebar header.bar {
-    flex-wrap: wrap;
-    height: auto;
+    flex-wrap: wrap !important;
+    height: auto !important;
+    min-height: var(--prism-titlebar-h, 42px) !important;
+    overflow: visible !important;
     row-gap: 4px;
     padding-top: 6px;
     padding-bottom: 6px;
+  }
+  body.has-prism-sidebar header.bar .actions {
+    flex-wrap: wrap !important;
   }
   body.has-prism-sidebar header.bar #prism-top-tabs {
     display: flex !important;
@@ -1810,6 +1814,8 @@ dialog#workspace-search-dialog input[type="search"] {
     flex: 1 0 auto;
     min-height: 26px;
   }
+}
+@media (max-width: 959px) {
   #workspace-chat {
     min-height: 38px;
     padding: 0 12px 0 8px;
@@ -1833,4 +1839,46 @@ dialog#workspace-search-dialog input[type="search"] {
   header.bar .actions { flex-wrap: wrap !important; }
   .prism-local-switcher { grid-template-columns: 1fr !important; }
   .prism-local-switcher > button { font-size: 12px !important; }
+}
+
+/* 0.27.89 Final QA Fixes:
+   1) Guest Xiaoling help renders as a compact bottom-right floating card instead of a full-width bottom sheet.
+   2) Keep #assistant-chat-panel controls strictly within panel width to prevent right-edge clipping. */
+body:has(#workspace-empty:not([hidden])) #assistant-chat-panel.assistant-chat-sheet:not([hidden]):not(.is-custom-bounds) {
+  position: fixed !important;
+  top: auto !important;
+  left: auto !important;
+  right: 20px !important;
+  bottom: 20px !important;
+  width: min(440px, calc(100vw - 40px)) !important;
+  max-width: calc(100vw - 40px) !important;
+  height: auto !important;
+  max-height: min(520px, calc(100vh - 80px)) !important;
+  border: 1px solid var(--prism-hairline) !important;
+  border-radius: 14px !important;
+  box-shadow: 0 20px 52px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.08) !important;
+  z-index: 60 !important;
+}
+body:has(#workspace-empty:not([hidden])) #assistant-guest-help .assistant-guest-intro {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+body:has(#workspace-empty:not([hidden])) #assistant-guest-topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#assistant-chat-panel .assistant-chat-controls,
+#assistant-chat-panel .assistant-tools,
+#assistant-chat-panel .assistant-tools-content,
+#assistant-chat-panel #assistant-work-toggle {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+#assistant-chat-panel .assistant-tools-content {
+  right: 0;
+  left: auto;
+  overflow-x: hidden;
 }

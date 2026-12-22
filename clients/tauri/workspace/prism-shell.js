@@ -721,9 +721,26 @@
     header.insertAdjacentElement('afterend', banner);
   }
 
+  function applyClientVersion(ver) {
+    const clean = String(ver || '').trim();
+    if (!clean) return;
+    window.__PRISM_CLIENT_VERSION__ = clean;
+    const verEl = document.getElementById('prism-client-version');
+    if (verEl) verEl.textContent = clean;
+    try {
+      const raw = localStorage.getItem('prism.tray.snapshot');
+      const snap = raw ? JSON.parse(raw) : {};
+      if (snap && typeof snap === 'object' && snap.clientVersion !== clean) {
+        snap.clientVersion = clean;
+        localStorage.setItem('prism.tray.snapshot', JSON.stringify(snap));
+      }
+    } catch { /* ignore */ }
+  }
+
   async function checkForUpdate(manual = false) {
     try {
       const info = await window.__TAURI__?.core?.invoke?.('workspace_update_check');
+      if (info?.current) applyClientVersion(info.current);
       const statusEl = document.getElementById('workspace-resume-status');
       if (info?.update_available && info.latest) {
         if (manual) {
@@ -732,7 +749,7 @@
         renderUpdateBanner(info);
         if (statusEl && manual) statusEl.textContent = `发现新版本 v${info.latest}，顶部已显示下载引导条。`;
       } else if (manual) {
-        const msg = `当前 v${info?.current || '0.27.23'} 已是最新版本。`;
+        const msg = `当前 v${info?.current || window.__PRISM_CLIENT_VERSION__ || '0.27.89'} 已是最新版本。`;
         if (statusEl) statusEl.textContent = msg;
         window.prismUX?.toast?.(msg);
       }
@@ -816,6 +833,11 @@
     const mod = e.metaKey || e.ctrlKey;
 
     if ((mod && e.key === '.') || (!mod && !e.altKey && e.key === 'Escape' && !document.querySelector('dialog[open]'))) {
+      if (window.prismCodingAgent?.isRunning?.()) {
+        e.preventDefault();
+        window.prismCodingAgent.stop();
+        return;
+      }
       const stopBtn = document.getElementById('assistant-chat-stop');
       if (stopBtn && !stopBtn.hidden) {
         e.preventDefault();
@@ -1015,6 +1037,9 @@
 
   window.prismShellUpdate = Object.freeze({ checkForUpdate, handleDeepLink, openShortcutsModal, dispatchTrayAction });
 
-  // 原生启动后静默检查下载清单；只在发现更高版本时渲染可操作更新横幅，不自动替换。
+  // 原生启动后立即同步当前版本号，并在 5 秒后静默检查下载清单；不自动替换。
+  void window.__TAURI__?.core?.invoke?.('workspace_update_check')
+    .then((info) => { if (info?.current) applyClientVersion(info.current); })
+    .catch(() => {});
   window.setTimeout(() => void checkForUpdate(false), 5000);
 })();
