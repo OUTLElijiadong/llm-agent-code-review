@@ -960,7 +960,14 @@ function chooseWorkspace() {
         keys: nextScope ? Object.keys(nextScope).slice(0, 20) : null,
         revisionNow: resumeRevision, scopeNow: window.prismAccount?.scope(),
         sameRev: revision === resumeRevision, sameScope: window.prismAccount?.scope() === accountBefore });
-      if (!nextScope || revision !== resumeRevision || window.prismAccount?.scope() !== accountBefore) {
+      if (!nextScope) {
+        b03log({ stage: 'cancelled-no-selection' });
+        // 0.27.84 N-01: 用户取消/没选到文件夹时给明确反馈，不再悄悄无反应
+        try { window.prismUX?.toast?.('没有选中本地文件夹，请再选一次。'); } catch { /* ignore */ }
+        status.textContent = '没有选中本地文件夹，请再选一次。';
+        return;
+      }
+      if (revision !== resumeRevision || window.prismAccount?.scope() !== accountBefore) {
         b03log({ stage: 'early-return' });
         return;
       }

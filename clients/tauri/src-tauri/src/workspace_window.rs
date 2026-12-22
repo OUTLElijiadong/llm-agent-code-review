@@ -3486,9 +3486,15 @@ async fn workspace_coding_agent(
             }
             if content.len() > 2_000_000 { return Err("文件过大（>2MB）。".into()); }
             let target = root.join(&rel);
+            let root_canon = root.canonicalize().map_err(|e| format!("无法解析工作区路径：{e}"))?;
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目录：{e}"))?;
-                if !parent.starts_with(&root) { return Err("只允许工作区内的相对路径。".into()); }
+                let parent_canon = parent.canonicalize().map_err(|e| format!("无法解析目录：{e}"))?;
+                // 0.27.84 N-02: 拒绝经符号链接逃出工作区的写入
+                if !parent_canon.starts_with(&root_canon) { return Err("只允许工作区内的相对路径（符号链接越界被拒）。".into()); }
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(&target) {
+                if meta.file_type().is_symlink() { return Err("不写入符号链接文件。".into()); }
             }
             let existed = target.exists();
             std::fs::write(&target, content.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
