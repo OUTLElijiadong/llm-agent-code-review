@@ -213,8 +213,9 @@
     let finalAnswer = '';
     let failedNote = '';
     let stepIdx = (state.steps || []).length;
+    const stepCeiling = stepIdx + MAX_STEPS; // 0.27.86: 每次续跑再给 MAX_STEPS 步（原先 stepIdx<12 导致停在12步后「继续编程任务」永远不跑）
     try {
-      for (; stepIdx < MAX_STEPS; stepIdx++) {
+      for (; stepIdx < stepCeiling; stepIdx++) {
         const res = await call({ action: 'step', messages: state.messages, step: stepIdx });
         if (!res || res.ok === false) {
           failedNote = '模型调用失败：' + String(res?.error || '无响应');
