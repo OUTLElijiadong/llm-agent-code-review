@@ -102,6 +102,8 @@ fn main() {
             "workspace_butler_council",
             "workspace_dynamic_ops",
             "workspace_tray_action",
+            "workspace_computer_action",
+            "workspace_coding_agent",
         ])),
     )
     .expect("failed to generate Prism build context");

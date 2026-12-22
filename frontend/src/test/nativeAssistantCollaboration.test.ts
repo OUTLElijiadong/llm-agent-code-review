@@ -334,9 +334,10 @@ describe('原生小菱协作回执', () => {
     const row = list.children[0]
     const details = row.querySelector<HTMLDetailsElement>('.prism-thinking-box')!
     expect(details.open).toBe(false)
-    expect(details.classList.contains('has-problem')).toBe(true)
+    expect(details.classList.contains('has-problem')).toBe(false)
+    expect(details.classList.contains('has-note')).toBe(true)
     const summaryText = details.querySelector('summary')?.textContent || ''
-    expect(summaryText).toContain('1 项未完成')
+    expect(summaryText).toContain('1 项未成功')
     expect(summaryText).toContain('查看可用成员')
     expect(details.textContent).toContain('已自动修正')
     expect(row.lastElementChild?.textContent).toContain('结论')

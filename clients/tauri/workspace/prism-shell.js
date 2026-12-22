@@ -598,7 +598,8 @@
     const switchLocalBtn = document.createElement('button');
     switchLocalBtn.type = 'button';
     switchLocalBtn.className = 'prism-local-switch-btn';
-    switchLocalBtn.append(icon('folder'), document.createTextNode('切换本地项目'));
+    switchLocalBtn.append(icon('folder'), document.createTextNode('换目录'));
+    switchLocalBtn.title = '切换本地项目目录';
     switchLocalBtn.addEventListener('click', () => {
       if (window.prismPageHost?.hasTrueModal?.()) return;
       if (window.prismLocalWorkspace?.choose) void window.prismLocalWorkspace.choose();
@@ -609,7 +610,8 @@
     cloudSwitchBtn.type = 'button';
     cloudSwitchBtn.className = 'prism-local-switch-btn';
     cloudSwitchBtn.hidden = true;
-    cloudSwitchBtn.append(icon('cloud'), document.createTextNode('查看云端项目'));
+    cloudSwitchBtn.append(icon('cloud'), document.createTextNode('云项目'));
+    cloudSwitchBtn.title = '查看云端项目列表';
     cloudSwitchBtn.addEventListener('click', () => {
       if (window.prismPageHost && !window.prismPageHost.prepareSwitch('projects', { stayOnStage: true })) return;
       window.prismLibrary?.openContent?.('projects', cloudSwitchBtn);
@@ -618,7 +620,8 @@
     const hubBtn = document.createElement('button');
     hubBtn.type = 'button';
     hubBtn.className = switchLocalBtn?.className || 'prism-local-switch-btn';
-    hubBtn.textContent = '本地引导页';
+    hubBtn.textContent = '引导页';
+    hubBtn.title = '打开本地源码引导页';
     hubBtn.addEventListener('click', () => window.prismDashboards?.openLocalReviewHub?.(hubBtn));
     switcherBar.append(hubBtn, switchLocalBtn, cloudSwitchBtn);
     projectHeading.insertAdjacentElement('afterend', switcherBar);

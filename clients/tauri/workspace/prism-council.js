@@ -117,26 +117,26 @@
   function buildTopologySvg(participants) {
     const svgNs = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNs, 'svg');
-    svg.setAttribute('viewBox', '0 0 600 220');
+    svg.setAttribute('viewBox', '0 0 540 200');
     svg.setAttribute('class', 'prism-council-svg');
     svg.setAttribute('role', 'img');
     svg.setAttribute('aria-label', '小菱多管理员协同群拓扑图');
 
-    const cx = 300;
-    const cy = 110;
+    const cx = 270;
+    const cy = 98;
     const list = Array.isArray(participants) ? participants.slice(0, 10) : [];
     const count = Math.max(1, list.length);
 
     list.forEach((node, idx) => {
       const angle = ((idx / count) * Math.PI * 2) - Math.PI / 2;
-      const rx = 210;
-      const ry = 76;
+      const rx = 185;
+      const ry = 64;
       const nx = Math.round(cx + Math.cos(angle) * rx);
       const ny = Math.round(cy + Math.sin(angle) * ry);
 
       const path = document.createElementNS(svgNs, 'path');
       const ctrlX = Math.round((cx + nx) / 2);
-      const ctrlY = Math.round((cy + ny) / 2 - 14);
+      const ctrlY = Math.round((cy + ny) / 2 - 12);
       path.setAttribute('d', `M ${cx} ${cy} Q ${ctrlX} ${ctrlY} ${nx} ${ny}`);
       path.setAttribute('class', 'prism-council-arc');
       svg.append(path);
@@ -145,16 +145,17 @@
       const circle = document.createElementNS(svgNs, 'circle');
       circle.setAttribute('cx', String(nx));
       circle.setAttribute('cy', String(ny));
-      circle.setAttribute('r', node.role_kind === 'super_admin' ? '18' : '14');
+      circle.setAttribute('r', node.role_kind === 'super_admin' ? '18' : '15');
       circle.setAttribute('fill', node.role_kind === 'super_admin' ? '#2563eb' : node.role_kind === 'platform_admin' ? '#0ea5e9' : '#10b981');
       circle.setAttribute('stroke', '#ffffff');
       circle.setAttribute('stroke-width', '2');
 
       const txt = document.createElementNS(svgNs, 'text');
       txt.setAttribute('x', String(nx));
-      txt.setAttribute('y', String(ny + 28));
+      txt.setAttribute('y', String(ny + 30));
       txt.setAttribute('text-anchor', 'middle');
-      txt.setAttribute('font-size', '11');
+      txt.setAttribute('font-size', '13');
+      txt.setAttribute('font-weight', '600');
       txt.setAttribute('fill', 'currentColor');
       txt.textContent = String(node.owner_name || node.butler_name || '').slice(0, 10);
       g.append(circle, txt);
@@ -164,15 +165,15 @@
     const hub = document.createElementNS(svgNs, 'circle');
     hub.setAttribute('cx', String(cx));
     hub.setAttribute('cy', String(cy));
-    hub.setAttribute('r', '26');
+    hub.setAttribute('r', '28');
     hub.setAttribute('fill', '#1d4ed8');
     hub.setAttribute('stroke', '#93c5fd');
     hub.setAttribute('stroke-width', '3');
     const hubText = document.createElementNS(svgNs, 'text');
     hubText.setAttribute('x', String(cx));
-    hubText.setAttribute('y', String(cy + 4));
+    hubText.setAttribute('y', String(cy + 4.5));
     hubText.setAttribute('text-anchor', 'middle');
-    hubText.setAttribute('font-size', '11');
+    hubText.setAttribute('font-size', '12.5');
     hubText.setAttribute('font-weight', '700');
     hubText.setAttribute('fill', '#ffffff');
     hubText.textContent = '小菱中枢';
