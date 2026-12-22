@@ -286,6 +286,12 @@ async fn workspace_choose(
         Ok(joined) => joined.map_err(|_| "无法打开工作区目录。".to_string()),
         Err(_) => {
             b03_log("timeout");
+            // 0.27.87: 超时后 future 被丢弃，后续 finish_selection 永不执行 → choosing 永久为 true
+            // → 之后再点「本地工作区」会报「目录选择窗口已打开」而弹不出框。这里复位选择状态并推进 epoch。
+            if let Ok(mut session) = state.session() {
+                let _ = session.finish_selection(epoch);
+                session.epoch = session.epoch.wrapping_add(1);
+            }
             return Err("打开工作区超时：如果 macOS 正在等待你确认访问「文稿 / 桌面 / 下载」文件夹的权限，请先在弹窗点「允许」，然后再试一次。".into());
         }
     };
