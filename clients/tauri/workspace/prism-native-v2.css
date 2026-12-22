@@ -1818,3 +1818,19 @@ dialog#workspace-search-dialog input[type="search"] {
   #role-home { padding-bottom: 110px !important; }
   #role-home .prism-bento-controls { padding-right: 108px; }
 }
+
+/* 0.27.88 · 直觉测试修复：窄窗（<=959px）下 0.27.85 的「单行头部」规则没生效，
+   顶栏标签被裁成「云…」、本地开关三列文字被截成「换目录/云项目」。
+   这里让顶栏允许换行、本地三按钮改为竖排整词，减少首次使用时的猜测。 */
+@media (max-width: 959px) {
+  header.bar {
+    flex-wrap: wrap !important;
+    height: auto !important;
+    min-height: var(--prism-titlebar-h, 42px) !important;
+    overflow: visible !important;
+    row-gap: 4px;
+  }
+  header.bar .actions { flex-wrap: wrap !important; }
+  .prism-local-switcher { grid-template-columns: 1fr !important; }
+  .prism-local-switcher > button { font-size: 12px !important; }
+}
